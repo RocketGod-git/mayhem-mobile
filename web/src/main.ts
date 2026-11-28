@@ -376,7 +376,7 @@ function tune(hz: number, hold = false): void {
   if (state.app === 'ham') { hamTune(hz); return; }
   if (state.app === 'js8') { js8Tune(hz); return; }
   if (state.app === 'hd') { if (hdUi.auto) hdSetAuto(false); hdTune(hz); return; }
-  state.freq = Math.min(6_000_000_000, Math.max(1_000_000, Math.round(hz)));
+  state.freq = Math.min(6_000_000_000, Math.max(tunesInSpan() ? listenFloor(VIEW_GUARD) : LO_FLOOR_HZ, Math.round(hz)));
   // HAM+ measures every channel against the radio's center: it moves with it
   if (state.app === 'hamplus') { hpSend({ cmd: 'spurs', step: hpOwnSpurStep() }); hpSend({ cmd: 'center', hz: state.freq }); }
   if (state.app === 'cb') cbSend({ cmd: 'center', hz: state.freq });
@@ -395,7 +395,7 @@ function tune(hz: number, hold = false): void {
   if (tunesInSpan()) {
     // the channel moves inside the view; only when it leaves the view does the radio follow it
     const prevLo = state.viewLo;
-    if (Math.abs(state.freq - state.viewLo) > state.rate / 2 - VIEW_GUARD) state.viewLo = state.freq + (state.app === 'ais' || state.app === 'aprs' ? NARROW_SHIFT : 0);
+    if (Math.abs(state.freq - state.viewLo) > state.rate / 2 - VIEW_GUARD) state.viewLo = Math.max(LO_FLOOR_HZ, state.freq + (state.app === 'ais' || state.app === 'aprs' ? NARROW_SHIFT : 0));
     // When the LO does move, slide the waterfall history by the same amount so the spectrum that was already
     // painted stays under its true frequency. Only the genuinely new sliver at the leading edge comes up black,
     // instead of the whole picture restarting empty from the top when you step to a station outside the window.
@@ -407,6 +407,10 @@ function tune(hz: number, hold = false): void {
   qa('[data-bm]').forEach(b => b.classList.toggle('on', bookmarks[Number(b.dataset.bm)]?.hz === state.freq));
 }
 const VIEW_GUARD = 100_000;
+/** The radio's center goes no lower than this, but what you listen to may sit anywhere in the span below it. */
+const LO_FLOOR_HZ = 1_000_000;
+/** The lowest channel still inside the span with the center at its floor: AM at 540 kHz is in view at 2 Msps. */
+const listenFloor = (guard: number) => Math.max(0, LO_FLOOR_HZ - (state.rate / 2 - guard));
 /** The frequency being listened to, wherever you are: HAM keeps its own dial while the radio's LO sits elsewhere. */
 const tunedHz = () => state.app === 'ham' ? state.ham.freq : state.freq;
 /** The favorite matching what is tuned now, if there is one. */
@@ -854,15 +858,18 @@ function boardGains(lna: number, vga: number, amp: boolean): [number, number, bo
 }
 function configure(mode: Mode, freq: number, rate: number, lna: number, vga: number, amp: boolean, app: string, extra: Record<string, unknown> = {}): void {
   worker?.postMessage({ type: 'app', app: 'none' });
-  state.mode = mode; state.rate = rate; state.freq = freq; state.viewLo = freq;
+  // a receiver opened on a dial below the radio's floor (AM at 540 kHz) keeps it: the radio sits at its floor and
+  // the channel goes in the span below
+  const lo = mode !== 'NONE' && freq < LO_FLOOR_HZ ? LO_FLOOR_HZ : freq;
+  state.mode = mode; state.rate = rate; state.freq = freq; state.viewLo = lo;
   if (radio) {
     // Say it plainly at the moment the app opens. A dongle that cannot reach 2.4 GHz will show a waterfall of
     // noise on the Bluetooth screen and look broken; it is not, it just cannot go there.
-    const no = whyNot(radio.limits, freq, rate);
+    const no = whyNot(radio.limits, lo, rate);
     if (no) { log(`${radio.label}: this app ${no}.`); setStatus(`${radio.label} cannot do this one, ${no}`, true); }
     rate = nearestRate(radio.limits, rate);
     state.rate = rate;
-    radio.targetFreqHz = freq; radio.targetRateHz = rate;
+    radio.targetFreqHz = lo; radio.targetRateHz = rate;
   }
   if (!radio || radio.kind === 'hackrf') { [lna, vga, amp] = boardGains(lna, vga, amp); state.gainsScaled = isPro(); }
   // A gain set by hand outranks the app's own default, on every app, until it is changed again. Before there
@@ -875,7 +882,7 @@ function configure(mode: Mode, freq: number, rate: number, lna: number, vga: num
   // whose "amp" can be a bias-tee (DC out the antenna).
   else { lna = Math.max(lna, 32); vga = Math.max(vga, 32); if (radio && radio.kind === 'hackrf') amp = true; }
   setGains(lna, vga, amp);
-  worker?.postMessage({ type: 'config', mode, rate, offsetHz: 0 });
+  worker?.postMessage({ type: 'config', mode, rate, offsetHz: freq - lo });
   worker?.postMessage({ type: 'app', app, ...extra });
 }
 /** A sweep step is only as slow as the retune. Both radios put the frequency they have actually applied in
@@ -2468,7 +2475,7 @@ const HAM_WIDTHS: Record<HamMode, [string, number][]> = {
 };
 const hamWidth = () => { const h = state.ham; return h.mode === 'USB' || h.mode === 'LSB' ? h.hi - h.lo : h.mode === 'CW' ? h.hi - h.lo : h.hi * 2; };
 /** Place the LO so the channel sits HAM_LO_OFFSET below it, clear of the DC spike, with the band to both sides. */
-const hamLoFor = (hz: number) => hz + HAM_LO_OFFSET;
+const hamLoFor = (hz: number) => Math.max(LO_FLOOR_HZ, hz + HAM_LO_OFFSET);
 /**
  * The satellite app. It was a tab inside HAM, which made no sense once there was more than one kind of satellite
  * to listen to: the amateur birds you track and talk through, and the constellations you simply receive.
@@ -2564,7 +2571,7 @@ const js8Host: Js8Host = {
 function monitorOpen(at?: number): void {
   const h = state.ham, band = bandOf(h.freq);
   const rate = h.mon.wide && window.innerWidth >= 720 ? 3_840_000 : HAM_RATE;
-  const center = at ?? (band && band.hi - band.lo <= rate ? Math.round((band.lo + band.hi) / 2) : h.freq + 10_000);
+  const center = Math.max(LO_FLOOR_HZ, at ?? (band && band.hi - band.lo <= rate ? Math.round((band.lo + band.hi) / 2) : h.freq + 10_000));
   state.hamLo = center;
   configure('NONE', center, rate, 32, 40, false, 'monitor');
   state.freq = h.freq;
@@ -2667,7 +2674,7 @@ function refreshMonitorChips(): void {
 }
 function hamTune(hz: number): void {
   const h = state.ham;
-  hz = Math.min(6_000_000_000, Math.max(1_000_000, Math.round(hz)));
+  hz = Math.min(6_000_000_000, Math.max(listenFloor(HAM_GUARD), Math.round(hz)));
   if (h.tab === 'monitor') {
     h.freq = hz; state.freq = hz; refreshReadout();
     // inside the monitored span: lock that channel; outside it: move the whole monitor there
