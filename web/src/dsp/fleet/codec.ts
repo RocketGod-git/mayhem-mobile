@@ -68,6 +68,43 @@ export class Upsampler {
 }
 
 /**
+ * Evens out a call's level and stops squawks, on the 8 kHz vocoder audio before [MAKEUP]. An encrypted or garbled
+ * frame read as voice can come out 20 dB over the loudest talker: a frame over [SQUAWK] times the call's level is
+ * brought back to it. Then a leveler lifts quiet talkers (at most [MAX_LIFT]) and brings loud ones down to [TARGET]
+ * peaks, reacting in 1 ms and recovering over half a second.
+ */
+export class Leveler {
+  /** Typical speech frame level (RMS) out of the vocoders at VOCODER_GAIN: every call starts here. */
+  static readonly NOMINAL = 0.025;
+  static readonly SQUAWK = 4;
+  static readonly TARGET = 0.06;
+  static readonly MAX_LIFT = 2.5;
+  private level = Leveler.NOMINAL; private env = 0;
+  private static readonly ATK = 1 - Math.exp(-1 / 8);
+  private static readonly REL = Math.exp(-1 / 4000);
+  reset(): void { this.level = Leveler.NOMINAL; this.env = 0; }
+  process(pcm: ArrayLike<number>, n = pcm.length): Float32Array {
+    const out = new Float32Array(n), L = Leveler;
+    for (let o = 0; o < n; o += 160) {
+      const m = Math.min(160, n - o);
+      let s = 0; for (let i = 0; i < m; i++) s += pcm[o + i] * pcm[o + i];
+      const r = Math.sqrt(s / m), cap = this.level * L.SQUAWK;
+      const g0 = r > cap ? this.level / r : 1;
+      // speech frames move the call's level; a squawk barely does
+      if (r > 0.003) this.level += 0.1 * (Math.min(r, cap) - this.level);
+      let env = this.env;
+      for (let i = 0; i < m; i++) {
+        const x = pcm[o + i] * g0, a = x < 0 ? -x : x;
+        env = a > env ? env + L.ATK * (a - env) : env * L.REL;
+        out[o + i] = x * Math.min(L.MAX_LIFT, L.TARGET / Math.max(env, 1e-6));
+      }
+      this.env = env;
+    }
+    return out;
+  }
+}
+
+/**
  * The live output of Dispatch: 8 kHz vocoder audio to 48 kHz (through [Upsampler]), faded in over [fadeIn] samples
  * when a different call starts, and faded out over [fadeOut] when the call heard changes or ends (the filter is run
  * out under the fade), so the switch between calls never clicks.
@@ -75,13 +112,14 @@ export class Upsampler {
 export class AudioFader {
   private key = ''; private ramp = 0; private gain = 1; private live = false;
   private readonly up = new Upsampler();
+  private readonly lev = new Leveler();
   constructor(readonly fadeIn = 480, readonly fadeOut = 240) {}
   get current(): string { return this.key; }
   push(pcm: Float32Array, key: string, gain: number): Float32Array[] {
     const out: Float32Array[] = [];
-    if (key !== this.key) { const t = this.tail(); if (t) out.push(t); this.key = key; this.ramp = 0; }
+    if (key !== this.key) { const t = this.tail(); if (t) out.push(t); this.key = key; this.ramp = 0; this.lev.reset(); }
     this.gain = gain; this.live = true;
-    const y = this.up.process(pcm, gain * MAKEUP);
+    const y = this.up.process(this.lev.process(pcm), gain * MAKEUP);
     for (let i = 0; i < y.length && this.ramp < this.fadeIn; i++, this.ramp++) y[i] *= this.ramp / this.fadeIn;
     out.push(y);
     return out;
