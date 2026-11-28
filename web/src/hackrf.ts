@@ -42,9 +42,11 @@ const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const READ_SIZE = 65536;
 /** Reads kept in flight, so a stalled page (a busy Mac audio thread, say) does not overflow the radio and drop
  *  samples - the loss bursts that are heard as audio pops. 16 at the wide audio rates (130 ms at 2 Msps), 32 from
- *  10 Msps up (52 ms at 20), 8 at the narrow rates where a stall is unlikely and latency matters more. A hidden tab,
- *  which the browser runs late, keeps four times as many. */
-export function readDepth(rate: number, hidden = false): number { return (rate >= 10_000_000 ? 32 : rate >= 1_500_000 ? 16 : 8) * (hidden ? 4 : 1); }
+ *  5 Msps up (131 ms at 8, 52 ms at 20), 8 at the narrow rates where a stall is unlikely and latency matters more.
+ *  At 8 Msps 16 reads held only 65 ms, and a slower computer that runs the page 100 ms late now and then lost 1 to
+ *  10% of the samples (Dispatch voice frames broken, calls dropped). A hidden tab, which the browser runs late, keeps
+ *  four times as many. */
+export function readDepth(rate: number, hidden = false): number { return (rate >= 5_000_000 ? 32 : rate >= 1_500_000 ? 16 : 8) * (hidden ? 4 : 1); }
 
 /** Kept as a name of its own; structurally this is `RadioEvents`. */
 export type HackRfEvents = RadioEvents;
