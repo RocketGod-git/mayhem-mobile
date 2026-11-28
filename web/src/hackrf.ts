@@ -46,6 +46,8 @@ const READ_SIZE = 65536;
  *  At 8 Msps 16 reads held only 65 ms, and a slower computer that runs the page 100 ms late now and then lost 1 to
  *  10% of the samples (Dispatch voice frames broken, calls dropped). A hidden tab, which the browser runs late, keeps
  *  four times as many. */
+/** At most this many reads in flight (8 MiB), whatever the rate, the tab and the boost after lost samples. */
+const MAX_DEPTH = 128;
 export function readDepth(rate: number, hidden = false): number { return (rate >= 5_000_000 ? 32 : rate >= 1_500_000 ? 16 : 8) * (hidden ? 4 : 1); }
 
 /** Kept as a name of its own; structurally this is `RadioEvents`. */
@@ -250,16 +252,23 @@ export class HackRf implements Radio {
 
   /** Samples delivered against wall time (delivery.ts), restarted with every rate and retune. */
   readonly delivery = new DeliveryMeter();
+  /**
+   * How many times readDepth() is kept in flight: doubled (up to 4) each time samples are lost anyway, for the rest of
+   * the connection. A computer short on CPU can hand the page its finished reads late in bursts longer than the usual
+   * queue covers; a deeper queue costs only memory and a little delay, and only where reads were already lost.
+   */
+  private depthBoost = 1;
+  private depth(rate: number, hidden = false): number { return Math.min(MAX_DEPTH, readDepth(rate, hidden) * this.depthBoost); }
   private restartDelivery(): void {
     const rate = this.applied?.rateHz ?? this.targetRateHz;
-    this.delivery.restart(rate, performance.now(), readDepth(rate) * READ_SIZE / 2, READ_SIZE / 2);
+    this.delivery.restart(rate, performance.now(), this.depth(rate) * READ_SIZE / 2, READ_SIZE / 2);
   }
 
   // ---- streaming: keep a pool of bulk reads in flight, FIFO ---------------------------------------------------
   private async stream(): Promise<void> {
     const inflight: Promise<USBInTransferResult>[] = [];
     const topUp = (): void => {
-      while (!this.stopFlag && !this.txJob && inflight.length < readDepth(this.targetRateHz, typeof document !== 'undefined' && document.hidden)) inflight.push(this.dev.transferIn(this.epIn, READ_SIZE));
+      while (!this.stopFlag && !this.txJob && inflight.length < this.depth(this.targetRateHz, typeof document !== 'undefined' && document.hidden)) inflight.push(this.dev.transferIn(this.epIn, READ_SIZE));
     };
     topUp();
     this.restartDelivery();
@@ -286,6 +295,11 @@ export class HackRf implements Radio {
       }
       this.ev.onIq(buf);
       if (gap) this.ev.onGap?.(gap);
+      if (gap && this.depthBoost < 4) {
+        this.depthBoost *= 2;
+        this.ev.onLog(`HackRF: samples were lost, so ${this.depth(this.targetRateHz)} reads are kept waiting from now on`);
+        topUp(); this.restartDelivery();
+      }
       if (await this.applyPending()) this.restartDelivery();
       const now = performance.now();
       if (now - lastStatus > 1000) { lastStatus = now; this.ev.onStatus(`${this.board} · ${(this.appliedFreq / 1e6).toFixed(3)} MHz`); }
