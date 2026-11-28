@@ -160,7 +160,7 @@ object Ham {
 
     /** The channel receiver on the LO placed for the current channel. */
     private fun openReceiver() {
-        val s = _state.value.copy(lo = _state.value.channel + LO_OFFSET)
+        val s = _state.value.copy(lo = maxOf(SdrEngine.FREQ_MIN_HZ, _state.value.channel + LO_OFFSET))
         _state.value = s
         SdrEngine.configure(SdrEngine.Mode.NONE, s.lo, rate, 32, 40, false, demod)
         push()
@@ -221,7 +221,7 @@ object Ham {
     private fun span() = SdrEngine.rateHz.value
 
     fun tune(hzIn: Long) {
-        val hz = hzIn.coerceIn(1_000_000L, 6_000_000_000L)
+        val hz = hzIn.coerceIn(SdrEngine.listenFloor(GUARD), 6_000_000_000L)
         if (monitoring) {
             _state.value = _state.value.copy(channel = hz)
             // inside the monitored span: lock that channel; outside it: move the whole monitor there
@@ -236,7 +236,7 @@ object Ham {
         var s = _state.value.copy(channel = hz)
         val off = hz - s.lo
         if (abs(off) > span() / 2 - GUARD || abs(off) < 15_000) {
-            s = s.copy(lo = hz + LO_OFFSET)
+            s = s.copy(lo = maxOf(SdrEngine.FREQ_MIN_HZ, hz + LO_OFFSET))
             SdrEngine.tune(s.lo)
         }
         _state.value = s
@@ -286,7 +286,7 @@ object Ham {
     /** ⌖: the LO back to its place beside the channel; the monitor back over the band. */
     fun recentre() {
         if (monitoring) { openMonitor(); return }
-        val s = _state.value; val lo = s.channel + LO_OFFSET
+        val s = _state.value; val lo = maxOf(SdrEngine.FREQ_MIN_HZ, s.channel + LO_OFFSET)
         if (lo == s.lo) return
         _state.value = s.copy(lo = lo)
         SdrEngine.tuneLo(lo)
@@ -313,7 +313,7 @@ object Ham {
         SdrEngine.setRate(rate)
         // narrowed past the channel: put the LO back beside it
         val s = _state.value
-        if (abs(s.channel - s.lo) > rate / 2 - GUARD) { _state.value = s.copy(lo = s.channel + LO_OFFSET); SdrEngine.tuneLo(s.channel + LO_OFFSET) }
+        if (abs(s.channel - s.lo) > rate / 2 - GUARD) { val lo = maxOf(SdrEngine.FREQ_MIN_HZ, s.channel + LO_OFFSET); _state.value = s.copy(lo = lo); SdrEngine.tuneLo(lo) }
         push()
         return true
     }
@@ -433,7 +433,7 @@ object Ham {
     private fun openMonitor(at: Long? = null) {
         val s = _state.value; val band = bandOf(s.channel)
         val r = if (_mon.value.wide && wideScreen && Radio.canSample(Radio.limits, MON_WIDE)) MON_WIDE else RATES[0]
-        val centre = at ?: if (band != null && band.hi - band.lo <= r) (band.lo + band.hi) / 2 else s.channel + 10_000
+        val centre = maxOf(SdrEngine.FREQ_MIN_HZ, at ?: if (band != null && band.hi - band.lo <= r) (band.lo + band.hi) / 2 else s.channel + 10_000)
         monCentre = centre
         SdrEngine.configure(SdrEngine.Mode.NONE, centre, r, 32, 40, false, monitor)
         monitorSend()

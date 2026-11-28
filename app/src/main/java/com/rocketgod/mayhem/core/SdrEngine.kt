@@ -216,7 +216,7 @@ object SdrEngine {
 
     /** Remember where the receivers are tuned, for the other apps and the next launch. */
     fun setDial(hz: Long, mode: Mode) {
-        radioFreqHz = hz.coerceIn(FREQ_MIN_HZ, FREQ_MAX_HZ)
+        radioFreqHz = hz.coerceIn(0L, FREQ_MAX_HZ)
         if (mode != Mode.NONE) radioMode = mode
         dialSaved = true
         prefs?.edit()?.putLong("dial", radioFreqHz)?.putString("dial_mode", radioMode.name)?.apply()
@@ -784,6 +784,8 @@ object SdrEngine {
         _radioVga.value = (v.coerceIn(0, vgaMax()) / VGA_STEP) * VGA_STEP
         _radioAmp.value = a
         _freqHz.value = freqHz.coerceIn(FREQ_MIN_HZ, FREQ_MAX_HZ)
+        // a receiver opened on a dial below the radio's floor (AM at 540 kHz) keeps it, in the span below the radio
+        if (proc == null && mode != Mode.NONE && freqHz < FREQ_MIN_HZ) _offsetHz.value = (maxOf(0L, freqHz) - _freqHz.value).toInt()
         syncDriver()
         processor = proc
         configured = true
@@ -802,6 +804,8 @@ object SdrEngine {
 
     /** Keep a tuned channel this far inside the span edge before the radio follows it. */
     private const val VIEW_GUARD = 100_000L
+    /** The lowest channel still inside the span with the radio at its floor: AM at 540 kHz is in view at 2 Msps. */
+    fun listenFloor(guard: Long): Long = maxOf(0L, FREQ_MIN_HZ - (_rateHz.value / 2 - guard))
 
     /** The frequency being listened to: the radio's LO plus where the channel sits in the span. */
     fun channelHz(): Long = _freqHz.value + _offsetHz.value
@@ -812,10 +816,10 @@ object SdrEngine {
      * history. Everything else (decoders working on the raw samples) retunes the radio itself.
      */
     fun tune(hz: Long, silent: Boolean = false) {
-        val f = hz.coerceIn(FREQ_MIN_HZ, FREQ_MAX_HZ)
+        val f = hz.coerceIn(if (channelInSpan()) listenFloor(VIEW_GUARD) else FREQ_MIN_HZ, FREQ_MAX_HZ)
         if (!channelInSpan()) { tuneLo(f); if (!silent && plain() && _mode.value == Mode.NONE) radioFreqHz = f; return }
         val lo = _freqHz.value
-        if (kotlin.math.abs(f - lo) > _rateHz.value / 2 - VIEW_GUARD) { tuneLo(f); _offsetHz.value = 0 }
+        if (kotlin.math.abs(f - lo) > _rateHz.value / 2 - VIEW_GUARD) { tuneLo(f); _offsetHz.value = (f - _freqHz.value).toInt() }
         else _offsetHz.value = (f - lo).toInt()
         if (!silent) setDial(f, _mode.value)
     }
