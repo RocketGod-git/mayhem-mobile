@@ -10239,6 +10239,7 @@ function renderSettings(view: HTMLElement): void {
       <div class="row"><button id="install" class="chip" ${installPrompt ? '' : 'disabled'}>${installPrompt ? 'INSTALL TO HOME SCREEN' : 'INSTALLED / NOT OFFERED'}</button><a class="chip primary" href="https://play.google.com/store/apps/details?id=com.rocketgod.mayhem" target="_blank" rel="noopener">GET IT ON GOOGLE PLAY</a></div>
       ${isAndroid() ? `<div class="kv"><span>Android app</span><span>On Google Play. It opens by itself when the radio is plugged in and keeps running in the background.</span></div>` : ''}
       <div class="kv"><span>Mayhem Mobile</span><span>${versionText} — one build, two shells: this web app in any Chrome/Edge browser, and the Android app on Google Play</span></div>
+      <div class="kv"><span>Offline</span><span id="offline-state">${esc(offlineText)}</span></div>
       <div class="kv"><span>Device</span><span>${state.board ? (radio?.kind === 'rtlsdr' ? state.board : `${state.board} · fw ${state.firmware}`) : 'no radio attached'}</span></div>
       <div class="kv"><span>What it is</span><span>PortaPack Mayhem's receivers ported to run in the browser from raw HackRF IQ over WebUSB</span></div>
       <div class="kv"><span>Source</span><span><a href="https://github.com/RocketGod-git/mayhem-mobile">github.com/RocketGod-git/mayhem-mobile</a></span></div>
@@ -10273,6 +10274,7 @@ function renderSettings(view: HTMLElement): void {
     if (html !== cardShown) { cardShown = html; el.innerHTML = html; }
   }, 500);
   $('install').onclick = async () => { if (installPrompt) { await installPrompt.prompt(); installPrompt = null; refreshSettings(); } };
+  void checkOffline();
   attachCreditsScroller($('credits'), $('credits-roll'));
 }
 
@@ -11703,6 +11705,31 @@ function closeSettings(): void {
   if (!settingsOpen()) return;
   $('setmodal').hidden = true; $('setview').innerHTML = '';
   refreshShell();
+}
+/** Whether the app is saved for use with no signal (sw.js saves every file listed in precache.json, then the list). */
+let offlineText = 'checking…';
+let offlineTimer = 0;
+async function checkOffline(): Promise<void> {
+  let t: string, saving = false;
+  try {
+    if (!('serviceWorker' in navigator) || !('caches' in window)) t = 'not available in this browser';
+    else {
+      const c = await caches.open('mayhem-mobile-v3');
+      const listRes = await c.match('./precache.json');
+      if (!listRes) { saving = navigator.onLine; t = saving ? 'saving the app for use with no signal…' : 'not saved yet: open it once with internet'; }
+      else {
+        const list = await listRes.json() as { files: string[] };
+        const missing = (await Promise.all(list.files.map(f => c.match(f)))).filter(r => !r).length;
+        const tiles = (await (await caches.open('mayhem-tiles-v1')).keys()).length;
+        t = missing ? `${missing} file${missing === 1 ? '' : 's'} not saved yet: open it once with internet`
+          : `ready to use with no signal · ${tiles ? `${tiles} map tiles saved` : 'no map areas saved yet'} (maps show only areas viewed with internet)`;
+      }
+    }
+  } catch { t = 'could not be checked'; }
+  offlineText = t;
+  const el = q('#offline-state'); if (el) el.textContent = t;
+  clearTimeout(offlineTimer);
+  if (saving && settingsOpen()) offlineTimer = window.setTimeout(() => void checkOffline(), 3000);
 }
 function drawSettings(): void {
   const view = $('setview'), top = view.scrollTop;

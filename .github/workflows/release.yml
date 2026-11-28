@@ -140,6 +140,10 @@ jobs:
           }
           JSON
           cat site/version.json
+          # every file of the app, for the service worker to save at install so the app works off-grid
+          (cd site && find . -type f ! -name '*.apk' ! -name '*.aab' ! -name sw.js ! -name precache.json | sort) \
+            | node -e "const f=require('fs').readFileSync(0,'utf8').split('\n').filter(Boolean);process.stdout.write(JSON.stringify({commit:process.argv[1],files:f}))" "${GITHUB_SHA::7}" > site/precache.json
+          head -c 300 site/precache.json; echo
           touch site/.nojekyll
 
       # Publishes the site to the gh-pages branch. Pages source: Settings → Pages → "Deploy from a branch" →

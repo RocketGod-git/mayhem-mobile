@@ -102,8 +102,9 @@ let leafletReady: Promise<void> | null = null;
 function ensureLeaflet(log?: (s: string) => void): Promise<void> {
   if (leafletReady) return leafletReady;
   leafletReady = new Promise<void>((resolve, reject) => {
-    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(css);
-    const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
+    // served with the app (Leaflet 1.9.4), so the map opens with no network
+    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = './assets/leaflet/leaflet.css'; document.head.appendChild(css);
+    const s = document.createElement('script'); s.src = './assets/leaflet/leaflet.js';
     s.onload = () => resolve(); s.onerror = () => { leafletReady = null; log?.('map: could not load Leaflet (offline?)'); reject(new Error('leaflet')); };
     document.head.appendChild(s);
   });
@@ -159,7 +160,7 @@ export class GeoMap {
   private build(): void {
     const home = this.opts.home, st = this.opts.start;
     this.map = L.map(this.host, { zoomControl: true, attributionControl: true }).setView(st ? [st.lat, st.lon] : home ? [home.lat, home.lon] : [39.5, -98.35], st ? st.zoom : home ? 9 : 4);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors', className: 'dark-tiles' }).addTo(this.map);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors', className: 'dark-tiles', crossOrigin: true }).addTo(this.map);
     this.map.on('dragstart', () => { if (this.follow) this.setFollow(false); });
     this.map.on('dragend', () => { const c = this.map.getCenter(); this.opts.onDragEnd?.(c.lat, c.lng); });
     if (this.opts.declutter) this.map.on('zoomend', () => this.declutter());

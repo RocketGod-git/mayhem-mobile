@@ -273,11 +273,15 @@ export function passes(sat: Sgp4, lat: number, lon: number, fromMs: number, hour
  */
 export async function fetchGroup(group: string): Promise<Tle[]> {
   const key = `mayhem.tle.${group}`;
+  let stale: Tle[] | null = null;
   try {
     const c = JSON.parse(localStorage.getItem(key) ?? 'null');
     if (c && Date.now() - c.at < 86_400_000) return c.list as Tle[];
+    if (c) stale = c.list as Tle[];
   } catch { /* ignore */ }
-  const res = await fetch(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=TLE`);
+  // off-grid, an older set still places the satellites well enough to name them
+  let res: Response;
+  try { res = await fetch(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=TLE`); } catch (e) { if (stale) return stale; throw e; }
   const lines = (await res.text()).split(/\r?\n/).map(l => l.trimEnd()).filter(Boolean);
   const out: Tle[] = [];
   for (let i = 0; i + 2 < lines.length; i += 3) out.push({ name: lines[i].trim(), line1: lines[i + 1], line2: lines[i + 2] });
@@ -289,8 +293,11 @@ export async function fetchGroup(group: string): Promise<Tle[]> {
 /** TLEs for a set of NORAD ids from CelesTrak, cached in localStorage for 24 h. */
 export async function fetchTles(ids: number[]): Promise<Map<number, Tle>> {
   const key = 'mayhem.tle', out = new Map<number, Tle>();
-  try { const c = JSON.parse(localStorage.getItem(key) ?? 'null'); if (c && Date.now() - c.at < 86_400_000) { for (const t of c.list as (Tle & { norad: number })[]) out.set(t.norad, t); if (ids.every(i => out.has(i) || (c.absent ?? []).includes(i))) return out; } } catch { /* ignore */ }
-  const res = await fetch('https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=TLE');
+  const stale = new Map<number, Tle>();
+  try { const c = JSON.parse(localStorage.getItem(key) ?? 'null'); if (c) { const fresh = Date.now() - c.at < 86_400_000; for (const t of c.list as (Tle & { norad: number })[]) (fresh ? out : stale).set(t.norad, t); if (fresh && ids.every(i => out.has(i) || (c.absent ?? []).includes(i))) return out; } } catch { /* ignore */ }
+  // off-grid, the last set (however old) still predicts passes, a little less exactly each day
+  let res: Response;
+  try { res = await fetch('https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=TLE'); } catch (e) { if (out.size || stale.size) return out.size ? out : stale; throw e; }
   const text = await res.text();
   const lines = text.split(/\r?\n/).map(l => l.trimEnd()).filter(Boolean);
   for (let i = 0; i + 2 < lines.length; i += 3) { const norad = Number(lines[i + 1].substring(2, 7)); out.set(norad, { name: lines[i].trim(), line1: lines[i + 1], line2: lines[i + 2] }); }
