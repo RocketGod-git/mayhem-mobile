@@ -685,26 +685,44 @@ function process(iq: Int8Array): void {
     // AIS: 9600 baud GMSK is about ±6 kHz wide; Mayhem passes ±5.5 kHz
     if (filtered) chanDesign(p === ais ? 7_500 : wideDigital ? 10_000 : p === orbcomm ? 9_000 : mode === 'AM' ? 5_000 : 6_500, interRate);
     const cs = chan.s;
-    // the channel mixed to DC
-    if (mixBuf.length < 2 * nSamp) mixBuf = new Float32Array(2 * nSamp);
-    for (let i = 0; i < nSamp; i++) {
-      const a = iq[2 * i], b = iq[2 * i + 1];
-      if (mixing) {                                                        // shift the channel to DC first
-        mixBuf[2 * i] = a * offCr - b * offCi; mixBuf[2 * i + 1] = a * offCi + b * offCr;
-        const nr = offCr * offDr - offCi * offDi; offCi = offCr * offDi + offCi * offDr; offCr = nr;
-        if ((i & 1023) === 1023) { const g = 1 / Math.sqrt(offCr * offCr + offCi * offCi); offCr *= g; offCi *= g; }
-      } else { mixBuf[2 * i] = a; mixBuf[2 * i + 1] = b; }
-    }
     let chanOut: Float32Array, nChan = 0;
     if (mode === 'WFM') {
-      const need = 2 * (Math.floor(nSamp / stage1) + 2);
+      // mixed to DC and averaged in one pass, a run at a time with the oscillator in locals: at 19.2 Msps the
+      // separate mix pass and its buffer took most of the worker's time
+      const need = 2 * (Math.floor((s1n + nSamp) / stage1) + 2);
       if (boxBuf.length < need) boxBuf = new Float32Array(need);
-      for (let i = 0; i < nSamp; i++) {
-        s1I += mixBuf[2 * i]; s1Q += mixBuf[2 * i + 1]; s1n++;
-        if (s1n >= stage1) { boxBuf[2 * nChan] = s1I / s1n; boxBuf[2 * nChan + 1] = s1Q / s1n; nChan++; s1I = 0; s1Q = 0; s1n = 0; }
+      let c = offCr, s = offCi, sI = s1I, sQ = s1Q, n = s1n, i = 0, sinceNorm = 0;
+      while (i < nSamp) {
+        if (n >= stage1) { boxBuf[2 * nChan] = sI / n; boxBuf[2 * nChan + 1] = sQ / n; nChan++; sI = 0; sQ = 0; n = 0; continue; }
+        const end = Math.min(nSamp, i + stage1 - n);
+        n += end - i;
+        if (mixing) {
+          sinceNorm += end - i;
+          for (; i < end; i++) {
+            const a = iq[2 * i], b = iq[2 * i + 1];
+            sI += a * c - b * s; sQ += a * s + b * c;
+            const nr = c * offDr - s * offDi; s = c * offDi + s * offDr; c = nr;
+          }
+          if (sinceNorm >= 1024) { const g = 1 / Math.sqrt(c * c + s * s); c *= g; s *= g; sinceNorm = 0; }
+        } else for (; i < end; i++) { sI += iq[2 * i]; sQ += iq[2 * i + 1]; }
+        if (n >= stage1) { boxBuf[2 * nChan] = sI / n; boxBuf[2 * nChan + 1] = sQ / n; nChan++; sI = 0; sQ = 0; n = 0; }
       }
+      if (mixing) { const g = 1 / Math.sqrt(c * c + s * s); offCr = c * g; offCi = s * g; }
+      s1I = sI; s1Q = sQ; s1n = n;
       chanOut = boxBuf;
     } else {
+      // the channel mixed to DC
+      if (mixBuf.length < 2 * nSamp) mixBuf = new Float32Array(2 * nSamp);
+      let c = offCr, s = offCi;
+      for (let i = 0; i < nSamp; i++) {
+        const a = iq[2 * i], b = iq[2 * i + 1];
+        if (mixing) {                                                      // shift the channel to DC first
+          mixBuf[2 * i] = a * c - b * s; mixBuf[2 * i + 1] = a * s + b * c;
+          const nr = c * offDr - s * offDi; s = c * offDi + s * offDr; c = nr;
+          if ((i & 1023) === 1023) { const g = 1 / Math.sqrt(c * c + s * s); c *= g; s *= g; }
+        } else { mixBuf[2 * i] = a; mixBuf[2 * i + 1] = b; }
+      }
+      offCr = c; offCi = s;
       const r = chanDec!.process(mixBuf, nSamp); chanOut = r.out; nChan = r.n;
       // below 30 MHz the HF comb's lines that are really there come out of the channel before it is demodulated
       if (centreHz + offsetHz < COMB_TOP_HZ + 8_000) {
