@@ -250,10 +250,11 @@ object Tles {
     /** Every satellite in one CelesTrak group (cached a day): used to put a name to a bird from where it is. */
     fun group(group: String): List<Tle> {
         val f = dir?.let { File(it, "tle-$group.json") }
-        if (f != null && f.exists() && System.currentTimeMillis() - f.lastModified() < 86_400_000) {
-            runCatching { val a = JSONArray(f.readText()); return (0 until a.length()).map { val o = a.getJSONObject(it); Tle(o.getString("n"), o.getString("a"), o.getString("b")) } }
-        }
-        val list = parse(get("https://celestrak.org/NORAD/elements/gp.php?GROUP=$group&FORMAT=TLE"))
+        val saved = { runCatching { val a = JSONArray(f!!.readText()); (0 until a.length()).map { val o = a.getJSONObject(it); Tle(o.getString("n"), o.getString("a"), o.getString("b")) } }.getOrNull() }
+        if (f != null && f.exists() && System.currentTimeMillis() - f.lastModified() < 86_400_000) saved()?.let { return it }
+        // off-grid, the last set (however old) still predicts passes, a little less exactly each day
+        val list = try { parse(get("https://celestrak.org/NORAD/elements/gp.php?GROUP=$group&FORMAT=TLE")) }
+            catch (e: Exception) { if (f != null && f.exists()) saved()?.let { return it }; throw e }
         f?.runCatching { writeText(JSONArray().also { a -> list.forEach { a.put(JSONObject().put("n", it.name).put("a", it.line1).put("b", it.line2)) } }.toString()) }
         return list
     }
