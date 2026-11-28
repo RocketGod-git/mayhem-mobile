@@ -82,6 +82,47 @@ class Upsampler {
 }
 
 /**
+ * Evens out a call's level and stops squawks, on the 8 kHz vocoder audio before [MAKEUP]. An encrypted or garbled
+ * frame read as voice can come out 20 dB over the loudest talker: a frame over [SQUAWK] times the call's level is
+ * brought back to it. Then a leveler lifts quiet talkers (at most [MAX_LIFT]) and brings loud ones down to [TARGET]
+ * peaks, reacting in 1 ms and recovering over half a second.
+ */
+class Leveler {
+    companion object {
+        /** Typical speech frame level (RMS) out of the vocoders at VOCODER_GAIN: every call starts here. */
+        const val NOMINAL = 0.025
+        const val SQUAWK = 4.0
+        const val TARGET = 0.06
+        const val MAX_LIFT = 2.5
+        private val ATK = 1 - kotlin.math.exp(-1.0 / 8)
+        private val REL = kotlin.math.exp(-1.0 / 4000)
+    }
+    private var level = NOMINAL; private var env = 0.0
+    fun reset() { level = NOMINAL; env = 0.0 }
+    fun process(pcm: FloatArray, n: Int = pcm.size): FloatArray {
+        val out = FloatArray(n)
+        var o = 0
+        while (o < n) {
+            val m = minOf(160, n - o)
+            var s = 0.0; for (i in 0 until m) s += pcm[o + i].toDouble() * pcm[o + i]
+            val r = kotlin.math.sqrt(s / m); val cap = level * SQUAWK
+            val g0 = if (r > cap) level / r else 1.0
+            // speech frames move the call's level; a squawk barely does
+            if (r > 0.003) level += 0.1 * (minOf(r, cap) - level)
+            var e = env
+            for (i in 0 until m) {
+                val x = pcm[o + i] * g0; val a = if (x < 0) -x else x
+                e = if (a > e) e + ATK * (a - e) else e * REL
+                out[o + i] = (x * minOf(MAX_LIFT, TARGET / maxOf(e, 1e-6))).toFloat()
+            }
+            env = e
+            o += m
+        }
+        return out
+    }
+}
+
+/**
  * The live output of Dispatch: 8 kHz vocoder audio to 48 kHz (through [Upsampler]), faded in over [fadeIn] samples
  * when a different call starts, and faded out over [fadeOut] when the call heard changes or ends (the filter is run
  * out under the fade), so the switch between calls never clicks.
@@ -89,12 +130,13 @@ class Upsampler {
 class AudioFader(val fadeIn: Int = 480, val fadeOut: Int = 240) {
     private var key = ""; private var ramp = 0; private var gain = 1.0; private var live = false
     private val up = Upsampler()
+    private val lev = Leveler()
     val current: String get() = key
     fun push(pcm: FloatArray, key: String, gain: Double): List<FloatArray> {
         val out = ArrayList<FloatArray>(2)
-        if (key != this.key) { tail()?.let { out.add(it) }; this.key = key; ramp = 0 }
+        if (key != this.key) { tail()?.let { out.add(it) }; this.key = key; ramp = 0; lev.reset() }
         this.gain = gain; live = true
-        val y = up.process(pcm, gain * MAKEUP)
+        val y = up.process(lev.process(pcm), gain * MAKEUP)
         var i = 0
         while (i < y.size && ramp < fadeIn) { y[i] *= ramp.toFloat() / fadeIn; i++; ramp++ }
         out.add(y)
