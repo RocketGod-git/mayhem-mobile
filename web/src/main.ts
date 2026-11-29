@@ -7673,7 +7673,7 @@ function cellCard(c: CellRow, now: number): string {
   const flags = [sm?.warning.sib12 ? clPill('WEA SCHEDULED', 'red') : '', sm?.warning.sib10 || sm?.warning.sib11 ? clPill('ETWS SCHEDULED', 'red') : '', c.alerts ? clPill(`${c.alerts} ALERT${c.alerts === 1 ? '' : 'S'}`, 'red') : '',
     sm?.barred === 'barred' ? clPill('BARRED') : '', !c.fullBand && !sm && c.mib ? clPill(c.nrb > (cellUi.snap?.maxRb ?? 0) ? 'MIB ONLY · CARRIER WIDER THAN THE SPAN' : 'MIB ONLY') : ''].join('');
   return `<div class="cl-card ${sel ? 'sel' : ''} ${live ? '' : 'dim'}" data-clsel="${esc(c.key)}">`
-    + `<div class="cl-ch"><span class="cl-band">${esc(band || 'LTE')}</span><span class="cl-ct"><b>${esc(ops || 'operator not read yet')}</b><small>${cellMhz(c.hz)} MHz${c.earfcn !== null ? ` · EARFCN ${c.earfcn}` : ''} · ${bw}</small></span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : esc(cellAgo(now - c.lastMs))}</span></div>`
+    + `<div class="cl-ch"><span class="cl-band">${esc(band || 'LTE')}</span><span class="cl-ct"><b>${esc(ops || (!c.fullBand && c.mib && c.nrb > (cellUi.snap?.maxRb ?? 0) ? 'operator needs a HackRF' : 'operator not read yet'))}</b><small>${cellMhz(c.hz)} MHz${c.earfcn !== null ? ` · EARFCN ${c.earfcn}` : ''} · ${bw}</small></span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : esc(cellAgo(now - c.lastMs))}</span></div>`
     + `<div class="cl-kv">${kv('PCI', c.pci)}${sm ? kv('CELL', `${sm.enbId}/${sm.cellId}`) + kv('TAC', sm.tac) : ''}${kv('SNR', `${c.snrDb.toFixed(0)} dB`)}${kv('PORTS', c.ports || '-')}${kv('SFN', c.sfn >= 0 ? c.sfn : '-')}</div>`
     + (chips ? `<div class="cl-sibs">${chips}</div>` : '')
     + (flags ? `<div class="cl-flags">${flags}</div>` : '') + '</div>';
