@@ -1314,8 +1314,8 @@ export class MeshDecoder implements IqProcessor {
     st.messages = (st.messages ?? 0) + msgs.length; this.flexnetMessages += msgs.length;
     d.lastHex = FlexnetDecoder.line(f);
     if (msgs.length) {
-      const k = `${FlexnetDecoder.where(f)} · ${msgs.map(m => `${m.changed} slots`).join(', ')}`;
-      d.fieldsBy[k] = msgs.flatMap(m => m.slots.map((x, i) => ({ name: `SLOT ${i}`, value: FlexnetDecoder.slotText(x) })));
+      const k = `${FlexnetDecoder.where(f)} · ${msgs.map(m => `${m.changed} words`).join(', ')}`;
+      d.fieldsBy[k] = msgs.flatMap(m => FlexnetDecoder.messageFields(m));
       d.fieldOrder = [k, ...d.fieldOrder.filter(x => x !== k)];
       while (d.fieldOrder.length > 8) delete d.fieldsBy[d.fieldOrder.pop()!];
     }

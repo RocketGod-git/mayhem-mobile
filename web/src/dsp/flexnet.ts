@@ -66,7 +66,33 @@ export interface FlexnetSlot { lo: number | null; hi: number }
  * [changed] slots do (the rest are idle), 'block' before the idle block is known. Slot 0 is every block's lead word
  * and is not compared (it differs from block to block even when the rest is idle), but a message's slots start there.
  */
-export interface FlexnetBlock { kind: 'header' | 'message' | 'block'; changed: number; slots: FlexnetSlot[] }
+export interface FlexnetBlock {
+  kind: 'header' | 'message' | 'block'; changed: number; slots: FlexnetSlot[];
+  /** A header: the length its first word gives the message after it (0: none), and whether it opens the cycle. */
+  declared?: number; cycleStart?: boolean;
+  /** A message, read by its layout (see parseMessage). */
+  msg?: FlexnetMessage;
+}
+/**
+ * A message as its words lay out (worked out from our recordings; the meaning of each field is not published):
+ * IDs (21-bit words, 18xxxx-1Axxxx in the traffic heard), then a control word whose top byte counts those IDs
+ * (0x0B less 4 for each: 0B with none, 07 with one, 03 with two, 1F with three, 1B with four) and whose low byte
+ * varies, then data bytes one to a word (00F5xx, 08F4xx, 0806xx), any other words, and a last word that is the same
+ * for every message of the same shape (1DB82B after every three-word message heard, 19B929 after five-word ones).
+ * A message from a short frame (lead word ending 1E) has no control word.
+ */
+export interface FlexnetMessage {
+  words: (number | null)[];
+  ids: number[];
+  control: { code: number; value: number; idsMatch: boolean } | null;
+  bytes: number[];
+  extra: (number | null)[];
+  last: number | null;
+}
+/** The tags of the words that carry one data byte in their low 8 bits. */
+const BYTE_TAGS = [0x00F5, 0x08F4, 0x0806];
+const hex6 = (v: number | null) => v === null ? '------' : v.toString(16).toUpperCase().padStart(6, '0');
+const hex2 = (v: number) => v.toString(16).toUpperCase().padStart(2, '0');
 /** A frame: where it sits in the cycle, how many blocks it ran, its blocks other than idle, and the check counts. */
 export interface FlexnetFrame {
   cycle: number; frame: number; fiw: number; blocks: number; idle: number; content: FlexnetBlock[]; okB: number; total: number;
@@ -97,6 +123,8 @@ export class FlexnetDecoder {
   private okB = 0; private tot = 0;
   /** A short block held back until the next one shows whether the frame went on. */
   private short: { okB: number; slots: FlexnetSlot[] } | null = null;
+  /** The message length the frame's header gave (null: no header seen this frame). */
+  private declared: number | null = null;
   /** How often each block (its slots' data words) has been heard: the commonest is the idle block. */
   private readonly seen = new Map<string, { n: number; slots: FlexnetSlot[] }>();
   private idle: FlexnetSlot[] | null = null;
@@ -196,7 +224,7 @@ export class FlexnetDecoder {
     const f = c === null ? -1 : rev32(c >>> 0) & 0x1FFFFF;
     if (f < 0 || nibbleSum(f) !== 0xF) { this.stats.fiwBad++; this.st = St.SEARCH; return; }
     this.fiw = f; this.cycle = (f >>> 4) & 0xF; this.frame = (f >>> 8) & 0x7F;
-    this.blocks = 0; this.content = []; this.idleN = 0; this.leads = []; this.okB = 0; this.tot = 0; this.short = null;
+    this.blocks = 0; this.content = []; this.idleN = 0; this.leads = []; this.declared = null; this.okB = 0; this.tot = 0; this.short = null;
     this.stats.frames++;
     this.emit({ type: 'sync', protocol: 'FlexNet', rate: '6400' });
     this.st = St.SYNC2; this.n = 0; this.mag = 0; this.altK.fill(0); this.altN.fill(0); this.altAcc.fill(0);
@@ -267,6 +295,22 @@ export class FlexnetDecoder {
       for (const kv of this.seen) if (!best || kv[1].n > best[1].n) best = kv;
       if (best && best[1].n >= 3) this.idle = best[1].slots;
     }
+    // a header announces itself: its first word ends DC (DF at the start of the cycle) and gives the message's length
+    const h = FlexnetDecoder.headerWord(slots[0].lo);
+    if (h && this.blocks === 1) {
+      this.declared = h.length;
+      this.content.push({ kind: 'header', changed: 16, slots, declared: h.length, cycleStart: h.cycleStart }); this.stats.headers++;
+      return;
+    }
+    // the block after a header holds the message it announced, slot 0 on; the frame's other blocks are filler
+    if (this.declared !== null && this.blocks >= 2) {
+      const n = this.declared;
+      if (n > 0 && this.blocks === 2) {
+        const part = slots.slice(0, n);
+        this.content.push({ kind: 'message', changed: n, slots: part, msg: FlexnetDecoder.parseMessage(part.map(x => x.lo)) }); this.stats.messages++;
+      } else { this.idleN++; this.stats.idle++; }
+      return;
+    }
     const idle = this.idle;
     if (idle) {
       // a slot differs when its checked word differs from idle's (a slot that failed its check cannot say)
@@ -275,8 +319,20 @@ export class FlexnetDecoder {
       if (changed === 0) { this.idleN++; this.stats.idle++; return; }
       // the message runs from slot 0 to its last changed slot
       let last = 15; while (last > 0 && !diff[last]) last--;
-      if (changed >= 14) { this.content.push({ kind: 'header', changed: 16, slots }); this.stats.headers++; }
-      else { this.content.push({ kind: 'message', changed: last + 1, slots: slots.slice(0, last + 1) }); this.stats.messages++; }
+      if (changed >= 14) { this.content.push({ kind: 'header', changed: 16, slots }); this.stats.headers++; return; }
+      // a short frame's block opens with its lead word (ending 1E); one that keeps the idle block's lead is the idle
+      // block with bit errors, not a message
+      const lead = slots[0].lo;
+      // a lead lost to bit errors and only a few slots off idle: the idle block, damaged
+      if (lead === null && changed <= 3) { this.idleN++; this.stats.idle++; return; }
+      if (lead !== null && (lead & 0xFF) === 0x1E) {
+        if (idle[0].lo !== null && lead === idle[0].lo) { this.idleN++; this.stats.idle++; return; }
+        const part = slots.slice(0, last + 1);
+        this.content.push({ kind: 'message', changed: last + 1, slots: part, msg: FlexnetDecoder.parseMessage(part.slice(1).map(x => x.lo), true) }); this.stats.messages++;
+        return;
+      }
+      const part = slots.slice(0, last + 1);
+      this.content.push({ kind: 'message', changed: last + 1, slots: part, msg: FlexnetDecoder.parseMessage(part.map(x => x.lo)) }); this.stats.messages++;
     } else this.content.push({ kind: 'block', changed: 16, slots });
   }
 
@@ -287,6 +343,61 @@ export class FlexnetDecoder {
     this.emit({ type: 'flexnet', frame: fr, line: FlexnetDecoder.line(fr) });
   }
 
+  /**
+   * A header block's first word: low byte DC (DF opening the cycle), bits 15-20 clear; bit 13 set when a message
+   * follows, and then its length in words is 17 less bits 8-12 (0x2E: 3 words, 0x2C: 5, 0x2A: 7, 0x28: 9, 0x26: 11,
+   * 0x2F: 2). Null for any other word.
+   */
+  static headerWord(w: number | null): { length: number; cycleStart: boolean } | null {
+    if (w === null || (w >>> 15) !== 0) return null;
+    const lo = w & 0xFF;
+    if (lo !== 0xDC && lo !== 0xDF) return null;
+    const f = (w >>> 8) & 0x7F;
+    return { length: f & 0x20 ? 17 - (f & 0x1F) : 0, cycleStart: lo === 0xDF };
+  }
+  /** A message's words laid out as IDs, control word, data bytes, other words and its last word (see FlexnetMessage). */
+  static parseMessage(words: (number | null)[], short = false): FlexnetMessage {
+    const isByte = (w: number | null) => w !== null && BYTE_TAGS.includes(w >>> 8);
+    const isControl = (w: number | null) => w !== null && w < 0x2000 && ((w >>> 8) & 3) === 3;
+    const m: FlexnetMessage = { words, ids: [], control: null, bytes: [], extra: [], last: null };
+    // a long frame's message closes with an ID; a short frame's runs to its data bytes
+    const end = short ? words.length : words.length - 1;
+    let i = 0;
+    while (i < end && !isControl(words[i]) && !isByte(words[i])) { if (words[i] !== null) m.ids.push(words[i]!); i++; }
+    if (i < end && isControl(words[i])) {
+      const w = words[i]!, code = (w >>> 8) & 0x1F;
+      m.control = { code, value: w & 0xFF, idsMatch: code === ((0x0B - 4 * m.ids.length) & 0x1F) };
+      i++;
+    }
+    while (i < end && isByte(words[i])) { m.bytes.push(words[i]! & 0xFF); i++; }
+    for (; i < end; i++) m.extra.push(words[i]);
+    m.last = !short && words.length > 1 ? words[words.length - 1] : null;
+    return m;
+  }
+  /** A message's fields for a detail panel: what its layout gives, then every word as received. */
+  static messageFields(b: FlexnetBlock): { name: string; value: string }[] {
+    const m = b.msg, out: { name: string; value: string }[] = [];
+    if (m) {
+      if (m.ids.length) out.push({ name: 'IDS', value: m.ids.map(hex6).join(' ') });
+      if (m.control) out.push({ name: 'CONTROL', value: `${hex2(m.control.code)}:${hex2(m.control.value)} (code, value)${m.control.idsMatch ? '' : ' · its ID count does not match'}` });
+      if (m.bytes.length) out.push({ name: 'DATA BYTES', value: m.bytes.map(hex2).join(' ') });
+      if (m.extra.length) out.push({ name: 'OTHER WORDS', value: m.extra.map(hex6).join(' ') });
+      if (m.last !== null) out.push({ name: 'LAST WORD', value: hex6(m.last) });
+    }
+    out.push({ name: 'WORDS', value: b.slots.map(FlexnetDecoder.slotText).join(' ') });
+    return out;
+  }
+  /** A parsed message in one line. */
+  static messageText(m: FlexnetMessage): string {
+    const parts: string[] = [];
+    if (m.ids.length) parts.push(`IDs ${m.ids.map(hex6).join(' ')}`);
+    if (m.control) parts.push(`control ${hex2(m.control.code)}:${hex2(m.control.value)}${m.control.idsMatch ? '' : ' (ID count does not match)'}`);
+    if (m.bytes.length) parts.push(`bytes ${m.bytes.map(hex2).join(' ')}`);
+    if (m.extra.length) parts.push(`then ${m.extra.map(hex6).join(' ')}`);
+    if (m.last !== null) parts.push(`last ${hex6(m.last)}`);
+    return parts.join(' · ');
+  }
+
   static where(f: FlexnetFrame): string { return `C${f.cycle}F${String(f.frame).padStart(3, '0')}`; }
   /** A slot as text: its data word, and its high bits after a slash. */
   static slotText(x: FlexnetSlot): string { return `${x.lo === null ? '------' : x.lo.toString(16).toUpperCase().padStart(6, '0')}/${hex8(x.hi)}`; }
@@ -294,11 +405,11 @@ export class FlexnetDecoder {
   static summary(f: FlexnetFrame): string {
     const lead = f.leads[0] === undefined || f.leads[0] === null ? '------' : f.leads[0].toString(16).toUpperCase().padStart(6, '0');
     if (!f.content.length) return `idle · lead ${lead} · ${f.blocks} block${f.blocks === 1 ? '' : 's'}`;
-    return f.content.map(b => b.kind === 'header' ? 'header' : b.kind === 'message' ? `message of ${b.changed} slot${b.changed === 1 ? '' : 's'}` : 'block').join(' · ')
+    return f.content.map(b => b.kind === 'header' ? `header${b.declared !== undefined ? (b.declared ? ` (${b.declared}-word message)` : ' (no message)') : ''}${b.cycleStart ? ', cycle start' : ''}` : b.kind === 'message' ? `message of ${b.changed} word${b.changed === 1 ? '' : 's'}` : 'block').join(' · ')
       + ` · ${f.blocks} blocks`;
   }
   static line(f: FlexnetFrame): string {
-    const msg = f.content.filter(b => b.kind !== 'header').map(b => b.slots.map(FlexnetDecoder.slotText).join(' ')).join(' | ');
+    const msg = f.content.filter(b => b.kind !== 'header').map(b => b.msg ? FlexnetDecoder.messageText(b.msg) : b.slots.map(FlexnetDecoder.slotText).join(' ')).join(' | ');
     return `FLEXNET ${FlexnetDecoder.where(f)} ${FlexnetDecoder.summary(f)}${msg ? ' · ' + msg : ''}`;
   }
 }
