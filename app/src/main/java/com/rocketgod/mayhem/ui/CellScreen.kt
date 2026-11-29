@@ -76,7 +76,9 @@ import com.rocketgod.mayhem.core.cell.CellDetail
 import com.rocketgod.mayhem.core.cell.CellRow
 import com.rocketgod.mayhem.core.cell.FeedRow
 import com.rocketgod.mayhem.core.cell.CellSnap
+import com.rocketgod.mayhem.core.cell.FieldGroup
 import com.rocketgod.mayhem.core.cell.fieldGroups
+import com.rocketgod.mayhem.core.cell.reselectionLadder
 import com.rocketgod.mayhem.core.cell.groupAlerts
 import com.rocketgod.mayhem.core.cell.jsNum
 import kotlinx.coroutines.Dispatchers
@@ -733,6 +735,17 @@ private fun CellDetailPanel(c: CellRow, s: CellSnap, det: CellDetail?, scan: App
                         listOf("SI ${t.si}", "${t.periodicity * 10} ms", t.sibs.joinToString(" ") { it.replace("sibType", "SIB") }, if (t.ms > 0) "${clAgo(now - t.ms)} · ×${t.count}" else "not yet")
                     }, listOf(0.16f, 0.18f, 0.36f, 0.3f), lit = { r, i -> i == 3 && c.si[r].ms > 0 })
                 }
+                // SIB2 and SIB3 as labeled fields, and every reselection priority the cell sends, highest first
+                c.sib2?.groups?.takeIf { it.isNotEmpty() }?.let { sect("SIB2 · POWER, PAGING, ACCESS, RANDOM ACCESS"); ClGroups(it) }
+                c.sib3?.groups?.takeIf { it.isNotEmpty() }?.let { sect("SIB3 · RESELECTION"); ClGroups(it) }
+                val ladder = reselectionLadder(c.sib3, c.neighbors, c.hz / 1e6)
+                if (ladder.size > 1) {
+                    sect("RESELECTION PRIORITIES")
+                    ClTable(listOf("CARRIER", "PRIO", "THRESH HIGH", "THRESH LOW", "MIN LEVEL"),
+                        ladder.map { listOf(it.carrier, it.priority?.toString() ?: "-", it.high, it.low, it.minDbm) },
+                        listOf(0.36f, 0.1f, 0.18f, 0.18f, 0.18f), lit = { r, _ -> ladder[r].serving })
+                    dim("a phone moves to a higher priority carrier once it is THRESH HIGH above that carrier's minimum level, and to a lower one when this cell drops below its THRESH LOW and the other carrier is above its own")
+                }
                 c.time?.let { t -> sect("TIME · SIB8"); FieldGrid(listOf("GPS" to t.gpsIso, "UTC" to "${t.utcIso} (18 leap seconds assumed)"), labelWidth = 104f, minColumn = 320f) }
             }
         }
@@ -765,6 +778,21 @@ private fun CellDetailPanel(c: CellRow, s: CellSnap, det: CellDetail?, scan: App
                 }
             }
         } else if (sm != null || c.sibs.isNotEmpty()) dim("loading every decoded field…")
+    }
+}
+
+/** Labeled fields by subject (SIB2, SIB3): a small heading per group, then name and value side by side. */
+@Composable
+private fun ClGroups(groups: List<FieldGroup>) {
+    val d = rememberDims()
+    Column(verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
+        for (g in groups) {
+            Text(g.name.uppercase(Locale.US), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.5.sp, modifier = Modifier.padding(top = d.dp(5f)))
+            for ((k, v) in g.rows) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                Text(k, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(0.4f))
+                Text(v, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(0.6f))
+            }
+        }
     }
 }
 

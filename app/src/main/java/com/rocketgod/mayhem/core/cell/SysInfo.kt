@@ -228,7 +228,7 @@ fun neighbors(sibs: Map<String, Obj>): Neighbors {
 data class Sib2Summary(
     val preambles: String, val prachConfigIndex: Int?, val rootSequence: Int?, val referenceSignalPowerDbm: Int?, val pB: Int?, val pagingCycle: String, val nB: String,
     val p0NominalPusch: Int?, val alpha: String, val ul64qam: Boolean, val mbsfn: Boolean, val additionalSpectrumEmission: Int?, val ulEarfcn: Int?, val ulBandwidth: String,
-    val acBarring: String, val endcUpperLayer: List<Boolean>,
+    val acBarring: String, val endcUpperLayer: List<Boolean>, val groups: List<FieldGroup> = emptyList(),
 )
 fun sib2Summary(s: Obj): Sib2Summary {
     val rr = obj(s["radioResourceConfigCommon"]) ?: emptyMap()
@@ -241,18 +241,188 @@ fun sib2Summary(s: Obj): Sib2Summary {
         int(g("p0-NominalPUSCH")), str(g("alpha")), g("enable64QAM") == true || g("enable64QAM-v1270") == "true",
         s.containsKey("mbsfn-SubframeConfigList") && s["mbsfn-SubframeConfigList"] != null, int(fi["additionalSpectrumEmission"]), int(fi["ul-CarrierFreq"]), str(fi["ul-Bandwidth"]),
         if (acb != null) (if (truthy(acb["ac-BarringForMO-Data"]) || truthy(acb["ac-BarringForMO-Signalling"])) "barring set" else if (truthy(acb["ac-BarringForEmergency"])) "emergency barred" else "none") else "not sent",
-        objs(s["plmn-InfoList-r15"]).map { it["upperLayerIndication-r15"] == "true" },
+        objs(s["plmn-InfoList-r15"]).map { it["upperLayerIndication-r15"] == "true" }, sib2Groups(s),
     )
 }
 
-data class Sib3Summary(val qHyst: String, val sNonIntraSearchDb: Int?, val threshServingLow: Int?, val priority: Int?, val qRxLevMinDbm: Int?, val sIntraSearchDb: Int?, val tReselection: Int?, val bandwidth: String)
+data class Sib3Summary(val qHyst: String, val sNonIntraSearchDb: Int?, val threshServingLow: Int?, val priority: Int?, val qRxLevMinDbm: Int?, val sIntraSearchDb: Int?, val tReselection: Int?, val bandwidth: String, val groups: List<FieldGroup> = emptyList())
 fun sib3Summary(s: Obj): Sib3Summary {
     val c = obj(s["cellReselectionInfoCommon"]) ?: emptyMap(); val sv = obj(s["cellReselectionServingFreqInfo"]) ?: emptyMap(); val ia = obj(s["intraFreqCellReselectionInfo"]) ?: emptyMap()
     val sp = int(obj(s["s-IntraSearch-v920"])?.get("s-IntraSearchP-r9")) ?: int(ia["s-IntraSearch"])
     val sn = int(obj(s["s-NonIntraSearch-v920"])?.get("s-NonIntraSearchP-r9")) ?: int(sv["s-NonIntraSearch"])
     return Sib3Summary(str(c["q-Hyst"]), sn?.let { 2 * it }, int(sv["threshServingLow"]), int(sv["cellReselectionPriority"]),
-        int(ia["q-RxLevMin"])?.let { 2 * it }, sp?.let { 2 * it }, int(ia["t-ReselectionEUTRA"]), str(ia["allowedMeasBandwidth"]))
+        int(ia["q-RxLevMin"])?.let { 2 * it }, sp?.let { 2 * it }, int(ia["t-ReselectionEUTRA"]), str(ia["allowedMeasBandwidth"]), sib3Groups(s))
 }
+
+// ---- SIB2 and SIB3 as labeled fields (36.331 field descriptions, 36.304 for paging and reselection) ----------------
+private val ENUM_NUM = Regex("-?\\d+(\\.\\d+)?$")
+private fun enumNum(v: Any?): Double? = when (v) {
+    is String -> ENUM_NUM.find(v)?.value?.toDoubleOrNull()
+    else -> null
+}
+private fun fmtNum(d: Double): String = if (d == Math.floor(d) && !d.isInfinite()) d.toLong().toString() else d.toString()
+private fun en(v: Any?): String = enumNum(v)?.let { fmtNum(it) } ?: str(v)
+private fun dbText(v: Any?): String = if (v == "minusinfinity") "minus infinity" else enumNum(v)?.let { "${fmtNum(it)} dB" } ?: str(v)
+private fun msText(v: Any?): String = enumNum(v)?.let { "${fmtNum(it)} ms" } ?: str(v)
+private val NB_TEXT = mapOf("fourT" to ("4T" to 4.0), "twoT" to ("2T" to 2.0), "oneT" to ("T" to 1.0), "halfT" to ("T/2" to 0.5), "quarterT" to ("T/4" to 0.25),
+    "oneEighthT" to ("T/8" to 0.125), "oneSixteenthT" to ("T/16" to 1.0 / 16), "oneThirtySecondT" to ("T/32" to 1.0 / 32))
+private val ALPHA = mapOf("al0" to "0", "al04" to "0.4", "al05" to "0.5", "al06" to "0.6", "al07" to "0.7", "al08" to "0.8", "al09" to "0.9", "al1" to "1")
+private val SUB_PRIO = mapOf("oDot2" to "0.2", "oDot4" to "0.4", "oDot6" to "0.6", "oDot8" to "0.8")
+/** NeighCellConfig (36.331 field description): how neighbor MBSFN (or TDD) allocations compare with this cell's. */
+private val NEIGH_CFG = mapOf("00" to "not all neighbors match this cell", "10" to "same as or a subset of this cell", "01" to "none on any neighbor", "11" to "TDD neighbors use other UL/DL configs")
+private val SPEED_SF = mapOf("oDot25" to "0.25", "oDot5" to "0.5", "oDot75" to "0.75", "lDot0" to "1.0")
+/** One AC-BarringConfig: the share of draws that pass, the mean barring time and the special access classes barred. */
+private fun barring(c: Obj): String {
+    val f = enumNum(c["ac-BarringFactor"]); val t = enumNum(c["ac-BarringTime"]); val bits = str(c["ac-BarringForSpecialAC"])
+    val special = bits.mapIndexedNotNull { i, b -> if (b == '1') (11 + i).toString() else null }
+    return listOf(if (f != null) "${fmtNum(f)}% of attempts pass" else str(c["ac-BarringFactor"]), if (t != null) "${fmtNum(t)} s mean wait" else "",
+        if (special.isNotEmpty()) "classes ${special.joinToString(", ")} barred" else "").filter { it.isNotEmpty() }.joinToString(", ")
+}
+private fun groupsOf(gs: List<Pair<String, List<Pair<String, String>?>>>): List<FieldGroup> =
+    gs.map { (name, rows) -> FieldGroup(name, rows.filterNotNull().filter { it.second.isNotEmpty() }) }.filter { it.rows.isNotEmpty() }
+private fun row(k: String, v: Any?, f: (Any?) -> String = { str(it) }): Pair<String, String>? = if (v == null) null else k to f(v)
+private fun plural(n: Long, w: String) = "$n $w${if (n == 1L) "" else "s"}"
+private fun yesNo(v: Any?) = v == true || v == "true"
+
+/** SIB2 by subject: power, paging, access barring, random access, uplink, timers, other features. */
+fun sib2Groups(s: Obj): List<FieldGroup> {
+    val rr = obj(s["radioResourceConfigCommon"]) ?: emptyMap()
+    fun g(k: String) = first(rr, k)
+    val fi = obj(s["freqInfo"]) ?: emptyMap()
+    val pc = obj(g("pcch-Config")) ?: emptyMap(); val T = enumNum(pc["defaultPagingCycle"]); val nb = NB_TEXT[str(pc["nB"])]
+    val coeff = enumNum(first(rr, "modificationPeriodCoeff")); val coeff13 = enumNum(first(rr, "modificationPeriodCoeff-v1310"))
+    val pfs = if (T != null && nb != null) minOf(T, nb.second * T) else 0.0
+    val pos = if (nb != null) maxOf(1.0, nb.second) else 0.0
+    val mod = (coeff13 ?: coeff ?: 0.0) * (T ?: 0.0)
+    val acb = obj(s["ac-BarringInfo"])
+    val ri = obj(g("preambleInfo")) ?: emptyMap(); val ga = obj(ri["preamblesGroupAConfig"]); val prr = obj(g("powerRampingParameters")) ?: emptyMap(); val sup = obj(g("ra-SupervisionInfo")) ?: emptyMap()
+    val pi = obj(g("prach-ConfigInfo")) ?: emptyMap(); val ut = obj(s["ue-TimersAndConstants"]) ?: emptyMap(); val basic = obj(g("pusch-ConfigBasic")) ?: emptyMap()
+    val ase = num(fi["additionalSpectrumEmission"]); val dmp = num(g("deltaPreambleMsg3")); val ul = num(fi["ul-CarrierFreq"])
+    val skip = listOf("ac-BarringSkipForMMTELVoice-r12", "ac-BarringSkipForMMTELVideo-r12", "ac-BarringSkipForSMS-r12").filter { s[it] == "true" }
+    val endc = objs(s["plmn-InfoList-r15"]).map { it["upperLayerIndication-r15"] == "true" }
+    val mbsfn = list(s["mbsfn-SubframeConfigList"]).size
+    return groupsOf(listOf(
+        "Power" to listOf(
+            row("Reference signal", g("referenceSignalPower")) { "${str(it)} dBm per resource element" },
+            row("PDSCH p-b", g("p-b")) { "${str(it)} (power ratio index of the reference signal symbols)" },
+            row("PUSCH nominal P0", g("p0-NominalPUSCH")) { "${str(it)} dBm" },
+            row("Path loss alpha", g("alpha")) { ALPHA[str(it)] ?: str(it) },
+            row("PUCCH nominal P0", g("p0-NominalPUCCH")) { "${str(it)} dBm" },
+            if (dmp != null) "Msg3 offset" to "${2 * dmp} dB" else null,
+            if (ase != null) "Spectrum emission" to "NS_${ase.toString().padStart(2, '0')}" else null,
+        ),
+        "Paging" to listOf(
+            if (T != null && T > 0) "Default paging cycle" to "${fmtNum(T)} frames (${"%.2f".format(java.util.Locale.US, T / 100)} s)" else null,
+            if (nb != null) "nB" to nb.first else null,
+            if (pfs > 0 && T != null) "Paging frames" to "${fmtNum(pfs)} per cycle, ${if (T == pfs) "every frame" else "one every ${fmtNum(T / pfs)} frames"}" else null,
+            if (pos > 0) "Occasions per frame" to fmtNum(pos) else null,
+            if (mod > 0) "Modification period" to "${fmtNum(mod)} frames (${"%.2f".format(java.util.Locale.US, mod / 100)} s)" else null,
+        ),
+        "Access barring" to (if (acb != null) listOf(
+            "Emergency calls" to (if (acb["ac-BarringForEmergency"] == true) "barred for classes 0 to 9" else "allowed"),
+            "Data (mobile originated)" to (obj(acb["ac-BarringForMO-Data"])?.let { barring(it) } ?: "not barred"),
+            "Signaling (mobile originated)" to (obj(acb["ac-BarringForMO-Signalling"])?.let { barring(it) } ?: "not barred"),
+            obj(s["ac-BarringForCSFB-r10"])?.let { "CS fallback" to barring(it) },
+            obj(s["ssac-BarringForMMTEL-Voice-r9"])?.let { "VoLTE voice" to barring(it) },
+            obj(s["ssac-BarringForMMTEL-Video-r9"])?.let { "VoLTE video" to barring(it) },
+            if (skip.isNotEmpty()) "Skips barring" to skip.joinToString(", ") { if ("Voice" in it) "voice" else if ("Video" in it) "video" else "SMS" } else null,
+        ) else listOf("Barring" to "none sent: every class may access")),
+        "Random access" to listOf(
+            row("Preambles", ri["numberOfRA-Preambles"]) { "${en(it)} for contention-based access" },
+            ga?.let { "Group A" to "${en(it["sizeOfRA-PreamblesGroupA"])} preambles, messages up to ${en(it["messageSizeGroupA"])} bits, group B offset ${dbText(it["messagePowerOffsetGroupB"])}" },
+            row("Initial target power", prr["preambleInitialReceivedTargetPower"]) { "${en(it)} dBm" },
+            row("Power ramping step", prr["powerRampingStep"]) { dbText(it) },
+            row("Max preamble attempts", sup["preambleTransMax"]) { en(it) },
+            row("Response window", sup["ra-ResponseWindowSize"]) { plural(enumNum(it)?.toLong() ?: 0L, "subframe") },
+            row("Contention resolution", sup["mac-ContentionResolutionTimer"]) { plural(enumNum(it)?.toLong() ?: 0L, "subframe") },
+            row("Msg3 HARQ attempts", g("maxHARQ-Msg3Tx")),
+            row("PRACH config index", pi["prach-ConfigIndex"]),
+            row("Root sequence", g("rootSequenceIndex")),
+            row("Zero correlation zone", pi["zeroCorrelationZoneConfig"]),
+            row("PRACH frequency offset", pi["prach-FreqOffset"]) { "PRB ${str(it)}" },
+            row("High speed", pi["highSpeedFlag"]) { if (yesNo(it)) "yes" else "no" },
+        ),
+        "Uplink" to listOf(
+            "Uplink carrier" to (if (ul != null) "EARFCN $ul" else "band default spacing"),
+            row("Uplink bandwidth", fi["ul-Bandwidth"]) { v -> enumNum(v)?.let { "${fmtNum(it)} RBs" } ?: str(v) },
+            "64QAM" to (if (g("enable64QAM") == true || g("enable64QAM-v1270") == "true") "allowed" else "no"),
+            row("PUSCH hopping", basic["hoppingMode"]) { "${str(it)}, ${plural(num(basic["n-SB"]) ?: 0L, "subband")}, offset ${str(basic["pusch-HoppingOffset"])}" },
+            row("Cyclic prefix", g("ul-CyclicPrefixLength")) { if (it == "len2") "extended" else "normal" },
+            row("Time alignment timer", s["timeAlignmentTimerCommon"]) { if (it == "infinity") "infinity" else plural(enumNum(it)?.toLong() ?: 0L, "subframe") },
+        ),
+        "Timers" to listOf(
+            row("T300 connection request", ut["t300-r15"] ?: ut["t300-v1310"] ?: ut["t300"]) { msText(it) },
+            row("T301 reestablishment", ut["t301-v1310"] ?: ut["t301"]) { msText(it) },
+            row("T310 radio link failure", ut["t310-v1330"] ?: ut["t310"]) { msText(it) },
+            row("N310 out of sync", ut["n310"]) { en(it) },
+            row("T311 recovery", ut["t311"]) { msText(it) },
+            row("N311 in sync", ut["n311"]) { en(it) },
+        ),
+        "Features" to listOf(
+            if (mbsfn > 0) "MBSFN subframes" to plural(mbsfn.toLong(), "allocation") else null,
+            if (endc.isNotEmpty()) "5G (EN-DC)" to endc.mapIndexed { i, e -> "PLMN ${i + 1} ${if (e) "offered" else "not offered"}" }.joinToString(", ") else null,
+            if (s["voiceServiceCauseIndication-r12"] == "true") "Voice cause" to "indicated" else null,
+            if (s["videoServiceCauseIndication-r14"] == "true") "Video cause" to "indicated" else null,
+            if (s["acdc-BarringForCommon-r13"] != null) "ACDC barring" to "sent" else null,
+            if (s["cIoT-EPS-OptimisationInfo-r13"] != null) "CIoT optimization" to "sent" else null,
+            if (s["cp-EDT-r15"] == "true" || s["up-EDT-r15"] == "true") "Early data" to listOf(if (s["cp-EDT-r15"] == "true") "control plane" else "", if (s["up-EDT-r15"] == "true") "user plane" else "").filter { it.isNotEmpty() }.joinToString(", ") else null,
+        ),
+    ))
+}
+
+/** SIB3 by subject: the serving frequency's reselection priority and thresholds, intra-frequency search, speed scaling. */
+fun sib3Groups(s: Obj): List<FieldGroup> {
+    val c = obj(s["cellReselectionInfoCommon"]) ?: emptyMap(); val sv = obj(s["cellReselectionServingFreqInfo"]) ?: emptyMap(); val ia = obj(s["intraFreqCellReselectionInfo"]) ?: emptyMap()
+    val i9 = obj(s["s-IntraSearch-v920"]); val n9 = obj(s["s-NonIntraSearch-v920"]); val sp = obj(c["speedStateReselectionPars"])
+    val msp = obj(sp?.get("mobilityStateParameters")) ?: emptyMap(); val hsf = obj(sp?.get("q-HystSF")) ?: emptyMap(); val tsf = obj(ia["t-ReselectionEUTRA-SF"])
+    fun x2(v: Any?) = "${2 * (num(v) ?: 0L)} dB"
+    val sub = first(s, "cellReselectionSubPriority-r13")
+    val qq = num(s["q-QualMin-r9"]); val tq = num(s["threshServingLowQ-r9"]); val delta = first(s, "s-SearchDeltaP-r14")
+    val bw = enumNum(ia["allowedMeasBandwidth"])
+    return groupsOf(listOf(
+        "Serving frequency" to listOf(
+            row("Priority", sv["cellReselectionPriority"]) { "${str(it)}${if (sub != null) " + ${SUB_PRIO[str(sub)] ?: str(sub)}" else ""} (0 lowest, 7 highest)" },
+            row("Leave below (ThreshServingLow)", sv["threshServingLow"]) { "${x2(it)} above the minimum level" },
+            if (tq != null) "Leave below, quality" to "$tq dB" else null,
+            row("Search other carriers below", if (n9 != null) n9["s-NonIntraSearchP-r9"] else sv["s-NonIntraSearch"]) { x2(it) },
+            if (n9 != null) "Search other carriers, quality" to "${str(n9["s-NonIntraSearchQ-r9"])} dB" else null,
+        ),
+        "Same frequency" to listOf(
+            row("Minimum level (q-RxLevMin)", ia["q-RxLevMin"]) { "${2 * (num(it) ?: 0L)} dBm" },
+            if (qq != null) "Minimum quality (q-QualMin)" to "$qq dB" else null,
+            row("p-Max", ia["p-Max"]) { "${str(it)} dBm" },
+            row("Search neighbors below", if (i9 != null) i9["s-IntraSearchP-r9"] else ia["s-IntraSearch"]) { x2(it) },
+            if (i9 != null) "Search neighbors, quality" to "${str(i9["s-IntraSearchQ-r9"])} dB" else null,
+            if (delta != null) "Relaxed search margin" to dbText(delta) else null,
+            row("Hysteresis (q-Hyst)", c["q-Hyst"]) { dbText(it) },
+            row("Reselection timer", ia["t-ReselectionEUTRA"]) { "${str(it)} s" },
+            if (bw != null) "Measurement bandwidth" to "${fmtNum(bw)} RBs" else null,
+            row("Antenna port 1", ia["presenceAntennaPort1"]) { if (yesNo(it)) "present on neighbors" else "not assumed" },
+            row("Neighbor MBSFN", ia["neighCellConfig"]) { NEIGH_CFG[str(it)] ?: str(it) },
+        ),
+        "Speed scaling" to (if (sp != null) listOf(
+            "Evaluation window" to "${en(msp["t-Evaluation"])} s, back to normal after ${en(msp["t-HystNormal"])} s",
+            "Cell changes for medium, high" to "${str(msp["n-CellChangeMedium"])}, ${str(msp["n-CellChangeHigh"])}",
+            "Hysteresis medium, high" to "${dbText(hsf["sf-Medium"])}, ${dbText(hsf["sf-High"])}",
+            tsf?.let { "Timer scale medium, high" to "${SPEED_SF[str(it["sf-Medium"])] ?: str(it["sf-Medium"])}, ${SPEED_SF[str(it["sf-High"])] ?: str(it["sf-High"])}" },
+        ) else emptyList()),
+    ))
+}
+
+/** Every reselection priority this cell sends (SIB3 serving, SIB5 LTE, SIB24 NR, SIB6 UMTS, SIB7 GSM), highest first. */
+data class ReselectionRow(val carrier: String, val priority: Int?, val high: String, val low: String, val minDbm: String, val serving: Boolean)
+fun reselectionLadder(s3: Sib3Summary?, nb: Neighbors?, servingMhz: Double): List<ReselectionRow> {
+    val out = ArrayList<ReselectionRow>()
+    fun dB2(v: Int?) = if (v != null) "${2 * v} dB" else "-"
+    fun dBm(v: Int?) = if (v != null) "$v dBm" else "-"
+    if (s3 != null) out.add(ReselectionRow("${"%.1f".format(java.util.Locale.US, servingMhz)} MHz (this cell)", s3.priority, "-", dB2(s3.threshServingLow), dBm(s3.qRxLevMinDbm), true))
+    for (f in nb?.inter ?: emptyList()) out.add(ReselectionRow("${f.mhz?.let { "%.1f MHz".format(java.util.Locale.US, it) } ?: "EARFCN ${f.earfcn}"}${f.band?.let { " B$it" } ?: ""}", f.priority, dB2(f.threshHigh), dB2(f.threshLow), dBm(f.qRxLevMinDbm), false))
+    for (f in nb?.nr ?: emptyList()) out.add(ReselectionRow("${fmtNum(f.mhz)} MHz${f.bands.firstOrNull()?.let { " n$it" } ?: ""} (5G)", f.priority, dB2(f.threshHigh), dB2(f.threshLow), dBm(f.qRxLevMinDbm), false))
+    for (u in nb?.utra ?: emptyList()) out.add(ReselectionRow("UARFCN ${u.uarfcn} (UMTS)", u.priority, "-", "-", "-", false))
+    for (g in nb?.geran ?: emptyList()) out.add(ReselectionRow("${g.band} ARFCN ${g.arfcns.take(3).joinToString(", ")}${if (g.arfcns.size > 3) ", …" else ""} (GSM)", g.priority, "-", "-", "-", false))
+    return out.sortedByDescending { it.priority ?: -1 }
+}
+
 
 data class Sib8Time(val cdma10ms: Long, val gpsIso: String, val utcIso: String, val synchronized: Boolean)
 private const val GPS_EPOCH_MS = 315_964_800_000L
