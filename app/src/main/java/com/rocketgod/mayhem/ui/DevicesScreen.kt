@@ -1,6 +1,14 @@
 package com.rocketgod.mayhem.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,12 +24,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -271,45 +276,92 @@ private fun detailFields(h: HeardDevice): List<Pair<String, String>> {
     return out
 }
 
-/** The headings of the protocol list's groups. */
-private val PGROUP = mapOf("tire" to "TIRE SENSORS (TPMS)", "key" to "CAR KEYS", "remote" to "REMOTES", "weather" to "WEATHER SENSORS", "other" to "EVERYTHING ELSE")
+/** The protocol list's group tabs, in order, with short labels. */
+private val PGROUP = listOf("all" to "ALL", "tire" to "TIRES", "key" to "CAR KEYS", "remote" to "REMOTES", "weather" to "WEATHER", "other" to "OTHER")
 
-/** Everything the receiver can recognize, so "nothing there" can be told from "not supported". */
+/** How a protocol is carried, as two short tags: FSK or OOK, then the line code. */
+private fun codingTags(coding: String): List<String> {
+    val fsk = coding.startsWith("frequency shift", ignoreCase = true)
+    val rest = coding.replace(Regex("^frequency shift,?\\s*", RegexOption.IGNORE_CASE), "").replace(Regex("^on-off keying,?\\s*", RegexOption.IGNORE_CASE), "").trim()
+    return listOf(if (fsk) "FSK" else "OOK") + (if (rest.isNotEmpty()) listOf(rest.uppercase()) else emptyList())
+}
+
+/**
+ * Everything the receiver can recognize, so "nothing there" can be told from "not supported": tabs for each kind with
+ * its count and a search box along the top, then one card per protocol (its name and number, what it is in two lines
+ * at most, and tags for its bands and how it is carried), two or more across on a wide screen.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProtocolList(protocols: List<R433Protocol>, modifier: Modifier) {
     val d = rememberDims()
-    val state = rememberLazyListState()
+    var group by rememberSaveable { mutableStateOf("all") }
+    var find by rememberSaveable { mutableStateOf("") }
+    val words = find.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val shown = protocols.filter { p ->
+        (group == "all" || p.group == group) &&
+            words.all { w -> "${p.name} ${p.what} ${if (p.num != 0) p.num else ""} ${p.bands.joinToString(" ") { fmtValue(it) }}".lowercase().contains(w) }
+    }
     Box(modifier.panel()) {
-        LazyColumn(Modifier.fillMaxSize().scrollGlow(state).padding(horizontal = d.dp(6f), vertical = d.dp(4f)), state = state) {
-            item {
-                Text("Every burst in the span is tuned to on its own, wherever it lands, and offered to every decoder at once: car keys " +
-                    "gate and garage remotes, tire sensors, weather stations, alarms and hundreds more (listed here). " +
-                    "Z-Wave networks are read on 908.42 and 916 (the two Z-WAVE bands), 868.42 and 869.85 in Europe, and 919.80 and 921.42 in Australia and New Zealand, in any span that holds them: each card is one network, its controller and nodes. " +
-                    "A key that hops between two frequencies is followed on both. 315 and 433.92 are 119 MHz apart, further than any radio " +
-                    "here spans, so HOP takes turns. Tire sensors (Schrader, Ford, GM, Toyota and dozens more) repeat about once a minute " +
-                    "and wake up when a car moves: 315 in the US, 433.92 in Europe. Tap a card for everything it sent.",
-                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f), modifier = Modifier.padding(horizontal = d.dp(4f), vertical = d.dp(6f)))
-            }
-            itemsIndexed(protocols, key = { i, p -> "$i/${p.num}/${p.name}" }) { i, p ->
-                if (i == 0 || protocols[i - 1].group != p.group) {
-                    Text("${PGROUP[p.group] ?: "EVERYTHING ELSE"} · ${protocols.count { it.group == p.group }}", color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold,
-                        fontSize = d.sp(10f), letterSpacing = 1.5.sp, modifier = Modifier.padding(start = d.dp(4f), top = d.dp(8f), bottom = d.dp(3f)))
-                }
-                Row(Modifier.fillMaxWidth()
-                    .background(if (i % 2 == 0) Color.Transparent else Palette.panel.copy(alpha = 0.6f), RoundedCornerShape(3.dp))
-                    .padding(vertical = d.dp(3f), horizontal = d.dp(4f))) {
-                    Text(if (p.num != 0) "${p.num}" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f), modifier = Modifier.width(d.dp(34f)))
-                    Column(Modifier.weight(1f)) {
-                        Text(p.name, color = if (p.doubtful) Palette.muted else Palette.ink, fontFamily = Mono, fontSize = d.sp(11f))
-                        Text(buildString {
-                            append(p.what.ifEmpty { "—" })
-                            append(" · ${p.coding}")
-                            if (p.bands.isNotEmpty()) append(" · ${p.bands.joinToString(", ") { fmtValue(it) }} MHz")
-                            if (p.doubtful) append(" · no checksum, readings unverified")
-                        }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+        LazyVerticalGrid(GridCells.Adaptive(d.dp(240f)), Modifier.fillMaxSize().padding(d.dp(8f)),
+            horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                        for ((g, label) in PGROUP) {
+                            val on = g == group
+                            val n = if (g == "all") protocols.size else protocols.count { it.group == g }
+                            Row(Modifier.clip(RoundedCornerShape(50)).background(if (on) Palette.accent else Palette.panel)
+                                .border(1.dp, if (on) Palette.accent else Palette.line, RoundedCornerShape(50))
+                                .clickable { group = g }.padding(horizontal = d.dp(11f), vertical = d.dp(7f)),
+                                horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
+                                Text(label, color = if (on) Palette.paper else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
+                                Text("$n", color = if (on) Palette.paper else Palette.ink.copy(alpha = 0.7f), fontFamily = Mono, fontSize = d.sp(11f))
+                            }
+                        }
                     }
+                    BasicTextField(find, { find = it }, singleLine = true,
+                        textStyle = TextStyle(color = Palette.ink, fontFamily = Mono, fontSize = d.sp(13f)), cursorBrush = SolidColor(Palette.accent),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Palette.paper)
+                            .border(1.dp, Palette.line, RoundedCornerShape(10.dp)).padding(horizontal = d.dp(12f), vertical = d.dp(9f)),
+                        decorationBox = { inner -> Box { if (find.isEmpty()) Text("find a maker, model or band", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(13f)); inner() } })
+                    Text("All of these run on every burst at once, so there is nothing to pick. Bursts none of them claim still show, by their timings.",
+                        color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(horizontal = d.dp(2f)))
                 }
             }
+            if (shown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                Text("nothing matches \"$find\"", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f), modifier = Modifier.fillMaxWidth().padding(vertical = d.dp(18f)))
+            }
+            items(shown, key = { "${it.group}/${it.num}/${it.name}" }) { p -> ProtocolCard(p) }
         }
     }
+}
+
+/** One protocol: its name and number, what it is in two lines at most, and tags for its bands and how it is carried. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProtocolCard(p: R433Protocol) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(10.dp)
+    Column(Modifier.fillMaxWidth().clip(shape).background(Palette.panel).border(1.dp, Palette.line.copy(alpha = 0.7f), shape)
+        .padding(horizontal = d.dp(12f), vertical = d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(5f))) {
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+            Text(p.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (p.num != 0) Text("${p.num}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f),
+                modifier = Modifier.border(1.dp, Palette.line, RoundedCornerShape(6.dp)).padding(horizontal = d.dp(6f), vertical = d.dp(1f)))
+        }
+        if (p.what.isNotEmpty()) Text(p.what, color = Palette.ink.copy(alpha = 0.7f), fontFamily = Mono, fontSize = d.sp(11.5f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+            for (b in p.bands) ProtocolTag(fmtValue(b), Palette.accent)
+            for (t in codingTags(p.coding)) ProtocolTag(t, Palette.muted)
+            if (p.doubtful) ProtocolTag("NO CHECKSUM", Palette.accent2)
+        }
+    }
+}
+
+@Composable
+private fun ProtocolTag(text: String, c: Color) {
+    val d = rememberDims()
+    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), letterSpacing = 0.6.sp,
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(c.copy(alpha = 0.15f)).padding(horizontal = d.dp(7f), vertical = d.dp(2f)))
 }
