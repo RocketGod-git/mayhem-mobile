@@ -2,6 +2,15 @@ package com.rocketgod.mayhem.core.apps
 
 import com.rocketgod.mayhem.core.IqProcessor
 import com.rocketgod.mayhem.core.PacketLog
+import com.rocketgod.mayhem.core.r433.BitBuffer
+import com.rocketgod.mayhem.core.r433.DecodeCtx
+import com.rocketgod.mayhem.core.r433.R433Data
+import com.rocketgod.mayhem.core.r433.RDevice
+import com.rocketgod.mayhem.core.r433.devices.ERT_IDM
+import com.rocketgod.mayhem.core.r433.devices.ERT_NET_IDM
+import com.rocketgod.mayhem.core.r433.devices.ERT_SCM
+import com.rocketgod.mayhem.core.r433.devices.ERT_SCM_PLUS
+import com.rocketgod.mayhem.core.r433.devices.r900Data
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -16,8 +25,12 @@ import kotlin.math.sqrt
  * at the same time, each with its own buffer. Neptune R900 water meters are hunted beside them.
  */
 class ErtDecoder(private val log: PacketLog) : IqProcessor {
-    /** Every reading that passed its check: (SCM, SCM+, IDM or R900, meter id, commodity, consumption, other fields). */
-    var onReading: ((String, Long, String, Long, List<Pair<String, String>>) -> Unit)? = null
+    /**
+     * A packet that passed its check, read by the same rtl_433 decoder the Utility Meters app runs on every burst (so
+     * both receivers report the same fields); its `alt` is the same bits read another way (IDM as NetIDM, R900 as
+     * packed decimal).
+     */
+    var onReading: ((MeterHit) -> Unit)? = null
 
     private var spc = 61.0
     private var smoothK = 0.06f
@@ -119,7 +132,9 @@ class ErtDecoder(private val log: PacketLog) : IqProcessor {
         val consumption = rd(scm, 11, 24)
         val tamperPhy = rd(scm, 3, 2); val tamperEnc = rd(scm, 9, 2)
         log.add("SCM  ID %-10d %-8s cons %d tamper p%d/e%d".format(id, commodity(type), consumption, tamperPhy, tamperEnc))
-        onReading?.invoke("SCM", id, commodity(type), consumption, listOf("TAMPER" to "physical $tamperPhy · encoder $tamperEnc", "ERT TYPE" to "$type"))
+        // the 21-bit preamble and the 75 bits: the 96-bit row rtl_433's SCM decoder reads
+        val data = readWith(ERT_SCM, rowOf(0x1F2A60, 21, scm, 75))
+        if (data != null) onReading?.invoke(MeterHit(data, null))
     }
 
     private fun checkScmPlus(): Boolean {
@@ -129,7 +144,8 @@ class ErtDecoder(private val log: PacketLog) : IqProcessor {
         val consumption = rd(plus, 48, 32)
         val tamper = rd(plus, 80, 16)
         log.add("SCM+ ID %-10d %-8s cons %d tamper 0x%04x".format(id, commodity(type), consumption, tamper))
-        onReading?.invoke("SCM+", id, commodity(type), consumption, listOf("TAMPER" to "%04X".format(tamper), "ERT TYPE" to "$type"))
+        val data = readWith(ERT_SCM_PLUS, rowOf(0x16A3, 16, plus, 112))
+        if (data != null) onReading?.invoke(MeterHit(data, null))
         return true
     }
 
@@ -139,12 +155,15 @@ class ErtDecoder(private val log: PacketLog) : IqProcessor {
         val id = rd(plus, 40, 32)
         val consumption = rd(plus, 200, 32)
         log.add("IDM  ID %-10d %-8s cons %d".format(id, commodity(type), consumption))
-        onReading?.invoke("IDM", id, commodity(type), consumption, listOf("ERT TYPE" to "$type"))
+        // the packet does not say whether it is a plain or a net meter's: both readings, the plain one first
+        val row = rowOf(0x16A3, 16, plus, 704)
+        val data = readWith(ERT_IDM, row); val alt = readWith(ERT_NET_IDM, row)
+        if (data != null) onReading?.invoke(MeterHit(data, alt))
     }
 
     private fun checkR900() {
         val r = decodeR900(r9E) ?: return
-        log.add(r.line); onReading?.invoke("R900", r.id, "water", r.cons, r.extra)
+        log.add(r.line); onReading?.invoke(MeterHit(r.data, r.bcd))
     }
 
     private fun commodity(t: Int): String = when (t) {
@@ -154,13 +173,34 @@ class ErtDecoder(private val log: PacketLog) : IqProcessor {
         else -> "type$t"
     }
 
-    /** A decoded R900 packet: meter id, consumption, the other fields and its log line. */
-    class R900(val id: Long, val cons: Long, val extra: List<Pair<String, String>>, val line: String)
+    /**
+     * A decoded R900 packet: meter id, consumption, the other fields and its log line. [data] is rtl_433's reading of
+     * the same symbols (what the app shows), [bcd] the packed-decimal reading where every digit is 0-9.
+     */
+    class R900(val id: Long, val cons: Long, val extra: List<Pair<String, String>>, val line: String, val data: R433Data, val bcd: R433Data?)
 
     companion object {
         /** Mayhem's rate: 128 samples a chip. A radio that cannot take it (RTL-SDR) runs the engine's 2 Msps. */
         const val RATE = 4_194_304
         const val CHIP_RATE = 32_768.0
+
+        /** Bits as a one-row BitBuffer: [pre] (its top [preBits] bits first), then the first [n] of [bits]. */
+        private fun rowOf(pre: Int, preBits: Int, bits: ByteArray, n: Int): BitBuffer {
+            val bb = BitBuffer()
+            for (k in preBits - 1 downTo 0) bb.addBit((pre shr k) and 1)
+            for (k in 0 until n) bb.addBit(bits[k].toInt())
+            return bb
+        }
+
+        /** Run one rtl_433 decoder on a row; its reading with the raw frame, or null. */
+        private fun readWith(dev: RDevice, bb: BitBuffer): R433Data? {
+            var out: R433Data? = null
+            val raw = "{${bb.bitsPerRow[0]}}${bb.rowHex(0)}"
+            try {
+                dev.decode(dev, bb, DecodeCtx { d -> if (out == null) out = R433Data(d).also { it["raw"] = raw; it["protocol"] = dev.num } })
+            } catch (_: Throwable) { /* not this one */ }
+            return out
+        }
 
         /** Bits as Manchester chips (1 -> 10, 0 -> 01), oldest first in the high bits. */
         private fun manchester(v: Int, nBits: Int): Long {
@@ -238,6 +278,7 @@ class ErtDecoder(private val log: PacketLog) : IqProcessor {
         fun decodeR900(e: FloatArray): R900? {
             val sym = r900Symbols(e) ?: return null
             if (!r900Valid(sym)) return null
+            val data = r900Data(sym.toIntArray(), false)!!; val bcd = r900Data(sym.toIntArray(), true)
             val bits = IntArray(80)
             var n = 0
             for (s in sym.take(16)) for (b in 4 downTo 0) bits[n++] = (s shr b) and 1
@@ -251,7 +292,7 @@ class ErtDecoder(private val log: PacketLog) : IqProcessor {
                 "BACKFLOW" to when (backflow) { 0L -> "none"; 1L -> "low"; else -> "high ($backflow)" },
                 "NO USE" to if (noUse == 0L) "used recently" else "no-use code $noUse (longer without use as it rises)",
                 "UNKNOWN" to "%02X · %d".format(unkn1, unkn3),
-            ), line)
+            ), line, data, bcd)
         }
 
         /** The leak code: 0 is none; higher codes mean longer runs of continuous flow (Neptune does not publish the scale). */

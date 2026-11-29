@@ -6,8 +6,8 @@ import kotlin.math.min
 
 /*
  * Wireless M-Bus (EN 13757-4) in modes C, T, S, R and F, and the RADIAN meter that wraps a wired M-Bus
- * telegram. Headers are decoded and the payload reported as hex; records are not interpreted, and an encrypted
- * payload is flagged as such.
+ * telegram. Headers are decoded, the payload reported as hex, the data records of a telegram in the clear read
+ * (EN 13757-3), and an encrypted payload flagged as such.
  *
  * Ported from rtl_433 (GPL-2.0-or-later): m_bus.c, radian.c. Twin of web/src/dsp/r433/devices/mbus.ts.
  */
@@ -88,6 +88,8 @@ private class Block2 {
 private class Block1 {
     var l = 0; var c = 0; var mStr = ""; var aId = 0; var aVersion = 0; var aDevType = 0
     var knxMode = false; val knxSn = UBytes(6); val block2 = Block2()
+    /** Format B keeps its last CRC on the end of the telegram. */
+    var fmtB = false
 }
 
 /** The extended link layer's sub-header length by its control byte; negative means this is not one. */
@@ -183,6 +185,7 @@ private fun decodeFormatA(inp: MBusData, out: MBusData, b1: Block1): Boolean {
 private fun decodeFormatB(inp: MBusData, out: MBusData, b1: Block1): Boolean {
     val d = inp.data
     b1.l = d[0]; b1.c = d[1]
+    b1.fmtB = true
     readIdentity(d, b1)
     out.length = b1.l - (9 + 2) + BLOCK1B_SIZE - 2
     if (b1.l < 12 || b1.l + 1 > inp.length) return false
@@ -199,6 +202,184 @@ private fun decodeFormatB(inp: MBusData, out: MBusData, b1: Block1): Boolean {
     out.length += 2                                      // keep the final CRC, so a decrypting tool can check it
     parseBlock2(inp, b1, BLOCK1B_SIZE, BLOCK1B_SIZE)
     return true
+}
+
+/** One data record of a wireless M-Bus telegram: what it measures, its value and unit. */
+data class MBusRecord(val name: String, val value: String, val unit: String)
+
+private val FUNC = arrayOf("", "maximum ", "minimum ", "error-state ")
+
+/** A number scaled by a power of ten, without float noise (12.300000000000001). */
+private fun scaled(v: Double, e: Int): String {
+    if (e >= 0) return jsStr(v * Math.pow(10.0, e.toDouble()))
+    val s = fixed(v / Math.pow(10.0, (-e).toDouble()), -e)
+    return if (s.contains('.')) s.trimEnd('0').removeSuffix(".") else s
+}
+
+private val TIME_UNITS = arrayOf("s", "min", "h", "days")
+
+/** Date type G (16 bits), as EN 13757-3 lays it out. */
+private fun dateG(v: Long): String {
+    val day = v and 0x1f; val month = (v shr 8) and 0x0f; val year = ((v shr 5) and 0x07) or ((v shr 9) and 0x78)
+    return "${2000 + year}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}"
+}
+
+/** Date and time type F (32 bits). */
+private fun dateF(v: Long): String {
+    val min = v and 0x3f; val hour = (v shr 8) and 0x1f; val d = (v ushr 16) and 0xffff
+    return "${dateG(d)} ${hour.toString().padStart(2, '0')}:${min.toString().padStart(2, '0')}"
+}
+
+private enum class QKind { NONE, DATE, DATETIME, ID }
+
+private class Quantity(val name: String, val unit: String, val exp: Int, val kind: QKind = QKind.NONE)
+
+/** What a primary VIF names: the quantity, its unit and the power of ten on the value. Null when reserved. */
+private fun primaryVif(v: Int): Quantity? {
+    val n = v and 0x07; val m = v and 0x03
+    when (v and 0x78) {
+        0x00 -> return Quantity("Energy", "Wh", n - 3)
+        0x08 -> return Quantity("Energy", "J", n)
+        0x10 -> return Quantity("Volume", "m³", n - 6)
+        0x18 -> return Quantity("Mass", "kg", n - 3)
+        0x28 -> return Quantity("Power", "W", n - 3)
+        0x30 -> return Quantity("Power", "J/h", n)
+        0x38 -> return Quantity("Volume flow", "m³/h", n - 6)
+        0x40 -> return Quantity("Volume flow", "m³/min", n - 7)
+        0x48 -> return Quantity("Volume flow", "m³/s", n - 9)
+        0x50 -> return Quantity("Mass flow", "kg/h", n - 3)
+    }
+    when (v and 0x7c) {
+        0x20 -> return Quantity("On time", TIME_UNITS[m], 0)
+        0x24 -> return Quantity("Operating time", TIME_UNITS[m], 0)
+        0x58 -> return Quantity("Flow temperature", "°C", m - 3)
+        0x5c -> return Quantity("Return temperature", "°C", m - 3)
+        0x60 -> return Quantity("Temperature difference", "K", m - 3)
+        0x64 -> return Quantity("External temperature", "°C", m - 3)
+        0x68 -> return Quantity("Pressure", "bar", m - 3)
+        0x70 -> return Quantity("Averaging duration", TIME_UNITS[m], 0)
+        0x74 -> return Quantity("Actuality duration", TIME_UNITS[m], 0)
+    }
+    return when (v and 0x7f) {
+        0x6c -> Quantity("Date", "", 0, QKind.DATE)
+        0x6d -> Quantity("Date and time", "", 0, QKind.DATETIME)
+        0x6e -> Quantity("Heat cost allocator units", "", 0)
+        0x78 -> Quantity("Fabrication number", "", 0, QKind.ID)
+        0x79 -> Quantity("Identification", "", 0, QKind.ID)
+        0x7a -> Quantity("Bus address", "", 0, QKind.ID)
+        else -> null
+    }
+}
+
+private val EXT_FD = mapOf(
+    0x08 to "Access number", 0x09 to "Medium", 0x0a to "Manufacturer", 0x0b to "Parameter set", 0x0c to "Model / version",
+    0x0d to "Hardware version", 0x0e to "Firmware version", 0x0f to "Software version", 0x10 to "Customer location",
+    0x11 to "Customer", 0x16 to "Password", 0x17 to "Error flags", 0x1a to "Digital output", 0x1b to "Digital input",
+    0x1c to "Baud rate", 0x3a to "Dimensionless count", 0x60 to "Reset counter", 0x61 to "Cumulation counter",
+    0x74 to "Battery life remaining (days)",
+)
+
+/** The commonly sent codes of the 0xFD extension table. */
+private fun extFd(v: Int): Quantity? {
+    val c = v and 0x7f
+    if (c in 0x40..0x4f) return Quantity("Voltage", "V", (c and 0x0f) - 9)
+    if (c in 0x50..0x5f) return Quantity("Current", "A", (c and 0x0f) - 12)
+    val name = EXT_FD[c] ?: return null
+    return Quantity(name, "", 0, if (c == 0x17 || c == 0x1a || c == 0x1b) QKind.ID else QKind.NONE)
+}
+
+private val DATA_LEN = intArrayOf(0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, 0, 6, 0)
+private val PRINTABLE = Regex("^[\\x20-\\x7e]*$")
+private val DIGITS = Regex("^[0-9]+$")
+
+/**
+ * The data records of an unencrypted wireless M-Bus telegram (EN 13757-3): DIF and its extensions (function,
+ * storage number, tariff, sub-unit), VIF and its extensions, then the value in the coding the DIF names. Stops at
+ * the first record it cannot size; manufacturer data (DIF 0x0F / 0x1F) runs to the end and is shown as hex.
+ */
+fun mbusRecords(b: UBytes, from: Int, to: Int): List<MBusRecord> {
+    val out = ArrayList<MBusRecord>()
+    var i = from
+    while (i < to && out.size < 64) {
+        val dif = b[i++]
+        if (dif == 0x2f) continue                                     // idle filler
+        if (dif == 0x0f || dif == 0x1f) {
+            if (i < to) out.add(MBusRecord("Manufacturer data", hexN(b.sub(i, to), to - i), ""))
+            break
+        }
+        var storage = (dif shr 6) and 1; var tariff = 0; var subunit = 0; var shift = 1; var shiftT = 0; var shiftS = 0
+        var more = dif and 0x80
+        while (more != 0 && i < to) {
+            val dife = b[i++]
+            storage = storage or ((dife and 0x0f) shl shift); shift += 4
+            tariff = tariff or (((dife shr 4) and 3) shl shiftT); shiftT += 2
+            subunit = subunit or (((dife shr 6) and 1) shl shiftS); shiftS += 1
+            more = dife and 0x80
+        }
+        if (i >= to) break
+        var vif = b[i++]
+        val q: Quantity
+        if (vif == 0xfd || vif == 0xfb) {
+            val tbl = vif
+            if (i >= to) break
+            vif = b[i++]
+            q = (if (tbl == 0xfd) extFd(vif) else null) ?: Quantity("Extended quantity ${hex2(tbl)} ${hex2(vif and 0x7f)}", "", 0)
+        } else if ((vif and 0x7f) == 0x7c) {
+            val len = b[i++]                                          // a unit spelled out, sent backwards
+            val plain = StringBuilder()
+            for (k in len - 1 downTo 0) plain.append((if (i + k < b.size) b[i + k] else 32).toChar())
+            i += len
+            q = Quantity("Value", plain.toString(), 0)
+        } else if ((vif and 0x7f) == 0x7f) {
+            q = Quantity("Manufacturer-specific value", "", 0)
+        } else {
+            q = primaryVif(vif) ?: Quantity("Quantity ${hex2(vif and 0x7f)}", "", 0)
+        }
+        // VIF extensions (per time unit, corrections, error codes): kept as codes beside the name
+        val vifes = ArrayList<Int>()
+        while ((vif and 0x80) != 0 && i < to) { vif = b[i++]; vifes.add(vif and 0x7f) }
+        val code = dif and 0x0f
+        var len = DATA_LEN[code]
+        if (code == 0x0d) { len = b[i]; i++; if (len >= 0xc0) len = 0 }
+        if (code == 0x08 || i + len > to) break
+        val at = i
+        fun le(n: Int): Double { var v = 0.0; for (k in n - 1 downTo 0) v = v * 256 + b[at + k]; return v }
+        val value: String
+        if (code == 0) value = "(no data)"
+        else if (code == 0x0d) {
+            val sb = StringBuilder()
+            for (k in len - 1 downTo 0) sb.append(b[at + k].toChar())
+            val s = sb.toString()
+            value = if (PRINTABLE.matches(s)) s else hexN(b.sub(at, at + len), len)
+        } else if (code == 5) {
+            value = scaled(java.lang.Float.intBitsToFloat(le(4).toLong().toInt()).toDouble(), 0)
+        } else if (code >= 9) {
+            val sb = StringBuilder()
+            for (k in len - 1 downTo 0) { val x = b[at + k]; sb.append(Integer.toHexString(x shr 4)).append(Integer.toHexString(x and 0x0f)) }
+            val s = sb.toString()
+            val neg = s.startsWith("f")
+            val digits = if (neg) s.substring(1) else s
+            value = if (!DIGITS.matches(digits)) hexN(b.sub(at, at + len), len)
+                else if (q.kind != QKind.NONE) digits else scaled((if (neg) -1 else 1) * digits.toDouble(), q.exp)
+        } else {
+            val raw = le(len)
+            val v = if (raw >= Math.pow(2.0, (8 * len - 1).toDouble())) raw - Math.pow(2.0, (8 * len).toDouble()) else raw
+            value = if (q.kind == QKind.DATE && len == 2) dateG(raw.toLong())
+                else if (q.kind == QKind.DATETIME && len == 4) dateF(raw.toLong())
+                else if (q.kind == QKind.ID) java.math.BigDecimal(raw).toBigInteger().toString(16).uppercase().padStart(len * 2, '0')
+                else scaled(v, q.exp)
+        }
+        i += len
+        val tags = ArrayList<String>()
+        if (storage != 0) tags.add("stored #$storage")
+        if (tariff != 0) tags.add("tariff $tariff")
+        if (subunit != 0) tags.add("sub-unit $subunit")
+        if (vifes.isNotEmpty()) tags.add("ext ${vifes.joinToString(" ") { hex2(it) }}")
+        val base = "${FUNC[(dif shr 4) and 3]}${q.name}"
+        val name = base.replaceFirstChar { it.uppercaseChar() } + if (tags.isNotEmpty()) " (${tags.joinToString(", ")})" else ""
+        out.add(MBusRecord(name, value, if (q.kind != QKind.NONE) "" else q.unit))
+    }
+    return out
 }
 
 private fun emitMBus(ctx: DecodeCtx, out: MBusData, b1: Block1, mode: String): Int {
@@ -219,11 +400,16 @@ private fun emitMBus(ctx: DecodeCtx, out: MBusData, b1: Block1, mode: String): I
         if (b2.plOffset != 0) { rec["AC"] = hex2(b2.ac); rec["ST"] = hex2(b2.st); rec["CW"] = hex4(b2.cw) }
     }
     if (b2.qdsWalkBy != 0) rec["qds_walk_by"] = 1
-    // Records are not decoded, so say plainly when the reason is that they are locked away.
+    // Say plainly when the records are locked away.
     if (!b1.knxMode && b2.plOffset == 0) {
         if (b2.ellCi != 0 && b2.ellSecMode != 0) rec["payload_encrypted"] = 1
     } else if ((b2.cw and 0x0500) != 0) {
         rec["payload_encrypted"] = 1
+    } else if (b2.plOffset != 0 && !b1.knxMode) {
+        // In the clear: the records themselves (EN 13757-3), each with its quantity, value and unit.
+        val end = min(out.length - (if (b1.fmtB) 2 else 0), BUF_SIZE)
+        val recs = mbusRecords(out.data, b2.plOffset, end)
+        if (recs.isNotEmpty()) rec["records"] = recs.map { r -> "${r.name}: ${r.value}" + if (r.unit.isNotEmpty()) " " + r.unit else "" }
     }
     rec["mic"] = "CRC"
     ctx.emit(rec)

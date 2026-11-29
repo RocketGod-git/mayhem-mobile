@@ -83,28 +83,40 @@ private fun neptune(bits: BitBuffer, ctx: DecodeCtx, isBcd: Boolean): Int {
         base6[count++] = 6 * hi + lo
         k += 8
     }
+    val out = r900Data(base6, isBcd) ?: return DECODE_ABORT_EARLY
+    ctx.emit(out)
+    return 1
+}
+
+/**
+ * The R900's fields from its twenty-one base-6 values (each 0-35). Shared with the Utility Meters app, whose own
+ * chip-level receiver checks the Reed-Solomon parity first and then reads the fields the same way. Null for the
+ * packed-decimal reading when a nibble is above nine.
+ */
+fun r900Data(base6: IntArray, isBcd: Boolean): R433Data? {
     // Five bits from each base-6 value: 168 bits on the air become 105 of message.
     val packed = BitBuffer()
-    for (v in base6) for (s in 4 downTo 0) packed.addBit((v shr s) and 1)
+    for (i in 0 until 21) { val v = base6[i]; for (s in 4 downTo 0) packed.addBit((v shr s) and 1) }
     val b = packed.bytes(0, 0, 13 * 8)
     var consumption = ((b[9] shr 5).toLong() shl 24) or (b[6].toLong() shl 16) or (b[7].toLong() shl 8) or b[8].toLong()
     if (isBcd) {
+        // The same twenty-four bits hold six decimal digits, and the three Wrap bits go unused. A nibble above nine
+        // proves this is not one of those meters.
         var bcd = 0L
         for (i in 5 downTo 0) {
             val digit = ((consumption ushr (4 * i)) and 0x0f).toInt()
-            if (digit > 9) return DECODE_ABORT_EARLY
+            if (digit > 9) return null
             bcd = bcd * 10 + digit
         }
         consumption = bcd
     }
-    ctx.emit(data("model" to if (isBcd) "Neptune-R900BCD" else "Neptune-R900", "type" to "Meter", "id" to u32be(b, 0),
+    return data("model" to if (isBcd) "Neptune-R900BCD" else "Neptune-R900", "type" to "Meter", "id" to u32be(b, 0),
         "unkn1" to (b[4] shr 4), "metertype" to (b[4] and 0x0f), "unkn2" to (b[5] shr 5),
         "nouse" to ((b[5] shr 2) and 0x07),              // days without use, banded
         "backflow" to (b[5] and 0x03),                   // over 35 days: none, low, high
         "consumption" to consumption, "leak" to ((b[9] shr 2) and 0x07),
         "leaknow" to (b[9] and 0x03),                    // over 24 h: 1 intermittent, 2 continuous
-        "extra" to hexBytes(b, 3, 10)))
-    return 1
+        "extra" to hexBytes(b, 3, 10))
 }
 
 /*
@@ -187,8 +199,11 @@ private fun arad(d: RDevice, bits: BitBuffer, ctx: DecodeCtx): Int {
     return 1
 }
 
-/** Each utility is issued its own CRC init: an identifier, not a secret, so a passing frame also names who sent it. */
-private val GRIDSTREAM_CRC_INIT = listOf(
+/**
+ * Each utility is issued its own CRC init: an identifier, not a secret, so a passing frame also names who sent it.
+ * (seed, location, utility). Shared with the Utility Meters app's own Gridstream receiver.
+ */
+val GRIDSTREAM_CRC_INIT = listOf(
     Triple(0xe623, "Kansas City MO", "Evergy-Missouri West"), Triple(0x5fd6, "Dallas TX", "Oncor"),
     Triple(0xd553, "Austin TX", "Austin Energy"), Triple(0x45f8, "Dallas TX", "CoServ"),
     Triple(0x62c1, "Quebec CAN", "Hydro-Quebec"), Triple(0x23d1, "Seattle WA", "Seattle City Light"),

@@ -22,8 +22,15 @@ private fun meterType(ertType: Int): String = when (ertType and 0x0f) {
 
 /** No sync word: identified purely by a CRC over ten bytes coming out right. */
 private fun scm(d: RDevice, bits: BitBuffer, ctx: DecodeCtx): Int {
-    if (bits.bitsPerRow[0] != 96) return DECODE_ABORT_LENGTH
-    val b = bits.bb[0]
+    // The Manchester slicer opens every row with a zero (it takes the first rising edge for a mid-bit one), but this
+    // preamble starts with a one, so a clean frame comes out as that zero and 96 bits. Upstream only takes 96; the
+    // 97-bit form is read here too, without the leading zero.
+    var b = bits.bb[0]
+    if (bits.bitsPerRow[0] == 97 && (b[0] and 0x80) == 0) {
+        val s = UBytes(13)
+        for (i in 0 until 12) s[i] = ((b[i] shl 1) or (b[i + 1] shr 7)) and 0xff
+        b = s
+    } else if (bits.bitsPerRow[0] != 96) return DECODE_ABORT_LENGTH
     if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0) return DECODE_FAIL_SANITY
     if (crc16(b, 10, 0x6f63, 0, 2) != 0) return DECODE_FAIL_MIC
     ctx.emit(data("model" to "ERT-SCM", "id" to (((b[2] and 0x06) shl 23) or (b[7] shl 16) or (b[8] shl 8) or b[9]),
@@ -86,13 +93,14 @@ private fun idm(bits: BitBuffer, ctx: DecodeCtx, net: Boolean): Int {
     return 1
 }
 
-internal val METERS: List<RDevice> = listOf(
-    dev(149, "ERT standard consumption message (SCM)", Mod.OOK_MANCHESTER_ZEROBIT, 30, 0, 64, bands = BANDS,
-        what = "electricity, gas and water meters", decode = ::scm),
-    dev(154, "Standard consumption message plus (SCMplus)", Mod.OOK_MANCHESTER_ZEROBIT, 30, 0, 64, bands = BANDS,
-        what = "electricity, gas and water meters, the newer message", decode = ::scmPlus),
-    dev(160, "ERT interval data message (IDM)", Mod.OOK_MANCHESTER_ZEROBIT, 30, 0, 20000, gapLimit = 20000, bands = BANDS,
-        what = "meters reporting several hours of consumption history at a time") { _, bits, ctx -> idm(bits, ctx, false) },
-    dev(161, "ERT interval data message (IDM) for net meters", Mod.OOK_MANCHESTER_ZEROBIT, 30, 0, 20000, gapLimit = 20000, bands = BANDS,
-        what = "meters that measure generation as well as consumption") { _, bits, ctx -> idm(bits, ctx, true) },
-)
+/** The four ERT decoders by name: the Utility Meters app's chip-level receiver hands its checked packets to them. */
+val ERT_SCM: RDevice = dev(149, "ERT standard consumption message (SCM)", Mod.OOK_MANCHESTER_ZEROBIT, 30, 0, 64, bands = BANDS,
+    what = "electricity, gas and water meters", decode = ::scm)
+val ERT_SCM_PLUS: RDevice = dev(154, "Standard consumption message plus (SCMplus)", Mod.OOK_MANCHESTER_ZEROBIT, 30, 0, 64, bands = BANDS,
+    what = "electricity, gas and water meters, the newer message", decode = ::scmPlus)
+val ERT_IDM: RDevice = dev(160, "ERT interval data message (IDM)", Mod.OOK_MANCHESTER_ZEROBIT, 30, 0, 20000, gapLimit = 20000, bands = BANDS,
+    what = "meters reporting several hours of consumption history at a time") { _, bits, ctx -> idm(bits, ctx, false) }
+val ERT_NET_IDM: RDevice = dev(161, "ERT interval data message (IDM) for net meters", Mod.OOK_MANCHESTER_ZEROBIT, 30, 0, 20000, gapLimit = 20000, bands = BANDS,
+    what = "meters that measure generation as well as consumption") { _, bits, ctx -> idm(bits, ctx, true) }
+
+internal val METERS: List<RDevice> = listOf(ERT_SCM, ERT_SCM_PLUS, ERT_IDM, ERT_NET_IDM)

@@ -43,7 +43,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     CB("CB Radio", "all 40 channels at once", "Receive"),
     GMRS("GMRS", "all 30 channels and MURS at once", "Receive"),
     APRS("Ham Map", "APRS · FT8 · JS8", "Receive"),
-    ERT("Utility Meters", "ERT · Gridstream · 802.15.4g", "Receive"),
+    ERT("Utility Meters", "ERT · R900 · ORION · M-Bus · Gridstream", "Receive"),
     BTLE("Bluetooth", "BLE advertising · 2.4 GHz", "Receive"),
     SAT("Satellites", "track and decode", "Receive"),
     SATCOM("Satcom", "Inmarsat · EGC · Aero ACARS", "Receive"),
@@ -90,7 +90,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         CB -> "CB · 26.965–27.405 MHZ · AM · FM · SSB"
         GMRS -> "GMRS · FRS · MURS · NFM · CTCSS · DCS"
         APRS -> "APRS · AX.25 · 144.390 MHZ"
-        ERT -> "ERT · GRIDSTREAM · 802.15.4G"
+        ERT -> "ERT · R900 · ORION · M-BUS · GRIDSTREAM"
         BTLE -> "BLE · ADVERTISING · 2.4 GHZ"
         SAT -> "SGP4 · DOPPLER · APT · LRPT · AX.25"
         SATCOM -> "INMARSAT · STD-C EGC · AERO · L-BAND"

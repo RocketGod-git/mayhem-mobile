@@ -57,12 +57,15 @@ import com.rocketgod.mayhem.core.SdrEngine
 import com.rocketgod.mayhem.core.apps.MeshDecoder
 import com.rocketgod.mayhem.core.apps.MeshDevice
 import com.rocketgod.mayhem.core.apps.MeshNet
+import com.rocketgod.mayhem.core.r433.jsRound
+import com.rocketgod.mayhem.core.r433.jsStr
 import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Meters: ERT meters, the hopping mesh networks and Gridstream meters, all heard at once. DEVICES shows every device
+ * Meters: every utility meter the rtl_433 meter decoders read (Itron ERT, Neptune R900, Badger ORION, Master Meter,
+ * wireless M-Bus), the hopping mesh networks and Gridstream meters, all heard at once. DEVICES shows every device
  * live; MAP puts the ones that broadcast a position where they say they are (only positions decoded off the air:
  * this device's own location is not used), with the mesh links between them. A tap on a card or a pin opens
  * everything decoded from that device.
@@ -150,7 +153,7 @@ fun MetersScreen(accent: Color) {
     PacketFrame(accent, Apps.metersLog, tag = "METERS", title = "UTILITY METERS", roomy = true, waterfall = wf,
         onWaterfall = { Apps.setWaterfall(MayhemApp.ERT, !wf) }, controls = {
         PresetTiles(accent, listOf(Preset("904.0", "low", 904_000_000L), Preset("911.6", "lower mid", 911_600_000L), Preset("916.0", "mid", 916_000_000L),
-            Preset("920.0", "upper mid", 920_000_000L), Preset("925.0", "high", 925_000_000L)))
+            Preset("920.0", "upper mid", 920_000_000L), Preset("925.0", "high", 925_000_000L), Preset("868.6 EU", "M-Bus", 868_600_000L)))
         val why = Radio.rateWhy(MeshDecoder.RATE)
         val whyWide = Radio.rateWhy(MeshDecoder.WIDE)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
@@ -172,7 +175,7 @@ fun MetersScreen(accent: Color) {
                 if (nets.isEmpty() && ertCount == 0) Text(if (bursts > 0) "$bursts bursts heard, no network locked yet" else "watching the band for meters",
                     color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                 for (n in nets.take(3)) NetLine(n, accent)
-                if (ertCount > 0) Text("ERT · $ertCount meters", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
+                if (ertCount > 0) Text("METERS · ${meterCounts(devices)}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
             }
             switcher(true, Modifier.fillMaxWidth())
             stage(Modifier.fillMaxWidth().weight(1f))
@@ -185,12 +188,26 @@ fun MetersScreen(accent: Color) {
     }
 }
 
+/** What a meter card says it is: ELECTRIC METER, WATER METER, ... */
+private fun meterKind(commodity: String): String {
+    val c = commodity.lowercase()
+    return if (c == "electric" || c == "gas" || c == "water" || c == "heat") "${c.uppercase()} METER" else if (c.isNotEmpty() && c != "unknown") "METER · ${c.uppercase()}" else "UTILITY METER"
+}
+
+/** The meters heard, by what they measure: 3 electric · 2 water. */
+private fun meterCounts(devs: List<MeshDevice>): String {
+    val c = LinkedHashMap<String, Int>()
+    for (d in devs) if (d.net == MeshDecoder.ERT) { val k = d.commodity.ifEmpty { "unknown" }.lowercase(); c[k] = (c[k] ?: 0) + 1 }
+    return c.entries.sortedByDescending { it.value }.joinToString(" · ") { "${it.value} ${it.key}" }
+}
+
 @Composable
 private fun NetLine(n: MeshNet, accent: Color) {
     val d = rememberDims()
     val span = if (n.hiHz > n.loHz) "%.2f–%.2f MHz".format(n.loHz / 1e6, n.hiHz / 1e6) else "%.3f MHz".format(n.loHz / 1e6)
     val name = when (n.sync) { MeshDecoder.GRIDSTREAM -> "GRIDSTREAM"; MeshDecoder.SUN -> "802.15.4g SUN"; else -> "NETWORK ${MeshDecoder.syncName(n.sync)}" }
-    Text("$name · ${n.frames} frames · ${n.channels.size} channels · $span", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold,
+    val who = if (n.utilities.isNotEmpty()) " · " + n.utilities.joinToString(", ") else ""
+    Text("$name$who · ${n.frames} frames · ${n.channels.size} channels · $span", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold,
         fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
@@ -201,7 +218,7 @@ private fun MeshDetail(dev: MeshDevice, accent: Color, modifier: Modifier, onMap
     val shape = RoundedCornerShape(d.dp(14f))
     val scroll = rememberScrollState()
     val kind = when (dev.net) {
-        MeshDecoder.ERT -> "ERT METER"
+        MeshDecoder.ERT -> meterKind(dev.commodity)
         MeshDecoder.GRIDSTREAM -> "GRIDSTREAM METER"
         MeshDecoder.SUN -> "802.15.4g NODE"
         else -> "MESH NODE · ${MeshDecoder.syncName(dev.net)}"
@@ -217,6 +234,12 @@ private fun MeshDetail(dev: MeshDevice, accent: Color, modifier: Modifier, onMap
             if (onMap != null) ToggleBox("MAP", false, accent, Modifier.fillMaxHeight()) { onMap() }
             if (onCards != null) ToggleBox("CARDS", false, accent, Modifier.fillMaxHeight()) { onCards() }
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { onClose() }
+        }
+        val iv = dev.intervals
+        if (iv != null) Column(Modifier.fillMaxWidth().padding(bottom = d.dp(2f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
+            Text("INTERVAL HISTORY", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
+            Text(dev.intervalNote, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f))
+            MeterBars(iv, accent, Modifier.fillMaxWidth().height(d.dp(70f)))
         }
         SelectionContainer {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
@@ -255,9 +278,9 @@ private fun MeshDeviceCard(dev: MeshDevice, accent: Color, centerHz: Long, rate:
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             Text(dev.label, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(if (dev.label.length > 2) 18f else 30f))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(if (ert) "ERT METER" else if (gs) "GRIDSTREAM METER" else if (sun) "802.15.4g NODE" else "TRANSMITTER", color = Palette.ink, fontFamily = Mono,
+                Text(if (ert) meterKind(dev.commodity) else if (gs) "GRIDSTREAM METER" else if (sun) "802.15.4g NODE" else "TRANSMITTER", color = Palette.ink, fontFamily = Mono,
                     fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1)
-                Text(if (ert) "${dev.ertKind} · ${dev.commodity}" else if (gs) (if (dev.lat != null) "POSITION ON AIR" else "LANDIS+GYR") else if (sun) "NET " + (dev.fields.firstOrNull { it.name == "NETWORK ID" }?.value ?: "").replace(" ", "") else "NET ${MeshDecoder.syncName(dev.net)}",
+                Text(if (ert) dev.ertKind else if (gs) (if (dev.utility.isNotEmpty()) dev.utility.replace(UTILITY_PLACE, "") else if (dev.lat != null) "POSITION ON AIR" else "LANDIS+GYR") else if (sun) "NET " + (dev.fields.firstOrNull { it.name == "NETWORK ID" }?.value ?: "").replace(" ", "") else "NET ${MeshDecoder.syncName(dev.net)}",
                     color = if (dev.lat != null) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
                 if (dev.address >= 0) Text("NODE ID %06X · %d".format(dev.address, dev.address), color = accent, fontFamily = Mono,
                     fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1)
@@ -269,9 +292,21 @@ private fun MeshDeviceCard(dev: MeshDevice, accent: Color, centerHz: Long, rate:
         // clock row (consumption for an ERT meter)
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             if (ert) {
-                Text("${dev.cons}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-                Text(if (dev.cons > dev.consFirst) "+${dev.cons - dev.consFirst} SINCE HEARD" else "CONSUMPTION", color = Palette.muted, fontFamily = Mono,
-                    fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
+                val u = if (dev.unit.isNotEmpty()) " ${dev.unit}" else ""
+                val up = jsRound((dev.cons - dev.consFirst) * 1000) / 1000
+                if (dev.cons < 0) {
+                    Text("--", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
+                    Text("NO REGISTER IN ITS FRAMES", color = Palette.muted, fontFamily = Mono,
+                        fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
+                } else {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(jsStr(dev.cons), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
+                        if (u.isNotEmpty()) Text(u, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f),
+                            modifier = Modifier.padding(start = d.dp(3f), bottom = d.dp(3f)))
+                    }
+                    Text(if (up > 0) "+${jsStr(up)}$u SINCE HEARD" else if (dev.unit.isNotEmpty()) "READING" else "REGISTER COUNT", color = Palette.muted, fontFamily = Mono,
+                        fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
+                }
                 Text("${dev.frames} readings", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(3f)))
             } else {
                 val c = dev.clockAt(now)
@@ -294,7 +329,9 @@ private fun MeshDeviceCard(dev: MeshDevice, accent: Color, centerHz: Long, rate:
             }
         }
         if (!ert) HopTrail(dev, accent, centerHz, rate, now, Modifier.fillMaxWidth().height(d.dp(46f)))
-        if (ert) ConsSpark(dev, accent, Modifier.fillMaxWidth().height(d.dp(34f))) else SnrSpark(dev, accent, Modifier.fillMaxWidth().height(d.dp(24f)))
+        val iv = dev.intervals
+        if (ert && iv != null) MeterBars(iv, accent, Modifier.fillMaxWidth().height(d.dp(34f)))
+        else if (ert) ConsSpark(dev, accent, Modifier.fillMaxWidth().height(d.dp(34f))) else SnrSpark(dev, accent, Modifier.fillMaxWidth().height(d.dp(24f)))
         Text(dev.lastHex, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -327,7 +364,27 @@ private fun HopTrail(dev: MeshDevice, accent: Color, centerHz: Long, rate: Int, 
     }
 }
 
-/** An ERT meter's consumption across its readings, as a rising line. */
+/** A Gridstream utility as "Oncor (Dallas TX)": the card shows the name alone. */
+private val UTILITY_PLACE = Regex(" \\(.*\\)$")
+
+/** An interval history as bars, newest at the left as the meter sends it. */
+@Composable
+private fun MeterBars(v: List<Int>, accent: Color, modifier: Modifier) {
+    val back = Palette.paper
+    Canvas(modifier) {
+        val w = size.width; val h = size.height
+        drawRoundRect(back.copy(alpha = 0.55f), cornerRadius = CornerRadius(6.dp.toPx()))
+        val n = v.size
+        if (n == 0) return@Canvas
+        val top = max(1, v.max()).toFloat(); val bw = w / n
+        for ((i, x) in v.withIndex()) {
+            val bh = h * x / top
+            drawRect(accent.copy(alpha = 0.75f), Offset(i * bw + 0.5f, h - bh), androidx.compose.ui.geometry.Size(max(0.5f, bw - 1), bh))
+        }
+    }
+}
+
+/** A meter's register across its readings, as a rising line. */
 @Composable
 private fun ConsSpark(dev: MeshDevice, accent: Color, modifier: Modifier) {
     val v = dev.consHistory
@@ -339,7 +396,7 @@ private fun ConsSpark(dev: MeshDevice, accent: Color, modifier: Modifier) {
     }
     Canvas(modifier) {
         val w = size.width; val h = size.height
-        val lo = v.min(); val hi = v.max(); val span = max(hi - lo, 1L).toDouble()
+        val lo = v.min(); val hi = v.max(); val span = if (hi > lo) hi - lo else 1.0
         val pts = v.mapIndexed { i, c -> Offset(w * i / (v.size - 1), h - h * ((c - lo) / span).toFloat()) }
         val path = Path().apply { moveTo(pts[0].x, pts[0].y); for (p in pts.drop(1)) lineTo(p.x, p.y) }
         drawPath(path, accent.copy(alpha = 0.9f), style = Stroke(1.6.dp.toPx()))

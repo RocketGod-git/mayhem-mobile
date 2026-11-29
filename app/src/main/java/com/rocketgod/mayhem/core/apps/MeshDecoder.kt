@@ -7,6 +7,10 @@ import com.rocketgod.mayhem.core.PacketLog
 import com.rocketgod.mayhem.core.ham.ChannelDecimator
 import com.rocketgod.mayhem.core.ham.ComplexFirDecimator
 import com.rocketgod.mayhem.core.ham.lowpassTaps
+import com.rocketgod.mayhem.core.r433.devices.GRIDSTREAM_CRC_INIT
+import com.rocketgod.mayhem.core.r433.fixed
+import com.rocketgod.mayhem.core.r433.jsRound
+import com.rocketgod.mayhem.core.r433.jsStr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,7 +45,7 @@ data class MeshFrame(
     var crcOk: Boolean = false,
     /** Gridstream only: the length field matches the bytes received (the CRC seed differs by utility). */
     var lenOk: Boolean = false,
-    /** 802.15.4g only: the CRC-16 start the frame passed with. */
+    /** 802.15.4g: the CRC-16 start the frame passed with. Gridstream: the utility seed that checked it (0 for none). */
     val crcInit: Int = 0,
     /** The 9C··15 network only: the channel byte its sync word carries (-1 otherwise). */
     val tag: Int = -1,
@@ -60,6 +64,8 @@ data class MeshNet(
     var bestSnr: Int = 0,
     /** Gridstream LAN addresses with a good CRC. */
     var meters: Set<Long> = emptySet(),
+    /** Gridstream: the utilities whose CRC seeds checked its frames. */
+    var utilities: List<String> = emptyList(),
 )
 
 data class MeshHop(val hz: Long, val ms: Long)
@@ -103,10 +109,18 @@ data class MeshDevice(
     var uptimeMs: Long = 0,
     /** Times the hop clock jumped to a new count (a resync). */
     var resyncs: Int = 0,
-    /** ERT only: the packet kind, commodity, and consumption (first and latest). */
+    /** Meters: the protocol, commodity, and consumption (first and latest). */
     var ertKind: String = "", var commodity: String = "",
-    var consFirst: Long = -1, var cons: Long = -1,
-    var consHistory: List<Long> = emptyList(),
+    var consFirst: Double = -1.0, var cons: Double = -1.0,
+    var consHistory: List<Double> = emptyList(),
+    /** Meters: maker, what the register counts in ("" for a bare count), the interval history (Itron IDM) and its note. */
+    var maker: String = "", var unit: String = "", var intervals: List<Int>? = null, var intervalNote: String = "",
+    /** Meters: interval counter readings (count, ms), to work out the interval length. */
+    var ivMarks: List<Pair<Int, Long>> = emptyList(),
+    /** Gridstream: the utility whose CRC seed checks this meter's frames. */
+    var utility: String = "",
+    /** Meters: the card's key and the id it shows, set from the reading (protocol family and meter id). */
+    var meterKey: String = "", var meterLabel: String = "",
     /** Gridstream: position from the WAN address (the most-heard one wins), its node color, and every decoded field. */
     var lat: Double? = null, var lon: Double? = null, var posColor: Int = 0,
     var wanVotes: Map<Long, Int> = emptyMap(),
@@ -120,9 +134,9 @@ data class MeshDevice(
     /** Gridstream: how many frames from other meters were addressed to it. */
     var addressed: Int = 0,
 ) {
-    val key: String get() = "$net/$id"
+    val key: String get() = meterKey.ifEmpty { "$net/$id" }
     val label: String get() = when (net) {
-        MeshDecoder.ERT -> id.toString()
+        MeshDecoder.ERT -> meterLabel.ifEmpty { id.toString() }
         MeshDecoder.GRIDSTREAM -> "%08X".format(id)
         MeshDecoder.SUN -> "%014X".format(id)
         MeshDecoder.FAST -> "106 kbaud"
@@ -185,6 +199,8 @@ object GridstreamWan {
  *    makes the same network read the same on every radio.
  * 4. Landis+Gyr Gridstream (sync of 0xAA bytes, then UART-framed 00 FF) is recognized as such: bytes deframed and the
  *    CRC-16/CCITT checked with the published utility seeds, and a beacon's meter LAN address read out.
+ * 5. Every burst none of those claim goes to the rtl_433 meter decoders ([MeterBursts]), in the channel step 2 made:
+ *    Itron ERT, Badger ORION, Master Meter Dialog3G, wireless M-Bus, Apator and RADIAN, each a card with its fields.
  */
 class MeshDecoder(private val log: PacketLog) : IqProcessor {
     /** Where the radio is tuned (for the frequencies shown); set by the app. */
@@ -374,16 +390,20 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
     /** True when an 802.15.4g frame was found. [tail]: only that is looked for, in the last 40 ms. */
     private fun demod(b: Burst, tail: Boolean = false): Boolean {
         val dur = (b.last - b.start).toDouble() / rate
-        if (dur < 0.002) return false
+        // under 2 ms is too short for the mesh networks, but a 100 kb/s ORION frame is about 1.5 ms: those go to the meter decoders alone
+        val short = dur < 0.002
+        if (short && (tail || dur < 0.0008)) return false
         if (!tail) count++
         val n = N
         val offHz = (b.bin - n / 2) * rate / n
+        // the finder looks every HOP samples: a burst's start is the first look that saw it (a look earlier is margin
+        // enough), but it can still be on for up to a look after the last one that did, so its end gets two
         val edge = max(HOP, rate / 2000).toLong()
         // a long burst is a wake-up preamble with its frame at the end: only the last 40 ms are demodulated
         val long = tail || dur > 0.06
         var from = max(b.start - edge, written - ringMask + 1)
         if (long) from = max(from, b.last + edge - (rate * 0.04).toLong())
-        val to = min(written, b.last + edge)
+        val to = min(written, b.last + 2 * edge)
         val len = (to - from).toInt()
         if (len < 256) return false
         // mix the burst to DC
@@ -403,6 +423,9 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
         val z0 = FloatArray(chan.outSize(len))
         val m0 = chan.process(mixed, len, z0)
         val fs = rate.toDouble() / dec
+        // the meter decoders read this same channel (a copy: they move it onto the burst's carrier)
+        val toMeters = { meterChannel(z0.copyOf(2 * m0), m0, fs, offHz, rnd(10 * log10(b.peak.toDouble())).toInt()) }
+        if (short) { toMeters(); return false }
         if (sun(mixed, len, offHz, rnd(10 * log10(b.peak.toDouble())).toInt(), dur)) return true
         if (long) return false
         if (dur <= 0.009 && fast(mixed, len, offHz, rnd(10 * log10(b.peak.toDouble())).toInt(), dur)) return true
@@ -432,7 +455,7 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
             if (f != null) { publish(f); for (x in extraFrames.toList()) publish(x); extraFrames.clear(); return false }
         }
         // not FSK: try it as on-off keying at 32768 chips a second (Neptune R900 water meters)
-        ook(z, a, e, fs, centerOf() + offHz.toLong(), snr)
+        if (!ook(z, a, e, fs, centerOf() + offHz.toLong(), snr)) toMeters()
         return false
     }
 
@@ -567,12 +590,12 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
      * An on-off burst in its own channel: the envelope, chips at 32768 a second at the phase with the widest swing,
      * the R900 preamble looked for in them (a chip or two wrong allowed), and the 168 chips after it decoded.
      */
-    private fun ook(z: FloatArray, a: Int, e: Int, fs: Double, hz: Long, snr: Int) {
+    private fun ook(z: FloatArray, a: Int, e: Int, fs: Double, hz: Long, snr: Int): Boolean {
         val spc = fs / 32768.0
-        if (spc < 3) return
+        if (spc < 3) return false
         val env = FloatArray(e - a + 1) { sqrt(z[2 * (a + it)] * z[2 * (a + it)] + z[2 * (a + it) + 1] * z[2 * (a + it) + 1]) }
         val n = (env.size / spc).toInt() - 1
-        if (n < 200) return
+        if (n < 200) return false
         val sorted = env.sortedArray(); val thr = (sorted[sorted.size / 20] + sorted[sorted.size * 19 / 20]) / 2
         var bestPh = 0.0; var bestSwing = -1f
         for (p in 0 until 8) {
@@ -590,10 +613,29 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
                 val r = ErtDecoder.decodeR900(p)
                 if (r != null) {
                     log.add("%.3f +%d dB ".format(hz / 1e6, snr) + r.line)
-                    ertReading("R900", r.id, "water", r.cons, r.extra + listOf("FREQUENCY" to "%.4f MHz".format(hz / 1e6), "SIGNAL" to "+$snr dB"))
-                    return
+                    meterHit(MeterHit(r.data, r.bcd), hz, snr)
+                    return true
                 }
             }
+        }
+        return false
+    }
+
+    /** The rtl_433 meter decoders, on one burst the finder isolated. */
+    val meterRx = MeterBursts()
+
+    /** The rtl_433 meter decoders on a burst's channel ([z] at [fs]). */
+    private fun meterChannel(z: FloatArray, n: Int, fs: Double, offHz: Double, snr: Int) {
+        val hits = meterRx.channel(z, n, fs)
+        val hz = centerOf() + (offHz + meterRx.carrierHz).toLong()
+        for (h in hits) {
+            val r = meterReading(h.data)
+            if (r != null) {
+                val c = r.cons
+                log.add("%.3f +%d dB %s ID %s %s".format(hz / 1e6, snr, r.protocol.uppercase(), r.id, r.commodity) +
+                    if (c != null) " · ${jsStr(c)}" + (if (r.unit.isNotEmpty()) " " + r.unit else "") else "")
+            }
+            meterHit(h, hz, snr)
         }
     }
 
@@ -644,15 +686,17 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
             if (bytes.size < 6) trace?.invoke("GS short baud $baud inv $inv ${bytes.size}B bits " + (p until min(bits.size, p + 90)).joinToString("") { bits[it].toString() })
             // the 24-bit start turns up by chance in a busy band: a real frame carries at least its 6-byte header
             if (bytes.size < 6) continue
-            var ok = false; var lenOk = false
+            var ok = false; var lenOk = false; var seed: Int? = null
             if (bytes.size >= 8) {
                 val ln = (bytes[4] shl 8) or bytes[5]
                 if (ln >= 4 && bytes.size >= 6 + ln) {
-                    ok = GS_SEEDS.any { crcCcitt(bytes, 2, 6 + ln, it) == 0 || crcCcitt(bytes, 6, 6 + ln, it) == 0 }
+                    val bs = bytes
+                    seed = GS_SEEDS.firstOrNull { crcCcitt(bs, 2, 6 + ln, it) == 0 || crcCcitt(bs, 6, 6 + ln, it) == 0 }
+                    ok = seed != null
                     bytes = ArrayList(bytes.subList(0, 6 + ln)); lenOk = true
                 }
             }
-            return MeshFrame(now(), hz, snr, GRIDSTREAM, baud, bytes, dur * 1000, crcOk = ok, lenOk = lenOk)
+            return MeshFrame(now(), hz, snr, GRIDSTREAM, baud, bytes, dur * 1000, crcOk = ok, lenOk = lenOk, crcInit = seed ?: 0)
         }
         // any other network: an alternating preamble of 16+ bits, then its sync word
         // the first alternating run of 16+ bits (noise ahead of the burst makes short ones)
@@ -741,6 +785,7 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
         net.loHz = min(net.loHz, f.hz); net.hiHz = max(net.hiHz, f.hz)
         net.lastHex = f.bytes.take(24).joinToString(" ") { "%02X".format(it) }
         net.lastMs = f.ms; net.bestSnr = max(net.bestSnr, f.snrDb)
+        if (f.sync == GRIDSTREAM && f.crcOk) { val u = gsUtility(f.crcInit); if (u.isNotEmpty() && !net.utilities.contains(u)) net.utilities = net.utilities + u }
         if (f.sync == GRIDSTREAM && f.crcOk && f.bytes.size >= 30 && f.bytes[2] == 0x2A && f.bytes[3] == 0x55) net.meters = net.meters + u32(f.bytes, 26)
         netMap[f.sync] = net
         if (f.sync >= 0 && f.bytes.size >= 2) heads.getOrPut(f.sync) { HashMap() }.merge((f.bytes[0] shl 8) or f.bytes[1], 1, Int::plus)
@@ -837,6 +882,7 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
         fun put(d: MeshDevice) { devMap["$GRIDSTREAM/${d.id}"] = d }
         fun heard(d: MeshDevice) {
             d.frames++; d.lastMs = f.ms
+            if (f.crcOk) { val u = gsUtility(f.crcInit); if (u.isNotEmpty()) d.utility = u }
             d.hops = (d.hops + MeshHop(f.hz, f.ms)).takeLast(48)
             d.snr = (d.snr + f.snrDb).takeLast(60)
             d.lengths = d.lengths + b.size
@@ -853,7 +899,9 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
             // a position is shown only once two beacons agree on it: where the utility's CRC seed is unknown a frame
             // passes on its length alone, and one with a flipped bit in its WAN address decodes to a point kilometers away
             val best = d.wanVotes.maxByOrNull { it.value }
-            val p = if (best != null && best.value >= 2) GridstreamWan.decode(best.key) else null
+            // a frame whose CRC checked with its utility's seed has its WAN address right the first time
+            if (f.crcOk) d.wanVotes = d.wanVotes + (wan to max(d.wanVotes[wan] ?: 0, 2))
+            val p = if (best != null && (best.value >= 2 || (d.wanVotes[best.key] ?: 0) >= 2)) GridstreamWan.decode(best.key) else null
             if (p != null) { d.lat = p.lat; d.lon = p.lon; d.posColor = p.color } else { d.lat = null; d.lon = null }
         }
         fun posText(d: MeshDevice): String {
@@ -891,7 +939,8 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
                 MeshField("HOP CLOCK", "%.2f s into the 168 s cycle · channel slot %d of 240".format(d.clock / 100.0, d.clock / 70 % 240)),
                 MeshField("TX FLAGS", if (b.size >= 39) "%s (transmit status %X)".format(hex(b, 37, 39), b[38] and 0x0F) else "-"),
                 MeshField("TRAILER", if (b.size > 41) hex(b, 39, b.size - 2) else "-"),
-                MeshField("CRC", hex(b, b.size - 2, b.size) + if (f.crcOk) " · ok (known seed)" else " · length ok, utility seed unknown"),
+                MeshField("CRC", hex(b, b.size - 2, b.size) + if (f.crcOk) " · ok (${gsUtility(f.crcInit).ifEmpty { "known seed" }})" else " · length ok, utility seed unknown"),
+                MeshField("UTILITY", if (f.crcOk) gsUtility(f.crcInit).ifEmpty { "-" } else "not known (its CRC seed is not in the table yet)"),
             ))
             put(d)
         } else if (b[3] == 0xD5 && b.size >= 15) {
@@ -1032,23 +1081,62 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
         devMap[key] = d
     }
 
-    /** An ERT reading from ErtDecoder: the meter joins the device list with its consumption. */
-    fun ertReading(kind: String, id: Long, commodity: String, cons: Long, extra: List<Pair<String, String>> = emptyList()) {
+    /**
+     * A meter frame, from any of the meter receivers: the meter joins the device list with its register, every field,
+     * its interval history and where it was heard. The same transmission heard twice (the chip-level ERT receiver and
+     * the burst decoders both run at the narrower spans) counts once.
+     */
+    fun meterHit(h: MeterHit, hz: Long?, snr: Int?) {
         if (pendingClear) { pendingClear = false; doClear() }
+        val r = meterReading(h.data) ?: return
+        val alt = h.alt?.let { meterReading(it) }
         val ms = now()
-        val uid = id and 0xFFFF_FFFFL
-        val key = "$ERT/$uid"
-        val d = devMap[key] ?: MeshDevice(ERT, uid, firstMs = ms)
-        d.frames++; d.lastMs = ms
-        d.ertKind = kind; d.commodity = commodity
-        if (d.consFirst < 0) d.consFirst = cons
-        d.cons = cons
-        if (d.consHistory.lastOrNull() != cons) d.consHistory = (d.consHistory + cons).takeLast(60)
-        d.fields = listOf(MeshField("PROTOCOL", if (kind == "R900") "Neptune R900" else "Itron ERT $kind"), MeshField("METER ID", "$id"),
-            MeshField("COMMODITY", commodity), MeshField("CONSUMPTION", "$cons"),
-            MeshField("SINCE FIRST HEARD", "+${cons - d.consFirst}"), MeshField("READINGS", "${d.frames}")) +
-            extra.map { MeshField(it.first, it.second) }
-        d.hops = (d.hops + MeshHop(0, ms)).takeLast(48)
+        val key = "$ERT/${r.key}"
+        val d = devMap[key] ?: MeshDevice(ERT, r.num, firstMs = ms)
+        d.meterKey = key; d.meterLabel = r.id
+        val repeat = d.lastMs > 0 && ms - d.lastMs < 2000 && d.cons == (r.cons ?: -1.0)
+        if (!repeat) d.frames++
+        d.lastMs = ms
+        d.ertKind = r.protocol; d.commodity = r.commodity; d.maker = r.maker; d.unit = r.unit
+        val rc = r.cons
+        if (rc != null) {
+            if (d.consFirst < 0) d.consFirst = rc
+            d.cons = rc
+            if (d.consHistory.lastOrNull() != rc) d.consHistory = (d.consHistory + rc).takeLast(60)
+        }
+        if (r.intervals != null) { d.intervals = r.intervals; d.intervalNote = r.intervalNote }
+        val ic = r.intervalCount
+        if (ic != null && !repeat) d.ivMarks = (d.ivMarks + (ic to ms)).takeLast(8)
+        if (hz != null) d.hops = (d.hops + MeshHop(hz, ms)).takeLast(48)
+        if (snr != null && !repeat) d.snr = (d.snr + snr).takeLast(60)
+        if (r.raw.isNotEmpty()) d.lastHex = r.raw.replace(RAW_LEN, "").uppercase()
+        val head = arrayListOf(MeshField("PROTOCOL", r.protocol), MeshField("MAKER", r.maker.ifEmpty { "-" }), MeshField("METER ID", r.id),
+            MeshField("COMMODITY", r.commodity))
+        if (rc != null) {
+            val u = if (r.unit.isNotEmpty()) " ${r.unit}" else ""
+            head.add(MeshField("READING", "${jsStr(rc)}$u"))
+            head.add(MeshField("SINCE FIRST HEARD", "+${jsStr(jsRound((rc - d.consFirst) * 1000) / 1000)}$u"))
+            val rate = useRate(d)
+            if (rate.isNotEmpty()) head.add(MeshField("USE RATE", rate))
+        }
+        val iv = intervalLength(d.ivMarks)
+        if (iv.isNotEmpty()) head.add(MeshField("INTERVAL LENGTH", iv))
+        head.add(MeshField("READINGS", "${d.frames}"))
+        if (hz != null) head.add(MeshField("FREQUENCY", "%.4f MHz".format(hz / 1e6)))
+        if (snr != null) head.add(MeshField("SIGNAL", "+$snr dB"))
+        val body = r.fields.map { MeshField(it.first, it.second) }
+        val more = ArrayList<MeshField>()
+        if (alt != null) {
+            more.add(MeshField("──", if (alt.protocol == r.protocol) "READ AS PACKED DECIMAL" else "READ AS ${alt.protocol.uppercase()}"))
+            val ac = alt.cons
+            if (ac != null) more.add(MeshField("READING", jsStr(ac) + if (alt.unit.isNotEmpty()) " " + alt.unit else ""))
+            for ((n, v) in alt.fields) {
+                val first = alt.fields.firstOrNull { it.first == n }?.second
+                if (r.fields.none { (m, w) -> m == n && w == first }) more.add(MeshField(n, v))
+            }
+            more.add(MeshField("NOTE", "the frame does not say which reading is meant; both are shown"))
+        }
+        d.fields = head + body + more + (if (r.raw.isNotEmpty()) listOf(MeshField("RAW FRAME", r.raw)) else emptyList())
         devMap[key] = d
         flush()
     }
@@ -1154,13 +1242,14 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
         _nets.value = nets
         _bursts.value = count
         _links.value = linkSet.toList()
-        // a card for: every ERT meter; a Gridstream meter heard twice, or addressed by others three times (one
-        // reference alone is as likely a bit error in an id); a device of a network that is really there
+        // a card for: every meter; a Gridstream meter heard twice, or addressed by others three times (one reference
+        // alone is as likely a bit error in an id), or once with its utility's CRC; a device of a network that is really there
         val shown = nets.map { it.sync }.toSet()
         _devices.value = devMap.values.filter { d ->
             when (d.net) {
                 ERT -> true
-                GRIDSTREAM -> d.frames >= 2 || d.addressed >= 3
+                // (a frame whose CRC checked with its utility's seed has its id right the first time)
+                GRIDSTREAM -> d.frames >= 2 || d.addressed >= 3 || d.utility.isNotEmpty()
                 SUN, FAST -> true
                 else -> d.frames >= 5 && shown.contains(d.net)
             }
@@ -1251,8 +1340,34 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
          *  4-10, ... a counter at 19 and the 6-byte network ID at 20-25. Other 802.15.4g networks have their own
          *  layouts and are counted, not carded. */
         fun sunLayout(f: MeshFrame): Boolean = f.crcInit == 0x1877 && f.bytes.size >= 26
-        /** Utility seeds for Gridstream's CRC (CoServ, Oncor), from the RECESSIM wiki. */
-        val GS_SEEDS = intArrayOf(0x45F8, 0x5FD6)
+        /** Utility seeds for Gridstream's CRC: each utility has its own (CoServ and Oncor from the RECESSIM wiki, the rest from rtl_433's table). */
+        val GS_SEEDS: IntArray = GRIDSTREAM_CRC_INIT.map { it.first }.toIntArray()
+        /** The utility a Gridstream seed belongs to: "Oncor (Dallas TX)", or "" for none. */
+        fun gsUtility(seed: Int): String { val u = GRIDSTREAM_CRC_INIT.firstOrNull { it.first == seed }; return if (u != null) "${u.third} (${u.second})" else "" }
+        private val RAW_LEN = Regex("^\\{\\d+\\}")
+
+        /** Use per hour from the register's first and latest readings, once they differ. */
+        fun useRate(d: MeshDevice): String {
+            val h = d.consHistory
+            if (h.size < 2 || d.lastMs <= d.firstMs) return ""
+            val hours = (d.lastMs - d.firstMs) / 3_600_000.0; val dv = d.cons - d.consFirst
+            if (hours < 1.0 / 60 || dv <= 0) return ""
+            val per = dv / hours
+            return fixed(per, if (per < 10) 2 else 0) + (if (d.unit.isNotEmpty()) " " + d.unit else " counts") +
+                " an hour (over " + (if (hours < 1) "${jsStr(jsRound(hours * 60))} min" else "${fixed(hours, 1)} h") + ")"
+        }
+
+        /** The IDM interval length, from two readings whose interval counter has moved (it wraps at 256). */
+        fun intervalLength(marks: List<Pair<Int, Long>>): String {
+            if (marks.size < 2) return ""
+            val (c0, t0) = marks.first(); val (c1, t1) = marks.last()
+            val steps = Math.floorMod(c1 - c0 + 256, 256)
+            if (steps == 0 || t1 <= t0) return ""
+            val min = (t1 - t0) / 60_000.0 / steps
+            // the counter can move by one just after the first reading: only a round answer is shown
+            val known = intArrayOf(1, 5, 15, 30, 60).firstOrNull { abs(min - it) / it < 0.3 } ?: return ""
+            return "$known min (counter moved $steps in ${jsStr(jsRound((t1 - t0) / 60_000.0))} min)"
+        }
         private const val R900_SYNC = 0b00000000000000001110010101100100L
         /** Networks shown once they have this many frames; fewer is most likely a burst with bit errors. */
         const val MIN_FRAMES = 3

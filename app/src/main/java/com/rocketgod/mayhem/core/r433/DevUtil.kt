@@ -35,6 +35,19 @@ fun fixed(x: Double, digits: Int): String = java.math.BigDecimal(x).setScale(dig
 /** A number as JavaScript's String() would write it: integral values carry no ".0". */
 fun jsNum(x: Double): String = if (x == kotlin.math.floor(x) && kotlin.math.abs(x) < 1e15) x.toLong().toString() else x.toString()
 
+/**
+ * JavaScript's String() for any number, closer than [jsNum]: plain digits from 1e-6 up to 1e21 (Kotlin switches to
+ * an exponent above 1e7), integral values without ".0".
+ */
+fun jsStr(x: Double): String {
+    if (x.isNaN()) return "NaN"
+    if (x.isInfinite()) return if (x > 0) "Infinity" else "-Infinity"
+    if (x == 0.0) return "0"
+    if (x == kotlin.math.floor(x) && kotlin.math.abs(x) < 1e15) return x.toLong().toString()
+    val a = kotlin.math.abs(x)
+    return if (a >= 1e-6 && a < 1e21) java.math.BigDecimal(x.toString()).stripTrailingZeros().toPlainString() else x.toString()
+}
+
 /** A device entry with the usual timings; everything else by name. */
 fun dev(
     num: Int, name: String, modulation: Int, shortWidth: Number, longWidth: Number, resetLimit: Number,

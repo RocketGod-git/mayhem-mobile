@@ -4,14 +4,23 @@ import com.rocketgod.mayhem.core.IqProcessor
 
 /**
  * The Meters app's processor: ErtDecoder (Itron SCM / SCM+ / IDM and Neptune R900, OOK) and MeshDecoder (the
- * hopping FSK mesh networks, Gridstream) on every buffer. Both live in 902-928 MHz and want the same wide span, so
- * one app hears all of them.
+ * hopping FSK mesh networks, Gridstream, and the rtl_433 meter decoders on every other burst) on every buffer. They
+ * all live in 902-928 MHz and want the same wide span, so one app hears all of them; a meter both hear counts once.
  */
 class MetersProcessor(val ert: ErtDecoder, val mesh: MeshDecoder) : IqProcessor {
     init {
-        ert.onReading = { k, id, c, v, extra -> mesh.ertReading(k, id, c, v, extra) }
+        ert.onReading = { h -> mesh.meterHit(h, null, null) }
     }
 
     override fun reset(rate: Int) { ert.reset(rate); mesh.reset(rate) }
-    override fun onIq(iq: ByteArray, len: Int, rate: Int) { ert.onIq(iq, len, rate); mesh.onIq(iq, len, rate) }
+
+    /**
+     * The chip-level ERT receiver listens across the whole span at once, so above Mayhem's 4.19 Msps it hears a meter
+     * through several megahertz of noise; there the burst decoders, which give each burst its own channel, read ERT
+     * instead (and the chip receiver's per-sample work at 19.2 Msps is saved).
+     */
+    override fun onIq(iq: ByteArray, len: Int, rate: Int) {
+        if (rate <= MeshDecoder.RATE * 1.01) ert.onIq(iq, len, rate)
+        mesh.onIq(iq, len, rate)
+    }
 }
