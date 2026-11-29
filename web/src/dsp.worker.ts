@@ -90,7 +90,7 @@ const adsb = new AdsbDecoder(emit);
 const ais = new AisDecoder(emit);
 const aprs = new AprsDecoder(emit);
 const pocsag = new PocsagDecoder(emit);
-/** Pager SINGLE: the tuned channel into FLEX (with ReFLEX) and POCSAG. */
+/** Pager SINGLE: the tuned channel into FLEX and POCSAG. */
 const pager = new PagerSingle(emit);
 /** The pager app's MULTI: up to four channels across the span at once, the heard one through the speaker. */
 const hunter = new PagerHunter(emit);

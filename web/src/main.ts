@@ -175,10 +175,12 @@ const state = {
   // Always FM on a fresh load. The strip still moves it, and that lasts as long as the tab does.
   launchBand: 'fm',
   viewLo: 0,                                   // the plain receiver's span center (radio LO); state.freq is the channel
-  ham: { freq: 146_520_000, mode: 'NFM' as HamMode, lo: 300, hi: 6000, pitch: 600, agc: 'slow' as AgcMode, nr: false, anf: false, squelch: 6, volume: 1, shift: 0, rev: false, back: 0,
+  ham: { freq: 146_520_000, mode: 'NFM' as HamMode, lo: 300, hi: 6000, pitch: 600, agc: 'slow' as AgcMode, nr: false, anf: false, squelch: 0, volume: 1, shift: 0, rev: false, back: 0,
     db: -120, floor: -120, open: true, tone: 0, toneDb: 0, dcs: 0, dcsInv: false, gain: 1, audioPeak: 0,
     digi: { mode: 'off' as 'off' | 'auto' | 'cw' | 'rtty' | 'psk31' | 'ft8' | 'dmr' | 'p25' | 'sstv', dmrSlot: 0, dmr: null as DmrStatus | null, p25: null as P25Status | null, text: '', winner: '', conf: [] as [string, number][], wpm: 0, pskHz: 1000, rttyBaud: 45.45, rttyShift: 170, rttyRev: false, ft8: [] as { utc: string; snr: number; dt: number; hz: number; text: string }[] },
-    sat: { sel: 25544, svc: 0, view: 'track' as 'track' | 'orbcomm' | 'packet', tles: new Map<number, Tle>(), track: false, dopplerOn: true, passes: [] as Pass[], status: '', packets: [] as string[] },
+    sat: { sel: 25544, svc: 0, view: 'track' as 'track' | 'orbcomm' | 'packet', tles: new Map<number, Tle>(), track: false, dopplerOn: true, passes: [] as Pass[], status: '', packets: [] as string[],
+      /** The satellites' own FM squelch, kept apart from Ham Radio's: off by default, since a pass is weak and brief. */
+      squelch: 0 },
     img: { mode: '', width: 0, height: 0, line: 0, done: false, apt: 0, lrpt: { planes: {} as Record<number, Uint8Array>, lines: 0, stats: '' } },
     log: { entries: loadLog(), draft: { call: '', rstS: '', rstR: '', name: '', qth: '', grid: '', notes: '', mode: '' }, info: null as CallInfo | null, editing: '' },
     station: loadStation(),
@@ -1815,11 +1817,11 @@ const stepHtml = (_steps: number[]) => '';
 /** A sideways scroller whose edges glow while there is more past them (wired by bindHs). */
 const hsHtml = (inner: string, cls = '') => `<div class="hs ${cls}"><div class="hs-in">${inner}</div></div>`;
 /** Presets as a tile row: the number large, what it is under it ("FM 92.3" → 92.3 / FM, "315.000 · US" → 315.000 / US). */
-const presetHtml = (_title: string, presets: [string, number, Mode?][]) => hsHtml(`<div class="tiles wide">${presets.map(([l, hz, m]) => {
+const presetHtml = (_title: string, presets: [string, number, Mode?, number?][]) => hsHtml(`<div class="tiles wide">${presets.map(([l, hz, m, rate]) => {
   const parts = l.replace(' · ', ' ').split(' ');
   const num = parts.find(x => /^[0-9.]+$/.test(x)) ?? (hz / 1e6).toFixed(3);
   const sub = parts.filter(x => x !== num).join(' ') || 'MHz';
-  return `<button class="tl" data-preset="${hz}" ${m ? `data-pmode="${m}"` : ''}><b>${num}</b><small>${sub}</small></button>`;
+  return `<button class="tl" data-preset="${hz}" ${m ? `data-pmode="${m}"` : ''} ${rate ? `data-prate="${rate}"` : ''}><b>${num}</b><small>${sub}</small></button>`;
 }).join('')}</div>`);
 /** One bar of equal segments for a single choice; the buttons keep their data attributes, so their wiring is unchanged. */
 const segHtml = (buttons: string[], cls = '') => `<div class="seg ${cls}">${buttons.join('')}</div>`;
@@ -2706,7 +2708,7 @@ function hamSetWidth(w: number): void {
 function hamSend(): void {
   const h = state.ham;
   const ssb = h.mode === 'USB' || h.mode === 'LSB';
-  worker?.postMessage({ type: 'hamParams', params: { offsetHz: h.freq - state.hamLo, loHz: state.hamLo, mode: h.mode, lo: ssb ? h.lo + h.shift : h.lo, hi: ssb ? h.hi + h.shift : h.hi, pitch: h.pitch, agc: h.agc, nr: h.nr, anf: h.anf, squelchDb: h.mode === 'NFM' ? h.squelch : 0, volume: h.volume } });
+  worker?.postMessage({ type: 'hamParams', params: { offsetHz: h.freq - state.hamLo, loHz: state.hamLo, mode: h.mode, lo: ssb ? h.lo + h.shift : h.lo, hi: ssb ? h.hi + h.shift : h.hi, pitch: h.pitch, agc: h.agc, nr: h.nr, anf: h.anf, squelchDb: h.mode === 'NFM' ? hamSql() : 0, volume: h.volume } });
   refreshHamChannel();
 }
 /** Shade the demodulated pass band on the panadapter: SSB is one-sided, everything else symmetric. */
@@ -2737,8 +2739,8 @@ function refreshHamCard(): void {
   setMeter(Math.min(1, Math.max(0, (dbm - (s9 - 54)) / 114)), `${sUnits(dbm, h.freq)} · ${dbm.toFixed(0)} dBm`);
   const tone = q('#ham-tone'), r = q('#capr'); if (r && tone) r.textContent = tone.textContent ?? '';
   if (!state.connected) setLamp('NO RADIO');
-  else if (h.mode === 'NFM' && h.squelch > 0 && !h.open) setLamp('SQUELCHED');
-  else if (h.mode === 'NFM' && h.squelch > 0) setLamp('OPEN', 'ok');
+  else if (h.mode === 'NFM' && hamSql() > 0 && !h.open) setLamp('SQUELCHED');
+  else if (h.mode === 'NFM' && hamSql() > 0) setLamp('OPEN', 'ok');
   else setLamp('RX', 'ok');
 }
 function refreshHamMeter(): void {
@@ -2930,6 +2932,8 @@ function satSel(): { def: typeof SATS[number]; svc: SatService; sgp: Sgp4 | null
   return { def, svc, sgp };
 }
 /** Put the receiver (and the worker's decoders) into the shape the selected service needs. */
+/** The FM squelch the ham receiver runs: Satellites' own while that app is open, else Ham Radio's. */
+function hamSql(): number { return state.app === 'sat' ? state.ham.sat.squelch : state.ham.squelch; }
 function satApplyService(): void {
   const h = state.ham, cur = satSel(); if (!cur) return;
   const k = cur.svc.kind;
@@ -3065,6 +3069,7 @@ function renderSat(view: HTMLElement, tabs: string): void {
       <div id="sat-how" class="about"></div>
       <div id="sat-note" class="note"></div>
       <div class="ctlrow"><button id="sat-track" class="act grow">LISTEN · TRACK DOPPLER</button><button id="sat-refresh" class="tog">TLE ↻</button></div>
+      <div class="ctlrow" title="FM squelch: OFF hears everything, even a signal too weak to open it"><span class="rl">SQL</span>${segHtml([0, 3, 6, 10, 15].map(d => `<button data-satsq="${d}">${d ? d : 'OFF'}</button>`))}</div>
       <div id="sat-status" class="note">${s.status}</div>
       <button id="sat-ptt" class="chip ptt" hidden>PUSH TO TALK · UPLINK</button>
       <div id="sat-rxonly" class="rxonly" hidden><b>RTL-SDR RECEIVES ONLY</b><span>Transmitting needs a HackRF. Everything that listens works on this radio.</span></div>
@@ -3079,6 +3084,9 @@ function renderSat(view: HTMLElement, tabs: string): void {
   qa<HTMLButtonElement>('[data-satview]', view).forEach(b => b.onclick = () => { pttStop(); worker?.postMessage({ type: 'satService', kind: 'none' }); state.ham.sat.view = b.dataset.satview as typeof state.ham.sat.view; open('sat'); });
   qa<HTMLButtonElement>('[data-sat]', view).forEach(b => b.onclick = () => { s.sel = Number(b.dataset.sat); s.svc = 0; s.passes = []; satApplyService(); satRefresh(true); });
   $('sat-track').onclick = () => { s.track = !s.track; if (s.track) satApplyService(); satRefresh(); };
+  const satSq = () => qa<HTMLButtonElement>('[data-satsq]').forEach(b => b.classList.toggle('on', Number(b.dataset.satsq) === s.squelch));
+  qa<HTMLButtonElement>('[data-satsq]', view).forEach(b => b.onclick = () => { s.squelch = Number(b.dataset.satsq); hamSend(); satSq(); });
+  satSq();
   $('sat-refresh').onclick = () => { try { localStorage.removeItem('mayhem.tle'); } catch { /* ignore */ } s.tles = new Map(); satOpen(); };
   const ptt = $('sat-ptt');
   const satPtt = () => { const cur = satSel(), home = state.home; if (!cur || !cur.svc.up) return; const rr = home && cur.sgp ? look(cur.sgp, Date.now(), home.lat, home.lon).rangeRate : 0; pttStart(dopplerUp(cur.svc.up, rr), cur.svc.tone ?? 0, ptt); };
@@ -3963,7 +3971,7 @@ function onHuntPage(m: { hz: number; page: HuntPage; line?: string; replaces?: s
   if (m.replaces) hunt.messages = hunt.messages.filter(x => x.line !== m.replaces);
   hunt.messages.unshift({ id: hunt.nextId++, at: Date.now(), hz: m.hz, page: m.page, alert: HUNT_ALERT.test(m.page.text.toUpperCase()), line: m.line });
   if (hunt.messages.length > 400) hunt.messages.length = 400;
-  if (m.page.cap >= 0) hunt.caps.add(m.page.cap);   // a ReFLEX frame card has no capcode
+  if (m.page.cap >= 0) hunt.caps.add(m.page.cap);   // a card with no capcode (a noise note) adds none
   refreshHunt();
 }
 function onHuntState(m: { text: string; hunting: boolean; pinned: number[]; channels: HuntChan[]; heardHz?: number | null }): void {
@@ -4117,7 +4125,26 @@ function renderPacket(view: HTMLElement, app: AppId): void {
 /** The BLE screen: CARDS shows one card per device (name, maker, type, signal, packets, last heard), a tap opens every
  *  field and its raw advertisements; LOG is the decoder's line per packet. A tracker-type device that stays with you
  *  raises an alert on its card and in the banner. */
-const bleUi = { tracker: new BleTracker(), view: 'cards' as 'cards' | 'log', sel: '', drawn: 0, pending: 0, timer: 0, watch: -1, pos: null as { lat: number; lon: number } | null };
+const bleUi = { tracker: new BleTracker(), view: 'cards' as 'cards' | 'log', sel: '', drawn: 0, pending: 0, timer: 0, watch: -1, pos: null as { lat: number; lon: number } | null,
+  /** HOP: the receiver steps through the three advertising channels (they are 24 to 78 MHz apart, wider than any span). */
+  hop: false, hopTimer: 0,
+  /** Show only the devices heard on this advertising channel (0: all). */
+  chFilter: 0 };
+/** How long HOP listens to each advertising channel. Advertisers send on all three in turn every 20 ms to 10 s. */
+const BLE_HOP_MS = 2500;
+/** The advertising channels a device was heard on (from its kept advertisements). */
+const bleChannels = (d: BleDevice): number[] => [37, 38, 39].filter(ch => d.history.some(h => h.ch === ch));
+/** One colored tag per advertising channel the device was heard on. */
+const bleChTags = (d: BleDevice): string => bleChannels(d).map(ch => `<i class="ble-ch c${ch}">${ch}</i>`).join('');
+function bleSetChannel(ch: number): void { state.btleCh = ch; worker?.postMessage({ type: 'btleChannel', ch }); tune(btleChannelFreq(ch)); refreshBtle(); }
+function bleSetHop(on: boolean): void {
+  bleUi.hop = on; clearInterval(bleUi.hopTimer);
+  if (on) bleUi.hopTimer = window.setInterval(() => {
+    if (state.app !== 'btle' || !bleUi.hop) { clearInterval(bleUi.hopTimer); return; }
+    bleSetChannel(state.btleCh === 37 ? 38 : state.btleCh === 38 ? 39 : 37);
+  }, BLE_HOP_MS);
+  refreshBtle();
+}
 const bleAgo = (ms: number) => ms < 2_000 ? 'now' : ms < 60_000 ? `${Math.floor(ms / 1000)} s ago` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)} min ago` : `${Math.floor(ms / 3_600_000)} h ago`;
 /** Live while it keeps advertising: phones and tags send several times a second, so ten quiet seconds means gone. */
 const BLE_LIVE_MS = 10_000;
@@ -4129,11 +4156,12 @@ function bleCard(d: BleDevice, now: number): string {
     + (d.alert ? `<div class="ble-warn">⚠ ${esc(d.alert)}</div>` : '')
     + `<div class="mt-clk"><b>${d.rssi[d.rssi.length - 1] ?? '—'} dB</b><small>SIGNAL</small><em>${d.count} packets</em></div>`
     + meshSpark(d.rssi, true, '')
-    + `<div class="mt-hex">${esc(d.mac)} · ${d.random ? 'random' : 'public'} · first ${bleAgo(now - d.firstMs)}</div></div>`;
+    + `<div class="mt-hex">${bleChTags(d)}${esc(d.mac)} · ${d.random ? 'random' : 'public'} · first ${bleAgo(now - d.firstMs)}</div></div>`;
 }
 function bleDetail(d: BleDevice, now: number): string {
-  const rows = [...d.history].reverse().map(h => `<div><span>${new Date(h.ms).toLocaleTimeString()}</span><span>CH ${h.ch}</span><span>${Math.round(h.db)} dB</span><span>${esc(h.pduType)}</span><code>${esc(h.raw)}</code></div>`).join('');
-  const more = [{ name: 'First heard', value: `${trClock(d.firstMs)} · ${bleAgo(now - d.firstMs)}` }, { name: 'Last heard', value: `${trClock(d.lastMs)} · ${bleAgo(now - d.lastMs)}` },
+  const rows = [...d.history].reverse().map(h => `<div><span>${new Date(h.ms).toLocaleTimeString()}</span><span><i class="ble-ch c${h.ch}">${h.ch}</i></span><span>${Math.round(h.db)} dB</span><span>${esc(h.pduType)}</span><code>${esc(h.raw)}</code></div>`).join('');
+  const per = [37, 38, 39].map(ch => `${ch}: ${d.history.filter(h => h.ch === ch).length}`).join(' · ');
+  const more = [{ name: 'Channels', value: `${per} (of the ${d.history.length} advertisements kept)` }, { name: 'First heard', value: `${trClock(d.firstMs)} · ${bleAgo(now - d.firstMs)}` }, { name: 'Last heard', value: `${trClock(d.lastMs)} · ${bleAgo(now - d.lastMs)}` },
     ...(d.firstPos ? [{ name: 'Moved with you', value: U.fmtDist(d.movedM / 1000) }] : [])];
   return `<div class="mt-dh ${d.alert ? 'red' : ''}"><b>${esc(d.name || KIND_LABEL[d.kind])}</b><span>${esc(d.maker || 'UNKNOWN MAKER')} · ${esc(KIND_LABEL[d.kind].toUpperCase())}</span><button class="chip" data-bdo="close">✕</button></div>`
     + (d.alert ? `<div class="ble-warn">⚠ ${esc(d.alert)}. Look for it in your bag, car or clothes, or check it with a tracker-finder app.</div>` : '')
@@ -4145,15 +4173,18 @@ function renderBle(view: HTMLElement): void {
   view.innerHTML = `
     <section class="${visCls('btle')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
     <section class="controls">${why ? `<div class="note warn">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz.</div>` : ''}
-      <div class="row">${[37, 38, 39].map(ch => `<button class="chip" data-btle="${ch}">CH ${ch} · ${btleChannelFreq(ch) / 1e6}</button>`).join('')}</div>
+      <div class="row">${[37, 38, 39].map(ch => `<button class="chip" data-btle="${ch}"><i class="ble-ch c${ch}">${ch}</i>${btleChannelFreq(ch) / 1e6}</button>`).join('')}<button class="chip" data-btle="hop" title="step through the three advertising channels, ${BLE_HOP_MS / 1000} s on each">HOP</button></div>
+      <div class="ctlrow"><span class="rl">SHOW</span>${segHtml([0, 37, 38, 39].map(ch => `<button data-blech="${ch}">${ch ? `CH ${ch}` : 'ALL'}</button>`))}</div>
       <div id="ble-alert" class="ble-warn big" hidden></div>
       <div class="ctlrow">${segHtml(['cards', 'log'].map(v => `<button data-bleview="${v}">${v.toUpperCase()}</button>`))}${pauseClearHtml('btle')}</div>
       <div id="ble-stage" class="mt-stage"><div id="ble-cards" class="mt-cards"></div><div id="ble-detail" class="mt-detail" hidden></div></div>
       <div id="ble-log">${logHtml('btle', 'listening…')}</div>
-      <div class="note about">One card per device, by its address: the maker from its manufacturer ID, the type from what it advertises (Find My, Tile, SmartTag, Find Hub, iBeacon, Eddystone, Fast Pair, AirPods, phones, watches). A tracker that stays near you for 20 minutes, or is still there after you move 500 m (with location allowed), is flagged. Phones and tags change their random address every 15 minutes or so, so one phone can show up as several cards over time.</div>
+      <div class="note about">BLE advertises on three channels, 2402, 2426 and 2480 MHz: farther apart than any radio's span, so one is heard at a time. HOP steps through all three; each card's colored tags show the channels its device was heard on, and SHOW narrows the list to one channel. One card per device, by its address: the maker from its manufacturer ID, the type from what it advertises (Find My, Tile, SmartTag, Find Hub, iBeacon, Eddystone, Fast Pair, AirPods, phones, watches). A tracker that stays near you for 20 minutes, or is still there after you move 500 m (with location allowed), is flagged. Phones and tags change their random address every 15 minutes or so, so one phone can show up as several cards over time.</div>
     </section>`;
   scope = attach(new Scope($('scope'), 0, { rows: 80, spectrumHeight: 70 }));
-  qa<HTMLButtonElement>('[data-btle]', view).forEach(b => b.onclick = () => { state.btleCh = Number(b.dataset.btle); worker?.postMessage({ type: 'btleChannel', ch: state.btleCh }); tune(btleChannelFreq(state.btleCh)); refreshBtle(); });
+  qa<HTMLButtonElement>('[data-btle]', view).forEach(b => b.onclick = () => { if (b.dataset.btle === 'hop') { bleSetHop(!bleUi.hop); return; } bleSetHop(false); bleSetChannel(Number(b.dataset.btle)); });
+  qa<HTMLButtonElement>('[data-blech]', view).forEach(b => b.onclick = () => { bleUi.chFilter = Number(b.dataset.blech); refreshBle(true); });
+  if (bleUi.hop) bleSetHop(true);
   qa<HTMLButtonElement>('[data-bleview]', view).forEach(b => b.onclick = () => { bleUi.view = b.dataset.bleview as typeof bleUi.view; refreshBle(true); });
   $('ble-cards').onclick = (e) => { const c = (e.target as HTMLElement).closest<HTMLElement>('[data-ble]'); if (c) { bleUi.sel = bleUi.sel === c.dataset.ble ? '' : c.dataset.ble!; refreshBle(true); } };
   $('ble-detail').onclick = (e) => { if ((e.target as HTMLElement).closest('[data-bdo="close"]')) { bleUi.sel = ''; refreshBle(true); } };
@@ -4181,7 +4212,9 @@ function refreshBle(force = false): void {
   const now = Date.now();
   if (!force && now - bleUi.drawn < 240) { clearTimeout(bleUi.pending); bleUi.pending = window.setTimeout(() => refreshBle(true), 250); return; }
   bleUi.drawn = now;
-  const devs = bleUi.tracker.list(), alerts = devs.filter(d => d.alert);
+  const all = bleUi.tracker.list(), alerts = all.filter(d => d.alert);
+  const devs = bleUi.chFilter ? all.filter(d => d.history.some(h => h.ch === bleUi.chFilter)) : all;
+  qa<HTMLButtonElement>('[data-blech]').forEach(b => b.classList.toggle('on', Number(b.dataset.blech) === bleUi.chFilter));
   qa<HTMLButtonElement>('[data-bleview]').forEach(b => { const v = b.dataset.bleview; b.classList.toggle('on', v === bleUi.view); b.textContent = v === 'cards' ? `DEVICES ${devs.length}` : `LOG ${counts.btle ?? 0}`; });
   const stage = q('#ble-stage'), cards = q('#ble-cards'), det = q('#ble-detail'), logEl = q('#ble-log'), banner = q('#ble-alert');
   if (!stage || !cards || !det || !logEl || !banner) return;
@@ -4197,7 +4230,7 @@ function refreshBle(force = false): void {
   det.hidden = !picked;
   if (picked) { const top = det.scrollTop; det.innerHTML = bleDetail(picked, now); det.scrollTop = top; }
   if (alerts.length) setLamp(`${alerts.length} TRACKER${alerts.length === 1 ? '' : 'S'}`, 'red');
-  else if (devs.length) setLamp(`${devs.length} DEVICE${devs.length === 1 ? '' : 'S'}`, 'ok');
+  else if (all.length) setLamp(`${all.length} DEVICE${all.length === 1 ? '' : 'S'}`, 'ok');
 }
 
 // ---- ACARS and VDL2: one card per aircraft (VDL2: by ICAO address, ACARS or not), a map, the activity, the log ----
@@ -4436,7 +4469,7 @@ function refreshAcars(force = false): void {
 
 // ---- Meters: ERT meters, the hopping mesh networks and Gridstream meters, all heard at once ----------------------
 const METERS_RATE = 4_194_304, METERS_WIDE = 19_200_000;
-const MESH_GRIDSTREAM = -1, MESH_ERT = -2, MESH_SUN = -3;
+const MESH_GRIDSTREAM = -1, MESH_ERT = -2, MESH_SUN = -3, MESH_FLEXNET = -5;
 interface MeshDev {
   key: string; net: number; id: number; label: string; frames: number; firstMs: number; lastMs: number;
   hops: { hz: number; ms: number }[]; snr: number[]; clock: number; clockMs: number; clockRate: number; lastHex: string;
@@ -4472,9 +4505,9 @@ function renderMeters(view: HTMLElement): void {
       <div class="ctlrow">${segHtml(['cards', 'map', 'log'].map(v => `<button data-mtview="${v}">${v.toUpperCase()}</button>`))}<button id="mt-full" class="ib" title="full screen" aria-label="full screen">${meters.full ? EXIT_SVG : FULL_SVG}</button>${pauseClearHtml('ert')}</div>
       <div id="mt-stage" class="mt-stage"><div id="mt-cards" class="mt-cards"></div><div id="mt-map" class="panel map"></div><div id="mt-nopos" class="mt-nopos">no positions yet</div><div id="mt-detail" class="mt-detail" hidden></div></div>
       <div id="mt-log">${logHtml('ert', 'watching the band for meters…')}</div>
-      ${presetHtml('CENTER', [['904.0', 904_000_000], ['911.6', 911_600_000], ['916.0', 916_000_000], ['920.0', 920_000_000], ['925.0', 925_000_000], ['868.6 EU', 868_600_000]])}
+      ${presetHtml('CENTER', [['904.0', 904_000_000], ['911.6', 911_600_000], ['916.0', 916_000_000], ['920.0', 920_000_000], ['925.0', 925_000_000], ['868.6 EU', 868_600_000], ['940.6 FlexNet', 940_600_000, undefined, 2_000_000]])}
       <div class="ctlrow"><span class="rl">SPAN</span>${segHtml(([[2_000_000, '2 MHz'], [METERS_RATE, '4.2 MHz'], [METERS_WIDE, '19.2 MHz']] as [number, string][]).map(([r, l]) => `<button data-rate="${r}" class="${off(r)}">${l}</button>`))}</div>
-      <div class="note about">Every utility meter in range, all at once. Each burst in the span is tuned to on its own and read by every meter decoder: Itron ERT (SCM, SCM+, and IDM with its interval history, tamper counters and outage flags; net-metering IDM too), Neptune R900 water meters (leak, backflow and no-use bands), Badger ORION and ORION endpoints, Master Meter Dialog3G, and European wireless M-Bus meters with their readings decoded (volume, energy, dates; encrypted ones are named, not read). Landis+Gyr Gridstream meters show their utility, uptime and position; the hopping smart-meter mesh networks get a live card per transmitter with its hop clock; IEEE 802.15.4g SUN-FSK nodes show their device and network IDs. Only Gridstream meters broadcast where they are, so only they go on the map. 902–928 MHz (868.6 EU for M-Bus). A HackRF watches 19.2 MHz at once; an RTL-SDR 2 MHz, and the presets move it across the band.</div>
+      <div class="note about">Every utility meter in range, all at once. Each burst in the span is tuned to on its own and read by every meter decoder: Itron ERT (SCM, SCM+, and IDM with its interval history, tamper counters and outage flags; net-metering IDM too), Neptune R900 water meters (leak, backflow and no-use bands), Badger ORION and ORION endpoints, Master Meter Dialog3G, and European wireless M-Bus meters with their readings decoded (volume, energy, dates; encrypted ones are named, not read). Landis+Gyr Gridstream meters show their utility, uptime and position; the hopping smart-meter mesh networks get a live card per transmitter with its hop clock; IEEE 802.15.4g SUN-FSK nodes show their device and network IDs. Sensus FlexNet base stations (939.5–941.25 MHz, the 940.6 FlexNet preset) get a card each with their frames, headers and messages: each message slot's 21 data bits are read and checked, and its other 32 bits are check bits over the same data (each data word always comes with the same 32), shown as sent. Only Gridstream meters broadcast where they are, so only they go on the map. 902–928 MHz (868.6 EU for M-Bus). A HackRF watches 19.2 MHz at once; an RTL-SDR 2 MHz, and the presets move it across the band.</div>
       </section>`;
   scope = attach(tunableScope('scope', 80, 70));
   qa<HTMLButtonElement>('[data-mtview]', view).forEach(b => b.onclick = () => { meters.view = b.dataset.mtview as typeof meters.view; refreshMeters(true); });
@@ -4549,10 +4582,10 @@ function meshCard(d: MeshDev, now: number): string {
   const age = d.lastMs > 0 ? (now - d.lastMs) / 1000 : 1e9, flash = Math.max(0, 1 - age / 0.7);
   // bursty senders go quiet for a while between bursts: a device stays lit for a minute, and once found it stays on
   // the board, dimmed only a little
-  const live = age < 60, ertM = d.net === MESH_ERT, gs = d.net === MESH_GRIDSTREAM, sun = d.net === MESH_SUN;
-  const kind = ertM ? meterKind(d.commodity) : gs ? 'GRIDSTREAM METER' : sun ? '802.15.4g NODE' : 'TRANSMITTER';
+  const live = age < 60, ertM = d.net === MESH_ERT, gs = d.net === MESH_GRIDSTREAM, sun = d.net === MESH_SUN, fn = d.net === MESH_FLEXNET;
+  const kind = ertM ? meterKind(d.commodity) : gs ? 'GRIDSTREAM METER' : sun ? '802.15.4g NODE' : fn ? 'FLEXNET BASE STATION' : 'TRANSMITTER';
   const sunNet = sun ? (d.fields.find(f => f.name === 'NETWORK ID')?.value ?? '').replace(/ /g, '') : '';
-  const sub = ertM ? d.ertKind : gs ? (d.utility ? d.utility.replace(/ \(.*\)$/, '') : d.lat !== null ? 'POSITION ON AIR' : 'LANDIS+GYR') : sun ? `NET ${sunNet}` : `NET ${meshSync(d.net)}`;
+  const sub = ertM ? d.ertKind : gs ? (d.utility ? d.utility.replace(/ \(.*\)$/, '') : d.lat !== null ? 'POSITION ON AIR' : 'LANDIS+GYR') : sun ? `NET ${sunNet}` : fn ? 'SENSUS · 940 MHz' : `NET ${meshSync(d.net)}`;
   const status = live ? 'LIVE' : d.lastMs === 0 ? 'ADDRESSED' : age < 120 ? `${Math.floor(age)} s ago` : `${Math.floor(age / 60)} min ago`;
   let clock: string;
   if (ertM) {
@@ -4567,8 +4600,9 @@ function meshCard(d: MeshDev, now: number): string {
       const p2 = (x: number) => String(x).padStart(2, '0');
       clock = `<b>${c >= 0 ? (c / 100).toFixed(2).padStart(6, '0') : '---.--'}</b><small>${up >= 0 ? `HOP s · UP ${Math.floor(up / 86400)}d ${p2(Math.floor(up / 3600) % 24)}h ${p2(Math.floor(up / 60) % 60)}m ${p2(up % 60)}s` : 'HOP s'}</small>`;
     } else if (sun) clock = `<b>${d.clock >= 0 ? hx(d.clock, 2) : '--'}</b><small>FRAME COUNTER</small>`;
+    else if (fn) { const v = d.wanVotes as Record<string, number>; clock = `<b>F${String(d.clock).padStart(3, '0')}</b><small>${v.messages ?? 0} MESSAGES · ${v.headers ?? 0} HEADERS</small><em>${d.frames} frames</em>`; }
     else clock = `<b>${c >= 0 ? hx(c, 4) : '----'}</b><small>${d.clockRate !== 0 ? `HOP CLOCK ${d.clockRate >= 0 ? '+' : ''}${d.clockRate.toFixed(0)}/s` : 'HOP CLOCK'}</small>`;
-    clock += `<em>${d.frames} · ${meshPerSecond(d).toFixed(1)}/s</em>`;
+    if (!fn) clock += `<em>${d.frames} · ${meshPerSecond(d).toFixed(1)}/s</em>`;
   }
   return `<div class="mt-card ${meters.sel === d.key ? 'sel' : ''} ${live ? '' : 'dim'}" data-mdev="${esc(d.key)}" style="--flash:${flash.toFixed(2)}">`
     + `<div class="mt-h"><span class="mt-id ${d.label.length > 2 ? '' : 'big'}">${esc(d.label)}</span><span class="mt-k"><b>${kind}</b><small class="${d.lat !== null ? 'pos' : ''}">${esc(sub)}</small>${d.address >= 0 ? `<i>NODE ID ${hx(d.address, 6)} · ${d.address}</i>` : ''}</span><span class="mt-live ${live ? 'on' : ''}"><i></i>${status}</span></div>`
@@ -4578,7 +4612,7 @@ function meshCard(d: MeshDev, now: number): string {
 }
 /** Everything decoded from one device, field by field, with MAP when it has a position. */
 function meshDetail(d: MeshDev, onMap: boolean): string {
-  const kind = d.net === MESH_ERT ? meterKind(d.commodity) : d.net === MESH_GRIDSTREAM ? 'GRIDSTREAM METER' : d.net === MESH_SUN ? '802.15.4g NODE' : `MESH NODE · ${meshSync(d.net)}`;
+  const kind = d.net === MESH_ERT ? meterKind(d.commodity) : d.net === MESH_GRIDSTREAM ? 'GRIDSTREAM METER' : d.net === MESH_SUN ? '802.15.4g NODE' : d.net === MESH_FLEXNET ? 'FLEXNET BASE STATION' : `MESH NODE · ${meshSync(d.net)}`;
   const votes = Object.values(d.wanVotes);
   const bars = d.intervals ? `<div class="mt-iv"><b>INTERVAL HISTORY</b><span>${esc(d.intervalNote)}</span>${meterBars(d.intervals, 70)}</div>` : '';
   return `<div class="mt-dh"><b>${esc(d.label)}</b><span>${kind}</span>${onMap ? '<button class="chip" data-mdo="map">MAP</button>' : ''}${meters.view === 'map' ? '<button class="chip" data-mdo="cards">CARDS</button>' : ''}<button class="chip" data-mdo="close">✕</button></div>`
@@ -4598,11 +4632,12 @@ function refreshMeters(force = false): void {
   if (!force && now - meters.drawn < 240) { clearTimeout(meters.drawPending); meters.drawPending = window.setTimeout(() => refreshMeters(true), 250); return; }
   meters.drawn = now;
   const snap = meters.snap, devs = snap?.devices ?? [], nets = snap?.nets ?? [];
-  const ertN = devs.filter(d => d.net === MESH_ERT).length, pins = metersPins();
+  const ertN = devs.filter(d => d.net === MESH_ERT).length, fnN = devs.filter(d => d.net === MESH_FLEXNET).length, pins = metersPins();
   if (meters.full && meters.view === 'log') meters.view = 'cards';
   const sum = q('#mt-sum');
-  if (sum) sum.innerHTML = (nets.length === 0 && ertN === 0 ? `<div class="muted">${snap && snap.bursts > 0 ? `${snap.bursts} bursts heard, no network locked yet` : 'watching the band for meters'}</div>` : '')
-    + nets.slice(0, 3).map(metersNetLine).join('') + (ertN ? `<div>METERS · ${meterCounts(devs)}</div>` : '');
+  if (sum) sum.innerHTML = (nets.length === 0 && ertN === 0 && fnN === 0 ? `<div class="muted">${snap && snap.bursts > 0 ? `${snap.bursts} bursts heard, no network locked yet` : 'watching the band for meters'}</div>` : '')
+    + nets.slice(0, 3).map(metersNetLine).join('') + (ertN ? `<div>METERS · ${meterCounts(devs)}</div>` : '')
+    + (fnN ? `<div>FLEXNET · ${fnN} base station${fnN === 1 ? '' : 's'}</div>` : '');
   qa<HTMLButtonElement>('[data-mtview]').forEach(b => { const v = b.dataset.mtview; b.classList.toggle('on', v === meters.view); b.textContent = v === 'cards' ? `DEVICES ${devs.length}` : v === 'map' ? `MAP ${pins.length}` : 'LOG'; b.hidden = v === 'log' && meters.full; });
   const cards = q('#mt-cards'), mapEl = q('#mt-map'), logEl = q('#mt-log'), nopos = q('#mt-nopos'), det = q('#mt-detail'), stage = q('#mt-stage');
   if (!cards || !mapEl || !logEl || !nopos || !det || !stage) return;
@@ -10440,7 +10475,8 @@ function wireCommon(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-satview]', view).forEach(b => b.onclick = () => { state.ham.sat.view = b.dataset.satview as typeof state.ham.sat.view; open('sat'); });
   qa<HTMLButtonElement>('[data-mode]', view).forEach(b => b.onclick = () => setMode(b.dataset.mode as Mode));
   qa<HTMLButtonElement>('[data-step]', view).forEach(b => b.onclick = () => tune(state.freq + Number(b.dataset.step)));
-  qa<HTMLButtonElement>('[data-preset]', view).forEach(b => b.onclick = () => { if (b.dataset.pmode) setMode(b.dataset.pmode as Mode); tune(Number(b.dataset.preset)); });
+  // a preset can carry a span too (Meters' FlexNet: a narrow span its receivers can follow)
+  qa<HTMLButtonElement>('[data-preset]', view).forEach(b => b.onclick = () => { if (b.dataset.pmode) setMode(b.dataset.pmode as Mode); if (b.dataset.prate && state.rate > Number(b.dataset.prate)) setRate(Number(b.dataset.prate)); tune(Number(b.dataset.preset)); });
   qa<HTMLButtonElement>('[data-lband]', view).forEach(b => b.onclick = () => gotoBand(b.dataset.lband || 'fm'));
   qa<HTMLButtonElement>('[data-rate]', view).forEach(b => b.onclick = () => setRate(Number(b.dataset.rate)));
   highlightBands();
@@ -10715,7 +10751,7 @@ function renderSpotCard(s: HamSpot | undefined): void {
   set('FIRST HEARD', `${ageText(now - s.firstMs)} · ${new Date(s.firstMs).toLocaleTimeString()}`);
   set('DECODES', String(s.heard));
 }
-function refreshBtle(): void { qa('[data-btle]').forEach(b => b.classList.toggle('on', Number(b.dataset.btle) === state.btleCh)); }
+function refreshBtle(): void { qa<HTMLElement>('[data-btle]').forEach(b => b.classList.toggle('on', b.dataset.btle === 'hop' ? bleUi.hop : Number(b.dataset.btle) === state.btleCh && !bleUi.hop)); }
 /** The map over the whole window with the selected aircraft and the list beside it (Esc or ⛶ again leaves). */
 let adsbFull = false;
 function setAdsbFull(on: boolean): void {
@@ -11704,7 +11740,7 @@ const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
  */
 const APP_TECH: Partial<Record<AppId, string>> = {
   audio: 'WFM · NFM · AM · SSB · RDS', hd: 'NRSC-5 · IBOC · FM HYBRID', fleet: 'P25 · DMR · NXDN · TETRA · SMARTNET',
-  pager: 'POCSAG · FLEX · REFLEX', lora: 'LORA · MESHTASTIC · MESHCORE · LORAWAN', adsb: 'ADS-B · MODE S · 1090 MHZ',
+  pager: 'POCSAG · FLEX', lora: 'LORA · MESHTASTIC · MESHCORE · LORAWAN', adsb: 'ADS-B · MODE S · 1090 MHZ',
   uat: 'UAT · FIS-B · 978 MHZ', acars: 'ACARS · VHF AIRBAND', vdl2: 'VDL MODE 2 · 136.975 MHZ', trains: 'EOT · HOT · PTC 220 MHZ',
   ais: 'AIS · 161.975 / 162.025 MHZ', satcom: 'INMARSAT · STD-C EGC · AERO · L-BAND', cell: 'LTE · SIB · WEA · ETWS', devices: 'OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ',
   js8: 'JS8 · 8-FSK · HF USB', ham: 'SSB · CW · FM · FT8 · SSTV',

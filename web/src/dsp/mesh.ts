@@ -32,6 +32,7 @@ import { ErtDecoder } from './ert.js';
 import { MeterBursts, type MeterHit } from './meter-bursts.js';
 import { meterReading } from './meter-data.js';
 import { GRIDSTREAM_CRC_INIT } from './r433/devices/meters2.js';
+import { FlexnetDecoder, FlexnetHunter, type FlexnetFrame } from './flexnet.js';
 
 /** One frame pulled out of a burst. */
 export interface MeshFrame {
@@ -124,7 +125,7 @@ export interface MeshDevice {
 /** The snapshot the worker posts to the screen. */
 export interface MetersSnapshot { type: 'meters'; nets: MeshNet[]; devices: MeshDevice[]; links: MeshLink[]; bursts: number; busy: number }
 
-const GRIDSTREAM = -1, ERT = -2, SUN = -3, FAST = -4;
+const GRIDSTREAM = -1, ERT = -2, SUN = -3, FAST = -4, FLEXNET = -5;
 /** The 38.4 kbaud network whose sync word carries a channel byte in its middle: 9C, the channel, 15. */
 const HOP9C = 0x9C0015;
 /** A Gridstream uptime above 20 years is a bit error, not a node that has run that long. */
@@ -202,6 +203,8 @@ export class MeshDecoder implements IqProcessor {
   static readonly FAST_BAUD = 106_400;
   static readonly FAST_SYNC = 0x39717DF1;
   static readonly HOP9C = HOP9C;
+  /** Sensus FlexNet base stations (940-941 MHz), one card per carrier. */
+  static readonly FLEXNET = FLEXNET;
   /** Utility seeds for Gridstream's CRC: each utility has its own (CoServ and Oncor from the RECESSIM wiki, the rest from rtl_433's table). */
   static readonly GS_SEEDS = GRIDSTREAM_CRC_INIT.map(x => x[0]);
   /** The utility a Gridstream seed belongs to. */
@@ -268,6 +271,8 @@ export class MeshDecoder implements IqProcessor {
   private extraFrames: MeshFrame[] = [];
 
   constructor(private readonly emit: Emit) {}
+  /** The log, for the other receivers the Meters app runs beside this one. */
+  emit2(m: Record<string, unknown>): void { this.emit(m); }
 
   reset(rate: number): void {
     this.rate = rate;
@@ -1287,6 +1292,52 @@ export class MeshDecoder implements IqProcessor {
     this.flush();
   }
 
+  /** FlexNet frames heard, and the messages among them, for the network line. */
+  flexnetFrames = 0; flexnetMessages = 0;
+  /**
+   * A frame from a FlexNet base station: its card (one per carrier) counts frames and what they carried, and keeps
+   * the latest messages slot by slot.
+   */
+  flexnetFrame(hz: number, f: FlexnetFrame, db: number): void {
+    const ms = this.now(), key = `${FLEXNET}/${hz}`;
+    const d = this.devMap.get(key) ?? newDevice(FLEXNET, hz, ms);
+    d.key = key; d.label = (hz / 1e6).toFixed(4);
+    d.frames++; d.lastMs = ms; this.flexnetFrames++;
+    d.ertKind = 'Sensus FlexNet base station'; d.commodity = 'network';
+    d.hops.push({ hz, ms }); if (d.hops.length > 48) d.hops.shift();
+    d.snr.push(Math.round(db)); if (d.snr.length > 60) d.snr.shift();
+    d.clock = f.frame; d.clockMs = ms;
+    const st = (d.wanVotes as Record<string, number>);
+    st.idle = (st.idle ?? 0) + (f.content.length ? 0 : 1);
+    st.headers = (st.headers ?? 0) + f.content.filter(b => b.kind === 'header').length;
+    const msgs = f.content.filter(b => b.kind === 'message');
+    st.messages = (st.messages ?? 0) + msgs.length; this.flexnetMessages += msgs.length;
+    d.lastHex = FlexnetDecoder.line(f);
+    if (msgs.length) {
+      const k = `${FlexnetDecoder.where(f)} · ${msgs.map(m => `${m.changed} slots`).join(', ')}`;
+      d.fieldsBy[k] = msgs.flatMap(m => m.slots.map((x, i) => ({ name: `SLOT ${i}`, value: FlexnetDecoder.slotText(x) })));
+      d.fieldOrder = [k, ...d.fieldOrder.filter(x => x !== k)];
+      while (d.fieldOrder.length > 8) delete d.fieldsBy[d.fieldOrder.pop()!];
+    }
+    const lead = f.leads[0];
+    d.fields = [
+      { name: 'NETWORK', value: 'Sensus FlexNet (utility meters), base station outbound' },
+      { name: 'FREQUENCY', value: `${(hz / 1e6).toFixed(4)} MHz` },
+      { name: 'SIGNAL', value: `+${Math.round(db)} dB` },
+      { name: 'FRAMES', value: `${d.frames}` },
+      { name: 'LAST FRAME', value: `cycle ${f.cycle}, frame ${f.frame} (frames are 1.875 s, 128 to a cycle) · ${FlexnetDecoder.summary(f)}` },
+      { name: 'LEAD WORD', value: lead === null || lead === undefined ? '------' : lead.toString(16).toUpperCase().padStart(6, '0') },
+      { name: 'IDLE FRAMES', value: `${st.idle}` },
+      { name: 'HEADERS', value: `${st.headers} (every 8th frame is long: a header, then a message or idle)` },
+      { name: 'MESSAGES', value: `${st.messages}` },
+      { name: 'WORDS CHECKED', value: `${f.okB} of ${f.total} in the last frame` },
+      { name: 'SLOTS', value: 'each slot: 21 data bits (checked) / 32 more bits as sent (check bits over the same data: every data word always comes with the same 32, so they carry nothing more)' },
+      ...d.fieldOrder.flatMap(k2 => [{ name: '──', value: `MESSAGE ${k2}` }, ...(d.fieldsBy[k2] ?? [])]),
+    ];
+    this.devMap.set(key, d);
+    this.flush();
+  }
+
   /** Use per hour from the register's first and latest readings, once they differ. */
   static useRate(d: MeshDevice): string {
     const h = d.consHistory;
@@ -1353,7 +1404,7 @@ export class MeshDecoder implements IqProcessor {
       if (d.net === ERT) return true;
       // (a frame whose CRC checked with its utility's seed has its id right the first time)
       if (d.net === GRIDSTREAM) return d.frames >= 2 || d.addressed >= 3 || d.utility !== '';
-      if (d.net === SUN || d.net === FAST) return true;
+      if (d.net === SUN || d.net === FAST || d.net === FLEXNET) return true;
       return d.frames >= 5 && shown.has(d.net);
     }).sort((a, b) => b.lastMs - a.lastMs || a.id - b.id);
     this.post();
@@ -1413,8 +1464,11 @@ function chipEnergy(env: Float32Array, start: number, spc: number): number {
  * in 902-928 MHz and want the same wide span, so one app hears all of them; a meter both hear counts once.
  */
 export class MetersProcessor implements IqProcessor {
+  /** Sensus FlexNet base stations, when the span holds 940-941 MHz at 5 Msps or less. */
+  readonly flexnet = new FlexnetHunter();
   constructor(readonly ert: ErtDecoder, readonly mesh: MeshDecoder) {
     ert.onReading = h => mesh.meterHit(h, null, null);
+    this.flexnet.onFrame = (hz, f, db) => { mesh.emit2({ type: 'packet', line: `${(hz / 1e6).toFixed(4)} ${FlexnetDecoder.line(f)}` }); mesh.flexnetFrame(hz, f, db); };
   }
   reset(rate: number): void { this.ert.reset(rate); this.mesh.reset(rate); }
   /**
@@ -1422,6 +1476,11 @@ export class MetersProcessor implements IqProcessor {
    * through several megahertz of noise; there the burst decoders, which give each burst its own channel, read ERT
    * instead (and the chip receiver's per-sample work at 19.2 Msps is saved).
    */
-  onIq(iq: Int8Array, rate: number): void { if (rate <= MeshDecoder.RATE * 1.01) this.ert.onIq(iq); this.mesh.onIq(iq, rate); }
+  onIq(iq: Int8Array, rate: number): void {
+    if (rate <= MeshDecoder.RATE * 1.01) this.ert.onIq(iq);
+    this.mesh.onIq(iq, rate);
+    this.flexnet.centerHz = this.mesh.centerHz;
+    this.flexnet.onIq(iq, rate);
+  }
   clear(): void { this.mesh.clear(); }
 }

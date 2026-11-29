@@ -3634,3 +3634,8 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .src .txin.num.rp-known { width: 120px; }
 /* a long tile title stays on one line, a size smaller (as on Android), so every title lines up */
 .tile .tile-title.long { white-space: nowrap; font-size: 12.5px; }
+/* BLE advertising channel tags: one color per channel */
+.ble-ch { display: inline-block; font-style: normal; font-size: 9px; font-weight: 700; padding: 0 4px; margin-right: 4px; border-radius: 4px; color: #0b0f16; background: var(--muted); }
+.ble-ch.c37 { background: #4f9dff; }
+.ble-ch.c38 { background: #3ddc84; }
+.ble-ch.c39 { background: #ffb547; }

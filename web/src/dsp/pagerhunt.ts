@@ -8,7 +8,6 @@ import { fft } from '../fft.js';
 import type { Emit, IqProcessor } from './core.js';
 import { FlexDecoder } from './flex.js';
 import { PocsagDecoder } from './pocsag.js';
-import { ReflexDecoder, type ReflexFrame } from './reflex.js';
 
 const SLOTS = 4;
 const SETTLE_MS = 300;        // ignore the span right after a retune, while the AGC and stream settle
@@ -80,12 +79,15 @@ function lowpass(taps: number, cut: number): Float32Array {
   return out;
 }
 
+/** What a channel's discriminator feeds: the pager decoders, or another app's (the Meters app's FlexNet decoder). */
+export interface FmSink { onFm(xs: Float32Array, n: number, rate: number): void; reset(): void }
+
 /**
- * One pager channel cut out of the wide IQ stream: mixed to baseband by an oscillator, filtered and decimated in two
+ * One narrow channel cut out of the wide IQ stream: mixed to baseband by an oscillator, filtered and decimated in two
  * FIR stages (to ~240 kHz, then to ~48 kHz with a channel filter tight enough that the next 25 kHz channel is gone),
- * FM-discriminated, and fed to a FLEX, a POCSAG and a ReFLEX decoder.
+ * FM-discriminated, and fed to its decoders (a FLEX and a POCSAG decoder unless others are given).
  */
-class ChannelRx {
+export class ChannelRx {
   outRate = 0;
   private rate = 0; private center = 0;
   private pr = 1; private pi = 0; private sr = 1; private si = 0;
@@ -95,11 +97,12 @@ class ChannelRx {
   private h2i = new Float32Array(2); private h2q = new Float32Array(2); private p2 = 0; private c2 = 0;
   private lastI = 0; private lastQ = 0;
   private readonly out = new Float32Array(4096); private nOut = 0;
-  private readonly flex: FlexDecoder; private readonly pocsag: PocsagDecoder; private readonly reflex: ReflexDecoder;
+  private readonly sinks: FmSink[];
   /** Sees every discriminator block before the decoders do: the heard channel's audio. */
   tap: ((xs: Float32Array, n: number, rate: number) => void) | null = null;
 
-  constructor(readonly hz: number, emit: Emit) { this.flex = new FlexDecoder(emit); this.pocsag = new PocsagDecoder(emit); this.reflex = new ReflexDecoder(emit); }
+  /** [cutHz]: the channel filter's cutoff (10 kHz: the next 25 kHz pager channel is gone). */
+  constructor(public hz: number, emit: Emit, sinks?: FmSink[], private readonly cutHz = 10_000) { this.sinks = sinks ?? [new FlexDecoder(emit), new PocsagDecoder(emit)]; }
 
   configure(centerHz: number, sampleRate: number): void {
     if (centerHz === this.center && sampleRate === this.rate) return;
@@ -111,12 +114,20 @@ class ChannelRx {
       this.d2 = Math.max(1, Math.round(inter / 48_000));
       this.outRate = inter / this.d2;
       this.t1 = lowpass(5 * this.d1 + 1, 50_000 / sampleRate);
-      this.t2 = lowpass(127, 10_000 / inter);
+      this.t2 = lowpass(127, this.cutHz / inter);
       this.h1i = new Float32Array(this.t1.length * 2); this.h1q = new Float32Array(this.t1.length * 2); this.p1 = 0; this.c1 = 0;
       this.h2i = new Float32Array(this.t2.length * 2); this.h2q = new Float32Array(this.t2.length * 2); this.p2 = 0; this.c2 = 0;
-      this.flex.reset(); this.pocsag.reset(); this.reflex.reset();
+      for (const d of this.sinks) d.reset();
     }
     const w = -2 * Math.PI * (this.hz - centerHz) / sampleRate;
+    this.sr = Math.cos(w); this.si = Math.sin(w);
+  }
+
+  /** Moves the channel to [hz] without disturbing its filters or decoders. */
+  retune(hz: number): void {
+    this.hz = hz;
+    if (!this.rate) return;
+    const w = -2 * Math.PI * (hz - this.center) / this.rate;
     this.sr = Math.cos(w); this.si = Math.sin(w);
   }
 
@@ -156,14 +167,12 @@ class ChannelRx {
   private drain(): void {
     if (!this.nOut) return;
     this.tap?.(this.out, this.nOut, this.outRate);
-    this.flex.onFm(this.out, this.nOut, this.outRate);
-    this.pocsag.onFm(this.out, this.nOut, this.outRate);
-    this.reflex.onFm(this.out, this.nOut, this.outRate);
+    for (const d of this.sinks) d.onFm(this.out, this.nOut, this.outRate);
     this.nOut = 0;
   }
 }
 
-interface Slot { hz: number; rx: ChannelRx; since: number; lastSync: number; syncs: number; pages: number; protocol: string; rate: string; reflexLine?: string }
+interface Slot { hz: number; rx: ChannelRx; since: number; lastSync: number; syncs: number; pages: number; protocol: string; rate: string; }
 interface Carrier { hz: number; db: number; image?: number }
 
 /** The stronger carrier [c] is an image copy of, if any (see [IMAGE_STEP]). */
@@ -346,7 +355,6 @@ export class PagerHunter implements IqProcessor {
     slot.rx = new ChannelRx(hz, (m) => {
       if (m.type === 'sync') { slot.lastSync = this.clock(); slot.syncs++; slot.protocol = m.protocol as string; slot.rate = m.rate as string; }
       else if (m.type === 'packet' && m.page) this.onPage(slot, m);
-      else if (m.type === 'reflex') this.onReflex(slot, m.frame as ReflexFrame, m.line as string);
       else if (m.type === 'pagerNoise') this.post({ type: 'huntPage', hz, page: m.page });
     });
     slot.rx.tap = (xs, n, r) => { if (this.heard === slot) this.onAudio?.(xs, n, r); };
@@ -420,17 +428,6 @@ export class PagerHunter implements IqProcessor {
     slot.pages++;
     if (line) this.recent.push({ line, hz: slot.hz, at: t });
     this.post({ type: 'huntPage', hz: slot.hz, page: m.page, line: m.line, replaces: m.replaces });
-  }
-
-  /**
-   * A ReFLEX frame: one card per carrier, replaced by each new frame, with what the frame showed (its cycle and frame,
-   * blocks, the checked words). Its addresses and messages are not decoded, so it has no capcode.
-   */
-  private onReflex(slot: Slot, f: ReflexFrame, line: string): void {
-    if (this.isCopy(slot.hz)) return;
-    const page = { protocol: 'ReFLEX', rate: '6400', cap: -1, kind: 'FRAME', text: ReflexDecoder.text(f), errors: 0, where: ReflexDecoder.where(f) };
-    this.post({ type: 'huntPage', hz: slot.hz, page, line, replaces: slot.reflexLine });
-    slot.reflexLine = line;
   }
 
   /** A carrier AUTO leaves alone: an image copy by the survey, or one a receiver showed to be a copy. */
