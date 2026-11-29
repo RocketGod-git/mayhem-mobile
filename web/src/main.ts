@@ -25,7 +25,7 @@ import { fetchGroup } from './sat.js';
 import { PACKET_SATS } from './packet-sats.js';
 import { GEOSCAN_SATS } from './dsp/geoscan.js';
 import type { HeardDevice, R433Data, R433Protocol, R433Report } from './dsp/r433/index.js';
-import type { ZwLink, ZwNode } from './dsp/r433/zwave.js';
+import { zwRateMhz, type ZwLink, type ZwNode } from './dsp/r433/zwave.js';
 import { CREDITS } from './credits.js';
 import { syncRows } from './list-rows.js';
 import { r433Measure, r433Value } from './devices-fmt.js';
@@ -3711,7 +3711,7 @@ function renderR433(view: HTMLElement): void {
       <div class="countrow"><span class="count" id="r433-count">0 DEVICES</span><span class="row"><button class="tog" id="r433-ptoggle">PROTOCOLS</button>${pauseClearHtml('devices')}</span></div>
       <div class="mt-stage dv-stage"><div id="r433-list" class="mt-cards dv-cards"></div><div id="r433-detail" class="mt-detail" hidden></div></div>
       <div id="r433-protocols" class="panel devtable" hidden></div>
-      <div class="note about">Every burst in the span is tuned to on its own, wherever it lands, and offered to every decoder at once: car keys, gate and garage remotes, tire sensors, weather stations, alarms and hundreds more. Z-Wave networks are read on 908.42 and 916 (the two Z-WAVE bands, or any span that holds them): each card is one network, its controller and nodes. A key that hops between two frequencies is followed on both. 315 and 433.92 are 119 MHz apart, further than any radio here spans, so HOP takes turns. Tire sensors (Schrader, Ford, GM, Toyota and dozens more) repeat about once a minute and wake up when a car moves: 315 in the US, 433.92 in Europe. Tap a card for everything it sent.</div>
+      <div class="note about">Every burst in the span is tuned to on its own, wherever it lands, and offered to every decoder at once: car keys, gate and garage remotes, tire sensors, weather stations, alarms and hundreds more. Z-Wave networks are read on 908.42 and 916 (the two Z-WAVE bands), 868.42 and 869.85 in Europe, and 919.80 and 921.42 in Australia and New Zealand, in any span that holds them: each card is one network, its controller and nodes. A key that hops between two frequencies is followed on both. 315 and 433.92 are 119 MHz apart, further than any radio here spans, so HOP takes turns. Tire sensors (Schrader, Ford, GM, Toyota and dozens more) repeat about once a minute and wake up when a car moves: 315 in the US, 433.92 in Europe. Tap a card for everything it sent.</div>
     </section>`;
   scope = attach(tunableScope('scope', 80, 70));
   qa<HTMLButtonElement>('[data-r433f]', view).forEach(b => b.onclick = () => { state.r433.filter = b.dataset.r433f as R433Filter; state.r433.sel = ''; drawR433(); });
@@ -3796,7 +3796,7 @@ function zwDetailFields(d: HeardDevice & { hz?: number }): [string, string, stri
   const v = d.data, nodes = (v.nodes as ZwNode[] | undefined) ?? [], links = (v.links as ZwLink[] | undefined) ?? [];
   const f: [string, string, string?][] = [['HOME ID', String(v.id), 'the network ID every node in it shares']];
   for (const n of nodes) {
-    const parts = [(n.rates.length ? n.rates : [n.rate]).map(r => `${ZW_RATE[r] ?? r} · ${r === 'R3' ? '916.00' : '908.42'} MHz`).join(', '), n.snr !== null ? `SNR ${n.snr.toFixed(1)} dB` : 'only heard being polled', `last ${r433Clock(n.lastSeen)}`];
+    const parts = [(n.rates.length ? n.rates : [n.rate]).map(r => `${ZW_RATE[r] ?? r} · ${zwRateMhz(r, (v.channels as number[] | undefined) ?? []).toFixed(2)} MHz`).join(', '), n.snr !== null ? `SNR ${n.snr.toFixed(1)} dB` : 'only heard being polled', `last ${r433Clock(n.lastSeen)}`];
     if (n.poll !== null) parts.push(`polled every ${zwEvery(n.poll)}`);
     if (n.last) parts.push(n.last);
     f.push([n.controller ? `CONTROLLER ${n.id}` : `NODE ${n.id}`, parts.join(' · '), n.controller ? 'the node that polls and commands the others' : '']);
@@ -10622,7 +10622,7 @@ function wireCommon(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-wf]', view).forEach(b => b.onclick = () => { const a = b.dataset.wf as AppId; setWf(a, !wfShown(a)); });
   const fav = q<HTMLButtonElement>('#fav', view); if (fav) { fav.onclick = toggleFav; refreshFav(); }
   const fkey = q<HTMLButtonElement>('#fkey', view);
-  if (fkey) { if (state.app === 'adsb' || state.app === 'btle' || state.app === 'wlan') fkey.remove(); else fkey.onclick = () => freqEntry(); }
+  if (fkey) { if (state.app === 'adsb' || state.app === 'btle' || state.app === 'wlan' || state.app === 'uat') fkey.remove(); else fkey.onclick = () => freqEntry(); }
   qa<HTMLButtonElement>('[data-app]', view).forEach(b => b.onclick = () => openPicked(b.dataset.app as AppId));
   qa<HTMLButtonElement>('[data-satview]', view).forEach(b => b.onclick = () => { state.ham.sat.view = b.dataset.satview as typeof state.ham.sat.view; open('sat'); });
   qa<HTMLButtonElement>('[data-mode]', view).forEach(b => b.onclick = () => setMode(b.dataset.mode as Mode));

@@ -1,6 +1,7 @@
 /**
  * Z-Wave (ITU-T G.9959) for Devices and the Analyzer. R1 9.6 kb/s Manchester and R2 40 kb/s NRZ on 908.42 MHz,
- * R3 100 kb/s on 916.00 MHz (US). FSK is read off the discriminator, sliced at each rate in both polarities, found by
+ * R3 100 kb/s on 916.00 MHz in North America;
+ * Europe (868.42 and 869.85) and Australia and New Zealand (921.42 and 919.80) are heard the same way. FSK is read off the discriminator, sliced at each rate in both polarities, found by
  * its 0x55 preamble and 0xF0 start of frame, and kept only when its frame check passes: the 8-bit XOR checksum
  * seeded 0xFF for R1/R2, CRC-16-CCITT seeded 0x1D0F for R3.
  */
@@ -9,9 +10,21 @@ export type ZwRate = 'R1' | 'R2' | 'R3';
 export const ZW_BAUD: Record<ZwRate, number> = { R1: 9600, R2: 40000, R3: 100000 };
 /** The US channels, and the rates each carries. */
 export const ZW_CHANNELS: { hz: number; rates: ZwRate[] }[] = [
+  // North America
   { hz: 908_420_000, rates: ['R1', 'R2'] },
   { hz: 916_000_000, rates: ['R3'] },
+  // Europe
+  { hz: 868_420_000, rates: ['R1', 'R2'] },
+  { hz: 869_850_000, rates: ['R3'] },
+  // Australia and New Zealand
+  { hz: 921_420_000, rates: ['R1', 'R2'] },
+  { hz: 919_800_000, rates: ['R3'] },
 ];
+/** The channel a rate was heard on, in MHz, among the channels a network was heard on (the US one when unknown). */
+export function zwRateMhz(rate: string, heard: number[]): number {
+  const c = ZW_CHANNELS.find(z => z.rates.includes(rate as ZwRate) && heard.some(m => Math.abs(m - z.hz / 1e6) < 0.01));
+  return (c ?? ZW_CHANNELS.find(z => z.rates.includes(rate as ZwRate))!).hz / 1e6;
+}
 
 export function zwChecksum(b: ArrayLike<number>, n = b.length): number {
   let c = 0xFF;

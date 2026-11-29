@@ -22,6 +22,7 @@ import type { R433Stats } from './runner.js';
 import { ZWaveNets, ZWaveRx, zwDescribe, zwHex, type ZwHeard } from './zwave.js';
 import { NarrowOok, NARROW_MAX, type NarrowChannel } from './narrow.js';
 import { DmrSpot, DMR_DATA_TYPE, type DmrSeen } from './dmr.js';
+import { MeterBursts } from '../meter-bursts.js';
 import './devices/index.js';
 
 /** The once-a-second summary line: how the receiver is doing, not what it heard. */
@@ -84,7 +85,7 @@ const GROUP_ORDER: R433Protocol['group'][] = ['tire', 'key', 'remote', 'weather'
 /** Everything that runs on each burst: the rtl_433 protocols and Z-Wave, then the car key, remote and weather
  *  decoders, grouped with tire sensors first and in protocol order within a group. */
 export function protocolList(): R433Protocol[] {
-  const zwave: R433Protocol = { num: 0, name: 'Z-Wave', what: 'home automation network (ITU-T G.9959): switches, locks, sensors and their controller', coding: 'frequency shift, R1 9.6k Manchester, R2 40k and R3 100k NRZ', bands: [908.42, 916], doubtful: false, group: 'other' };
+  const zwave: R433Protocol = { num: 0, name: 'Z-Wave', what: 'home automation network (ITU-T G.9959): switches, locks, sensors and their controller', coding: 'frequency shift, R1 9.6k Manchester, R2 40k and R3 100k NRZ', bands: [868.42, 869.85, 908.42, 916, 919.8, 921.42], doubtful: false, group: 'other' };
   const r433 = REGISTRY.map(d => ({
     num: d.num,
     name: d.name,
@@ -102,6 +103,12 @@ export function protocolList(): R433Protocol[] {
   const all: R433Protocol[] = [zwave, ...r433, ...keys];
   return all.sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group) || (a.num || 1e6) - (b.num || 1e6) || a.name.localeCompare(b.name));
 }
+
+/** The most of a burst kept for the meter reader, in samples at the channel rate (about 0.2 s: a frame is a few ms,
+ *  and a channel held open longer by a neighbor still has the frame near its start). */
+const METER_IQ_MAX = 50_000;
+/** rtl_433's wireless M-Bus modes C and T (protocol 104), the one the meter reader's frames are reported as. */
+const WMBUS_TC = REGISTRY.find(d => d.num === 104);
 
 /** What we remember about one device we have heard. */
 export interface HeardDevice {
@@ -178,7 +185,13 @@ const WEAK_KEYS = new Set(['Honda Static']);
 export class R433Processor implements IqProcessor {
   private readonly channels: BurstChannels;
   /** One rtl_433 detector and one set of key decoders per channel slot, reused as bursts come and go. */
-  private readonly slots: { pd: PulseDetect; keys: KeyDecoders; pending: { r: KeyReading; hz: number }[]; verified: boolean; dmr: DmrSpot; dmrSeen: DmrSeen[] }[] = [];
+  private readonly slots: { pd: PulseDetect; keys: KeyDecoders; pending: { r: KeyReading; hz: number }[]; verified: boolean; dmr: DmrSpot; dmrSeen: DmrSeen[]; iq: Float32Array; iqN: number }[] = [];
+  /**
+   * The Utility Meters app's meter reader, on each burst's own samples when it closes: wireless M-Bus modes T and C
+   * chip at 100 kHz, too fast for the detector at this channel's rate, and this reader runs its detector at four
+   * times the rate. Only what the detector here cannot read is taken from it.
+   */
+  private readonly meters = new MeterBursts();
   /** Which slot is being read right now. */
   private curSlot = 0;
   /** Milliseconds of radio time since the start, for telling a repeat from a new press. */
@@ -270,7 +283,7 @@ export class R433Processor implements IqProcessor {
     // the channel's own samples, unrounded, for the DMR reader
     this.channels.keepIqF = true;
     for (let i = 0; i < MAX_CHANNELS; i++) {
-      const slot = { pd: new PulseDetect(250_000), keys: new KeyDecoders((r) => slot.pending.push({ r, hz: this.curHz })), pending: [] as { r: KeyReading; hz: number }[], verified: false, dmr: new DmrSpot(), dmrSeen: [] as DmrSeen[] };
+      const slot = { pd: new PulseDetect(250_000), keys: new KeyDecoders((r) => slot.pending.push({ r, hz: this.curHz })), pending: [] as { r: KeyReading; hz: number }[], verified: false, dmr: new DmrSpot(), dmrSeen: [] as DmrSeen[], iq: new Float32Array(2 * METER_IQ_MAX), iqN: 0 };
       this.slots.push(slot);
     }
   }
@@ -335,7 +348,13 @@ export class R433Processor implements IqProcessor {
   private onChannel(ch: BurstChannel, env: Int16Array, fm: Int16Array, n: number, iq?: Float32Array): void {
     const s = this.slots[ch.slot];
     if (ch.fresh) { s.pd.setSampleRate(ch.rate); s.pd.reset(); s.keys.slicer.reset(ch.rate); s.keys.slicer.flush(); s.keys.reset(); s.pending.length = 0; s.verified = false; s.dmr.reset(ch.rate); s.dmrSeen.length = 0; }
-    if (iq) s.dmr.push(iq, n, s.dmrSeen);
+    if (ch.fresh) s.iqN = 0;
+    if (iq) {
+      s.dmr.push(iq, n, s.dmrSeen);
+      // kept for the meter reader when the burst closes (a wireless M-Bus frame lasts a few milliseconds)
+      const room = Math.min(n, METER_IQ_MAX - s.iqN);
+      if (room > 0) { s.iq.set(iq.subarray(0, 2 * room), 2 * s.iqN); s.iqN += room; }
+    }
     this.curHz = ch.hz; this.curSlot = ch.slot;
     s.pd.process(env, fm, n, this.sink);
     s.keys.slicer.process(env, fm, n);
@@ -367,6 +386,15 @@ export class R433Processor implements IqProcessor {
     // checksum-verified sensor claimed this burst, what the key decoders made of it is noise.
     if (!s.verified) for (const k of s.pending) { this.curHz = k.hz; this.reportKey(k.r); }
     s.pending.length = 0; s.verified = false;
+    // wireless M-Bus modes T and C: read by the meter reader, which can (see `meters`)
+    if (s.iqN >= 256) {
+      this.curHz = ch.hz;
+      for (const h of this.meters.channel(s.iq.slice(0, 2 * s.iqN), s.iqN, ch.rate)) {
+        const mode = String(h.data.mode ?? '');
+        if (h.data.model === 'Wireless-MBus' && (mode === 'T' || mode === 'C') && WMBUS_TC) this.report(WMBUS_TC, h.data, PulseKind.FSK);
+      }
+    }
+    s.iqN = 0;
   }
 
   /** A car key, remote or weather sensor read by Mayhem's and ProtoPirate's decoders. */
