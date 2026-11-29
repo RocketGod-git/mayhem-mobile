@@ -194,7 +194,7 @@ const state = {
   /** The pager app's mode, as on Android: MULTI hunts the span's carriers, SINGLE decodes the tuned channel. */
   pagerMulti: true,
   r433: { heard: [] as HeardDevice[], stats: null as R433Report | null, hop: false, band: 0,
-    protocols: [] as R433Protocol[], showProtocols: false, span: 250_000, filter: 'all' as R433Filter, sel: '', hist: new Map<string, { t: number; d: HeardDevice; hz: number }[]>() }, muted: false, adsbView: 'map' as 'map' | 'list', adsbFollow: true, adsbSel: '' as string, home: lastKnownPos() as { lat: number; lon: number } | null,   // the last GPS fix, kept between visits
+    protocols: [] as R433Protocol[], showProtocols: false, pgroup: 'all', pfind: '', pdrawn: '', span: 250_000, filter: 'all' as R433Filter, sel: '', hist: new Map<string, { t: number; d: HeardDevice; hz: number }[]>() }, muted: false, adsbView: 'map' as 'map' | 'list', adsbFollow: true, adsbSel: '' as string, home: lastKnownPos() as { lat: number; lon: number } | null,   // the last GPS fix, kept between visits
    
   capturing: false, captureName: '', captureBytes: 0, captures: [] as { name: string; size: number }[],
   aircraft: [] as Aircraft[], frames: 0, aisTable: [] as Vessel[], aisSel: 0, aisView: 'map' as 'map' | 'list' | 'log',
@@ -3917,9 +3917,19 @@ function drawR433(): void {
   }
 }
 
-/** Everything the receiver can recognise, so it is possible to tell "nothing there" from "not supported". */
-/** The headings of the protocol list's groups. */
-const R433_PGROUP: Record<string, string> = { tire: 'TIRE SENSORS (TPMS)', key: 'CAR KEYS', remote: 'REMOTES', weather: 'WEATHER SENSORS', other: 'EVERYTHING ELSE' };
+/** The protocol list's group tabs, in order: short labels for the tabs. */
+const R433_PGROUP: [string, string][] = [['all', 'ALL'], ['tire', 'TIRES'], ['key', 'CAR KEYS'], ['remote', 'REMOTES'], ['weather', 'WEATHER'], ['other', 'OTHER']];
+/** How a protocol is carried, as two short tags: FSK or OOK, then the line code. */
+function r433CodingTags(coding: string): string[] {
+  const fsk = /^frequency shift/i.test(coding);
+  const rest = coding.replace(/^frequency shift,?\s*/i, '').replace(/^on-off keying,?\s*/i, '').trim();
+  return [fsk ? 'FSK' : 'OOK', ...(rest ? [rest] : [])];
+}
+/**
+ * The protocol list: tabs for each kind with its count and a search box along the top, then one card per protocol
+ * (its name and number, what it is in two lines at most, and tags for its bands and how it is carried). The cards
+ * are only drawn again when the list, the tab or the search changes, so typing keeps its place.
+ */
 function drawR433Protocols(): void {
   const r = state.r433;
   const tog = q('#r433-ptoggle');
@@ -3927,21 +3937,39 @@ function drawR433Protocols(): void {
     tog.textContent = r.showProtocols ? 'DEVICES' : `PROTOCOLS${r.protocols.length ? ` ${r.protocols.length}` : ''}`;
     tog.classList.toggle('on', r.showProtocols);
   }
-  const el = q('#r433-protocols');
+  const el = q<HTMLElement>('#r433-protocols');
   if (!el) return;
-  (el as HTMLElement).hidden = !r.showProtocols;
-  if (!r.showProtocols) return;
-  el.innerHTML = '<div class="devnote">Every one of these runs over every burst, so nothing has to be chosen in '
-    + 'advance: whatever transmits nearby is decoded. Weather stations and tire sensors, but also door contacts '
-    + 'and motion detectors, gas and electricity meters, gate and blind remotes, doorbells, smoke alarms, leak '
-    + 'detectors and cooking probes — anything that talks in the clear. Bursts that none of them claim are still '
-    + 'listed, described by their timings.</div>'
-    + r.protocols.map((p, i) => (i === 0 || r.protocols[i - 1].group !== p.group ? `<div class="p-group">${R433_PGROUP[p.group] ?? 'OTHER'} · ${r.protocols.filter(x => x.group === p.group).length}</div>` : '')
-      + `<div class="devrow p${i % 2 ? ' alt' : ''}">`
-      + `<div class="p-name"><b>${esc(p.name)}</b>${p.num ? `<i>${p.num}</i>` : ''}${p.doubtful ? '<i class="tag q" title="no checksum, so a reading from it is worth a second look">?</i>' : ''}</div>`
-      + (p.what ? `<div class="p-what">${esc(p.what)}</div>` : '')
-      + `<div class="p-meta">${esc(p.coding)}${p.bands.length ? ` · ${p.bands.map(b => b.toFixed(2)).join(', ')} MHz` : ''}${p.doubtful ? ' · no checksum, so it can misread other traffic; it runs anyway' : ''}</div>`
-      + '</div>').join('');
+  el.hidden = !r.showProtocols;
+  // the device cards' stage gives its room to the list while the list shows
+  const stage = q<HTMLElement>('.dv-stage'); if (stage) stage.style.display = r.showProtocols ? 'none' : '';
+  if (!r.showProtocols) { r.pdrawn = ''; return; }
+  if (!el.querySelector('.pl-head')) {
+    el.innerHTML = `<div class="pl-head"><div class="pl-tabs"></div><input class="pl-find" type="search" placeholder="find a maker, model or band" aria-label="find a protocol"></div>`
+      + '<div class="pl-note">All of these run on every burst at once, so there is nothing to pick. Bursts none of them claim still show, by their timings.</div>'
+      + '<div class="pl-grid"></div>';
+    const find = el.querySelector<HTMLInputElement>('.pl-find')!;
+    find.value = r.pfind;
+    find.oninput = () => { r.pfind = find.value; drawR433Protocols(); };
+    el.querySelector<HTMLElement>('.pl-tabs')!.onclick = (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-pg]'); if (!b) return;
+      r.pgroup = b.dataset.pg!; drawR433Protocols();
+    };
+    r.pdrawn = '';
+  }
+  const sig = `${r.protocols.length}|${r.pgroup}|${r.pfind}`;
+  if (r.pdrawn === sig) return;
+  r.pdrawn = sig;
+  const count = (g: string) => g === 'all' ? r.protocols.length : r.protocols.filter(p => p.group === g).length;
+  el.querySelector('.pl-tabs')!.innerHTML = R433_PGROUP.map(([g, l]) => `<button class="pl-tab${r.pgroup === g ? ' on' : ''}" data-pg="${g}">${l}<b>${count(g)}</b></button>`).join('');
+  const words = r.pfind.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = r.protocols.filter(p => (r.pgroup === 'all' || p.group === r.pgroup)
+    && words.every(w => `${p.name} ${p.what} ${p.num || ''} ${p.bands.map(b => b.toFixed(2)).join(' ')}`.toLowerCase().includes(w)));
+  const grid = el.querySelector('.pl-grid')!;
+  grid.innerHTML = shown.length ? shown.map(p => `<div class="pl-card" title="${esc(`${p.name}${p.what ? ` · ${p.what}` : ''} · ${p.coding}`)}">`
+    + `<div class="pl-top"><b>${esc(p.name)}</b>${p.num ? `<span class="pl-num">${p.num}</span>` : ''}</div>`
+    + (p.what ? `<div class="pl-what">${esc(p.what)}</div>` : '')
+    + `<div class="pl-tags">${p.bands.map(b => `<span class="band">${b.toFixed(b % 1 ? 2 : 0)}</span>`).join('')}${r433CodingTags(p.coding).map(t => `<span>${esc(t)}</span>`).join('')}${p.doubtful ? '<span class="warn" title="no checksum, so a reading from it is worth a second look">NO CHECKSUM</span>' : ''}</div>`
+    + '</div>').join('') : `<div class="pl-none">nothing matches "${esc(r.pfind)}"</div>`;
 }
 
 // ---- pager MULTI: the hunter (the Android app's pager screen) ----------------------------------------------------
