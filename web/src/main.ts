@@ -10777,6 +10777,16 @@ function clearApp(id: string): void {
   // a cleared screen shows empty even while paused - the freeze is for reading rows, and there are none now
   const held = paused.delete(id); redraw(id); if (held) paused.add(id);
 }
+/**
+ * A packet log redrawn at most every 150 ms: Bluetooth and busy channels bring a hundred lines a second, and
+ * rebuilding a 300-line list for each one kept the page's main thread more than half busy on a slower PC.
+ */
+const listDue = new Set<string>();
+function scheduleList(id: string): void {
+  if (listDue.has(id)) return;
+  listDue.add(id);
+  setTimeout(() => { listDue.delete(id); refreshList(id); }, 150);
+}
 function refreshList(id: string): void {
   const c = q(`#count-${id}`); if (c) c.textContent = `${counts[id] ?? 0} DECODED`;
   if (id === state.app) {
@@ -10786,6 +10796,8 @@ function refreshList(id: string): void {
     const r = q('#capr'); if (r && id !== 'hamplus' && id !== 'cb' && id !== 'gmrs') r.textContent = n > 0 ? `${n} decoded` : 'nothing decoded yet';
   }
   const el = q(`#list-${id}`); if (!el || paused.has(id)) return;
+  // a log behind another view (cards, map) is not rebuilt: it is looked at again shortly and drawn once it shows
+  if (!el.offsetParent) { setTimeout(() => { if (q(`#list-${id}`) === el) scheduleList(id); }, 500); return; }
   if (id === 'aprs') { el.innerHTML = hamLogHtml(); return; }
   const lines = logs[id] ?? [];
   const total = counts[id] ?? lines.length;
@@ -11271,7 +11283,7 @@ function ensureWorker(): Worker {
         const was = typeof m.replaces === 'string' ? list.indexOf(m.replaces) : -1;
         if (was >= 0) list.splice(was, 1); else counts[id] = (counts[id] ?? 0) + 1;
         if (id === 'aprs') { if (was >= 0) aprsLogMs.splice(was, 1); aprsLogMs.unshift(Date.now()); if (aprsLogMs.length > 300) aprsLogMs.length = 300; }
-        list.unshift(m.line); if (list.length > (id === 'lora' ? 1000 : 300)) list.length = id === 'lora' ? 1000 : 300; if (id === 'lora') loraHistKeep(); refreshList(id); if (id === 'ais') refreshAis(); else if (id === 'aprs') refreshAprs(); else if (id === 'acars' || id === 'vdl2') onAcarsLine(m.line as string, id); else if (id === 'satcom') onSatcomAcars(m.line as string); else if (id === 'btle') refreshBle(); break; }
+        list.unshift(m.line); if (list.length > (id === 'lora' ? 1000 : 300)) list.length = id === 'lora' ? 1000 : 300; if (id === 'lora') loraHistKeep(); scheduleList(id); if (id === 'ais') refreshAis(); else if (id === 'aprs') refreshAprs(); else if (id === 'acars' || id === 'vdl2') onAcarsLine(m.line as string, id); else if (id === 'satcom') onSatcomAcars(m.line as string); else if (id === 'btle') refreshBle(); break; }
       case 'vdl2frame': onVdl2Frame(m.f as AvlcFrame); break;
       case 'hdsnap': hdUi.snap = m as unknown as HdSnapMsg; hdRecord(hdUi.snap); refreshHd(); break;
       case 'hdobj': hdOnObject(m); break;
