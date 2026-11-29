@@ -1,7 +1,10 @@
 /**
  * DMR control signaling blocks to named fields: the ETSI TS 102 361-2/-4 CSBKs (Tier III Aloha, broadcasts,
- * grants, acknowledgements) and, under feature set ID 0x10, the block formats derived from our own recordings
- * (Capacity Plus channel status, unit report header and unit report, with the vendor check). No DOM.
+ * grants, acknowledgments) and, under feature set ID 0x10, the block formats derived from our own recordings
+ * (Capacity Plus channel status, unit report header and unit report, with the vendor check). The vendor Tier III
+ * systems as DSD-FME's dmr_csbk.c reads them (their makers document none of it): Motorola Connect Plus (feature set
+ * 0x06: neighbors, voice and data grants, slot termination), Hytera XPT (0x68: site status, adjacent sites) and the
+ * Capacity Plus neighbor list that Linked Capacity Plus sends (0x10, opcode 0x3B). No DOM.
  */
 import { hex } from './codes.js';
 import { h, type Field } from './tsbk.js';
@@ -17,6 +20,10 @@ export interface Csbk {
   lonLo?: number; latLo?: number; noFix?: boolean;
   /** Capacity Plus channel status: fragment (3 whole, 2 first, 1 last), its 7 payload octets, and what a whole one says. */
   frag?: number; payload?: number[]; status?: CapStatus;
+  /** The vendor system the block names ('CONNECT PLUS', 'XPT', 'LINKED CAPACITY PLUS'), and the neighbor sites it lists. */
+  vendor?: string; neighbors?: { site: number; rest: number }[];
+  /** Hytera XPT site status: the free repeater and each logical slot's status and talkgroup (8 bits, as sent). */
+  xpt?: { free: number; lsns: { lsn: number; status: number; tg: number }[] };
 }
 
 /** What a Capacity Plus channel status says about each busy logical channel (LCN 1 and 2 are one repeater's two slots, inferred). */
@@ -77,6 +84,8 @@ export function parseCsbk(b: ArrayLike<number>, verified: boolean): Csbk {
   const add = (k: string, v: string) => fields.push({ k, v });
   const sysF = (v: number) => { const s = sysCode(v); c.sysCode = v; c.net = s.net; c.site = s.site; c.model = s.model; add('SYSTEM CODE', `${h(v, 4)} (${s.model} net ${s.net} site ${s.site})`); };
   if (fid === 0x10) return vendor10(b, c, add);
+  if (fid === 0x06) return connectPlus(b, c, add);
+  if (fid === 0x68) return xpt(b, c, add);
   if (fid !== 0) { c.name = `FID ${h(fid, 2)} CSBK ${h(op, 2)}`; c.kind = 'vendor'; add('PAYLOAD', hex(b, 2, 10)); return c; }
   c.name = OPS[op] ?? `CSBK ${h(op, 2)}`;
   switch (op) {
@@ -144,12 +153,51 @@ function vendor10(b: ArrayLike<number>, c: Csbk, add: (k: string, v: string) => 
     else add('POSITION', 'no fix');
     add('STATUS', h(b[2], 2));
   } else if (op === 0x3b) {
-    c.kind = 'sysbcast'; c.name = 'PERIODIC SYSTEM BROADCAST'; add('PAYLOAD', hex(b, 2, 10));
+    // six neighbor sites, each a site number and its rest channel (a nibble each, from octet 4): Linked Capacity Plus
+    const nb = Array.from({ length: 6 }, (_, i) => ({ site: (b[4 + i] >> 4) & 15, rest: b[4 + i] & 15 })).filter(x => x.site > 0);
+    if (nb.length) { c.kind = 'neighbors'; c.vendor = 'LINKED CAPACITY PLUS'; c.name = 'ADJACENT SITES'; c.neighbors = nb; add('SITES', nb.map(x => `site ${x.site} rest ${x.rest}`).join(', ')); }
+    else { c.kind = 'sysbcast'; c.name = 'PERIODIC SYSTEM BROADCAST'; add('PAYLOAD', hex(b, 2, 10)); }
   } else if (op === 0x08) {
     c.kind = 'callann'; c.name = 'CALL ANNOUNCEMENT';
     const a = w(3), z = w(6); add('ID A', a === 0xffff ? 'all' : `${a}`); add('ID B', z === 0xffff ? 'all' : `${z}`);
     if (a !== 0xffff) c.unit = a;
   } else { c.derived = false; c.kind = 'vendor'; c.name = `FID 10 CSBK ${h(op, 2)}`; add('PAYLOAD', hex(b, 2, 10)); }
+  return c;
+}
+/** Motorola Connect Plus (feature set 0x06). */
+function connectPlus(b: ArrayLike<number>, c: Csbk, add: (k: string, v: string) => void): Csbk {
+  const op = c.op, u24 = (i: number) => (b[i] << 16) | (b[i + 1] << 8) | b[i + 2];
+  c.vendor = 'CONNECT PLUS'; c.derived = true;
+  if (op === 0x01) {
+    const nb = [2, 3, 4, 5, 6].map(i => b[i] & 0x3f).filter(x => x > 0).map(site => ({ site, rest: -1 }));
+    c.kind = 'neighbors'; c.name = 'CONNECT PLUS NEIGHBORS'; c.neighbors = nb; add('SITES', nb.length ? nb.map(x => `${x.site}`).join(', ') : 'none listed');
+  } else if (op === 0x03) {
+    const opt = b[9];
+    c.kind = 'grant'; c.name = opt === 3 ? 'CONNECT PLUS PRIVATE VOICE GRANT' : 'CONNECT PLUS VOICE GRANT';
+    c.src = u24(2); c.dst = u24(5); c.lpcn = (b[8] >> 4) & 15; c.slot = (b[8] >> 3) & 1; c.group = opt !== 3; c.emergency = false;
+    add('CHANNEL', `LCN ${c.lpcn} slot ${c.slot + 1}`); add(c.group ? 'TALKGROUP' : 'TARGET', `${c.dst}`); add('SOURCE', `${c.src}`); add('OPTIONS', h(opt, 2));
+  } else if (op === 0x06) {
+    c.kind = 'datagrant'; c.name = 'CONNECT PLUS DATA GRANT'; c.dst = u24(2); c.lpcn = (b[5] >> 4) & 15; c.slot = (b[5] >> 3) & 1;
+    add('CHANNEL', `LCN ${c.lpcn} slot ${c.slot + 1}`); add('TARGET', `${c.dst}`);
+  } else if (op === 0x0c) {
+    c.kind = 'end'; c.name = 'CONNECT PLUS SLOT TERMINATION'; c.dst = u24(2); add('TARGET', `${c.dst}`);
+  } else { c.kind = 'vendor'; c.name = `CONNECT PLUS CSBK ${h(op, 2)}`; add('PAYLOAD', hex(b, 2, 10)); }
+  return c;
+}
+/** Hytera XPT (feature set 0x68): the two top bits of octet 0 are the block's place in its sequence, not LB and PF. */
+function xpt(b: ArrayLike<number>, c: Csbk, add: (k: string, v: string) => void): Csbk {
+  const op = c.op, seq = (b[0] >> 6) & 3, bit = (p: number, n: number) => { let v = 0; for (let i = 0; i < n; i++) { const q = p + i; v = v * 2 + ((b[q >> 3] >> (7 - (q & 7))) & 1); } return v; };
+  c.vendor = 'XPT'; c.derived = true; c.last = true;
+  if (op === 0x0a) {
+    const free = bit(16, 4), lsns = Array.from({ length: 6 }, (_, i) => ({ lsn: seq * 6 + i + 1, status: bit(20 + i * 2, 2), tg: b[4 + i] & 255 }));
+    c.kind = 'xpt'; c.name = 'XPT SITE STATUS'; c.xpt = { free, lsns }; c.rest = free;
+    c.busy = lsns.filter(x => x.tg > 0 || x.status === 2).map(x => x.lsn);
+    add('FREE REPEATER', `${free}`);
+    for (const x of lsns) if (x.tg || x.status === 2) add(`LSN ${x.lsn}`, x.tg ? `TG ${x.tg}${x.status === 2 ? ' private' : ''}` : 'private');
+  } else if (op === 0x0b) {
+    const nb = [0, 1, 2, 3].map(i => ({ site: bit(16 + i * 16, 5), rest: bit(24 + i * 16, 4) })).filter(x => x.site > 0);
+    c.kind = 'neighbors'; c.name = 'XPT ADJACENT SITES'; c.neighbors = nb; add('SITES', nb.map(x => `site ${x.site} free ${x.rest}`).join(', ') || 'none listed');
+  } else { c.kind = 'vendor'; c.name = `XPT CSBK ${h(op, 2)}`; add('PAYLOAD', hex(b, 2, 10)); }
   return c;
 }
 /** An ID on a busy channel that names a unit (not 0, not 0xFFFF for data or the other all-unit IDs). */

@@ -13,12 +13,15 @@ export interface CallPos { lat: number; lon: number; unit: number; ms: number; v
 export interface Lock { sys: string; site: string; label: string; hz: number }
 export type CallSec = 'unknown' | 'clear' | 'enc';
 /** The air interfaces calls come from. */
-export type CallProto = 'P25' | 'DMR' | 'TETRA' | 'NXDN' | 'SMARTNET' | 'DPMR';
+export type CallProto = 'P25' | 'DMR' | 'TETRA' | 'NXDN' | 'SMARTNET' | 'DPMR' | 'MPT1327' | 'EDACS' | 'LTR';
+/** The protocols whose voice is analog FM on the channel (EDACS's ProVoice calls aside). */
+const ANALOG: CallProto[] = ['SMARTNET', 'MPT1327', 'EDACS', 'LTR'];
 /**
  * The vocoder of a call: IMBE for P25 Phase 1, AMBE+2 half rate for DMR, Phase 2 and NXDN, the TETRA ACELP codec for
- * TETRA. NXDN's EFR (its 9600 bps full rate) is the IMBE frame: [efr]. Motorola Type II voice is analog FM.
+ * TETRA. NXDN's EFR (its 9600 bps full rate) is the IMBE frame: [efr]. Motorola Type II, MPT 1327, EDACS and LTR
+ * voice is analog FM; EDACS digital voice is ProVoice ([provoice]), which is not decoded.
  */
-export const codecOf = (proto: CallProto, tdma: boolean, efr = false): CodecId => proto === 'SMARTNET' ? 'fm' : proto === 'TETRA' ? 'tetra' : (proto === 'P25' && !tdma) || (proto === 'NXDN' && efr) ? 'imbe' : 'ambe2';
+export const codecOf = (proto: CallProto, tdma: boolean, efr = false, provoice = false): CodecId => provoice ? 'provoice' : ANALOG.includes(proto) ? 'fm' : proto === 'TETRA' ? 'tetra' : (proto === 'P25' && !tdma) || (proto === 'NXDN' && efr) ? 'imbe' : 'ambe2';
 export interface CallRow {
   key: string; sys: string; proto: CallProto; tg: number; group: boolean; src: number; srcs: number[]; hz: number; slot: number; tdma: boolean;
   encrypted: boolean; emergency: boolean; startMs: number; lastMs: number; endMs: number; onAir: boolean;
@@ -128,7 +131,7 @@ export class CallTracker {
   }
 
   /** A voice grant (or grant update) on the control channel. */
-  grant(g: { sys: string; proto: CallProto; tg: number; group: boolean; src: number; hz: number; slot: number; tdma: boolean; encrypted: boolean; emergency: boolean; site: string; lpcn?: number; chDerived?: boolean; efr?: boolean }, now = this.now()): Call | null {
+  grant(g: { sys: string; proto: CallProto; tg: number; group: boolean; src: number; hz: number; slot: number; tdma: boolean; encrypted: boolean; emergency: boolean; site: string; lpcn?: number; chDerived?: boolean; efr?: boolean; provoice?: boolean }, now = this.now()): Call | null {
     if (!g.tg && !g.hz) return null;
     let c = this.calls.find(x => x.kind === 'call' && x.onAir && x.sys === g.sys && x.tg === g.tg && x.group === g.group && (!x.hz || !g.hz || gridKey(x.hz) === gridKey(g.hz)) && (x.slot === g.slot || !x.hz || !g.hz));
     if ((!c || !c.hz) && g.hz) {
@@ -142,7 +145,7 @@ export class CallTracker {
     }
     // grant updates trail a call for a moment after its terminator: they do not open it again
     if (!c && this.calls.some(x => x.kind === 'call' && !x.onAir && x.end === 'terminator' && now - x.endMs < TRAIL_MS && x.sys === g.sys && x.tg === g.tg && (!g.hz || !x.hz || gridKey(x.hz) === gridKey(g.hz)))) return null;
-    const codec = codecOf(g.proto, g.tdma, g.efr);
+    const codec = codecOf(g.proto, g.tdma, g.efr, g.provoice);
     if (!c) c = this.create({ ...g, codec }, now);
     c.tg = g.tg || c.tg; c.group = g.group; c.sys = g.sys || c.sys; if (g.hz) { c.hz = g.hz; c.slot = g.slot; } c.tdma = g.tdma; c.codec = codec;
     if (g.lpcn !== undefined && g.lpcn >= 0) c.lpcn = g.lpcn;
@@ -224,8 +227,8 @@ export class CallTracker {
       if (said.grant === 1 || said.aie) { sec = 'enc'; from = said.aie ? 'AIE' : 'grant'; }
       else if (said.grant === 0) { sec = 'clear'; from = 'grant'; }
       c.protectedHint = false;
-    } else if (c.proto === 'SMARTNET') {
-      // analog FM heard on the channel: nothing on a Type II control channel says more
+    } else if (ANALOG.includes(c.proto)) {
+      // analog FM heard on the channel: nothing on a Type II, MPT 1327, EDACS or LTR control channel says more
       if (said.lc === 0) { sec = 'clear'; from = 'analog'; }
       c.protectedHint = false;
     } else if (c.proto === 'NXDN') {

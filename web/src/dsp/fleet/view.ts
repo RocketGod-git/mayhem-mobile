@@ -83,7 +83,19 @@ export function nowPlaying(calls: CallRow[], playing: string): CallRow | null {
   return playing ? calls.find(c => c.key === playing && c.onAir) ?? null : null;
 }
 /** The talkgroup or unit a call is to, as the cards name it. */
-export const callWho = (c: Pick<CallRow, 'tg' | 'group'>) => c.tg ? `${c.group ? 'TG' : 'UNIT'} ${c.tg}` : 'UNKNOWN TALKGROUP';
+export const callWho = (c: Pick<CallRow, 'tg' | 'group'> & { sys?: string }) => c.tg ? `${c.group ? 'TG' : 'UNIT'} ${tgText(c.sys ?? '', c.tg)}` : 'UNKNOWN TALKGROUP';
+/**
+ * A talkgroup or unit number as the system's radios show it: LTR area-home-group (0-05-004), MPT 1327 prefix and
+ * ident (14-4176), an EDACS Standard group with its agency, fleet and subfleet (765 · 05-155); others as the number.
+ */
+export function tgText(sys: string, tg: number): string {
+  if (sys.startsWith('LTR ') && !sys.startsWith('LTR PASSPORT')) return `${(tg >> 13) & 1}-${String((tg >> 8) & 31).padStart(2, '0')}-${String(tg & 255).padStart(3, '0')}`;
+  if (sys.startsWith('MPT1327')) { const id = tg % 8192; return id === 8191 ? 'ALL' : id === 8190 ? 'SYSTEM' : `${Math.floor(tg / 8192)}-${id}`; }
+  if (sys.startsWith('EDACS SITE') && tg > 0 && tg < 2048) return `${tg} · ${String((tg >> 7) & 15).padStart(2, '0')}-${String((tg >> 3) & 15).padStart(2, '0')}${tg & 7}`;
+  return String(tg);
+}
+/** What a system calls a channel number: EDACS a logical channel (LCN), LTR a repeater, the others a channel. */
+export const chanWord = (sys: string) => sys.startsWith('EDACS') ? 'LCN' : sys.startsWith('LTR ') && !sys.startsWith('LTR PASSPORT') ? 'REPEATER' : 'CH';
 
 // ------------------------------------------------------------------------------------------------ detail cards
 /** What a unit's track says: reports placed, time span, distance covered, the latest speed and course, moving or not. */
@@ -197,5 +209,5 @@ export function listenText(hold: string, lock: { label: string } | null): string
   return lock ? `every talkgroup on ${lock.label}, first to talk is heard` : 'every talkgroup, first to talk is heard';
 }
 
-/** A call's or system's protocol as its badge says it: P25, P25 P2 (a Phase 2 TDMA call), DMR, NXDN, TETRA, TYPE II. */
-export const protoLabel = (proto: string, tdma = false) => proto === 'SMARTNET' ? 'TYPE II' : proto === 'P25' && tdma ? 'P25 P2' : proto;
+/** A call's or system's protocol as its badge says it: P25, P25 P2 (a Phase 2 TDMA call), DMR, NXDN, TETRA, TYPE II, MPT 1327, EDACS, LTR. */
+export const protoLabel = (proto: string, tdma = false) => proto === 'SMARTNET' ? 'TYPE II' : proto === 'MPT1327' ? 'MPT 1327' : proto === 'P25' && tdma ? 'P25 P2' : proto;

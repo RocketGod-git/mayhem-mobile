@@ -26,6 +26,12 @@
  *     1200/2400 Hz (1200 Hz is a 1), 0xAAAA then the sync 23EB or 052B, then 64-bit blocks of six data bytes and a
  *     15-bit CRC (0x6815) with a parity bit. Fleet is its byte plus 99, unit its 12 bits plus 999. Anything else is
  *     reported as a data burst by rate;
+ *   · marine DSC (ITU-R M.493, VHF channel 70): 1200 baud on 1300 Hz (a 1) and 2100 Hz (a 0), ten bits a symbol
+ *     (seven data bits, least significant first, then the count of their zeros), the phasing sequence of DX 125 and
+ *     RX 111 down to 104, then every symbol twice (DX, and RX two symbols later), checked by the ECC (the XOR of the
+ *     message's symbols). Laid out as SDRangel's DSC decoder reads it, after M.493: format, address, category,
+ *     self-ID (the MMSI), telecommands, the distress ID, nature and position and time of a distress call, the
+ *     working channel or frequency;
  *   · sub-audio: the CTCSS tone by Goertzel over the transmission, its reverse burst (120 or 180 degree phase
  *     step held until the tone ends) against the phase line before it, DCS by the HAM receiver's own decoder and
  *     its turn-off code (134.4 Hz, where DCS data has a spectral null, in the last 150 to 200 ms);
@@ -46,6 +52,14 @@ export interface MdcPacket { op: number; arg: number; unit: string; emergency: b
 export interface DataBurst { baud: number; ms: number; atS: number; hex: string }
 /** FleetSync: fleet 100-349 and unit 1000-4999 as the radios show them, -1 for "all"; [cmd] and [sub] raw. */
 export interface FleetSync { baud: number; cmd: number; sub: number; fromFleet: number; fromUnit: number; toFleet: number; toUnit: number; all: boolean; atS: number }
+/**
+ * A marine DSC call: its format and category by name, the station called (MMSI, or '' for all ships), the caller,
+ * the telecommands, and for distress the vessel in distress, the nature, its position and the time (UTC).
+ */
+export interface DscCall {
+  format: number; formatName: string; category: number; categoryName: string; to: string; from: string;
+  tc1: string; tc2: string; distressId: string; nature: string; lat: number | null; lon: number | null; time: string; channel: string; eos: string; atS: number;
+}
 export interface AnalogTx {
   startS: number; durS: number; voiceS: number;
   /** When the user unkeyed (seconds into the transmission) and the carrier after it; -1 when there was no user. */
@@ -53,6 +67,8 @@ export interface AnalogTx {
   ctcss: number; dcs: number; reverseBurst: number; dcsTurnOff: boolean;
   courtesy: CourtesyTone | null; cw: CwId | null;
   selcall: Selcall[]; twoTone: TwoTone[]; mdc: MdcPacket[]; fleetsync: FleetSync[]; data: DataBurst[];
+  /** Marine DSC calls (VHF channel 70). */
+  dsc: DscCall[];
   timeout: boolean; kerchunk: boolean;
   /** A carrier with no voice and no signaling, keyed [KERCHUNK_MAX_S] to [NO_VOICE_MAX_S]: too long for a kerchunk. */
   noVoice: boolean;
@@ -385,6 +401,127 @@ export function decodeMdc(y: Float32Array, from: number, to: number, rate: numbe
         const second = mdcBlock(bits, k + 112);
         out.push({ op, arg, unit: ((hi << 8) | lo).toString(16).toUpperCase().padStart(4, '0'), emergency: op === 0x00, label: MDC_LABELS[op] ?? '', extra: second ? second.slice(0, 4) : [], atS: t0S + (from + (k - 40) * sps) / rate });
         skipUntil = k + (second ? 224 : 112);
+      }
+      if (out.length) break;
+    }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------------ marine DSC
+const DSC_FORMATS: Record<number, string> = { 102: 'GEOGRAPHIC AREA', 112: 'DISTRESS', 114: 'GROUP', 116: 'ALL SHIPS', 120: 'INDIVIDUAL', 123: 'INDIVIDUAL AUTOMATIC' };
+const DSC_CATEGORIES: Record<number, string> = { 100: 'ROUTINE', 108: 'SAFETY', 110: 'URGENCY', 112: 'DISTRESS' };
+const DSC_NATURE: Record<number, string> = { 100: 'FIRE, EXPLOSION', 101: 'FLOODING', 102: 'COLLISION', 103: 'GROUNDING', 104: 'LISTING, CAPSIZING', 105: 'SINKING', 106: 'DISABLED AND ADRIFT', 107: 'UNDESIGNATED', 108: 'ABANDONING SHIP', 109: 'PIRACY OR ARMED ATTACK', 110: 'MAN OVERBOARD', 112: 'EPIRB EMISSION' };
+const DSC_TC1: Record<number, string> = { 100: 'FM VOICE', 101: 'FM VOICE DUPLEX', 103: 'POLLING', 104: 'UNABLE TO COMPLY', 105: 'END OF CALL', 106: 'DATA', 109: 'SSB VOICE', 110: 'DISTRESS ACKNOWLEDGMENT', 112: 'DISTRESS RELAY', 113: 'TELEX FEC', 115: 'TELEX ARQ', 118: 'TEST', 121: 'POSITION UPDATE', 126: 'NO INFORMATION' };
+const DSC_TC2: Record<number, string> = { 100: 'NO REASON', 101: 'CONGESTION', 102: 'BUSY', 103: 'QUEUED', 104: 'BARRED', 105: 'NO OPERATOR', 106: 'OPERATOR UNAVAILABLE', 107: 'EQUIPMENT DISABLED', 108: 'UNABLE TO USE CHANNEL', 109: 'UNABLE TO USE MODE', 110: 'NOT PARTY TO CONFLICT', 111: 'MEDICAL TRANSPORT', 112: 'PAY PHONE', 113: 'FAX', 126: 'NO INFORMATION' };
+const DSC_EOS: Record<number, string> = { 117: 'ACK REQUESTED', 122: 'ACK', 127: 'END' };
+/** A DSC symbol's ten bits (a 1 is 1300 Hz) to its value, or -1 when its zero count does not match. */
+export function dscSymbol(bits: ArrayLike<number>, at: number): number {
+  let v = 0, zeros = 0; for (let i = 0; i < 7; i++) { const b = bits[at + i] & 1; v |= b << i; if (!b) zeros++; }
+  const chk = ((bits[at + 7] & 1) << 2) | ((bits[at + 8] & 1) << 1) | (bits[at + 9] & 1);
+  return chk === zeros ? v : -1;
+}
+/** A symbol's ten bits as sent. */
+export function dscBits(v: number): number[] {
+  const out: number[] = []; let zeros = 0;
+  for (let i = 0; i < 7; i++) { const b = (v >> i) & 1; out.push(b); if (!b) zeros++; }
+  out.push((zeros >> 2) & 1, (zeros >> 1) & 1, zeros & 1);
+  return out;
+}
+/**
+ * A whole DSC transmission as sent (the dot pattern, the phasing, every message symbol on DX and again on RX two
+ * symbols later, the closing EOS on DX), as bits, for the tests' transmitter. [msg]: format twice, the fields, EOS, ECC.
+ */
+export function dscTransmission(msg: number[]): number[] {
+  const eos = msg[msg.length - 2];
+  const dx: number[] = [125, 125, 125, 125, 125, 125, ...msg, eos, eos];
+  const rx: number[] = [111, 110, 109, 108, 107, 106, 105, 104, ...msg];
+  const bits: number[] = []; for (let i = 0; i < 20; i++) bits.push(i & 1 ? 0 : 1);
+  for (let i = 0; i < Math.max(dx.length, rx.length); i++) { bits.push(...dscBits(dx[i] ?? eos)); bits.push(...dscBits(rx[i] ?? eos)); }
+  return bits;
+}
+/** The ECC of a message (format twice, the fields, EOS): what goes after it. */
+export function dscEcc(msg: number[]): number { let e = 0; for (let i = 1; i < msg.length; i++) e ^= msg[i]; return e; }
+const dig2 = (v: number) => String(v).padStart(2, '0');
+/** A message (format twice, then the fields, EOS, ECC) to a call, or null when the ECC or a field fails. */
+export function dscParse(m: number[], atS = 0): DscCall | null {
+  const eosAt = m.findIndex((v, i) => i >= 8 && (v === 117 || v === 122 || v === 127));
+  if (eosAt < 0 || eosAt + 1 >= m.length) return null;
+  let ecc = 0; for (let i = 1; i <= eosAt; i++) ecc ^= m[i];
+  if (ecc !== m[eosAt + 1]) return null;
+  const fmt = m[0]; if (!DSC_FORMATS[fmt] || m[1] !== fmt) return null;
+  let i = 2;
+  const digits = (n: number): string | null => { let s = ''; for (let k = 0; k < n; k++) { const v = m[i++]; if (v === undefined || v > 99) return null; s += dig2(v); } return s; };
+  const mmsi = (d: string | null) => d === null ? null : d.slice(0, 9);
+  const call: DscCall = { format: fmt, formatName: DSC_FORMATS[fmt], category: -1, categoryName: '', to: '', from: '', tc1: '', tc2: '', distressId: '', nature: '', lat: null, lon: null, time: '', channel: '', eos: DSC_EOS[m[eosAt]], atS };
+  if (fmt === 102 || fmt === 114 || fmt === 120 || fmt === 123) { const a = digits(5); if (a === null) return null; call.to = fmt === 102 ? a : a.slice(0, 9); }
+  if (fmt !== 112) { call.category = m[i++]; call.categoryName = DSC_CATEGORIES[call.category] ?? ''; if (!call.categoryName) return null; }
+  else { call.category = 112; call.categoryName = 'DISTRESS'; }
+  const from = mmsi(digits(5)); if (from === null) return null; call.from = from;
+  // a position: quadrant (0 NE, 1 NW, 2 SE, 3 SW), latitude degrees and minutes, longitude degrees and minutes
+  const pos = (): boolean => {
+    const d = digits(5); if (d === null) return false;
+    if (d === '9999999999') return true;
+    const q = +d[0], lat = +d.slice(1, 3) + +d.slice(3, 5) / 60, lon = +d.slice(5, 8) + +d.slice(8, 10) / 60;
+    if (q > 3 || lat > 90 || lon > 180) return false;
+    call.lat = q >= 2 ? -lat : lat; call.lon = q === 1 || q === 3 ? -lon : lon;
+    return true;
+  };
+  // nature, position, time (8888 when not known) and the telecommand for the communications that follow
+  const distress = (): string | null => {
+    const n = m[i++]; call.nature = DSC_NATURE[n] ?? ''; if (!call.nature) return null;
+    if (!pos()) return null;
+    const t = digits(2); if (t === null) return null; if (t !== '8888') call.time = `${t.slice(0, 2)}:${t.slice(2)}`;
+    return DSC_TC1[m[i++]] ?? '';
+  };
+  if (fmt === 112) { const tc = distress(); if (tc === null || i !== eosAt) return null; call.tc1 = tc; return call; }
+  call.tc1 = DSC_TC1[m[i++]] ?? ''; if (!call.tc1) return null;
+  if (call.category === 112) {
+    // a distress acknowledgment or relay: the vessel in distress and its alert
+    const d = mmsi(digits(5)); if (d === null) return null; call.distressId = d;
+    const tc = distress(); if (tc === null) return null; call.tc2 = tc;
+    return call;
+  }
+  call.tc2 = DSC_TC2[m[i]] ?? DSC_TC1[m[i]] ?? ''; i++;
+  // the working channel or frequency (three symbols; 126 three times is none; a position when it starts with 55)
+  if (i + 3 <= eosAt) {
+    if (m[i] === 55) pos();
+    else if (!(m[i] === 126 && m[i + 1] === 126 && m[i + 2] === 126)) {
+      const d = digits(3);
+      if (d && d[0] === '9') call.channel = `VHF ${String(+d.slice(2))}`;
+      else if (d && /^[012]/.test(d)) call.channel = `${(+d * 100 / 1e6).toFixed(4)} MHz`;
+    }
+  }
+  return call;
+}
+/** DSC calls in a stretch of audio at [rate]: both tone senses are tried, and each bit phase. */
+export function decodeDsc(y: Float32Array, from: number, to: number, rate: number, t0S: number): DscCall[] {
+  const sps = rate / 1200, nb = Math.floor((to - from - sps) / sps);
+  if (nb < 200) return [];
+  const C = fskDemod(y, from, to, rate, 1700, 1200), out: DscCall[] = [];
+  for (let ph = 0; ph < 8 && !out.length; ph++) {
+    const d: number[] = []; for (let k = 0; k < nb; k++) d.push(cumAt(C, ph * sps / 8 + (k + 1) * sps) - cumAt(C, ph * sps / 8 + k * sps));
+    for (const sense of [1, -1]) {
+      // 2100 Hz, the 0, is above the mixer's 1700 Hz
+      const bits = d.map(x => (x * sense < 0 ? 1 : 0));
+      for (let o = 0; o + 200 <= bits.length && !out.length; o++) {
+        const s = (k: number) => k >= 0 && o + 10 * k + 10 <= bits.length ? dscSymbol(bits, o + 10 * k) : -1;
+        // a DX phasing 125, an RX phasing symbol after it, then the next pair with RX one lower
+        const b = s(1);
+        if (s(0) !== 125 || b < 105 || b > 111 || s(2) !== 125 || s(3) !== b - 1) continue;
+        // the stream's first DX phasing symbol: RX 111 is the second symbol of the stream
+        const start = 1 - 2 * (111 - b) - 1, sym = (k: number) => s(start + k);
+        const msg: number[] = [];
+        for (let t = 0; t < 40; t++) {
+          const dx = sym(12 + 2 * t), rx = sym(17 + 2 * t), v = dx >= 0 ? dx : rx;
+          if (v < 0) break;
+          msg.push(v);
+          if (t >= 9 && (v === 117 || v === 122 || v === 127)) {
+            const e1 = sym(14 + 2 * t), e2 = sym(19 + 2 * t), ecc = e1 >= 0 ? e1 : e2;
+            if (ecc >= 0) { const c = dscParse([...msg, ecc], t0S + (o * sps) / rate); if (c) out.push(c); }
+            break;
+          }
+        }
       }
       if (out.length) break;
     }
@@ -759,7 +896,7 @@ export class AnalogSignaling {
       twoTone.push({ aHz: Math.round(a.hz), bHz: Math.round(b.hz), aMs: a.ms, bMs: b.ms, atS: startS + a.atS }); a.used = b.used = true; i++;
     }
     // data bursts: MDC-1200 decoded where it is, other bursts by rate
-    const mdc: MdcPacket[] = [], fleetsync: FleetSync[] = [], data: DataBurst[] = [];
+    const mdc: MdcPacket[] = [], fleetsync: FleetSync[] = [], data: DataBurst[] = [], dsc: DscCall[] = [];
     for (let t = 0; t < fr.nF;) {
       // a search frame is in the data band and louder than the quiet carrier (whose noise is in that band too)
       if (!(fr.fsk[t] && fr.E[t] > vThr)) { t++; continue; }
@@ -771,8 +908,10 @@ export class AnalogSignaling {
         const from = Math.max(0, t * H - 24 * H), to = Math.min(y.length, u * H + N + 24 * H);
         const got = decodeMdc(y, from, to, rate, startS);
         const fsy = got.length ? [] : decodeFleetSync(y, from, to, rate, startS);
+        const dc = got.length || fsy.length ? [] : decodeDsc(y, from, to, rate, startS);
         if (got.length) mdc.push(...got);
         else if (fsy.length) fleetsync.push(...fsy);
+        else if (dc.length) dsc.push(...dc);
         else if (strict >= 10 && strict >= 0.55 * (u - t) && (u - t) * H / rate >= 0.12 && (u - t) * H / rate <= 1.2) {
           let hs = 0, hn = 0; for (let j = t; j < u; j++) if (fr.fsk[j] && fr.E[j] > vThr) { hs += fr.hi[j]; hn++; }
           // the rate from the burst's width: 1200 baud FFSK keeps to 900-2100 Hz, 2400 baud spreads above it
@@ -809,12 +948,12 @@ export class AnalogSignaling {
     const unkeyS = lastVoiceS >= 0 ? Math.min(durS, lastVoiceS) : courtesy ? courtesy.atS - startS : -1;
     const tailS = unkeyS >= 0 ? Math.round((durS - unkeyS) * 100) / 100 : -1;
     const timeout = durS >= 25 && lastVoiceS >= 0 && durS - lastVoiceS < 0.25 && !courtesy;
-    const quiet = voiceS < 0.3 && !cw && !selcall.length && !twoTone.length && !mdc.length && !fleetsync.length && !data.length && durS < NO_VOICE_MAX_S;
+    const quiet = voiceS < 0.3 && !cw && !selcall.length && !twoTone.length && !mdc.length && !fleetsync.length && !data.length && !dsc.length && durS < NO_VOICE_MAX_S;
     const kerchunk = quiet && (unkeyS >= 0 ? unkeyS : durS) < KERCHUNK_MAX_S, noVoice = quiet && !kerchunk;
     return {
       startS: Math.round(startS * 1000) / 1000, durS: Math.round(durS * 1000) / 1000, voiceS: Math.round(voiceS * 100) / 100,
       unkeyS: unkeyS >= 0 ? Math.round(unkeyS * 100) / 100 : -1, tailS, ctcss, dcs, reverseBurst: rb, dcsTurnOff,
-      courtesy, cw, selcall, twoTone, mdc, fleetsync, data, timeout, kerchunk, noVoice,
+      courtesy, cw, selcall, twoTone, mdc, fleetsync, data, dsc, timeout, kerchunk, noVoice,
     };
   }
 
@@ -880,6 +1019,20 @@ export class AnalogIds {
   reset(): void { this.sig.reset(); }
 }
 
+/** A DSC call as one line: 'DSC DISTRESS, from MMSI 366123450, sinking, 37.8000 N 122.4167 W, 14:32 UTC'. */
+export function dscText(d: DscCall): string {
+  const pos = d.lat !== null && d.lon !== null ? `${Math.abs(d.lat).toFixed(4)} ${d.lat >= 0 ? 'N' : 'S'} ${Math.abs(d.lon).toFixed(4)} ${d.lon >= 0 ? 'E' : 'W'}` : '';
+  const parts = [`DSC ${d.format === 112 ? 'DISTRESS' : `${d.formatName} ${d.categoryName}`}`, `from MMSI ${d.from}`];
+  if (d.to) parts.push(d.format === 102 ? `to area ${d.to}` : `to MMSI ${d.to}`);
+  if (d.distressId) parts.push(`vessel in distress ${d.distressId}`);
+  if (d.nature) parts.push(d.nature.toLowerCase());
+  if (pos) parts.push(pos);
+  if (d.time) parts.push(`${d.time} UTC`);
+  if (d.tc1 && d.tc1 !== 'NO INFORMATION') parts.push(d.tc1.toLowerCase());
+  if (d.tc2 && d.tc2 !== 'NO INFORMATION') parts.push(d.tc2.toLowerCase());
+  if (d.channel) parts.push(`work on ${d.channel}`);
+  return parts.join(', ');
+}
 /** One line per thing heard in a transmission, for the UI (app copy: no dashes as punctuation, no colons). */
 export function analogSummary(tx: AnalogTx): string[] {
   const out: string[] = [];
@@ -888,6 +1041,7 @@ export function analogSummary(tx: AnalogTx): string[] {
   for (const t of tx.twoTone) out.push(`2-tone page ${t.aHz} and ${t.bHz} Hz`);
   for (const m of tx.mdc) out.push(`MDC-1200 unit ${m.unit}${m.label ? ' ' + m.label : ` op ${m.op.toString(16).toUpperCase().padStart(2, '0')}`}`);
   for (const f of tx.fleetsync) out.push(`FleetSync ${f.baud === 2400 ? 'II' : 'I'} ${f.fromFleet < 0 ? 'all' : f.fromFleet}-${f.fromUnit < 0 ? 'all' : f.fromUnit} to ${f.toFleet < 0 ? 'all' : f.toFleet}-${f.toUnit < 0 ? 'all' : f.toUnit}`);
+  for (const d of tx.dsc) out.push(dscText(d));
   for (const d of tx.data) out.push(`${d.baud} baud data burst${d.hex ? ' ' + d.hex : ''}`);
   if (tx.ctcss) out.push(`PL ${tx.ctcss.toFixed(1)}${tx.reverseBurst ? `, reverse burst ${tx.reverseBurst}°` : ''}`);
   if (tx.dcs) out.push(`DCS ${String(tx.dcs).padStart(3, '0')}${tx.dcsTurnOff ? ', turn-off code' : ''}`);

@@ -41,6 +41,7 @@ import type { AprsStation } from './dsp/aprs.js';
 import { aprsSymbolName } from './aprs-info.js';
 import { FleetAuto, type AutoSaved } from './dsp/fleet/auto.js';
 import { hpWindows } from './dsp/hamplus/plan.js';
+import { fleetBandsFor, fleetBandAt, inHamBand, FLEET_BANDS_NA } from './dsp/fleet/bands.js';
 import { HP_CAP_MS, HpScan } from './dsp/hamplus/scan.js';
 import type { HpSnap } from './dsp/hamplus/engine.js';
 import { hpPrefsRestored, hpPrefsSaved, type HpTxRow } from './dsp/hamplus/tracker.js';
@@ -53,7 +54,7 @@ import { CB_NAMER, CB_CLAR_MAX, cbBoardHtml, cbCardHtml, cbHeadHtml, cbHeatHtml,
 import type { GmrsSnap } from './dsp/gmrs/engine.js';
 import { GMRS_RATE, MURS_RATE, NARROW_RATE, centerOf as gmrsCenter, type GmrsBand } from './dsp/gmrs/plan.js';
 import { GMRS_NAMER, gmrsBandsHtml, gmrsBoardHtml, gmrsCallsHtml, gmrsCardHtml, gmrsChanTitle, gmrsHeadHtml, gmrsHeatHtml, gmrsListenHtml, gmrsLogHtml, gmrsTilesHtml } from './gmrs-ui.js';
-import { secText, SEC_FROM, posText, onAirOrder, nowPlaying, callWho, unnamedQuiet, trackStats, sparkSvg, tgTiles, followTap, listenText, protoLabel, activityBuckets, encShare, agoShort, distBearing as flDistBearing, distText } from './dsp/fleet/view.js';
+import { secText, SEC_FROM, posText, onAirOrder, nowPlaying, callWho, unnamedQuiet, trackStats, sparkSvg, tgTiles, followTap, listenText, protoLabel, activityBuckets, encShare, agoShort, distBearing as flDistBearing, distText, tgText, chanWord } from './dsp/fleet/view.js';
 import { enteredPlan } from './dsp/fleet/smartnet.js';
 import { clampPpm, measurePlan, ppmAfter, PPM_MAX } from './dsp/ppm.js';
 import type { FleetSnap, CallRow as FleetCall, Lock as DispatchLock, TgPrefs, UnitReport as FleetUnitReport, SystemRow as FleetSystem, SiteRow as FleetSite, CarrierRow as FleetCarrier, GrantRow as FleetGrant } from './dsp/fleet/fleet.js';
@@ -94,6 +95,10 @@ import { HOW, TIPS, NEEDS_HACKRF } from './how.js';
 import { parseWarningArea, parseGeoTrigger, areaRelation, type WarningArea } from './dsp/cell/area.js';
 import { CELL_BANDS, findCarriers, newProfile, scanCandidates, stitch, type CarrierGuess, type Profile } from './dsp/cell/bands.js';
 import { EOT_CENTER as TR_EOT_CENTER, EOT_RATE as TR_EOT_RATE, EOT_NARROW as TR_EOT_NARROW, PTC_CENTER as TR_PTC_CENTER, PTC_RATE as TR_PTC_RATE, PTC_NARROW as TR_PTC_NARROW, PTC_KIND_LABEL, stationPeriod, stationVaries, symHex, type EotUnit, type HotHeard, type PtcStation } from './dsp/trains.js';
+/** The land mobile bands for where the device is (dsp/fleet/bands.ts): 380 to 420 MHz is federal in North America, TETRA elsewhere. */
+const FLEET_BANDS = (() => { let z = ''; try { z = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* no time zone */ } return fleetBandsFor(z); })();
+/** A ham band of the region: Dispatch's AUTO never sends the receiver to one. */
+const fleetInHam = (hz: number) => inHamBand(hz, FLEET_BANDS === FLEET_BANDS_NA);
 
 type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
 /**
@@ -1888,7 +1893,7 @@ const EMPTY: Record<string, [string, string, string[]]> = {
   cb: ['cb', 'Nothing on the air yet', ['All 40 channels are heard at once, each in its own mode', 'A channel opens on a voice, so a steady carrier from a charger or a computer stays shut', 'Daytime skip brings far stations, and the activity map shows when the band opens', 'A HackRF at 2 MS/s or an RTL-SDR at 2.4 MS/s hears the whole band']],
   gmrs: ['gmrs', 'Nothing on the air yet', ['All 30 FRS and GMRS channels are heard at once: 1 to 22 and the eight repeater inputs, 467.550 to 467.725', 'Each keyup is played, logged and kept with its tone; one through a repeater shows the repeater and both tones', 'Morse IDs are read and their callsigns listed; MDC-1200, FleetSync and other data bursts are flagged', 'A HackRF at 8 MS/s hears all 30; an RTL-SDR hears the 15 channels at 462 MHz (1 to 7 and 15 to 22)']],
   murs: ['gmrs', 'Nothing on the air yet', ['All five MURS channels are heard at once: 151.820, 151.880, 151.940, 154.570 and 154.600', 'Each keyup is played, logged and kept with its tone, its Morse ID and any data burst', 'A HackRF at 4 MS/s hears all five; an RTL-SDR hears the three at 151 MHz']],
-  fleet: ['fleet', 'No trunked systems yet', ['Control channels send all the time: a system shows up within seconds of its band being in the span', 'Every call granted jumps to the top while it is on the air', 'AUTO steps through VHF, TETRA 380 to 430, UHF, T-band, 700, 800 and 900 MHz and stays on the band where clear voice is heard; pick a band to stay on it', 'A HackRF at 8 or 20 MHz hears a whole site at once']],
+  fleet: ['fleet', 'No trunked systems yet', ['Control channels send all the time: a system shows up within seconds of its band being in the span', 'Every call granted jumps to the top while it is on the air', `AUTO steps through the land mobile bands (${FLEET_BANDS.map(b => b[4] === 'T-BAND' ? 'T-band' : b[4] === 'VHF LO' ? '136' : b[4] === 'VHF' ? '148 to 174' : b[4] === 'FEDERAL' ? '380 to 420 federal' : b[4] === 'TETRA' ? 'TETRA 380 to 430' : b[4]).join(', ')} MHz), never a ham band, and stays on the band where clear voice is heard; pick a band to stay on it`, 'A HackRF at 8 or 20 MHz hears a whole site at once']],
   ert: ['ert', 'No meters yet', ['Meters report every 30 s to a few minutes: give it a minute', 'Most meters sit at 908–924 MHz: the 19.2 MHz span covers them', 'In Europe, wireless M-Bus meters sit at 868 MHz: try 868.6 EU']],
   uat: ['uat', 'Listening on 978 MHz', ['FAA ground towers broadcast weather here several times a second: radar, airport weather, notices', 'Small planes, and the traffic the towers rebroadcast, show up on the map', 'A 978 MHz antenna (a 915 MHz one works) with a view of the sky helps']],
   adsb: ['adsb', 'No aircraft yet', ['Aircraft send on 1090 MHz several times a second: a window with a view of the sky helps', 'A 1090 MHz antenna (about 6.9 cm) reaches 100+ miles']],
@@ -5204,7 +5209,7 @@ function refreshTrains(force = false): void {
 }
 
 // ---- HAM+: every FM channel on the ham bands at once, every talker, the time machine ------------------------------
-// AUTO scans the ham bands, BIZ the business bands (VHF, UHF and 900 MHz land mobile)
+// AUTO scans the ham bands, BIZ the business bands (low band, VHF, UHF and 900 MHz land mobile)
 const HP_BANDS_UI: [string, string][] = [['AUTO', 'AUTO'], ['2M', '2 M'], ['125', '1.25 M'], ['70CM', '70 CM'], ['6M', '6 M'], ['10M', '10 M'], ['BIZ', 'BIZ']];
 const HP_SPANS: [number, string][] = [[2_400_000, '2.4 MHz'], [8_000_000, '8 MHz'], [20_000_000, '20 MHz']];
 const HP_KEY = 'mm.hamplus.v1', HP_KNOWN = 'mm.hamplus.known2'; // 2: 0.9.59 learned false channels from a gain step
@@ -5805,11 +5810,7 @@ function refreshGmrs(force = false): void {
 }
 HP_WIDE.addEventListener('change', () => { if (state.app === 'gmrs') { render('gmrs'); refreshReadout(); } });
 
-// ---- Dispatch: P25 and DMR trunked systems, sites, grants, units and calls (receive only) ----------------------
-const FLEET_BANDS: [string, string, number, number][] = [
-  ['VHF', 'VHF 150–174', 150_000_000, 174_000_000], ['TETRA', 'TETRA 380–430', 380_000_000, 430_000_000], ['UHF', 'UHF 450–470', 450_000_000, 470_000_000], ['TBAND', 'T-BAND 470–512', 470_000_000, 512_000_000],
-  ['700', '700 769–775', 769_000_000, 775_000_000], ['800', '800 851–869', 851_000_000, 869_000_000], ['900', '900 935–941', 935_000_000, 941_000_000],
-];
+// ---- Dispatch: trunked systems, sites, grants, units and calls (receive only) ---------------------------------
 const FLEET_SPANS: [number, string][] = [[2_400_000, '2.4 MHz'], [8_000_000, '8 MHz'], [20_000_000, '20 MHz']];
 /** One color per system, used on the cards, the map, the feed and the frequency list. */
 const FLEET_COLORS = ['#4c8dff', '#ffaf00', '#3ddc84', '#ff5bd2', '#00d5ff', '#ff7a45', '#b18cff', '#e8e14a', '#ff5b52', '#52ffb8'];
@@ -5883,7 +5884,11 @@ function dispatchLockFor(sysKey: string, siteLabel = ''): DispatchLock | null {
   const hz = site?.ccHz[0] ?? x.sites.find(y => y.ccHz.length)?.ccHz[0] ?? 0;
   return { sys: x.key, site: siteLabel, label: `${fleetSysTitle(x)}${siteLabel ? ` · SITE ${siteLabel}` : ''}`, hz };
 }
-const fleetSysTitle = (sys: FleetSystem) => sys.proto === 'DPMR' ? `dPMR CC ${sys.cc}` : sys.proto === 'SMARTNET' ? `TYPE II SYS ${sys.sysId.toString(16).toUpperCase().padStart(4, '0')}` : sys.proto === 'NXDN' ? (sys.trunk === 'CONVENTIONAL' ? `NXDN RAN ${sys.sysId}` : sys.trunk === 'TYPE-D' ? `TYPE-D SITE ${sys.sysId}` : `${sys.model} SYS ${sys.sysId}`) : sys.proto === 'TETRA' ? `MCC ${sys.wacn} · MNC ${sys.sysId}` : sys.proto === 'P25' ? `WACN ${sys.wacn.toString(16).toUpperCase().padStart(5, '0')} · SYS ${sys.sysId.toString(16).toUpperCase().padStart(3, '0')}` : sys.net >= 0 ? `${sys.model} NET ${sys.net}` : sys.trunk === 'CAPACITY PLUS' ? `CAP+ CC ${sys.cc}` : `CC ${sys.cc}${sys.fid > 0 ? ` · FID ${sys.fid.toString(16).toUpperCase().padStart(2, '0')}` : ''}`;
+const fleetSysTitle = (sys: FleetSystem) => sys.proto === 'MPT1327' ? `MPT SYS ${sys.sysId}` : sys.proto === 'EDACS' ? (sys.trunk.startsWith('EDACS EA') ? `EDACS SYS ${sys.sysId.toString(16).toUpperCase().padStart(4, '0')}` : `EDACS SITE ${sys.sysId}`)
+  : sys.proto === 'LTR' ? (sys.trunk === 'LTR' ? `LTR AREA ${sys.sysId}` : `PASSPORT SITE ${sys.sysId}`)
+  : sys.proto === 'DMR' && sys.trunk === 'CONNECT PLUS' ? `CON+ ${sys.net >= 0 ? `NET ${sys.net}` : `CC ${sys.cc}`}` : sys.proto === 'DMR' && sys.trunk === 'CAPACITY MAX' ? `CAP MAX ${sys.net >= 0 ? `NET ${sys.net}` : `CC ${sys.cc}`}`
+  : sys.proto === 'DMR' && sys.trunk === 'XPT' ? `XPT CC ${sys.cc}` : sys.proto === 'DMR' && sys.trunk === 'LINKED CAPACITY PLUS' ? `LCP CC ${sys.cc}`
+  : sys.proto === 'DPMR' ? `dPMR CC ${sys.cc}` : sys.proto === 'SMARTNET' ? `TYPE II SYS ${sys.sysId.toString(16).toUpperCase().padStart(4, '0')}` : sys.proto === 'NXDN' ? (sys.trunk === 'CONVENTIONAL' ? `NXDN RAN ${sys.sysId}` : sys.trunk === 'TYPE-D' ? `TYPE-D SITE ${sys.sysId}` : `${sys.model} SYS ${sys.sysId}`) : sys.proto === 'TETRA' ? `MCC ${sys.wacn} · MNC ${sys.sysId}` : sys.proto === 'P25' ? `WACN ${sys.wacn.toString(16).toUpperCase().padStart(5, '0')} · SYS ${sys.sysId.toString(16).toUpperCase().padStart(3, '0')}` : sys.net >= 0 ? `${sys.model} NET ${sys.net}` : sys.trunk === 'CAPACITY PLUS' ? `CAP+ CC ${sys.cc}` : `CC ${sys.cc}${sys.fid > 0 ? ` · FID ${sys.fid.toString(16).toUpperCase().padStart(2, '0')}` : ''}`;
 /** Talkgroup preferences are kept on the device (the key names keep the app's internal id). */
 function loadDispatchPrefs(): TgPrefs {
   try { const v = JSON.parse(localStorage.getItem('mm.fleet.tgprefs') ?? 'null'); if (v && Array.isArray(v.mute) && Array.isArray(v.prio)) return { mute: v.mute, hold: typeof v.hold === 'string' ? v.hold : '', prio: v.prio }; } catch { /* storage blocked */ }
@@ -5914,7 +5919,7 @@ function fleetTgTilesHtml(s: FleetSnap, now: number): string {
     const sys = s.systems.find(x => x.key === t.sys), col = flMapColor(fleetColor(t.sys));
     const when = t.live ? 'ON THE AIR' : t.lastMs ? (agoShort(now - t.lastMs) === 'now' ? 'now' : `${agoShort(now - t.lastMs)} ago`) : 'not heard yet';
     return `<div class="fl-tile ${t.followed ? 'fol' : ''} ${t.live ? 'live' : ''} ${t.emergency ? 'emerg' : ''} ${t.muted ? 'muted' : ''}" role="button" style="--sys:${col}" data-flfollow="${esc(t.key)}">`
-      + `<b>TG ${t.tg}</b><small>${sys ? `<span class="fl-proto">${protoLabel(sys.proto)}</span>` : ''}${esc(sys ? fleetSysTitle(sys) : t.sys)}</small>`
+      + `<b>TG ${tgText(t.sys, t.tg)}</b><small>${sys ? `<span class="fl-proto">${protoLabel(sys.proto)}</span>` : ''}${esc(sys ? fleetSysTitle(sys) : t.sys)}</small>`
       + `<span><i></i>${esc(when)}</span>${t.sec ? `<em class="${t.sec === 'CLEAR' ? 'ok' : 'enc'}">${esc(t.sec)}</em>` : ''}`
       + `${t.followed ? '<u>FOLLOWING</u>' : t.muted ? '<u>MUTED</u>' : ''}<button class="fl-ti" data-flsel="tg:${esc(t.key)}" title="details" aria-label="details">i</button></div>`;
   }).join('')}</div>${tiles.length ? '' : '<div class="fl-dim">talkgroups show here as the control channels grant them and their calls are heard</div>'}`;
@@ -5944,7 +5949,8 @@ function fleetWindows(): { band: string; hz: number }[] {
     const n = Math.max(1, Math.ceil((hi - lo) / use));
     for (let i = 0; i < n; i++) out.push({ band: id, hz: Math.round(n === 1 ? (lo + hi) / 2 : lo + use / 2 + i * ((hi - lo - use) / (n - 1))) + 3_125 });
   }
-  return out;
+  // AUTO stays in its lane: no window in a ham band (the bands above hold none; this keeps it so)
+  return fleetUi.band === 'AUTO' ? out.filter(w => !fleetInHam(w.hz)) : out;
 }
 function fleetOpen(): void {
   fleetUi.windows = fleetWindows(); fleetUi.idx = 0;
@@ -6071,7 +6077,7 @@ function renderFleet(view: HTMLElement): void {
     <section class="controls">
       <div id="fl-now" class="fl-now" hidden></div>
       <div id="fl-head" class="fl-head"></div>
-      <div class="ctlrow">${segHtml([['AUTO', 'AUTO'], ...FLEET_BANDS.map(b => [b[0], b[0] === 'TBAND' ? 'T-BAND' : b[0]])].map(([k, l]) => `<button data-flband="${k}">${l}</button>`))}</div>
+      <div class="ctlrow">${segHtml([['AUTO', 'AUTO'], ...FLEET_BANDS.map(b => [b[0], b[4]])].map(([k, l]) => `<button data-flband="${k}">${l}</button>`))}</div>
       ${hack ? `<div class="ctlrow"><span class="rl">SPAN</span>${segHtml(FLEET_SPANS.map(([r, l]) => `<button data-flspan="${r}" class="${radioCan(r) ? '' : 'off'}">${l}</button>`))}</div>` : ''}
       <div id="fl-mode" class="ctlrow fl-mode"></div>
       <div id="fl-audio" class="ctlrow fl-audio" hidden></div>
@@ -6195,7 +6201,7 @@ function fleetPick(sel: FleetSel): void {
 const flPill = (text: string, tone: '' | 'ok' | 'red' | 'acc' = '') => `<span class="tr-pill ${tone}">${esc(text)}</span>`;
 function fleetHead(s: FleetSnap | null, now: number): string {
   const sites = s ? s.systems.reduce((n, x) => n + x.sites.length, 0) : 0, units = s?.units.length ?? 0, live = s ? s.carriers.filter(c => c.hz > s.spanLo && c.hz < s.spanHi && now - c.lastMs < 4_000) : [];
-  const w = fleetUi.windows[fleetUi.idx], c = s?.centerHz ?? w?.hz ?? 0, band = FLEET_BANDS.find(b => c >= b[2] - 2e6 && c <= b[3] + 2e6) ?? FLEET_BANDS.find(b => b[0] === w?.band);
+  const w = fleetUi.windows[fleetUi.idx], c = s?.centerHz ?? w?.hz ?? 0, band = fleetBandAt(FLEET_BANDS, c, w?.band);
   const scan = fleetUi.visit ? `CHECKING POSITIONS · BACK IN ${Math.max(0, Math.ceil((fleetUi.visit.until - now) / 1000))} s` : fleetUi.lock ? 'LOCKED' : fleetUi.windows.length > 1 && fleetUi.paused ? `PAUSED · ${fleetUi.idx + 1}/${fleetUi.windows.length}` : fleetUi.windows.length > 1 ? (fleetAuto?.mode === 'hold' ? `${fleetUi.band === 'AUTO' ? 'AUTO' : 'SCAN'} · HOLDING WHERE THE VOICE IS` : fleetAuto?.mode === 'survey' ? `AUTO · FIRST PASS · ${fleetUi.idx + 1}/${fleetUi.windows.length} · NEXT ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : fleetAuto?.mode === 'look' ? `LOOKING AROUND · BACK IN ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : `${fleetUi.band === 'AUTO' ? 'AUTO SCAN' : 'SCAN'} · ${fleetUi.idx + 1}/${fleetUi.windows.length} · ${fleetUi.found ? 'STAYING' : 'NEXT'} ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s`) : 'HOLDING';
   const span = s ? `${fleetMhz(s.spanLo, 3)}–${fleetMhz(s.spanHi, 3)} MHz` : '';
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
@@ -6213,7 +6219,12 @@ function fleetSiteHtml(sys: FleetSystem, site: FleetSite, now: number): string {
   const ccs = cars.map(c => `<span class="fl-cc ${c.role}" data-flsel="car:${c.key}">${fleetMhz(c.hz)}<small>${c.role === 'rest' ? 'REST' : c.role === 'control' ? (sys.proto === 'P25' || sys.proto === 'TETRA' || sys.proto === 'SMARTNET' ? 'CONTROL' : 'REPEATER') : c.role.toUpperCase()}${c.lcn ? ` · LCN ${c.lcn}` : ''}</small></span>`).join('');
   const lvl = Math.max(0, Math.min(1, site.levelDb / 50));
   let body = '';
-  if (sys.proto === 'SMARTNET') {
+  if (sys.proto === 'MPT1327' || sys.proto === 'EDACS' || sys.proto === 'LTR') {
+    const word = chanWord(sys.key);
+    body += `<div class="fl-kv">${sys.proto === 'EDACS' && sys.cc > 0 ? `<span>CONTROL CHANNEL <b>LCN ${sys.cc}</b></span>` : ''}${sys.proto === 'LTR' && site.rest >= 0 ? `<span>FREE <b>${word} ${site.rest}</b></span>` : ''}${site.time ? `<span>CHANNEL PLAN <b>${esc(site.time.toUpperCase())}</b></span>` : ''}</div>`;
+    if (site.lcns.length) body += `<div class="fl-lcn">${site.lcns.map(l => `<span class="${sys.proto === 'LTR' && l.lcn === site.rest ? 'rest' : ''}"><b>${word} ${l.lcn}</b><i>${fleetMhz(l.hz)}</i></span>`).join('')}</div>`;
+    if (site.neighbors.length) body += `<div class="fl-nb"><small>ADJACENT</small>${site.neighbors.map(nb => `<span>${esc(nb.label.toUpperCase())}${nb.ch ? `<i>${esc(nb.ch)}</i>` : ''}</span>`).join('')}</div>`;
+  } else if (sys.proto === 'SMARTNET') {
     body += `<div class="fl-kv">${site.site >= 0 ? `<span>CONTROL CHANNEL <b>${site.site}</b></span>` : ''}</div>`;
     body += dispatchPlanHtml(site);
     if (site.lcns.length) body += `<div class="fl-lcn">${site.lcns.map(l => `<span><b>CH ${l.lcn}</b><i>${fleetMhz(l.hz)}</i></span>`).join('')}</div>`;
@@ -6231,7 +6242,8 @@ function fleetSiteHtml(sys: FleetSystem, site: FleetSite, now: number): string {
     body += fleetIdenRows(site.idens);
   } else {
     if (site.lcns.length || site.rest >= 0) body += `<div class="fl-lcn">${site.lcns.map(l => `<span class="${l.lcn === site.rest ? 'rest' : site.busy.includes(l.lcn) ? 'busy' : ''}"><b>LCN ${l.lcn}</b><i>${fleetMhz(l.hz)} TS${l.slot + 1}</i></span>`).join('')}${site.rest >= 0 && !site.lcns.some(l => l.lcn === site.rest) ? `<span class="rest"><b>LCN ${site.rest}</b><i>rest, not heard</i></span>` : ''}${site.busy.filter(n => !site.lcns.some(l => l.lcn === n)).map(n => `<span class="busy"><b>LCN ${n}</b><i>busy</i></span>`).join('')}</div>`;
-    body += `<div class="fl-kv"><span>UNITS <b>${site.units}</b></span>${site.rest >= 0 ? `<span>REST <b>LCN ${site.rest}</b></span>` : ''}</div>`;
+    body += `<div class="fl-kv"><span>UNITS <b>${site.units}</b></span>${site.rest >= 0 ? `<span>${sys.trunk === 'XPT' ? 'FREE' : 'REST'} <b>LCN ${site.rest}</b></span>` : ''}</div>`;
+    if (site.neighbors.length) body += `<div class="fl-nb"><small>ADJACENT</small>${site.neighbors.map(nb => `<span>${esc(nb.label.toUpperCase())}${nb.ch ? `<i>${esc(nb.ch.toUpperCase())}</i>` : ''}</span>`).join('')}</div>`;
   }
   const lockedHere = fleetUi.lock?.sys === sys.key && fleetUi.lock.site === site.label;
   const siteLock = sys.proto === 'P25' ? `<button class="chip fl-lockb ${lockedHere ? 'on' : ''}" ${lockedHere ? 'data-flunlock="1"' : `data-fllock="${esc(sys.key)}|${esc(site.label)}"`} title="${lockedHere ? 'unlock' : 'lock on this site'}">${lockedHere ? 'LOCKED' : 'LOCK SITE'}</button>` : '';
@@ -6292,15 +6304,15 @@ function fleetSystemCard(sys: FleetSystem, now: number): string {
 }
 function fleetGrantRow(g: FleetGrant, now: number): string {
   const col = fleetColor(g.sys), flash = Math.max(0, 1 - (now - g.ms) / 1200);
-  const who = g.group ? `<span class="fl-tg" data-flsel="tg:${esc(g.sys)}/${g.tg}">TG ${g.tg}</span>` : `<span class="fl-tg">UNIT ${g.tg}</span>`;
-  const nx = g.sys.startsWith('NXDN') || g.sys.startsWith('SMARTNET');
+  const who = g.group ? `<span class="fl-tg" data-flsel="tg:${esc(g.sys)}/${g.tg}">TG ${tgText(g.sys, g.tg)}</span>` : `<span class="fl-tg">UNIT ${tgText(g.sys, g.tg)}</span>`;
+  const nx = g.sys.startsWith('NXDN') || g.sys.startsWith('SMARTNET') || g.sys.startsWith('MPT1327') || g.sys.startsWith('EDACS') || g.sys.startsWith('LTR') || g.ch.startsWith('LSN');
   const ch = g.hz > 0 ? `${fleetMhz(g.hz)}${g.tdma ? ` · TDMA S${g.slot + 1}` : nx ? ` · ${esc(g.ch)}` : g.lpcn !== undefined && g.lpcn >= 0 ? ` · TS${g.slot + 1} · LPCN ${g.lpcn}` : g.sys.startsWith('TETRA') ? ` · TS${g.slot + 1}` : ''}` : `${esc(g.ch)}${nx ? '' : g.lpcn !== undefined && g.lpcn >= 0 ? ` · TS${g.slot + 1}` : g.tdma && g.slot >= 0 ? ` · TS${g.slot + 1}` : ''}`;
   return `<div class="fl-grant ${g.emergency ? 'emerg' : ''}" style="--sys:${col};--flash:${flash.toFixed(2)}"><i></i><span class="fl-gt">${fleetClock(g.ms)}</span>${who}<span class="fl-src">${g.src ? `← ${g.src}` : ''}</span><span class="fl-gch">${ch}</span><span class="fl-gf">${g.emergency ? flPill('EMERG', 'red') : ''}${g.encrypted ? flPill('ENC', 'acc') : ''}${g.kind === 'datagrant' ? flPill('DATA') : g.kind === 'u2u' ? flPill('PRIVATE') : ''}</span></div>`;
 }
 function fleetGrantsHtml(s: FleetSnap, now: number): string {
   const tgs = s.tgs.filter(t => t.recent.length > 0).sort((a, b) => b.recent.length - a.recent.length || b.lastMs - a.lastMs).slice(0, 14);
   const max = Math.max(1, ...tgs.map(t => t.recent.length));
-  const bars = tgs.length ? `<div class="fl-bars">${tgs.map(t => `<div class="fl-bar" data-flsel="tg:${esc(t.key)}" style="--sys:${fleetColor(t.sys)}"><b>TG ${t.tg}</b><span><i style="width:${(100 * t.recent.length / max).toFixed(1)}%"></i></span><small>${t.recent.length} · ${fleetAgo(now - t.lastMs)}</small></div>`).join('')}</div>` : '';
+  const bars = tgs.length ? `<div class="fl-bars">${tgs.map(t => `<div class="fl-bar" data-flsel="tg:${esc(t.key)}" style="--sys:${fleetColor(t.sys)}"><b>TG ${tgText(t.sys, t.tg)}</b><span><i style="width:${(100 * t.recent.length / max).toFixed(1)}%"></i></span><small>${t.recent.length} · ${fleetAgo(now - t.lastMs)}</small></div>`).join('')}</div>` : '';
   return (bars || '<div class="fl-dim">talkgroup activity over the last 10 minutes shows here</div>') + (s.grants.length ? s.grants.map(g => fleetGrantRow(g, now)).join('') : '<div class="empty">no grants yet · a quiet system may go minutes between calls</div>');
 }
 function fleetFreqsHtml(s: FleetSnap, now: number): string {
@@ -6329,6 +6341,7 @@ function dispatchAudioNote(c: FleetCall, codecs: string[]): string {
   if (c.audioMs > 0) return '';
   if (c.decoded >= 10 && c.badFrames > 0.5 * c.decoded) return 'weak signal';
   if (c.sec === 'unknown' && c.voiceMs) return 'no voice decoded yet';
+  if (c.codec === 'provoice') return 'ProVoice, digital voice that is not decoded';
   if (!codecs.includes(c.codec)) return c.codec === 'imbe' ? 'no audio yet, the P25 full-rate vocoder is not built' : c.codec === 'tetra' ? 'no audio yet, the TETRA codec is not built' : `no audio yet, the half-rate vocoder for ${c.proto === 'DMR' ? 'DMR' : 'Phase 2'} is not built`;
   return c.voiceMs ? '' : 'voice channel not heard';
 }
@@ -6357,10 +6370,11 @@ function dispatchOnAirCard(c: FleetCall, s: FleetSnap, now: number): string {
   const lvl = Math.max(0, Math.min(1, c.levelDb / 40)), segs = 16, lit = Math.round(lvl * segs);
   const meter = Array.from({ length: segs }, (_, i) => `<i class="${i < lit ? (i >= segs - 3 ? 'hi' : 'on') : ''}"></i>`).join('');
   const note = dispatchAudioNote(c, s.codecs), key = dispatchKey(c), sel = c.group ? `tg:${esc(key)}` : `unit:${esc(c.sys)}/${c.tg}`;
-  const lpName = c.proto === 'NXDN' || c.proto === 'SMARTNET' ? 'CH' : 'LPCN', lp = c.lpcn >= 0 ? ` · ${lpName} ${c.lpcn}` : '';
-  const ch = c.hz > 0 ? `${fleetMhz(c.hz)} MHz${c.tdma ? ` · TDMA S${c.slot + 1}` : c.proto === 'DMR' || c.proto === 'TETRA' ? ` · TS${c.slot + 1}` : ''}${lp}` : c.lpcn >= 0 ? `${lpName} ${c.lpcn}${c.proto === 'DMR' ? ` · TS${c.slot + 1}` : ''} · ${c.proto === 'SMARTNET' ? 'channel plan not known' : 'learning its frequency'}` : 'channel not resolved';
+  const analogTrunk = c.proto === 'SMARTNET' || c.proto === 'MPT1327' || c.proto === 'EDACS' || c.proto === 'LTR';
+  const lpName = c.proto === 'NXDN' || c.proto === 'SMARTNET' ? 'CH' : analogTrunk ? chanWord(c.sys) : 'LPCN', lp = c.lpcn >= 0 ? ` · ${lpName} ${c.lpcn}` : '';
+  const ch = c.hz > 0 ? `${fleetMhz(c.hz)} MHz${c.tdma ? ` · TDMA S${c.slot + 1}` : c.proto === 'DMR' || c.proto === 'TETRA' ? ` · TS${c.slot + 1}` : ''}${lp}` : c.lpcn >= 0 ? `${lpName} ${c.lpcn}${c.proto === 'DMR' ? ` · TS${c.slot + 1}` : ''} · ${analogTrunk ? 'channel plan not known' : 'learning its frequency'}` : 'channel not resolved';
   // a Type II voice channel the radio cannot see from here: the follow goes there when it is the call to hear
-  const away = c.proto === 'SMARTNET' && c.onAir && c.hz > 0 && (c.hz < s.spanLo || c.hz > s.spanHi) && fleetUi.following?.key !== c.key ? ` · ${SN_AWAY}` : '';
+  const away = analogTrunk && c.onAir && c.hz > 0 && (c.hz < s.spanLo || c.hz > s.spanHi) && fleetUi.following?.key !== c.key ? ` · ${SN_AWAY}` : '';
   // the card slides in once, when the call first shows; the dot blinks with the redraws (twice a second)
   const first = fleetUi.airSeen.get(c.key) ?? now; if (!fleetUi.airSeen.has(c.key)) { fleetUi.airSeen.set(c.key, now); if (fleetUi.airSeen.size > 400) fleetUi.airSeen.delete(fleetUi.airSeen.keys().next().value as string); }
   const fresh = now - first < 450, blink = Math.floor(now / 500) % 2 === 1;
@@ -6500,7 +6514,7 @@ function fleetDetail(s: FleetSnap, now: number): string {
     if (off) where += `<div class="flc-note">${off} position ${off === 1 ? 'report' : 'reports'} outside the system's area, not placed</div>`;
     if (!where && u.posMs) where = `<div class="flc-note">${s.ref ? 'position reports outside the system\'s area, not placed' : 'position reports waiting for your location to resolve'}</div>`;
     // what it said
-    const tgs = u.tgCounts.length ? `<div class="flc-tags">${u.tgCounts.slice(0, 16).map(([tg, n]) => `<span data-flsel="tg:${esc(u.sys)}/${tg}"><b>TG ${tg}</b><i>${n}</i></span>`).join('')}</div>` : '';
+    const tgs = u.tgCounts.length ? `<div class="flc-tags">${u.tgCounts.slice(0, 16).map(([tg, n]) => `<span data-flsel="tg:${esc(u.sys)}/${tg}"><b>TG ${tgText(u.sys, tg)}</b><i>${n}</i></span>`).join('')}</div>` : '';
     // radio facts
     const site = u.site || calls.find(c => c.site)?.site || '';
     const slots = [...new Set(calls.filter(c => c.proto === 'DMR' || c.proto === 'TETRA' || c.tdma).map(c => c.slot + 1))];
@@ -6535,7 +6549,7 @@ function fleetDetail(s: FleetSnap, now: number): string {
     const map = placed.length ? fleetCardUnits(`tg:${t.key}`, placed, col, me) : '';
     const stats = `<div class="flc-stats">${big(`${t.grants}`, 'GRANTS')}${big(`${t.recent.length}`, 'IN 10 MIN')}${big(`${calls.length}`, 'CALLS KEPT')}${big(`${units.length}`, 'UNITS')}</div>`;
     const times = [...t.history.map(g => g.ms), ...t.recent, ...calls.map(c => c.startMs)];
-    return `<div class="flc">${head(`TG ${t.tg}`, 'TALKGROUP', sys ? fleetSysTitle(sys) : t.sys, col, chips)}<div class="pc-m fl-prefs">${dispatchPrefButtons(t.key)}</div><div class="flc-grid">`
+    return `<div class="flc">${head(`TG ${tgText(t.sys, t.tg)}`, 'TALKGROUP', sys ? fleetSysTitle(sys) : t.sys, col, chips)}<div class="pc-m fl-prefs">${dispatchPrefButtons(t.key)}</div><div class="flc-grid">`
       + sec('NOW', stats + kv([['TALKGROUP', `${t.tg} · 0x${t.tg.toString(16).toUpperCase()}`], ['SYSTEM', sys ? `${fleetSysTitle(sys)} · ${fleetSysType(sys, s)}` : ''], ['FIRST HEARD', fleetClock(t.firstMs)], ['LAST HEARD', `${fleetClock(t.lastMs)} · ${agoShort(now - t.lastMs)} ago`]]), true)
       + sec('RECENT CALLS', callList(calls, 14)) + sec(`UNITS · ${units.length}`, map + unitTags) + sec('ACTIVITY', spark(times))
       + sec('GRANTS', t.history.length ? `<div class="fl-hist">${t.history.map(g => fleetGrantRow(g, now)).join('')}</div>` : '', true) + `</div></div>`;
@@ -6550,7 +6564,7 @@ function fleetDetail(s: FleetSnap, now: number): string {
     const tgs = s.tgs.filter(t => t.sys === x.key).sort((a, b) => b.grants - a.grants || b.lastMs - a.lastMs);
     const callTg = new Map<number, number>(); for (const c of calls) if (c.group && c.tg) callTg.set(c.tg, (callTg.get(c.tg) ?? 0) + 1);
     const busiest: [number, number][] = tgs.length ? tgs.slice(0, 12).map(t => [t.tg, t.grants]) : [...callTg].sort((a, b) => b[1] - a[1]).slice(0, 12);
-    const tgTags = busiest.length ? `<div class="flc-tags">${busiest.map(([tg, n]) => `<span data-flsel="tg:${esc(x.key)}/${tg}"><b>TG ${tg}</b><i>${n}</i></span>`).join('')}</div>` : '';
+    const tgTags = busiest.length ? `<div class="flc-tags">${busiest.map(([tg, n]) => `<span data-flsel="tg:${esc(x.key)}/${tg}"><b>TG ${tgText(x.key, tg)}</b><i>${n}</i></span>`).join('')}</div>` : '';
     const sites = x.sites.length ? `<div class="flc-sites">${x.sites.map(st => `<div class="flc-site"><b>${esc(x.proto === 'P25' ? `SITE ${st.label}` : st.label.toUpperCase())}</b>`
       + `<span>${st.ccHz.map(h => `${fleetMhz(h)}`).join(' · ')}${st.callsign ? ` · ${esc(st.callsign)}` : ''}</span>`
       + (st.lcns.length ? `<span class="flc-lcn">${st.lcns.map(l => `<i class="${l.lcn === st.rest ? 'rest' : st.busy.includes(l.lcn) ? 'busy' : ''}">LCN ${l.lcn} ${fleetMhz(l.hz)}</i>`).join('')}</span>` : '')
@@ -6563,6 +6577,9 @@ function fleetDetail(s: FleetSnap, now: number): string {
     const [enc, n] = encShare(calls);
     const stats = `<div class="flc-stats">${big(`${x.sites.length}`, 'SITES')}${big(`${units.length}`, 'UNITS')}${big(`${x.tgs || tgs.length}`, 'TALKGROUPS')}${big(`${x.grants}`, 'GRANTS')}${n ? big(`${Math.round(100 * enc / n)}%`, 'ENCRYPTED') : ''}</div>`;
     const ids: [string, string][] = x.proto === 'SMARTNET' ? [['SYSTEM ID', x.sysId.toString(16).toUpperCase().padStart(4, '0')], ['CHANNEL PLAN', x.sites.find(st => st.time)?.time ?? '']]
+      : x.proto === 'MPT1327' ? [['SYSTEM IDENTITY', `${x.sysId}`], ['CHANNEL PLAN', x.sites.find(st => st.time)?.time ?? '']]
+      : x.proto === 'EDACS' ? [[x.trunk.startsWith('EDACS EA') ? 'SYSTEM ID' : 'SITE', x.trunk.startsWith('EDACS EA') ? x.sysId.toString(16).toUpperCase().padStart(4, '0') : `${x.sysId}`], ['CONTROL CHANNEL', x.cc > 0 ? `LCN ${x.cc}` : ''], ['CHANNEL PLAN', x.sites.find(st => st.time)?.time ?? '']]
+      : x.proto === 'LTR' ? [[x.trunk === 'LTR' ? 'AREA' : 'SITE', `${x.sysId}`], ['CHANNEL PLAN', x.sites.find(st => st.time)?.time ?? '']]
       : x.proto === 'NXDN' ? (x.trunk === 'CONVENTIONAL' ? [['RAN', `${x.sysId}`]] : x.trunk === 'TYPE-D' ? [['SITE CODE', `${x.sysId}`]] : [['CATEGORY', x.model], ['SYSTEM CODE', `${x.sysId}`]])
       : x.proto === 'TETRA' ? [['MCC', `${x.wacn}`], ['MNC', `${x.sysId}`], ['COLOR CODE', `${x.cc}`], ['AIR INTERFACE', x.security]]
       : x.proto === 'P25' ? [['WACN', x.wacn.toString(16).toUpperCase().padStart(5, '0')], ['SYSTEM', x.sysId.toString(16).toUpperCase().padStart(3, '0')]]
@@ -6593,7 +6610,11 @@ const flSpan = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)} s` : ms <
 /** What kind of system it is, as the cards name it. */
 function fleetSysType(x: FleetSystem, s: FleetSnap): string {
   if (x.proto === 'P25') return s.carriers.some(c => c.sys === x.key && c.tdma) || s.calls.some(c => c.sys === x.key && c.tdma) ? 'P25 PHASE 1 AND 2' : 'P25 PHASE 1';
-  if (x.proto === 'DMR') return x.trunk === 'CAPACITY PLUS' ? 'DMR CAPACITY PLUS' : x.trunk === 'TIER III' ? 'DMR TIER III' : 'DMR';
+  if (x.proto === 'DMR') return x.trunk === 'CAPACITY PLUS' ? 'DMR CAPACITY PLUS' : x.trunk === 'LINKED CAPACITY PLUS' ? 'DMR LINKED CAPACITY PLUS' : x.trunk === 'CONNECT PLUS' ? 'DMR CONNECT PLUS'
+    : x.trunk === 'CAPACITY MAX' ? 'DMR CAPACITY MAX' : x.trunk === 'XPT' ? 'DMR HYTERA XPT' : x.trunk === 'TIER III' ? 'DMR TIER III' : 'DMR';
+  if (x.proto === 'MPT1327') return 'MPT 1327';
+  if (x.proto === 'EDACS') return x.trunk.startsWith('EDACS EA') ? `EDACS EXTENDED ADDRESSING ${x.trunk.slice(9)}` : x.trunk || 'EDACS';
+  if (x.proto === 'LTR') return x.trunk === 'LTR' ? 'LTR' : 'LTR PASSPORT';
   if (x.proto === 'NXDN') return x.trunk ? `NXDN ${x.trunk}` : 'NXDN';
   if (x.proto === 'SMARTNET') return 'MOTOROLA TYPE II';
   if (x.proto === 'DPMR') return 'dPMR';
@@ -11927,7 +11948,7 @@ const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
  * Android and iOS.
  */
 const APP_TECH: Partial<Record<AppId, string>> = {
-  audio: 'WFM · NFM · AM · SSB · RDS', hd: 'NRSC-5 · IBOC · FM HYBRID', fleet: 'P25 · DMR · NXDN · TETRA · SMARTNET',
+  audio: 'WFM · NFM · AM · SSB · RDS', hd: 'NRSC-5 · IBOC · FM HYBRID', fleet: 'P25 · DMR · NXDN · TETRA · SMARTNET · MPT 1327 · EDACS · LTR',
   pager: 'POCSAG · FLEX', lora: 'LORA · MESHTASTIC · MESHCORE · LORAWAN', adsb: 'ADS-B · MODE S · 1090 MHZ',
   uat: 'UAT · FIS-B · 978 MHZ', acars: 'ACARS · VHF AIRBAND', vdl2: 'VDL MODE 2 · 136.975 MHZ', trains: 'EOT · HOT · PTC 220 MHZ',
   ais: 'AIS · 161.975 / 162.025 MHZ', satcom: 'INMARSAT · STD-C EGC · AERO · L-BAND', cell: 'LTE · SIB · WEA · ETWS', devices: 'OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ',

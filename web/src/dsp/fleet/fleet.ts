@@ -1,5 +1,6 @@
 /**
- * Dispatch: a receive-only monitor for P25, DMR, TETRA, NXDN and Motorola Type II trunked radio, and conventional dPMR. Finds every carrier in the span, gives the live
+ * Dispatch: a receive-only monitor for P25, DMR (Tier III and the vendor systems on it), TETRA, NXDN, Motorola Type II,
+ * MPT 1327, EDACS and LTR trunked radio, and conventional dPMR. Finds every carrier in the span, gives the live
  * ones a channel each (the control channels and the channels of calls on the air keep theirs, the rest take turns),
  * decodes the control signaling and builds the systems, sites, channel tables, grants, registrations, unit positions
  * and calls from what is on the air. DMR packet data is put back together (hamid/dmrpdu.ts) for unit positions (LIP,
@@ -22,7 +23,11 @@ import { hasCodec, type CodecId } from './codec.js';
 import { TetraRx, type TetraSync } from './tetra.js';
 import { TetraMac, tetraCarrierHz, tetraDisconnectCause, tetraGrantName, tetraCommName, type TetraEvent, type TetraSysinfo, type TetraCmce, type TetraMacInfo } from './tetra-mac.js';
 import { NxdnRx, NxdnPlan, NXDN_CATEGORY, nxdnLine, nxdnId, type NxdnSite, type NxdnMsg, type NxdnTraffic, type NxdnScch, type NxdnAdj } from './nxdn.js';
-import { OswRx, OswParser, FmVoice, fitPlan, customPlan, oswOffsetText, OswLearner, PLAN_TOL_HZ, tgOf, tgStatus, oswHex, oswWordText, type Osw, type OswEvent, type OswPlan, type OswCustom } from './smartnet.js';
+import { OswRx, OswParser, FmVoice, fitPlan, customPlan, oswOffsetText, OswLearner, PLAN_TOL_HZ, tgOf, tgStatus, oswHex, oswWordText, oswMhz, oswKhz, type Osw, type OswEvent, type OswPlan, type OswCustom } from './smartnet.js';
+import { MptRx, mptParse, mptIdText, mptTg, type MptWord, type MptEvent } from './mpt1327.js';
+import { EdacsRx, edacsParse, edacsEaHint, edacsStdHint, edacsAfs, type EdacsFrame, type EdacsEvent } from './edacs.js';
+import { LtrRx, ltrTg, ltrTgText, passportKind, passportHz, type LtrWord, type PassportWord } from './ltr.js';
+import { SlcAssembler, type Slc } from './slc.js';
 import { p25GpsLc } from './p25data.js';
 import { applyUnitData, type UnitData } from './unitdata.js';
 import { P2Rx, p2Messages, p2Ptt, p2EndPtt, MAC_OPS, type P2Mac, type P2Seed } from './p2.js';
@@ -63,8 +68,8 @@ const LIVE_MS = 4_000;
 /** A carrier back after this long off the air has keyed up (a Type II voice channel taking a call). */
 const KEYUP_GAP_MS = 2_000;
 
-export type SysProto = 'P25' | 'DMR' | 'TETRA' | 'NXDN' | 'SMARTNET' | 'DPMR';
-export type CarrierClass = '' | 'TETRA' | 'NXDN48' | 'NXDN96' | 'P25 C4FM' | 'P25 CQPSK/LSM' | 'P25 PHASE 2 TDMA' | 'DMR' | 'DPMR' | 'ANALOG FM' | 'UNKNOWN 4FSK' | 'UNKNOWN LINEAR' | 'MOTOROLA TYPE II';
+export type SysProto = 'P25' | 'DMR' | 'TETRA' | 'NXDN' | 'SMARTNET' | 'DPMR' | 'MPT1327' | 'EDACS' | 'LTR';
+export type CarrierClass = '' | 'TETRA' | 'NXDN48' | 'NXDN96' | 'P25 C4FM' | 'P25 CQPSK/LSM' | 'P25 PHASE 2 TDMA' | 'DMR' | 'DPMR' | 'ANALOG FM' | 'UNKNOWN 4FSK' | 'UNKNOWN LINEAR' | 'MOTOROLA TYPE II' | 'MPT 1327' | 'EDACS' | 'LTR' | 'LTR PASSPORT';
 export type Role = '' | 'control' | 'voice' | 'rest' | 'data';
 export interface CarrierRow {
   key: number; hz: number; levelDb: number; peakDb: number; firstMs: number; lastMs: number; onMs: number; heardMs: number;
@@ -109,7 +114,7 @@ export interface UnitRow {
   /** Position reports that resolved outside the system's area (left off the map), and all position reports. */
   offArea: number; fixes: number;
 }
-export interface GrantRow { ms: number; lastMs: number; sys: string; kind: string; tg: number; group: boolean; src: number; ch: string; hz: number; slot: number; tdma: boolean; emergency: boolean; encrypted: boolean; carrierHz: number; site: string; lpcn?: number; chDerived?: boolean; efr?: boolean }
+export interface GrantRow { ms: number; lastMs: number; sys: string; kind: string; tg: number; group: boolean; src: number; ch: string; hz: number; slot: number; tdma: boolean; emergency: boolean; encrypted: boolean; carrierHz: number; site: string; lpcn?: number; chDerived?: boolean; efr?: boolean; /** EDACS digital voice: ProVoice, shown and not decoded. */ provoice?: boolean }
 export interface TgRow { key: string; sys: string; tg: number; firstMs: number; lastMs: number; grants: number; recent: number[]; members: number[]; history: GrantRow[] }
 export interface LogRow { ms: number; hz: number; proto: string; name: string; text: string; hex: string; ok: boolean }
 export interface FleetSnap {
@@ -138,6 +143,8 @@ interface Carrier extends CarrierRow { tetra?: TetraSync; tetraCell?: TetraSysin
   osw?: { cc: number; plan: OswPlan | null; offset: number; how: '' | 'proved' | 'entered' | 'learned' };
   /** Turns the carrier has had on a channel, and its level at the last. */
   turns: number; turnDb: number;
+  /** DMR: what the Short LC on its CACH said last (the vendor system, its network and site). */
+  slc?: { vendor: string; net: number; site: number; model: string; ms: number };
   p25: { sys: number; wacn: number; rfss: number; site: number }; dmrSys: string; tables: Map<number, Iden>; unitIds: Map<number, number> }
 interface Site {
   key: string; sys: string; rfss: number; site: number; nac: number; carriers: Set<number>; lastMs: number; neighbors: Map<string, { sys: number; rfss: number; site: number; ch: number }>;
@@ -159,6 +166,12 @@ interface Sys {
   osw?: { chans: Map<number, number> };
   /** Capacity Plus: what the latest channel status said of each busy logical channel, and when it was heard. */
   cap?: { at: Map<number, CapLcn>; ms: number };
+  /** MPT 1327, EDACS, LTR: the channels granted (count). */
+  chans?: Map<number, number>;
+  /** The neighbor sites the system names (DMR vendor systems, MPT 1327, EDACS), with the channel each gives. */
+  neighbors?: Map<string, { label: string; ch: number; ms: number }>;
+  /** EDACS Extended Addressing: the site number. */
+  siteNo?: number;
 }
 /** A busy Capacity Plus logical channel: in voice or not, its talkgroup or the ID on it, when heard, its last grant. */
 interface CapLcn { voice: boolean; tg: number; ms: number; grantMs: number }
@@ -181,6 +194,10 @@ const gridKey = (hz: number) => Math.round(hz / 6250) * 6250;
 /** The feature set 0x10 messages carry 16-bit unit IDs, where FFFF is every unit, not a radio. */
 const allUnits = (cs: { fid: number }, id: number) => cs.fid === 0x10 && id === 0xffff;
 const tetraBand = (hz: number) => hz < 925e6 || hz > 960e6;
+/** The trunked systems whose voice is analog FM on the channel granted (EDACS's ProVoice calls aside). */
+const ANALOG_VOICE = new Set<CallProto>(['SMARTNET', 'MPT1327', 'EDACS', 'LTR']);
+/** EDACS frames a carrier sends before its layout (Standard or Extended Addressing) is decided. */
+const EDACS_DECIDE = 4;
 
 class Chan {
   readonly ddc = new Ddc(CUT_HZ, CH_RATE, 127);
@@ -192,6 +209,13 @@ class Chan {
   readonly dmr = new DmrFramer();
   /** Motorola Type II signaling words, and analog FM voice on a channel a Type II grant named. */
   osw!: OswRx; fm: FmVoice | null = null;
+  /** MPT 1327 codewords and LTR words off the channel's discriminator. */
+  mpt!: MptRx; ltr!: LtrRx;
+  /** EDACS at both rates off the discriminator, and on its own wider down-converter once a carrier shows its syncs. */
+  edacs: EdacsRx[] = []; edacsWide: { rx: EdacsRx[]; ddc: Ddc | null; oi: Float32Array; oq: Float32Array } | null = null;
+  onEdacs: (f: EdacsFrame) => void = () => undefined;
+  /** The Short LC on the CACH of every base station burst. */
+  readonly slc = new SlcAssembler();
   cw!: CwReader;
   /** MDC-1200 and FleetSync on a carrier that is analog or not classed yet, off the channel's own discriminator. */
   ids: AnalogIds | null = null;
@@ -237,6 +261,10 @@ class Chan {
     this.fs = fs;
     this.rx = new SymbolRx(fs);
     this.osw = new OswRx(fs);
+    this.mpt = new MptRx(fs); this.ltr = new LtrRx(fs);
+    this.edacs = [new EdacsRx(fs, 9600), new EdacsRx(fs, 4800)];
+    for (const r of this.edacs) r.onFrame = f => this.onEdacs(f);
+    this.dmr.onCach = cach => this.slc.push(cach);
     this.cw = new CwReader(fs);
     // the voice frames' payload (nine vocoder frames and the link control of each LDU) is read by the HAM receiver's
     // P25 decoder, driven by this channel's frame syncs
@@ -271,14 +299,24 @@ class Chan {
   }
   /** Something on the channel looks like a signal Dispatch reads (syncs, words through their check, training sequences). */
   hinted(): boolean {
-    return this.p25.clean > 0 || this.p25.syncs >= 2 || this.dmr.syncs >= 2 || this.osw.good >= 2 || (this.nxdn?.some(r => r.framer.gridSyncs > 0) ?? false)
+    return this.p25.clean > 0 || this.p25.syncs >= 2 || this.dmr.syncs >= 2 || this.osw.good >= 2 || this.mpt.good >= 2 || this.ltr.good >= 1 || this.edacs.some(r => r.syncs >= 2) || (this.nxdn?.some(r => r.framer.gridSyncs > 0) ?? false)
       || (this.tetra ? this.tetra.rx.stats.bschOk > 0 || this.tetra.rx.stats.trainings >= 3 : false);
   }
   /** The turn of a carrier nothing has decoded is over. */
   turnOver(now: number): boolean { return now - this.openedMs >= (this.quick && !this.hinted() ? AUDITION_FIRST_MS : AUDITION_MS); }
   /** The turn is a quick first look. */
   quick = false;
-  retarget(center: number): void { this.ddc.offsetHz = this.hz - center; this.center = center; if (this.tetra?.ddc) this.tetra.ddc.offsetHz = this.tetraHz - center; if (this.nxdnDdc) this.nxdnDdc.ddc.offsetHz = this.hz - center; }
+  retarget(center: number): void { this.ddc.offsetHz = this.hz - center; this.center = center; if (this.tetra?.ddc) this.tetra.ddc.offsetHz = this.tetraHz - center; if (this.nxdnDdc) this.nxdnDdc.ddc.offsetHz = this.hz - center; if (this.edacsWide?.ddc) this.edacsWide.ddc.offsetHz = this.hz - center; }
+  /**
+   * EDACS on 48 kS/s off its own down-converter, 12 kHz wide (a 9600 bit/s channel is wider than the narrow channels'
+   * filter), or the baseband itself when it is fast enough.
+   */
+  edacsOn(): void {
+    if (this.edacsWide) return;
+    const mk = (fs: number) => { const r = [new EdacsRx(fs, 9600), new EdacsRx(fs, 4800)]; for (const x of r) x.onFrame = f => this.onEdacs(f); return r; };
+    if (this.rate > 0) { const d = new Ddc(12_000, 48_000, 63); d.reset(this.rate); d.offsetHz = this.hz - this.center; this.edacsWide = { rx: mk(d.outRate), ddc: d, oi: new Float32Array(0), oq: new Float32Array(0) }; }
+    else if (this.fs >= 38_400) this.edacsWide = { rx: mk(this.fs), ddc: null, oi: new Float32Array(0), oq: new Float32Array(0) };
+  }
   /** Where the TETRA receiver is centered: the middle of the whole 25 kHz signal, not of the piece the finder saw. */
   private tetraHz = 0;
   /** Starts the TETRA receiver: 72 kS/s off its own down-converter, or the baseband itself when it is fast enough. */
@@ -299,21 +337,26 @@ class Chan {
       const j = x.ddc.push(fi, fq, n, x.oi, x.oq);
       for (const r of this.nxdn) if (r.fs !== this.fs) r.push(x.oi, x.oq, j);
     } else if (x && this.nxdn) this.nxdnDdc = null;
+    const w = this.edacsWide;
+    if (w?.ddc) { const k = w.ddc.maxOut(n); if (w.oi.length < k) { w.oi = new Float32Array(k); w.oq = new Float32Array(k); } const j = w.ddc.push(fi, fq, n, w.oi, w.oq); for (const r of w.rx) r.push(w.oi, w.oq, j); }
     const t = this.tetra;
     if (t?.ddc) { const k = t.ddc.maxOut(n); if (t.oi.length < k) { t.oi = new Float32Array(k); t.oq = new Float32Array(k); } const j = t.ddc.push(fi, fq, n, t.oi, t.oq); t.rx.push(t.oi, t.oq, j); }
   }
   /** Baseband straight to the TETRA receiver (a recorded or synthesized channel at its own rate). */
-  tetraBaseband(zi: Float32Array, zq: Float32Array, m: number): void { if (this.tetra && !this.tetra.ddc) this.tetra.rx.push(zi, zq, m); }
+  tetraBaseband(zi: Float32Array, zq: Float32Array, m: number): void { if (this.tetra && !this.tetra.ddc) this.tetra.rx.push(zi, zq, m); if (this.edacsWide && !this.edacsWide.ddc) for (const r of this.edacsWide.rx) r.push(zi, zq, m); }
   channel(zi: Float32Array, zq: Float32Array, m: number, now: number): void {
     // decoded frames, not bare syncs, mark the channel digital: a keyed CW tone can pass for a sync now and then
     const s0 = this.p25.clean + this.dmr.bursts;
     this.rx.push(zi, zq, m);
     this.osw.push(zi, zq, m); this.fm?.push(zi, zq, m);
-    if (this.ids) {
-      if (this.disc.length < m) this.disc = new Float32Array(m);
-      for (let k = 0; k < m; k++) { const i = zi[k], q = zq[k]; this.disc[k] = Math.atan2(q * this.dI - i * this.dQ, i * this.dI + q * this.dQ); this.dI = i; this.dQ = q; }
-      this.ids.push(this.disc, m);
-    }
+    // one discriminator for the receivers that read the FM audio: MPT 1327, LTR, EDACS on the narrow channel, MDC-1200 and FleetSync
+    if (this.disc.length < m) this.disc = new Float32Array(m);
+    for (let k = 0; k < m; k++) { const i = zi[k], q = zq[k]; this.disc[k] = Math.atan2(q * this.dI - i * this.dQ, i * this.dI + q * this.dQ); this.dI = i; this.dQ = q; }
+    this.mpt.push(this.disc, m); this.ltr.push(this.disc, m);
+    for (const r of this.edacs) r.pushDisc(this.disc, m);
+    // syncs on the narrow channel: the carrier gets its own wider EDACS receiver
+    if (!this.edacsWide && this.edacs.some(r => r.syncs > 0)) this.edacsOn();
+    if (this.ids) this.ids.push(this.disc, m);
     this.p2?.push(zi, zq, m);
     if (this.nxdn) for (const r of this.nxdn) if (r.fs === this.fs) r.push(zi, zq, m);
     this.nxdnSyncCheck();
@@ -421,6 +464,7 @@ export class FleetProcessor implements IqProcessor {
       c.lastMs = now; c.levelDb = Math.round(db * 10) / 10; c.peakDb = Math.max(c.peakDb, c.levelDb);
       const ch = this.chans.get(c.key); if (ch) ch.hz = hz;
       if (keyed && this.oswLearners.size && c.role !== 'control' && c.role !== 'rest') this.oswKeyUp(hz, now);
+      if (keyed && this.chanPlans.size && c.role !== 'control' && c.role !== 'rest') this.planKeyUp(hz, now);
     }
     for (const c of this.carriers.values()) if (!seen.has(c.key) && this.inSpan(c.hz) && now - c.lastMs > 1_000) { const ch = this.chans.get(c.key); if (ch) ch.cw.end(); }
     this.pending = true;
@@ -452,7 +496,7 @@ export class FleetProcessor implements IqProcessor {
     // control and rest channels, and the ones carrying unit reports, come first (the locked system's when locked);
     // the channels of calls on the air come right after them, never in their place
     const lock = this.calls.prefs.lock?.sys ?? '';
-    const core0 = (c: Carrier) => (c.role === 'control' || c.role === 'rest' || this.reportsOn(c, now)) && (!lock || !c.sys || c.sys === lock);
+    const core0 = (c: Carrier) => (c.role === 'control' || c.role === 'rest' || c.cls === 'LTR' || c.cls === 'LTR PASSPORT' || this.reportsOn(c, now)) && (!lock || !c.sys || c.sys === lock);
     // one control channel a P25 site is enough: the others the same site's are heard on (a secondary control channel, or
     // the copies of a strong one the receiver makes beside it) wait their turns like any carrier
     const bestOfSite = new Map<string, Carrier>();
@@ -538,11 +582,17 @@ export class FleetProcessor implements IqProcessor {
     ch.p25v.onLc = lc => { const g = p25GpsLc(lc, ch.p25v.status(ch.t).source); if (g) this.unitData(c, g); };
     ch.cw.onText = t => this.cwText(c, t);
     ch.osw.onOsw = (o, gap) => this.oswWord(c, ch, o, gap);
+    ch.mpt.onWord = w => this.mptWord(c, ch, w);
+    ch.ltr.onLtr = w => this.ltrWord(c, ch, w); ch.ltr.onPassport = w => this.passportWord(c, ch, w);
+    ch.onEdacs = f => this.edacsFrame(c, f);
+    ch.slc.onSlc = x => this.slcApply(c, x);
+    if (c.cls === 'EDACS') ch.edacsOn();
     // an analog carrier, or one not classed yet, is read for MDC-1200 and FleetSync from its first sample (the ID leads the over)
     if (!c.sys && (c.cls === '' || c.cls === 'ANALOG FM')) { ch.ids = new AnalogIds(ch.fs); ch.ids.onId = id => this.analogId(c, id); }
     if (c.tdma) this.p2On(c, ch);
     this.chans.set(c.key, ch);
-    if (this.calls.at('', c.hz, 0)?.proto === 'SMARTNET') this.fmOn(c, ch);
+    const on = this.calls.at('', c.hz, 0);
+    if (on && ANALOG_VOICE.has(on.proto) && on.codec === 'fm') this.fmOn(c, ch);
   }
   /** A Phase 2 TDMA channel: its S-ISCH syncs class it and keep it decoding (its voice is not built yet). */
   private p2On(c: Carrier, ch: Chan): void {
@@ -1136,12 +1186,12 @@ export class FleetProcessor implements IqProcessor {
     this.post(true);
   }
   /** A carrier keyed up at [hz] at [ms] (the tests' synthetic carriers). */
-  feedKeyUp(hz: number, ms: number): void { this.oswKeyUp(hz, ms); }
+  feedKeyUp(hz: number, ms: number): void { this.oswKeyUp(hz, ms); this.planKeyUp(hz, ms); }
   /** A Type II voice channel: analog FM voice to the call on the air there. */
   private fmOn(c: Carrier, ch: Chan): void {
     if (ch.fm) return;
     ch.fm = new FmVoice(ch.fs);
-    ch.fm.onPcm = (pcm, open) => { const call = this.calls.at('', c.hz, 0); if (call?.proto === 'SMARTNET') { this.calls.analog(call, pcm, open); if (open) this.pending = true; } };
+    ch.fm.onPcm = (pcm, open) => { const call = this.calls.at('', c.hz, 0); if (call && ANALOG_VOICE.has(call.proto) && call.codec === 'fm') { this.calls.analog(call, pcm, open); if (open) this.pending = true; } };
   }
   private oswSites(s: Sys): SiteRow[] {
     const cs = [...this.carriers.values()].filter(c => c.sys === s.key && c.cls === 'MOTOROLA TYPE II');
@@ -1153,6 +1203,267 @@ export class FleetProcessor implements IqProcessor {
         neighbors: [], secondary: [], time: o ? (text || 'channel plan not known') : '', callsign: c.callsign, carriers: [c.key], lcns, rest: -1, busy: [], idens: [], units: 0, lra: -1, cls: -1,
         plan: { text, how: o?.how ?? '', ccHz: c.hz } };
     });
+  }
+
+  // ------------------------------------------------------------------------------------------------ MPT 1327, EDACS, LTR
+  /**
+   * Channel numbers to frequencies for the systems whose air never says them: the numbers a channel gives for itself
+   * (an MPT 1327 traffic channel's call maintenance, an LTR repeater's own number, an EDACS site's control channel
+   * LCN) pin it to where it is heard, and the rest come from a plan learned off grants and the carriers that key up
+   * after them, as for Type II.
+   */
+  private readonly chanPlans = new Map<string, { learner: OswLearner; pins: Map<number, number> }>();
+  private planOf(sys: string): { learner: OswLearner; pins: Map<number, number> } {
+    let p = this.chanPlans.get(sys); if (!p) { p = { learner: new OswLearner(), pins: new Map() }; this.chanPlans.set(sys, p); }
+    return p;
+  }
+  private pin(sys: string, ch: number, hz: number): void {
+    const p = this.planOf(sys), was = p.pins.get(ch);
+    if (was === undefined || Math.abs(was - hz) > 1_000) { p.pins.set(ch, Math.round(hz)); this.pending = true; }
+  }
+  /** A channel's frequency by number: pinned, else from the plan learned; 0 when neither knows it. */
+  private planHz(sys: string, ch: number): number {
+    const p = this.chanPlans.get(sys); if (!p) return 0;
+    const pinned = p.pins.get(ch); if (pinned !== undefined) return pinned;
+    const l = p.learner.plan; return l ? Math.round(l.base + l.step * ch) : 0;
+  }
+  /** [planHz], moved onto a live carrier within [PLAN_TOL_HZ] that is not a control channel when there is one. */
+  private chanHz(sys: string, ch: number, now: number): number {
+    const hz = this.planHz(sys, ch); if (!hz) return 0;
+    let best: Carrier | undefined;
+    for (const x of this.carriers.values()) {
+      if (x.role === 'control' || now - x.lastMs >= LIVE_MS || Math.abs(x.hz - hz) > PLAN_TOL_HZ) continue;
+      if (!best || Math.abs(x.hz - hz) < Math.abs(best.hz - hz)) best = x;
+    }
+    return best ? best.hz : hz;
+  }
+  private planText(sys: string): string {
+    const p = this.chanPlans.get(sys); if (!p) return 'channel plan not known yet';
+    const l = p.learner.plan;
+    if (l) return `channel plan learned: channel 0 at ${oswMhz(l.base)} MHz, ${oswKhz(l.step)} kHz steps`;
+    return p.pins.size ? `${p.pins.size} channel${p.pins.size === 1 ? '' : 's'} read on the air, the rest not known yet` : 'channel plan not known yet';
+  }
+  /** A carrier keyed up at [hz]: the plans still learning hear of it. */
+  private planKeyUp(hz: number, now: number): void {
+    for (const [sys, p] of this.chanPlans) {
+      if (p.learner.plan || !p.learner.keyUp(hz, now)) continue;
+      this.addLog({ ms: now, hz, proto: sys.split(' ')[0], name: 'CHANNEL PLAN', text: `${this.planText(sys)}`, hex: '', ok: true });
+      this.pending = true;
+    }
+  }
+  private trunkSys(key: string, proto: SysProto, trunk: string, sysId: number, now: number): Sys {
+    let s = this.systems.get(key);
+    if (!s) {
+      s = { key, proto, color: this.colorNext++, wacn: -1, sysId, cc: -1, fid: -1, net: -1, model: '', firstMs: now, lastMs: now, idens: new Map(), derived: false, trunk, lcns: new Map(), lcnVotes: new Map(), rest: -1, busy: [], lpcnVotes: new Map(), lpcnHz: new Map(), heardHz: new Set() };
+      this.systems.set(key, s);
+    }
+    s.trunk = trunk || s.trunk; s.lastMs = now;
+    if (!s.chans) s.chans = new Map();
+    return s;
+  }
+  /** Another decoder has read [c] lately: a low-speed word's short check passing on it is chance, not a class of its own. */
+  private otherClass(c: Carrier, cls: CarrierClass, now: number): boolean {
+    return !!c.cls && c.cls !== cls && c.cls !== 'ANALOG FM' && !c.cls.startsWith('UNKNOWN') && c.lastDecodeMs > 0 && now - c.lastDecodeMs < 10_000;
+  }
+  /** The one system of [proto] heard, or '' when there are none or several. */
+  private onlySys(prefix: string): string { const k = [...this.systems.keys()].filter(x => x.startsWith(prefix)); return k.length === 1 ? k[0] : ''; }
+  /** A neighbor site a system names, by its label, with the channel it gives for it (-1 none). */
+  private neighbor(s: Sys, label: string, ch: number, now: number): void {
+    const m = s.neighbors ?? (s.neighbors = new Map());
+    const was = m.get(label); if (!was || was.ch !== ch) this.pending = true;
+    m.set(label, { label, ch, ms: now });
+  }
+  /** A grant on one of these systems: the channel counted, the plan told when it has to learn the channel. */
+  private trunkGrant(s: Sys, c: Carrier, g: { kind: string; tg: number; group: boolean; src: number; ch: number; chText: string; hz: number; emergency?: boolean; provoice?: boolean; site: string }, update: boolean, now: number): void {
+    s.chans?.set(g.ch, (s.chans.get(g.ch) ?? 0) + (update ? 0 : 1));
+    if (!g.hz && !update) this.planOf(s.key).learner.grant(g.ch, now);
+    this.grant(s.key, { ms: now, lastMs: now, sys: s.key, kind: g.kind, tg: g.tg, group: g.group, src: g.src, ch: g.chText, hz: g.hz, slot: 0, tdma: false, emergency: !!g.emergency, encrypted: false, carrierHz: c.hz, site: g.site, lpcn: g.ch, provoice: g.provoice }, update);
+  }
+
+  /** An MPT 1327 codeword through its check. A carrier is MPT 1327 on its third, with half the codeword slots read passing. */
+  private mptWord(c: Carrier, ch: Chan, w: MptWord): void {
+    const now = this.now(), rx = ch.mpt;
+    // a control channel reads every slot; a traffic channel signals in short bursts between its voice, a sync and a
+    // codeword or two: three codewords right after their sync there
+    if (c.cls !== 'MPT 1327') { if (rx.good < 3 || (rx.good < 0.5 * rx.expected && rx.synced < 3)) return; c.cls = 'MPT 1327'; }
+    if (w.sync === 'C') c.role = 'control'; else if (c.role !== 'control') c.role = 'voice';
+    c.frames++; c.blocks = rx.expected; c.crcOk = rx.good; c.lastDecodeMs = now; this.blocks++;
+    this.mptEvent(c, mptParse(w), now);
+  }
+  private mptEvent(c: Carrier, e: MptEvent, now: number): void {
+    const log = (name: string, text: string) => this.addLog({ ms: now, hz: c.hz, proto: 'MPT 1327', name, text, hex: '', ok: true });
+    if (e.kind === 'ccsc') {
+      const s = this.trunkSys(`MPT1327 ${e.sys}`, 'MPT1327', 'MPT 1327', e.sys, now);
+      if (c.sys !== s.key) { c.sys = s.key; this.pending = true; }
+      s.heardHz.add(c.key);
+      return;
+    }
+    // a traffic channel's system: the one that granted the call on it, else the only MPT 1327 system heard
+    const key = c.sys || this.onlySys('MPT1327'), s = key ? this.systems.get(key) : undefined;
+    if (s) s.lastMs = now;
+    switch (e.kind) {
+      case 'grant': {
+        const who = `${mptIdText(e.pfix, e.to)} ← ${mptIdText(e.pfix, e.from)}`, name = e.data ? 'GO TO CHANNEL (DATA)' : 'GO TO CHANNEL';
+        if (!s) { log(name, `${who} · CH ${e.ch} · system not heard yet`); return; }
+        const hz = this.chanHz(s.key, e.ch, now), tg = mptTg(e.pfix, e.to), src = mptTg(e.pfix, e.from);
+        this.trunkGrant(s, c, { kind: e.data ? 'datagrant' : 'grant', tg, group: true, src: e.from ? src : 0, ch: e.ch, chText: `CH ${e.ch}`, hz, site: `system ${s.sysId}` }, false, now);
+        if (e.from) this.touchUnit(s.key, src, c, now, 'grant', { hex: '', line: `${name} ${who} · CH ${e.ch}` }, '', tg);
+        log(name, `${who} · CH ${e.ch}${hz ? ` · ${(hz / 1e6).toFixed(5)} MHz` : ''}`);
+        return;
+      }
+      case 'maint': case 'clear': {
+        // a traffic channel says its own number: that is where the number is
+        if (s && c.role !== 'control') { this.pin(s.key, e.ch, c.hz); if (!c.sys) c.sys = s.key; c.lcn = `CH ${e.ch}`; }
+        if (e.kind === 'clear') { this.calls.terminate(c.sys, c.hz, 0, now); log('CLEAR DOWN', `CH ${e.ch} · back to control channel ${e.cont}`); return; }
+        if (s && e.ident && c.role !== 'control') this.trunkGrant(s, c, { kind: 'grant', tg: mptTg(e.pfix, e.ident), group: true, src: 0, ch: e.ch, chText: `CH ${e.ch}`, hz: c.hz, site: `system ${s.sysId}` }, true, now);
+        log('CALL MAINTENANCE', `${mptIdText(e.pfix, e.ident)} · CH ${e.ch}`);
+        return;
+      }
+      case 'bcast': {
+        if (s && (e.sysdef === 4 || e.sysdef === 5)) this.neighbor(s, `adjacent site ${e.adj}`, e.ch, now);
+        log('BROADCAST', `${e.name} · SYSTEM ${e.sys}${e.sysdef <= 1 || e.sysdef === 4 || e.sysdef === 5 ? ` · CH ${e.ch}` : ''}${e.sysdef === 4 || e.sysdef === 5 ? ` · site ${e.adj}` : ''}`);
+        return;
+      }
+      case 'aloha': log(e.name, `${e.ident && e.ident !== 8191 ? `${mptIdText(e.pfix, e.ident)} · ` : ''}frame length ${e.n} · wait ${e.wait}`); return;
+      case 'move': log('MOVE', `${mptIdText(e.pfix, e.ident)} · to control channel ${e.cont}`); return;
+      case 'ahoy': case 'ack': {
+        if (s && e.ident > 0 && e.ident < 8100) this.touchUnit(s.key, mptTg(e.pfix, e.ident), c, now, e.name.toLowerCase(), { hex: '', line: `${e.name} ${mptIdText(e.pfix, e.ident)}` }, '');
+        log(e.name, `${mptIdText(e.pfix, e.ident)}${e.ident2 ? ` · ${mptIdText(e.pfix, e.ident2)}` : ''}`);
+        return;
+      }
+      default: log(e.name, 'not read');
+    }
+  }
+
+  /** EDACS: the last frame read on each carrier (the narrow and the wide receiver both read it), and the evidence of each layout. */
+  private readonly edacsLast = new Map<number, { m1: number; m2: number; ms: number }>();
+  private readonly edacsMode = new Map<number, { ea: number; std: number; n: number; held: EdacsFrame[] }>();
+  private edacsFrame(c: Carrier, f: EdacsFrame): void {
+    const now = this.now(), last = this.edacsLast.get(c.key);
+    if (last && last.m1 === f.m1 && last.m2 === f.m2 && now - last.ms < 30) return;
+    this.edacsLast.set(c.key, { m1: f.m1, m2: f.m2, ms: now });
+    c.cls = 'EDACS'; c.role = 'control'; c.frames++; c.crcOk++; c.blocks++; c.lastDecodeMs = now; this.blocks++;
+    // the two layouts read the same bits differently: the first frames wait until the carrier has shown which it sends
+    const md = this.edacsMode.get(c.key) ?? { ea: 0, std: 0, n: 0, held: [] }; this.edacsMode.set(c.key, md);
+    md.n++; if (edacsEaHint(f)) md.ea++; if (edacsStdHint(f)) md.std++;
+    if (md.n < EDACS_DECIDE) { md.held.push(f); return; }
+    const ea = md.ea >= 2 && md.ea > md.std;
+    for (const x of [...md.held, f]) for (const e of edacsParse(x, ea)) this.edacsEvent(c, e, ea, x.baud, now);
+    md.held = [];
+  }
+  private edacsEvent(c: Carrier, e: EdacsEvent, ea: boolean, baud: number, now: number): void {
+    const log = (name: string, text: string) => this.addLog({ ms: now, hz: c.hz, proto: 'EDACS', name, text: `${baud} · ${text}`, hex: '', ok: true });
+    if (e.kind === 'site' || e.kind === 'sysinfo') {
+      const s = e.kind === 'site' ? this.trunkSys(`EDACS SITE ${e.site}`, 'EDACS', `EDACS ${baud}`, e.site, now) : this.trunkSys(`EDACS EA ${h(e.sysId, 4)}`, 'EDACS', `EDACS EA ${baud}`, e.sysId, now);
+      if (c.sys !== s.key) { c.sys = s.key; this.pending = true; }
+      s.heardHz.add(c.key);
+      if (e.ccLcn >= 1 && e.ccLcn <= 25) { this.pin(s.key, e.ccLcn, c.hz); c.lcn = `LCN ${e.ccLcn}`; s.cc = e.ccLcn; }
+      if (e.kind === 'site') log('SITE', `site ${e.site} · control channel LCN ${e.ccLcn}${e.priority ? ` · priority ${e.priority}` : ''}${e.failsoft ? ' · FAILSOFT' : ''}${e.aux ? ' · auxiliary control channel' : ''}`);
+      else log('SYSTEM INFORMATION', `system ${h(e.sysId, 4)} · control channel LCN ${e.ccLcn}`);
+      return;
+    }
+    const s = c.sys ? this.systems.get(c.sys) : undefined;
+    if (s) s.lastMs = now;
+    if (e.kind === 'easite') { if (s) { s.siteNo = e.site; s.net = e.area; } log('SITE', `site ${e.site} · area ${e.area}`); return; }
+    if (e.kind === 'adjacent') { if (s) this.neighbor(s, `site ${e.site}`, e.lcn, now); log('ADJACENT SITE', `site ${e.site} · control channel LCN ${e.lcn}`); return; }
+    if (e.kind === 'login') {
+      if (s && e.src) this.touchUnit(s.key, e.src, c, now, 'login', { hex: '', line: `LOGIN ${e.src} to ${e.tg}` }, '', e.tg || undefined);
+      log('LOGIN', `unit ${e.src} · group ${ea ? e.tg : `${e.tg} (${edacsAfs(e.tg)})`}`);
+      return;
+    }
+    if (e.kind === 'other') { log(e.name, 'not read'); return; }
+    const who = e.group ? (e.call === 'allcall' ? 'ALL' : ea ? `TG ${e.tg}` : `GROUP ${e.tg} (${edacsAfs(e.tg)})`) : `UNIT ${e.tg}`;
+    const what = e.call === 'voice' ? (e.digital ? 'PROVOICE CALL' : 'VOICE CALL') : e.call === 'data' ? 'DATA CALL' : e.call === 'allcall' ? 'ALL CALL' : e.call === 'interconnect' ? 'INTERCONNECT CALL' : 'TEST CALL';
+    const name = `${what}${e.update ? ' UPDATE' : ''}${e.emergency ? ' · EMERGENCY' : ''}`;
+    if (!s) { log(name, `${who} · LCN ${e.lcn} · site not heard yet`); return; }
+    if (e.lcn < 1 || e.lcn > 25) { log(name, `${who} · ${e.lcn > 25 ? `status ${e.lcn} (busy, queued or denied)` : 'no channel'}`); return; }
+    const hz = this.chanHz(s.key, e.lcn, now);
+    // an all call is shown on talkgroup 0 (no talkgroup on the air)
+    this.trunkGrant(s, c, { kind: e.call === 'data' ? 'datagrant' : e.group ? 'grant' : 'u2u', tg: e.tg, group: e.group, src: e.src, ch: e.lcn, chText: `LCN ${e.lcn}`, hz, emergency: e.emergency, provoice: e.digital && e.call !== 'data', site: s.siteNo !== undefined ? `site ${s.siteNo}` : `site ${s.sysId}` }, e.update, now);
+    if (e.src && !e.update) this.touchUnit(s.key, e.src, c, now, 'grant', { hex: '', line: `${name} ${who} · LCN ${e.lcn}` }, '', e.group ? e.tg : undefined);
+    if (!e.update) log(name, `${who}${e.src ? ` ← ${e.src}` : ''} · LCN ${e.lcn}${hz ? ` · ${(hz / 1e6).toFixed(5)} MHz` : ''}${e.digital ? ' · not decoded' : ''}`);
+  }
+
+  /** LTR: the repeater's word. A carrier is LTR on its third word through the check. */
+  private ltrWord(c: Carrier, ch: Chan, w: LtrWord): void {
+    const now = this.now();
+    if (this.otherClass(c, 'LTR', now)) return;
+    if (c.cls !== 'LTR') { if (ch.ltr.good < 3) return; c.cls = 'LTR'; }
+    if (c.role !== 'control') c.role = 'voice';
+    c.frames++; c.crcOk = ch.ltr.good; c.blocks = ch.ltr.good; c.lastDecodeMs = now; this.blocks++;
+    const s = this.trunkSys(`LTR ${w.area}`, 'LTR', 'LTR', w.area, now);
+    if (c.sys !== s.key) { c.sys = s.key; this.pending = true; }
+    s.heardHz.add(c.key);
+    const tg = ltrTg(w.area, w.home, w.group), log = (name: string, text: string) => this.addLog({ ms: now, hz: c.hz, proto: 'LTR', name, text, hex: '', ok: true });
+    if (w.ch === 31) { this.calls.terminate(s.key, c.hz, 0, now); log('TURN-OFF', `${ltrTgText(tg)} · free repeater ${w.free}`); return; }
+    // each repeater gives its own number on every word it sends
+    this.pin(s.key, w.ch, c.hz); c.lcn = `REPEATER ${w.ch}`; s.rest = w.free;
+    if (w.group === 255 && w.ch === w.free) { log('IDLE', `repeater ${w.ch} · free repeater ${w.free}`); return; }
+    this.trunkGrant(s, c, { kind: 'grant', tg, group: true, src: 0, ch: w.ch, chText: `REPEATER ${w.ch}`, hz: c.hz, site: `area ${w.area}` }, false, now);
+    log('CALL', `${ltrTgText(tg)} · repeater ${w.ch} · home repeater ${w.home} · free repeater ${w.free}${w.inbound ? ' · from a radio' : ''}`);
+  }
+  /** LTR Passport: the band each site's idle message names, by system. */
+  private readonly ppBand = new Map<string, number>();
+  private passportWord(c: Carrier, ch: Chan, w: PassportWord): void {
+    const now = this.now();
+    if (this.otherClass(c, 'LTR PASSPORT', now)) return;
+    if (c.cls !== 'LTR PASSPORT') { if (ch.ltr.good < 3) return; c.cls = 'LTR PASSPORT'; }
+    if (c.role !== 'control') c.role = 'voice';
+    c.frames++; c.crcOk = ch.ltr.good; c.blocks = ch.ltr.good; c.lastDecodeMs = now; this.blocks++;
+    const s = this.trunkSys(`LTR PASSPORT ${w.site}`, 'LTR', 'LTR PASSPORT', w.site, now);
+    if (c.sys !== s.key) { c.sys = s.key; this.pending = true; }
+    s.heardHz.add(c.key);
+    const k = passportKind(w), log = (name: string, text: string) => this.addLog({ ms: now, hz: c.hz, proto: 'PASSPORT', name, text, hex: '', ok: true });
+    if (k === 'idle') {
+      const band = w.group & 15, nband = (w.group >> 8) & 15; this.ppBand.set(s.key, band);
+      const nhz = passportHz(nband, w.free);
+      if (w.free) this.neighbor(s, `neighbor on channel ${w.free}`, w.free, now);
+      log('IDLE', `site ${w.site} · band ${band}${w.free ? ` · neighbor channel ${w.free}${nhz ? ` (${(nhz / 1e6).toFixed(4)} MHz)` : ''}` : ''}`);
+      return;
+    }
+    if (k === 'end') { this.calls.terminate(s.key, c.hz, 0, now); log('CALL END', `site ${w.site}`); return; }
+    if (k === 'call') {
+      const band = this.ppBand.get(s.key), hz = band !== undefined ? passportHz(band, w.ch) || c.hz : c.hz;
+      this.trunkGrant(s, c, { kind: 'grant', tg: w.group, group: true, src: 0, ch: w.ch, chText: `CH ${w.ch}`, hz, site: `site ${w.site}` }, false, now);
+      log('CALL', `TG ${w.group} · channel ${w.ch} · site ${w.site}`);
+      return;
+    }
+    if (k === 'radio' || k === 'register') { this.touchUnit(s.key, w.radio, c, now, k === 'radio' ? 'radio ID' : 'registration', { hex: '', line: `RADIO ${w.radio}` }, ''); log(k === 'radio' ? 'RADIO ID' : 'REGISTRATION', `radio ${w.radio}`); return; }
+    log(k.toUpperCase(), `type ${w.type} · channel ${w.ch} · group ${w.group}`);
+  }
+  /** The sites of an MPT 1327 or EDACS system (one a control channel) or of an LTR system (one for all its repeaters). */
+  private trunkSites(s: Sys): SiteRow[] {
+    const mine = [...this.carriers.values()].filter(c => c.sys === s.key);
+    const ctrl = s.proto === 'LTR' ? [] : mine.filter(c => c.role === 'control');
+    const groups: Carrier[][] = s.proto === 'LTR' ? (mine.length ? [mine] : []) : ctrl.map(c => [c]);
+    const p = this.chanPlans.get(s.key);
+    const nums = [...new Set([...(s.chans?.keys() ?? []), ...(p?.pins.keys() ?? [])])].sort((a, b) => a - b);
+    const word = s.proto === 'EDACS' ? 'LCN' : s.proto === 'LTR' && s.trunk === 'LTR' ? 'REPEATER' : 'CH';
+    const lcns = nums.map(n => ({ lcn: n, hz: this.planHz(s.key, n), slot: 0 })).filter(l => l.hz > 0);
+    const nbs = [...(s.neighbors?.values() ?? [])].map(nb => ({ label: nb.label, hz: 0, ch: nb.ch >= 0 ? `${word} ${nb.ch}` : '', sys: -1, heard: false }));
+    return groups.map(g => {
+      const c = g[0], label = s.proto === 'LTR' ? (s.trunk === 'LTR' ? `area ${s.sysId}` : `site ${s.sysId}`) : s.proto === 'MPT1327' ? `${(c.hz / 1e6).toFixed(4)} MHz` : `site ${s.siteNo ?? s.sysId}`;
+      return { key: `${s.key}/${c.key}`, label, rfss: -1, site: s.sysId, nac: -1, ccHz: g.map(x => x.hz).sort((a, b) => a - b), lastMs: Math.max(...g.map(x => x.lastMs)), levelDb: Math.max(...g.map(x => x.levelDb)),
+        neighbors: nbs, secondary: [], time: this.planText(s.key), callsign: g.find(x => x.callsign)?.callsign ?? '', carriers: g.map(x => x.key), lcns, rest: s.rest, busy: s.busy, idens: [], units: 0, lra: -1, cls: -1 };
+    });
+  }
+
+  // ------------------------------------------------------------------------------------------------ DMR Short LC
+  /** A Short LC read off a DMR carrier's CACH: the vendor systems name themselves there. */
+  private slcApply(c: Carrier, x: Slc): void {
+    const now = this.now();
+    if (c.cls !== 'DMR') return;
+    const was = c.slc;
+    c.slc = { vendor: x.vendor ?? was?.vendor ?? '', net: x.net ?? was?.net ?? -1, site: x.site ?? was?.site ?? -1, model: x.model ?? was?.model ?? '', ms: now };
+    const s = c.dmrSys ? this.systems.get(c.dmrSys) : undefined;
+    if (s) {
+      if (x.vendor === 'CONNECT PLUS') { s.trunk = 'CONNECT PLUS'; if (x.net !== undefined) s.net = x.net; if (x.control) c.role = 'control'; }
+      else if (x.vendor === 'CAPACITY MAX') s.trunk = 'CAPACITY MAX';
+      else if (x.vendor === 'XPT') { s.trunk = 'XPT'; if (x.free) s.rest = x.free; }
+      else if (x.vendor === 'CAPACITY PLUS') { if (s.trunk !== 'LINKED CAPACITY PLUS') s.trunk = 'CAPACITY PLUS'; }
+      else if ((x.op === 2 || x.op === 3) && s.net < 0 && x.net !== undefined) { s.net = x.net; s.model = x.model ?? s.model; }
+    }
+    this.addLog({ ms: now, hz: c.hz, proto: 'DMR', name: x.name, text: `CC ${c.cc} · SHORT LC · ${x.name}${x.text ? ` · ${x.text}` : ''}`, hex: '', ok: true });
   }
 
   // ------------------------------------------------------------------------------------------------ P25
@@ -1470,15 +1781,19 @@ export class FleetProcessor implements IqProcessor {
   }
   private dmrSystem(c: Carrier, cs: Csbk, cc: number, now: number): Sys {
     let key = c.dmrSys;
+    const v = c.slc;
     if (cs.verified && cs.sysCode !== undefined) key = `DMR ${cs.model} ${cs.net}`;
-    else if (!key) key = `DMR CC${cc} FID ${h(cs.fid, 2)}`;
+    // a vendor system that names its network in the Short LC is kept by it (Connect Plus), one with system parameters there by those
+    else if (!key) key = v && v.vendor === 'CONNECT PLUS' && v.net >= 0 ? `DMR CONNECT PLUS ${v.net}` : v && v.model && v.net >= 0 ? `DMR ${v.model} ${v.net}` : `DMR CC${cc} FID ${h(cs.fid, 2)}`;
     c.dmrSys = key; c.sys = key;
     let s = this.systems.get(key);
     if (!s) {
-      s = { key, proto: 'DMR', color: this.colorNext++, wacn: -1, sysId: -1, cc, fid: cs.fid, net: cs.net ?? -1, model: cs.model ?? '', firstMs: now, lastMs: now, idens: new Map(), derived: !!cs.derived, lcns: new Map(), lcnVotes: new Map(), rest: -1, busy: [], lpcnVotes: new Map(), lpcnHz: new Map(), heardHz: new Set() };
+      s = { key, proto: 'DMR', color: this.colorNext++, wacn: -1, sysId: -1, cc, fid: cs.fid, net: cs.net ?? (v && v.net >= 0 ? v.net : -1), model: cs.model ?? v?.model ?? '', firstMs: now, lastMs: now, idens: new Map(), derived: !!cs.derived, lcns: new Map(), lcnVotes: new Map(), rest: -1, busy: [], lpcnVotes: new Map(), lpcnHz: new Map(), heardHz: new Set() };
+      if (v?.vendor) s.trunk = v.vendor;
       this.systems.set(key, s);
     }
     s.lastMs = now; s.cc = cc; s.heardHz.add(c.key); if (cs.derived) s.derived = true;
+    if (cs.vendor && cs.vendor !== 'LINKED CAPACITY PLUS' && s.trunk !== cs.vendor) s.trunk = cs.vendor;
     return s;
   }
   private dmrApply(c: Carrier, cs: Csbk, slot: number, s: Sys, now: number): void {
@@ -1498,18 +1813,35 @@ export class FleetProcessor implements IqProcessor {
       }
       case 'unithdr': if (cs.unit !== undefined && !allUnits(cs, cs.unit)) { c.hdr = { ms: now, slot }; this.touchUnit(s.key, cs.unit, c, now, 'unit report header', cs, ''); if (cs.lcn !== undefined) this.capData(s, c, slot, cs, now); } break;
       case 'unitrpt': if (cs.unit !== undefined && !allUnits(cs, cs.unit)) { this.unitReport(s, c, cs, now); this.capData(s, c, slot, cs, now); } break;
+      case 'neighbors': {
+        if (cs.vendor === 'LINKED CAPACITY PLUS') s.trunk = 'LINKED CAPACITY PLUS';
+        for (const nb of cs.neighbors ?? []) this.neighbor(s, `site ${nb.site}`, nb.rest, now);
+        break;
+      }
+      case 'xpt': {
+        s.trunk = 'XPT'; if (cs.rest) s.rest = cs.rest;
+        // an active logical slot with its talkgroup (8 bits, as the status carries it) is a call there
+        for (const x of cs.xpt?.lsns ?? []) if (x.tg && x.status === 3) this.grant(s.key, { ms: now, lastMs: now, sys: s.key, kind: 'grant', tg: x.tg, group: true, src: 0, ch: `LSN ${x.lsn}`, hz: 0, slot: (x.lsn - 1) & 1, tdma: false, emergency: false, encrypted: false, carrierHz: c.hz, site: '', lpcn: x.lsn }, true);
+        break;
+      }
+      case 'datagrant': {
+        if (cs.dst === undefined) break;
+        const lp = cs.lpcn ?? -1;
+        this.grant(s.key, { ms: now, lastMs: now, sys: s.key, kind: 'datagrant', tg: cs.dst, group: false, src: cs.dst, ch: `LCN ${lp}`, hz: s.lpcnHz.get(lp) ?? 0, slot: cs.slot ?? 0, tdma: false, emergency: false, encrypted: false, carrierHz: c.hz, site: '', lpcn: lp }, false);
+        break;
+      }
       case 'grant': {
-        if (cs.verified && cs.fid === 0) s.trunk = 'TIER III';
+        if (cs.verified && cs.fid === 0) s.trunk = s.trunk === 'CAPACITY MAX' ? 'CAPACITY MAX' : 'TIER III';
         if (cs.dst === undefined) break;
         const lp = cs.lpcn ?? -1, hz = s.lpcnHz.get(lp) ?? 0;
         this.pendingGrants = this.pendingGrants.filter(g => now - g.ms < 3_000);
         this.pendingGrants.push({ sys: s.key, tg: cs.dst, group: !!cs.group, lpcn: lp, slot: cs.slot ?? 0, ms: now });
-        this.grant(s.key, { ms: now, lastMs: now, sys: s.key, kind: cs.group ? 'grant' : 'u2u', tg: cs.dst, group: !!cs.group, src: cs.src ?? 0, ch: `LPCN ${lp}`, hz, slot: cs.slot ?? 0, tdma: false, emergency: !!cs.emergency, encrypted: false, carrierHz: c.hz, site: '', lpcn: lp, chDerived: hz > 0 }, false);
+        this.grant(s.key, { ms: now, lastMs: now, sys: s.key, kind: cs.group ? 'grant' : 'u2u', tg: cs.dst, group: !!cs.group, src: cs.src ?? 0, ch: `${cs.vendor ? 'LCN' : 'LPCN'} ${lp}`, hz, slot: cs.slot ?? 0, tdma: false, emergency: !!cs.emergency, encrypted: false, carrierHz: c.hz, site: '', lpcn: lp, chDerived: hz > 0 }, false);
         if (cs.src) this.touchUnit(s.key, cs.src, c, now, 'grant', cs, '', cs.group ? cs.dst : undefined);
         break;
       }
       case 'ack': case 'unit': case 'aloha': case 'callann': {
-        if (cs.kind === 'aloha' && cs.verified) s.trunk = 'TIER III'; const id = cs.kind === 'callann' ? cs.unit : cs.dst; if (id && id < 0xfffff0 && !allUnits(cs, id)) this.touchUnit(s.key, id, c, now, cs.kind === 'ack' ? 'acknowledged' : cs.name.toLowerCase(), cs, ''); break; }
+        if (cs.kind === 'aloha' && cs.verified && s.trunk !== 'CAPACITY MAX') s.trunk = 'TIER III'; const id = cs.kind === 'callann' ? cs.unit : cs.dst; if (id && id < 0xfffff0 && !allUnits(cs, id)) this.touchUnit(s.key, id, c, now, cs.kind === 'ack' ? 'acknowledged' : cs.name.toLowerCase(), cs, ''); break; }
     }
   }
   /**
@@ -1672,9 +2004,11 @@ export class FleetProcessor implements IqProcessor {
   /** A grant, or an update of one already on the feed (the same talkgroup on the same channel within 5 s). */
   private grant(sys: string, g: GrantRow, update: boolean): void {
     if (g.kind !== 'datagrant') {
-      const p25 = sys.startsWith('P25'), tetra = sys.startsWith('TETRA'), nxdn = sys.startsWith('NXDN'), sn = sys.startsWith('SMARTNET');
-      const proto: CallProto = p25 ? 'P25' : tetra ? 'TETRA' : nxdn ? 'NXDN' : sn ? 'SMARTNET' : 'DMR';
-      const call = this.calls.grant({ sys, proto, tg: g.tg, group: g.group, src: g.src, hz: g.hz, slot: p25 ? (g.tdma ? g.slot : 0) : g.slot, tdma: g.tdma, encrypted: g.encrypted, emergency: g.emergency, site: g.site, lpcn: g.lpcn, chDerived: g.chDerived, efr: g.efr }, g.ms);
+      const p25 = sys.startsWith('P25'), tetra = sys.startsWith('TETRA'), nxdn = sys.startsWith('NXDN');
+      const proto: CallProto = p25 ? 'P25' : tetra ? 'TETRA' : nxdn ? 'NXDN' : sys.startsWith('SMARTNET') ? 'SMARTNET' : sys.startsWith('MPT1327') ? 'MPT1327' : sys.startsWith('EDACS') ? 'EDACS' : sys.startsWith('LTR') ? 'LTR' : 'DMR';
+      // analog FM on the voice channel (Type II, MPT 1327, EDACS, LTR), not EDACS ProVoice
+      const sn = ANALOG_VOICE.has(proto) && !g.provoice;
+      const call = this.calls.grant({ sys, proto, tg: g.tg, group: g.group, src: g.src, hz: g.hz, slot: p25 ? (g.tdma ? g.slot : 0) : g.slot, tdma: g.tdma, encrypted: g.encrypted, emergency: g.emergency, site: g.site, lpcn: g.lpcn, chDerived: g.chDerived, efr: g.efr, provoice: g.provoice }, g.ms);
       // a voice channel inside the span is listened to from the grant on, not from the next channel assignment
       if (call?.onAir && !call.muted && call.hz && this.rate > 0 && this.inSpan(call.hz)) {
         const vc = this.carrierAt(call.hz); if (!vc.role) vc.role = 'voice'; if (!vc.sys) vc.sys = sys;
@@ -1683,7 +2017,7 @@ export class FleetProcessor implements IqProcessor {
         if (tetra && ch && !ch.tetra) this.tetraOn(vc, ch);
         // an NXDN voice channel is read from its first frame, at the system's symbol rate
         if (nxdn && ch && !ch.nxdn) this.nxdnOn(vc, ch, this.systems.get(sys)?.nxdnBaud);
-        // a Type II voice channel carries analog FM
+        // a Type II, MPT 1327, EDACS or LTR voice channel carries analog FM
         if (sn && ch) this.fmOn(vc, ch);
       } else if (sn && call?.onAir && call.hz) {
         // a recorded channel fed as its own baseband
@@ -1866,8 +2200,10 @@ export class FleetProcessor implements IqProcessor {
       const call = g.find(c => c.callsign)?.callsign ?? '', keys = new Set(g.map(c => c.key));
       const lcns = [...s.lcns].filter(([, v]) => keys.has(gridKey(v.hz)) || g.some(c => c.hz === v.hz)).map(([lcn, v]) => ({ lcn, hz: v.hz, slot: v.slot })).sort((a, b) => a.lcn - b.lcn);
       const ids = new Set<number>(); for (const c of g) for (const id of c.unitIds.keys()) ids.add(id);
-      return { key: `${s.key}/${n}`, label: call || (s.net >= 0 ? `site ${s.net}` : `site ${n}`), rfss: -1, site: n, nac: -1, ccHz: g.map(c => c.hz).sort((a, b) => a - b),
-        lastMs: Math.max(...g.map(c => c.lastMs)), levelDb: Math.max(...g.map(c => c.levelDb)), neighbors: [], secondary: [], time: '', callsign: call,
+      const slcSite = g.find(c => c.slc && c.slc.site > 0)?.slc?.site;
+      const nbs = [...(s.neighbors?.values() ?? [])].map(nb => ({ label: nb.label, hz: 0, ch: nb.ch > 0 ? `${s.trunk === 'XPT' ? 'free' : 'rest'} ${nb.ch}` : '', sys: -1, heard: false }));
+      return { key: `${s.key}/${n}`, label: call || (slcSite !== undefined ? `site ${slcSite}` : s.net >= 0 ? `site ${s.net}` : `site ${n}`), rfss: -1, site: slcSite ?? n, nac: -1, ccHz: g.map(c => c.hz).sort((a, b) => a - b),
+        lastMs: Math.max(...g.map(c => c.lastMs)), levelDb: Math.max(...g.map(c => c.levelDb)), neighbors: nbs, secondary: [], time: '', callsign: call,
         carriers: g.map(c => c.key), lcns, rest: s.rest, busy: s.busy, idens: [], units: ids.size, lra: -1, cls: -1 };
     });
   }
@@ -1902,9 +2238,14 @@ export class FleetProcessor implements IqProcessor {
         });
       } else if (s.proto === 'NXDN') sites = this.nxdnSites(s);
       else if (s.proto === 'SMARTNET') sites = this.oswSites(s);
+      else if (s.proto === 'MPT1327' || s.proto === 'EDACS' || s.proto === 'LTR') sites = this.trunkSites(s);
       else sites = this.dmrSites(s);
       for (const st of sites) for (const k of st.carriers) for (const u of this.units.values()) if (u.sys === s.key && u.carriers.has(k)) unitSite.set(u.key, st.label);
-      const label = s.proto === 'DPMR' ? `dPMR · CONVENTIONAL · COLOR CODE ${s.cc}` : s.proto === 'SMARTNET' ? `MOTOROLA TYPE II · SYSTEM ${h(s.sysId, 4)}` : s.proto === 'NXDN' ? (s.trunk === 'CONVENTIONAL' ? `NXDN · CONVENTIONAL · RAN ${s.sysId}` : s.trunk === 'TYPE-D' ? `NXDN · TYPE-D · SITE ${s.sysId}` : `NXDN · ${s.model} SYSTEM ${s.sysId}`) : s.proto === 'TETRA' ? `TETRA · MCC ${s.wacn} · MNC ${s.sysId}` : s.proto === 'P25' ? `WACN ${h(s.wacn, 5)} · SYSTEM ${h(s.sysId, 3)}` : s.net >= 0 ? `${s.model} NETWORK ${s.net}` : s.trunk === 'CAPACITY PLUS' ? `CAPACITY PLUS · COLOR CODE ${s.cc}` : `COLOR CODE ${s.cc}${s.fid > 0 ? ` · FID ${h(s.fid, 2)}` : ''}`;
+      const vendor = s.proto === 'DMR' && (s.trunk === 'CONNECT PLUS' || s.trunk === 'CAPACITY MAX' || s.trunk === 'XPT' || s.trunk === 'LINKED CAPACITY PLUS') ? s.trunk : '';
+      const label = vendor ? `${vendor === 'XPT' ? 'HYTERA XPT' : vendor}${s.net >= 0 ? ` · NETWORK ${s.net}` : ''} · COLOR CODE ${s.cc}`
+        : s.proto === 'MPT1327' ? `MPT 1327 · SYSTEM ${s.sysId}` : s.proto === 'EDACS' ? (s.trunk?.startsWith('EDACS EA') ? `EDACS EXTENDED ADDRESSING · SYSTEM ${h(s.sysId, 4)}` : `EDACS · SITE ${s.sysId}`)
+        : s.proto === 'LTR' ? (s.trunk === 'LTR' ? `LTR · AREA ${s.sysId}` : `LTR PASSPORT · SITE ${s.sysId}`)
+        : s.proto === 'DPMR' ? `dPMR · CONVENTIONAL · COLOR CODE ${s.cc}` : s.proto === 'SMARTNET' ? `MOTOROLA TYPE II · SYSTEM ${h(s.sysId, 4)}` : s.proto === 'NXDN' ? (s.trunk === 'CONVENTIONAL' ? `NXDN · CONVENTIONAL · RAN ${s.sysId}` : s.trunk === 'TYPE-D' ? `NXDN · TYPE-D · SITE ${s.sysId}` : `NXDN · ${s.model} SYSTEM ${s.sysId}`) : s.proto === 'TETRA' ? `TETRA · MCC ${s.wacn} · MNC ${s.sysId}` : s.proto === 'P25' ? `WACN ${h(s.wacn, 5)} · SYSTEM ${h(s.sysId, 3)}` : s.net >= 0 ? `${s.model} NETWORK ${s.net}` : s.trunk === 'CAPACITY PLUS' ? `CAPACITY PLUS · COLOR CODE ${s.cc}` : `COLOR CODE ${s.cc}${s.fid > 0 ? ` · FID ${h(s.fid, 2)}` : ''}`;
       const units = [...this.units.values()].filter(u => u.sys === s.key).length, tgs = [...this.tgs.values()].filter(t => t.sys === s.key).length;
       const lpcns = s.nxdnPlan ? [...s.nxdnPlan.heard].map(([lpcn, hz]) => ({ lpcn, hz, votes: s.nxdnPlan!.votes.get(lpcn)?.get(hz) ?? 0 })).sort((a, b) => a.lpcn - b.lpcn)
         : [...s.lpcnHz].map(([lpcn, hz]) => ({ lpcn, hz, votes: s.lpcnVotes.get(lpcn)?.get(hz) ?? 0 })).sort((a, b) => a.lpcn - b.lpcn);
@@ -1922,7 +2263,7 @@ export class FleetProcessor implements IqProcessor {
     });
     const tgs: TgRow[] = [...this.tgs.values()].map(t => ({ key: t.key, sys: t.sys, tg: t.tg, firstMs: t.firstMs, lastMs: t.lastMs, grants: t.grants, recent: t.recent.filter(x => now - x < 600_000), members: [...t.members].slice(0, 200), history: t.history.slice(0, 12) }));
     const carriers: CarrierRow[] = [...this.carriers.values()].map(c => {
-      const { lastAuditionMs: _a, turns: _tu, turnDb: _td, osw: _o, p25: _p, dmrSys: _d, tables: _t, unitIds: _u, hdr: _h, nxdnAdj: _n, nxdnD: _x, nxdnRanN: _r, ...row } = c;
+      const { lastAuditionMs: _a, turns: _tu, turnDb: _td, osw: _o, p25: _p, dmrSys: _d, tables: _t, unitIds: _u, hdr: _h, nxdnAdj: _n, nxdnD: _x, nxdnRanN: _r, slc: _sl, ...row } = c;
       return { ...row };
     }).sort((a, b) => a.hz - b.hz);
     return { type: 'fleet', centerHz: this.centerHz, rate: this.rate, spanLo: this.spanLo, spanHi: this.spanHi, carriers, systems, units, tgs, grants: this.grants.slice(0, 120),
@@ -1968,6 +2309,14 @@ export class FleetProcessor implements IqProcessor {
   feedDmrBurst(hz: number, dibits: Uint8Array): void { const b = dmrReadBurst(dibits); if (b) this.dmrBurst(this.carrierAt(hz), null, { burst: b, dibits }); }
   /** One recorded DMR voice burst (144 dibits) heard on [hz]: [n] is its place in the superframe (0 has the sync). */
   feedDmrVoice(hz: number, slot: number, dibits: Uint8Array, n: number): void { const c = this.carrierAt(hz); this.dmrSeen.set(c.key, this.now()); this.dmrVoice(c, null, slot, dibits, n); }
+  /** One base station burst's 24 CACH bits heard on [hz] (the tests' synthesized Short LCs). */
+  feedCach(hz: number, cach: ArrayLike<number>): void {
+    const c = this.carrierAt(hz);
+    let a = this.cachAsm.get(c.key);
+    if (!a) { a = new SlcAssembler(); a.onSlc = x => this.slcApply(c, x); this.cachAsm.set(c.key, a); }
+    a.push(cach);
+  }
+  private readonly cachAsm = new Map<number, SlcAssembler>();
   /** A recorded channel clip, complex baseband at [fs] mixed to 0 Hz from [hz]: decoded as a channel of the span. */
   feedBaseband(hz: number, fs: number, zi: Float32Array, zq: Float32Array, n: number): void {
     const c = this.carrierAt(hz), now = this.now();
@@ -2019,7 +2368,7 @@ export class FleetProcessor implements IqProcessor {
   }
   clear(): void {
     this.carriers.clear(); this.systems.clear(); this.sites.clear(); this.units.clear(); this.tgs.clear(); this.grants = []; this.log.length = 0; this.logSeen.clear();
-    this.chans.clear(); this.blocks = 0; this.colorNext = 0; this.calls.clear(); this.pendingGrants = []; this.nxdnPending = []; this.oswParsers.clear(); this.oswLearners.clear(); this.pdus.clear();
+    this.chans.clear(); this.blocks = 0; this.colorNext = 0; this.calls.clear(); this.pendingGrants = []; this.nxdnPending = []; this.oswParsers.clear(); this.oswLearners.clear(); this.pdus.clear(); this.chanPlans.clear(); this.edacsMode.clear(); this.edacsLast.clear(); this.ppBand.clear();
     this.post(true);
   }
 }

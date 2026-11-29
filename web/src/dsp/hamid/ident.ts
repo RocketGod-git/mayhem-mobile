@@ -74,6 +74,11 @@ export function identOf(s: HamIdSnap): HamIdent | null {
     const tx = (s.analog?.txs ?? []).find(t => t.mdc.length || t.fleetsync.length);
     if (tx?.mdc.length) { id.alias = `MDC ${tx.mdc[0].unit}`; id.emergency = tx.mdc.some(m => m.emergency); }
     else if (tx?.fleetsync.length) { const f = tx.fleetsync[0]; id.alias = `FleetSync ${f.fromFleet < 0 ? 'all' : f.fromFleet}-${f.fromUnit < 0 ? 'all' : f.fromUnit}`; }
+    else {
+      // a marine DSC call names the calling vessel by its MMSI; a distress alert, relay or acknowledgment is an emergency
+      const d = (s.analog?.txs ?? []).flatMap(t => t.dsc ?? [])[0];
+      if (d) { id.alias = `MMSI ${d.from}`; id.emergency = d.category === 112; if (d.lat !== null && d.lon !== null) id.text = `${d.nature || d.categoryName} at ${d.lat.toFixed(4)}, ${d.lon.toFixed(4)}`; }
+    }
     return id;
   }
   // (analog signaling read on a digital channel is the 4FSK itself: a kerchunk, a tone; none of it is said)

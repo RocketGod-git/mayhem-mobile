@@ -14,6 +14,8 @@ export const HP_BANDS: HpBand[] = [
   { id: '6M', name: '6 m', lo: 51_000_000, hi: 54_000_000 },
   { id: '10M', name: '10 m', lo: 29_500_000, hi: 29_700_000 },
   // VHF channels sit 7.5 kHz apart on a 2.5 kHz grid; UHF and 900 MHz are 12.5 kHz channels split to 6.25 kHz
+  // the 30 to 50 MHz low band: 20 kHz channels (state police, highway, forestry, farm and utility users)
+  { id: 'LOWB', name: 'Low band business', lo: 30_000_000, hi: 50_000_000, biz: true },
   { id: 'VHFB', name: 'VHF business', lo: 150_000_000, hi: 174_000_000, biz: true },
   { id: 'UHFB', name: 'UHF business', lo: 450_000_000, hi: 470_000_000, biz: true, grid: 6_250 },
   { id: '900B', name: '900 business', lo: 935_000_000, hi: 941_000_000, biz: true, grid: 6_250 },
@@ -47,6 +49,9 @@ const NAMED: [number, string, string?][] = [
   [467_850_000, 'SILVER STAR ITINERANT', 'simplex'], [467_875_000, 'GOLD STAR ITINERANT', 'simplex'],
   [467_900_000, 'RED STAR ITINERANT', 'simplex'], [467_925_000, 'BLUE STAR ITINERANT', 'simplex'],
   [469_500_000, 'ITINERANT', 'simplex'], [469_550_000, 'ITINERANT', 'simplex'],
+  // marine VHF: DSC on channel 70 (read in the analog signaling), distress and calling on 16, bridge to bridge on 13
+  [156_525_000, 'MARINE CH 70 DSC', 'data'], [156_800_000, 'MARINE CH 16 DISTRESS', 'simplex'], [156_450_000, 'MARINE CH 9 CALLING', 'simplex'],
+  [156_650_000, 'MARINE CH 13 BRIDGE TO BRIDGE', 'simplex'],
 ];
 
 /** A segment of a band plan: what it is used for and, for repeater outputs, where the inputs are. */
