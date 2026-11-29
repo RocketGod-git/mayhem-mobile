@@ -203,7 +203,7 @@ export function neighbors(sibs: Map<string, Obj>): Neighbors {
 }
 
 export interface Sib2Summary { preambles: string; prachConfigIndex: number; rootSequence: number; referenceSignalPowerDbm: number; pB: number; pagingCycle: string; nB: string;
-  p0NominalPusch: number; alpha: string; ul64qam: boolean; mbsfn: boolean; additionalSpectrumEmission: number; ulEarfcn: number | null; ulBandwidth: string; acBarring: string; endcUpperLayer: boolean[] }
+  p0NominalPusch: number; alpha: string; ul64qam: boolean; mbsfn: boolean; additionalSpectrumEmission: number; ulEarfcn: number | null; ulBandwidth: string; acBarring: string; endcUpperLayer: boolean[]; groups: FieldGroup[] }
 export function sib2Summary(s: Obj): Sib2Summary {
   const rr = (s.radioResourceConfigCommon ?? {}) as Obj, g = (k: string) => first(rr, k);
   const fi = (s.freqInfo ?? {}) as Obj, acb = s['ac-BarringInfo'] as Obj | undefined;
@@ -214,17 +214,175 @@ export function sib2Summary(s: Obj): Sib2Summary {
     mbsfn: !!s['mbsfn-SubframeConfigList'], additionalSpectrumEmission: Number(fi.additionalSpectrumEmission), ulEarfcn: num(fi['ul-CarrierFreq']), ulBandwidth: String(fi['ul-Bandwidth'] ?? ''),
     acBarring: acb ? (acb['ac-BarringForMO-Data'] || acb['ac-BarringForMO-Signalling'] ? 'barring set' : acb['ac-BarringForEmergency'] ? 'emergency barred' : 'none') : 'not sent',
     endcUpperLayer: ((s['plmn-InfoList-r15'] ?? []) as Obj[]).map(p => p['upperLayerIndication-r15'] === 'true'),
+    groups: sib2Groups(s),
   };
 }
 
-export interface Sib3Summary { qHyst: string; sNonIntraSearchDb: number | null; threshServingLow: number; priority: number; qRxLevMinDbm: number; sIntraSearchDb: number | null; tReselection: number; bandwidth: string }
+export interface Sib3Summary { qHyst: string; sNonIntraSearchDb: number | null; threshServingLow: number; priority: number; qRxLevMinDbm: number; sIntraSearchDb: number | null; tReselection: number; bandwidth: string; groups: FieldGroup[] }
 export function sib3Summary(s: Obj): Sib3Summary {
   const c = (s.cellReselectionInfoCommon ?? {}) as Obj, sv = (s.cellReselectionServingFreqInfo ?? {}) as Obj, ia = (s.intraFreqCellReselectionInfo ?? {}) as Obj;
   const sp = num((s['s-IntraSearch-v920'] as Obj | undefined)?.['s-IntraSearchP-r9']) ?? num(ia['s-IntraSearch']);
   const sn = num((s['s-NonIntraSearch-v920'] as Obj | undefined)?.['s-NonIntraSearchP-r9']) ?? num(sv['s-NonIntraSearch']);
   return { qHyst: String(c['q-Hyst'] ?? ''), sNonIntraSearchDb: sn === null ? null : 2 * sn, threshServingLow: Number(sv.threshServingLow), priority: Number(sv.cellReselectionPriority),
-    qRxLevMinDbm: 2 * Number(ia['q-RxLevMin']), sIntraSearchDb: sp === null ? null : 2 * sp, tReselection: Number(ia['t-ReselectionEUTRA']), bandwidth: String(ia.allowedMeasBandwidth ?? '') };
+    qRxLevMinDbm: 2 * Number(ia['q-RxLevMin']), sIntraSearchDb: sp === null ? null : 2 * sp, tReselection: Number(ia['t-ReselectionEUTRA']), bandwidth: String(ia.allowedMeasBandwidth ?? ''), groups: sib3Groups(s) };
 }
+
+// ---- SIB2 and SIB3 as labeled fields (36.331 field descriptions, 36.304 for paging and reselection) ----------------
+export interface FieldGroup { name: string; rows: [string, string][] }
+const enumNum = (v: unknown): number | null => { const m = typeof v === 'string' ? /-?\d+(\.\d+)?$/.exec(v) : null; return m ? Number(m[0]) : null; };
+const db = (v: unknown) => v === 'minusinfinity' ? 'minus infinity' : enumNum(v) !== null ? `${enumNum(v)} dB` : String(v ?? '');
+const ms = (v: unknown) => enumNum(v) !== null ? `${enumNum(v)} ms` : String(v ?? '');
+const NB_TEXT: Record<string, [string, number]> = { fourT: ['4T', 4], twoT: ['2T', 2], oneT: ['T', 1], halfT: ['T/2', 1 / 2], quarterT: ['T/4', 1 / 4],
+  oneEighthT: ['T/8', 1 / 8], oneSixteenthT: ['T/16', 1 / 16], oneThirtySecondT: ['T/32', 1 / 32] };
+const ALPHA: Record<string, string> = { al0: '0', al04: '0.4', al05: '0.5', al06: '0.6', al07: '0.7', al08: '0.8', al09: '0.9', al1: '1' };
+const SUB_PRIO: Record<string, string> = { oDot2: '0.2', oDot4: '0.4', oDot6: '0.6', oDot8: '0.8' };
+/** NeighCellConfig (36.331 field description): how neighbor MBSFN (or TDD) allocations compare with this cell's. */
+const NEIGH_CFG: Record<string, string> = { '00': 'not all neighbors match this cell', '10': 'same as or a subset of this cell', '01': 'none on any neighbor', '11': 'TDD neighbors use other UL/DL configs' };
+const SPEED_SF: Record<string, string> = { oDot25: '0.25', oDot5: '0.5', oDot75: '0.75', lDot0: '1.0' };
+/** One AC-BarringConfig: the share of draws that pass, the mean barring time and the special access classes barred. */
+function barring(c: Obj): string {
+  const f = enumNum(c['ac-BarringFactor']), t = enumNum(c['ac-BarringTime']), bits = String(c['ac-BarringForSpecialAC'] ?? '');
+  const special = [...bits].map((b, i) => b === '1' ? String(11 + i) : '').filter(Boolean);
+  return [f !== null ? `${f}% of attempts pass` : String(c['ac-BarringFactor'] ?? ''), t !== null ? `${t} s mean wait` : '', special.length ? `classes ${special.join(', ')} barred` : ''].filter(Boolean).join(', ');
+}
+const groupsOf = (gs: [string, ([string, string] | null)[]][]): FieldGroup[] =>
+  gs.map(([name, rows]) => ({ name, rows: rows.filter((r): r is [string, string] => !!r && r[1] !== '') })).filter(g => g.rows.length);
+const row = (k: string, v: unknown, f: (x: unknown) => string = x => String(x)): [string, string] | null => v === undefined || v === null ? null : [k, f(v)];
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+/** SIB2 by subject: power, paging, access barring, random access, uplink, timers, other features. */
+export function sib2Groups(s: Obj): FieldGroup[] {
+  const rr = (s.radioResourceConfigCommon ?? {}) as Obj, g = (k: string) => first(rr, k), fi = (s.freqInfo ?? {}) as Obj;
+  const pc = (g('pcch-Config') ?? {}) as Obj, T = enumNum(pc.defaultPagingCycle), nb = NB_TEXT[String(pc.nB ?? '')];
+  const coeff = enumNum(first(rr, 'modificationPeriodCoeff')), coeff13 = enumNum(first(rr, 'modificationPeriodCoeff-v1310'));
+  const pfs = T && nb ? Math.min(T, nb[1] * T) : 0, pos = nb ? Math.max(1, nb[1]) : 0, mod = (coeff13 ?? coeff ?? 0) * (T ?? 0);
+  const acb = s['ac-BarringInfo'] as Obj | undefined;
+  const ri = (g('preambleInfo') ?? {}) as Obj, ga = ri.preamblesGroupAConfig as Obj | undefined, prr = (g('powerRampingParameters') ?? {}) as Obj, sup = (g('ra-SupervisionInfo') ?? {}) as Obj;
+  const pi = (g('prach-ConfigInfo') ?? {}) as Obj, ut = (s['ue-TimersAndConstants'] ?? {}) as Obj, basic = (g('pusch-ConfigBasic') ?? {}) as Obj;
+  const ase = num(fi.additionalSpectrumEmission), dmp = num(g('deltaPreambleMsg3')), ul = num(fi['ul-CarrierFreq']);
+  const skip = ['ac-BarringSkipForMMTELVoice-r12', 'ac-BarringSkipForMMTELVideo-r12', 'ac-BarringSkipForSMS-r12'].filter(k => s[k] === 'true');
+  const endc = ((s['plmn-InfoList-r15'] ?? []) as Obj[]).map(p => p['upperLayerIndication-r15'] === 'true');
+  const mbsfn = Array.isArray(s['mbsfn-SubframeConfigList']) ? (s['mbsfn-SubframeConfigList'] as unknown[]).length : 0;
+  return groupsOf([
+    ['Power', [
+      row('Reference signal', g('referenceSignalPower'), v => `${v} dBm per resource element`),
+      row('PDSCH p-b', g('p-b'), v => `${v} (power ratio index of the reference signal symbols)`),
+      row('PUSCH nominal P0', g('p0-NominalPUSCH'), v => `${v} dBm`),
+      row('Path loss alpha', g('alpha'), v => ALPHA[String(v)] ?? String(v)),
+      row('PUCCH nominal P0', g('p0-NominalPUCCH'), v => `${v} dBm`),
+      dmp !== null ? ['Msg3 offset', `${2 * dmp} dB`] : null,
+      ase !== null ? ['Spectrum emission', `NS_${String(ase).padStart(2, '0')}`] : null,
+    ]],
+    ['Paging', [
+      T ? ['Default paging cycle', `${T} frames (${(T / 100).toFixed(2)} s)`] : null,
+      nb ? ['nB', nb[0]] : null,
+      pfs ? ['Paging frames', `${pfs} per cycle, ${T === pfs ? 'every frame' : `one every ${T! / pfs} frames`}`] : null,
+      pos ? ['Occasions per frame', String(pos)] : null,
+      mod ? ['Modification period', `${mod} frames (${(mod / 100).toFixed(2)} s)`] : null,
+    ]],
+    ['Access barring', acb ? [
+      ['Emergency calls', acb['ac-BarringForEmergency'] === true ? 'barred for classes 0 to 9' : 'allowed'],
+      ['Data (mobile originated)', acb['ac-BarringForMO-Data'] ? barring(acb['ac-BarringForMO-Data'] as Obj) : 'not barred'],
+      ['Signaling (mobile originated)', acb['ac-BarringForMO-Signalling'] ? barring(acb['ac-BarringForMO-Signalling'] as Obj) : 'not barred'],
+      s['ac-BarringForCSFB-r10'] ? ['CS fallback', barring(s['ac-BarringForCSFB-r10'] as Obj)] : null,
+      s['ssac-BarringForMMTEL-Voice-r9'] ? ['VoLTE voice', barring(s['ssac-BarringForMMTEL-Voice-r9'] as Obj)] : null,
+      s['ssac-BarringForMMTEL-Video-r9'] ? ['VoLTE video', barring(s['ssac-BarringForMMTEL-Video-r9'] as Obj)] : null,
+      skip.length ? ['Skips barring', skip.map(k => k.includes('Voice') ? 'voice' : k.includes('Video') ? 'video' : 'SMS').join(', ')] : null,
+    ] : [['Barring', 'none sent: every class may access']]],
+    ['Random access', [
+      row('Preambles', ri['numberOfRA-Preambles'], v => `${enumNum(v)} for contention-based access`),
+      ga ? ['Group A', `${enumNum(ga['sizeOfRA-PreamblesGroupA'])} preambles, messages up to ${enumNum(ga.messageSizeGroupA)} bits, group B offset ${db(ga.messagePowerOffsetGroupB)}`] : null,
+      row('Initial target power', prr.preambleInitialReceivedTargetPower, v => `${enumNum(v)} dBm`),
+      row('Power ramping step', prr.powerRampingStep, db),
+      row('Max preamble attempts', sup.preambleTransMax, v => String(enumNum(v))),
+      row('Response window', sup['ra-ResponseWindowSize'], v => plural(enumNum(v) ?? 0, 'subframe')),
+      row('Contention resolution', sup['mac-ContentionResolutionTimer'], v => plural(enumNum(v) ?? 0, 'subframe')),
+      row('Msg3 HARQ attempts', g('maxHARQ-Msg3Tx')),
+      row('PRACH config index', pi['prach-ConfigIndex']),
+      row('Root sequence', g('rootSequenceIndex')),
+      row('Zero correlation zone', pi.zeroCorrelationZoneConfig),
+      row('PRACH frequency offset', pi['prach-FreqOffset'], v => `PRB ${v}`),
+      row('High speed', pi.highSpeedFlag, v => v ? 'yes' : 'no'),
+    ]],
+    ['Uplink', [
+      ['Uplink carrier', ul !== null ? `EARFCN ${ul}` : 'band default spacing'],
+      row('Uplink bandwidth', fi['ul-Bandwidth'], v => { const n = enumNum(v); return n ? `${n} RBs` : String(v); }),
+      ['64QAM', g('enable64QAM') === true || g('enable64QAM-v1270') === 'true' ? 'allowed' : 'no'],
+      row('PUSCH hopping', basic.hoppingMode, v => `${v}, ${plural(Number(basic['n-SB']), 'subband')}, offset ${basic['pusch-HoppingOffset']}`),
+      row('Cyclic prefix', g('ul-CyclicPrefixLength'), v => v === 'len2' ? 'extended' : 'normal'),
+      row('Time alignment timer', s.timeAlignmentTimerCommon, v => v === 'infinity' ? 'infinity' : plural(enumNum(v) ?? 0, 'subframe')),
+    ]],
+    ['Timers', [
+      row('T300 connection request', ut['t300-r15'] ?? ut['t300-v1310'] ?? ut.t300, ms),
+      row('T301 reestablishment', ut['t301-v1310'] ?? ut.t301, ms),
+      row('T310 radio link failure', ut['t310-v1330'] ?? ut.t310, ms),
+      row('N310 out of sync', ut.n310, v => String(enumNum(v))),
+      row('T311 recovery', ut.t311, ms),
+      row('N311 in sync', ut.n311, v => String(enumNum(v))),
+    ]],
+    ['Features', [
+      mbsfn ? ['MBSFN subframes', plural(mbsfn, 'allocation')] : null,
+      endc.length ? ['5G (EN-DC)', endc.map((e, i) => `PLMN ${i + 1} ${e ? 'offered' : 'not offered'}`).join(', ')] : null,
+      s['voiceServiceCauseIndication-r12'] === 'true' ? ['Voice cause', 'indicated'] : null,
+      s['videoServiceCauseIndication-r14'] === 'true' ? ['Video cause', 'indicated'] : null,
+      s['acdc-BarringForCommon-r13'] ? ['ACDC barring', 'sent'] : null,
+      s['cIoT-EPS-OptimisationInfo-r13'] ? ['CIoT optimization', 'sent'] : null,
+      s['cp-EDT-r15'] === 'true' || s['up-EDT-r15'] === 'true' ? ['Early data', [s['cp-EDT-r15'] === 'true' ? 'control plane' : '', s['up-EDT-r15'] === 'true' ? 'user plane' : ''].filter(Boolean).join(', ')] : null,
+    ]],
+  ]);
+}
+
+/** SIB3 by subject: the serving frequency's reselection priority and thresholds, intra-frequency search, speed scaling. */
+export function sib3Groups(s: Obj): FieldGroup[] {
+  const c = (s.cellReselectionInfoCommon ?? {}) as Obj, sv = (s.cellReselectionServingFreqInfo ?? {}) as Obj, ia = (s.intraFreqCellReselectionInfo ?? {}) as Obj;
+  const i9 = s['s-IntraSearch-v920'] as Obj | undefined, n9 = s['s-NonIntraSearch-v920'] as Obj | undefined, sp = c.speedStateReselectionPars as Obj | undefined;
+  const msp = (sp?.mobilityStateParameters ?? {}) as Obj, hsf = (sp?.['q-HystSF'] ?? {}) as Obj, tsf = ia['t-ReselectionEUTRA-SF'] as Obj | undefined;
+  const x2 = (v: unknown) => `${2 * Number(v)} dB`, sub = first(s, 'cellReselectionSubPriority-r13');
+  const qq = num(s['q-QualMin-r9']), tq = num(s['threshServingLowQ-r9']), delta = first(s, 's-SearchDeltaP-r14');
+  const bw = enumNum(ia.allowedMeasBandwidth);
+  return groupsOf([
+    ['Serving frequency', [
+      row('Priority', sv.cellReselectionPriority, v => `${v}${sub ? ` + ${SUB_PRIO[String(sub)] ?? sub}` : ''} (0 lowest, 7 highest)`),
+      row('Leave below (ThreshServingLow)', sv.threshServingLow, v => `${x2(v)} above the minimum level`),
+      tq !== null ? ['Leave below, quality', `${tq} dB`] : null,
+      row('Search other carriers below', n9 ? n9['s-NonIntraSearchP-r9'] : sv['s-NonIntraSearch'], x2),
+      n9 ? ['Search other carriers, quality', `${Number(n9['s-NonIntraSearchQ-r9'])} dB`] : null,
+    ]],
+    ['Same frequency', [
+      row('Minimum level (q-RxLevMin)', ia['q-RxLevMin'], v => `${2 * Number(v)} dBm`),
+      qq !== null ? ['Minimum quality (q-QualMin)', `${qq} dB`] : null,
+      row('p-Max', ia['p-Max'], v => `${v} dBm`),
+      row('Search neighbors below', i9 ? i9['s-IntraSearchP-r9'] : ia['s-IntraSearch'], x2),
+      i9 ? ['Search neighbors, quality', `${Number(i9['s-IntraSearchQ-r9'])} dB`] : null,
+      delta ? ['Relaxed search margin', db(delta)] : null,
+      row('Hysteresis (q-Hyst)', c['q-Hyst'], db),
+      row('Reselection timer', ia['t-ReselectionEUTRA'], v => `${v} s`),
+      bw !== null ? ['Measurement bandwidth', `${bw} RBs`] : null,
+      row('Antenna port 1', ia.presenceAntennaPort1, v => v ? 'present on neighbors' : 'not assumed'),
+      row('Neighbor MBSFN', ia.neighCellConfig, v => NEIGH_CFG[String(v)] ?? String(v)),
+    ]],
+    ['Speed scaling', sp ? [
+      ['Evaluation window', `${enumNum(msp['t-Evaluation'])} s, back to normal after ${enumNum(msp['t-HystNormal'])} s`],
+      ['Cell changes for medium, high', `${msp['n-CellChangeMedium']}, ${msp['n-CellChangeHigh']}`],
+      ['Hysteresis medium, high', `${db(hsf['sf-Medium'])}, ${db(hsf['sf-High'])}`],
+      tsf ? ['Timer scale medium, high', `${SPEED_SF[String(tsf['sf-Medium'])] ?? tsf['sf-Medium']}, ${SPEED_SF[String(tsf['sf-High'])] ?? tsf['sf-High']}`] : null,
+    ] : []],
+  ]);
+}
+
+/** Every reselection priority this cell sends (SIB3 serving, SIB5 LTE, SIB24 NR, SIB6 UMTS, SIB7 GSM), highest first. */
+export interface ReselectionRow { carrier: string; priority: number | null; high: string; low: string; minDbm: string; serving: boolean }
+export function reselectionLadder(s3: Sib3Summary | null, nb: Neighbors | null, servingMhz: number): ReselectionRow[] {
+  const out: ReselectionRow[] = [];
+  const dB2 = (v: number) => Number.isFinite(v) ? `${2 * v} dB` : '-', dBm = (v: number) => Number.isFinite(v) ? `${v} dBm` : '-';
+  if (s3) out.push({ carrier: `${servingMhz.toFixed(1)} MHz (this cell)`, priority: Number.isFinite(s3.priority) ? s3.priority : null, high: '-', low: dB2(s3.threshServingLow), minDbm: dBm(s3.qRxLevMinDbm), serving: true });
+  for (const f of nb?.inter ?? []) out.push({ carrier: `${f.mhz !== null ? f.mhz.toFixed(1) + ' MHz' : 'EARFCN ' + f.earfcn}${f.band ? ` B${f.band}` : ''}`, priority: f.priority, high: dB2(f.threshHigh), low: dB2(f.threshLow), minDbm: dBm(f.qRxLevMinDbm), serving: false });
+  for (const f of nb?.nr ?? []) out.push({ carrier: `${f.mhz} MHz${f.bands.length ? ` n${f.bands[0]}` : ''} (5G)`, priority: f.priority, high: dB2(f.threshHigh), low: dB2(f.threshLow), minDbm: dBm(f.qRxLevMinDbm), serving: false });
+  for (const u of nb?.utra ?? []) out.push({ carrier: `UARFCN ${u.uarfcn} (UMTS)`, priority: u.priority, high: '-', low: '-', minDbm: '-', serving: false });
+  for (const g of nb?.geran ?? []) out.push({ carrier: `${g.band} ARFCN ${g.arfcns.slice(0, 3).join(', ')}${g.arfcns.length > 3 ? ', …' : ''} (GSM)`, priority: g.priority, high: '-', low: '-', minDbm: '-', serving: false });
+  return out.sort((a, b) => (b.priority ?? -1) - (a.priority ?? -1));
+}
+
 
 /** SIB8 CDMA2000 system time (39 bits, 10 ms units since the GPS epoch 1980-01-06). UTC assumes GPS minus 18 leap seconds. */
 export function sib8Time(s: Obj): { cdma10ms: number; gpsIso: string; utcIso: string; synchronized: boolean } | null {

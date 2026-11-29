@@ -1,17 +1,21 @@
 /**
- * US LTE downlink presets (36.101 Table 5.5-1 operating bands, Table 5.7.3-1 EARFCN) and carrier finding from a
- * stitched power profile: a downlink carrier is a flat block of 1.08, 2.7, 4.5, 9, 13.5 or 18 MHz occupied
- * (N_RB x 180 kHz) whose center sits on the 100 kHz raster.
+ * US LTE downlink presets, low to high (36.101 Table 5.5-1 operating bands, Table 5.7.3-1 EARFCN; B29 is downlink
+ * only, B48 is the CBRS TDD band) and carrier finding from a stitched power profile: a downlink carrier is a flat
+ * block of 1.08, 2.7, 4.5, 9, 13.5 or 18 MHz occupied (N_RB x 180 kHz) whose center sits on the 100 kHz raster.
  */
 export interface BandPreset { id: string; label: string; bands: number[]; lo: number; hi: number; tdd: boolean }
 export const CELL_BANDS: BandPreset[] = [
+  { id: 'B71', label: 'B71', bands: [71], lo: 617e6, hi: 652e6, tdd: false },
+  { id: 'B29', label: 'B29', bands: [29], lo: 717e6, hi: 728e6, tdd: false },
   { id: 'B12', label: 'B12/17', bands: [12, 17], lo: 729e6, hi: 746e6, tdd: false },
   { id: 'B13', label: 'B13', bands: [13], lo: 746e6, hi: 756e6, tdd: false },
   { id: 'B14', label: 'B14', bands: [14], lo: 758e6, hi: 768e6, tdd: false },
   { id: 'B5', label: 'B5/26', bands: [5, 26], lo: 859e6, hi: 894e6, tdd: false },
   { id: 'B2', label: 'B2/25', bands: [2, 25], lo: 1930e6, hi: 1995e6, tdd: false },
   { id: 'B4', label: 'B4/66', bands: [4, 66], lo: 2110e6, hi: 2200e6, tdd: false },
+  { id: 'B30', label: 'B30', bands: [30], lo: 2350e6, hi: 2360e6, tdd: false },
   { id: 'B41', label: 'B41 TDD', bands: [41], lo: 2496e6, hi: 2690e6, tdd: true },
+  { id: 'B48', label: 'B48 CBRS', bands: [48], lo: 3550e6, hi: 3700e6, tdd: true },
 ];
 export const OCCUPIED_MHZ: [number, number][] = [[6, 1.08], [15, 2.7], [25, 4.5], [50, 9], [75, 13.5], [100, 18]];
 /** Sample rate that holds a whole carrier of n RBs (a power-of-two FFT at 15 kHz). */

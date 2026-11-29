@@ -2793,6 +2793,7 @@ main#view.view.hd.hdwide { display: grid; grid-template-columns: minmax(0, 1fr) 
 .cl-tab th { text-align: left; font-size: 8px; letter-spacing: 1.2px; color: var(--muted); font-weight: 700; padding: 2px 4px; white-space: nowrap; }
 .cl-tab td { padding: 3px 4px; color: var(--ink); border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); white-space: nowrap; vertical-align: top; }
 .cl-tab td.cl-wrap { white-space: normal; overflow-wrap: anywhere; }
+.cl-tab tr.cl-me td { color: var(--accent); font-weight: 700; }
 .cl-nbr { border-radius: 12px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); min-width: 0; overflow-x: auto; }
 .cl-nbr.dim { opacity: .75; }
 .cl-nh { display: flex; flex-direction: column; gap: 1px; cursor: pointer; }
