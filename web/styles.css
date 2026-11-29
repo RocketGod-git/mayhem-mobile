@@ -398,7 +398,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .fds { display: inline-flex; }
 .fd { position: relative; display: inline-block; width: 0.66em; text-align: center; border-radius: 0.12em; cursor: ns-resize; touch-action: none; outline: none; color: var(--ink); transition: color 0.12s, background 0.12s, transform 0.12s; }
 .fd.dim { color: color-mix(in srgb, var(--ink) 22%, transparent); }
-.fd::before, .fd::after { content: '▲'; position: absolute; left: 0; right: 0; font-size: 0.28em; line-height: 1; color: var(--accent2); opacity: 0; transition: opacity 0.12s, transform 0.12s; pointer-events: none; }
+.fd::before, .fd::after { content: '▲'; position: absolute; left: 0; right: 0; font-size: 0.28em; line-height: 1; color: var(--accent2); opacity: 0.35; transition: opacity 0.12s, transform 0.12s; pointer-events: none; }
 .fd::before { top: -0.5em; }
 .fd::after { content: '▼'; bottom: -0.55em; }
 .fd:hover, .fd:focus-visible { color: var(--accent2); background: color-mix(in srgb, var(--accent) 16%, transparent); }
@@ -411,7 +411,6 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .readout.preview .fd:not(.dim) { color: var(--accent2); }
 .readout .sq { vertical-align: top; margin-top: 0.4em; }
 .readout .fentry { width: 11ch; max-width: 60vw; margin: 0.6em 0 0.2em; padding: 6px 8px; text-align: center; font-family: ui-monospace, Menlo, Consolas, "Cascadia Mono", monospace; font-weight: 800; font-size: 24px; border-color: var(--accent2); }
-@media (hover: none) { .fd::before, .fd::after { opacity: 0.35; } }
 
 /* HAM: S-meter under the readout, band strip that scrolls sideways, sub-audible tone / squelch readout. */
 .smeter { display: flex; align-items: center; gap: 8px; margin: 2px 14px 0; }
