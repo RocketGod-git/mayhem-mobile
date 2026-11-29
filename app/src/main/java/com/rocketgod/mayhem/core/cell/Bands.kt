@@ -42,8 +42,10 @@ private val INTL = listOf(
 @Volatile var cellRegion = "AMERICAS"
 /** The bands of the region in use. */
 val CELL_BANDS: List<BandPreset> get() = if (cellRegion == "INTL") INTL else AMERICAS
-/** A first guess from the clock's time zone: an America/ zone is AMERICAS, any other INTL. */
-fun guessCellRegion(): String = if (java.util.TimeZone.getDefault().id.startsWith("America/")) "AMERICAS" else "INTL"
+/** The region at a position: west of 25 degrees W (Alaska and Hawaii to Brazil) is AMERICAS, the rest INTL. */
+fun cellRegionAt(lat: Double, lon: Double): String = if (lat.isFinite() && lon < -25 && lon >= -180) "AMERICAS" else "INTL"
+/** Without a position: the clock's time zone (an America/ zone or Hawaii is AMERICAS, any other INTL). */
+fun guessCellRegion(): String = java.util.TimeZone.getDefault().id.let { if (it.startsWith("America/") || it == "Pacific/Honolulu") "AMERICAS" else "INTL" }
 val OCCUPIED_MHZ = listOf(6 to 1.08, 15 to 2.7, 25 to 4.5, 50 to 9.0, 75 to 13.5, 100 to 18.0)
 /** Sample rate that holds a whole carrier of n RBs (a power-of-two FFT at 15 kHz). */
 fun rateForRb(nrb: Int): Int = when { nrb <= 6 -> 1_920_000; nrb <= 15 -> 3_840_000; nrb <= 25 -> 7_680_000; nrb <= 75 -> 15_360_000; else -> 30_720_000 }
