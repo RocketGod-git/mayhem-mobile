@@ -1138,6 +1138,10 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         // the call on this signal and slot, where the grant put it (the receiver may sit on a piece of the same signal)
         val near = calls.calls.firstOrNull { it.kind == "call" && it.onAir && it.proto == "TETRA" && it.sys == s.key && it.slot == tn - 1 && abs(it.hz - c.hz) <= 13_000 }
         val call = calls.voice(s.key, "TETRA", near?.hz ?: c.hz, tn - 1, 30L * frames.count { it.isNotEmpty() }, now)
+        // a cell encrypting on the air interface, and no grant for this call read in the clear: its speech is encrypted
+        // too, so it is not played and AUTO does not hold the band for it
+        val t = s.tetra
+        if (t != null && t.aie && t.encSdus > 0 && call.tg == 0 && call.sec != "enc") calls.security(call, SecIn(true, "AIE"))
         calls.frames(call, frames)
     }
     /** A TETRA unit heard: what it did, with the group when there is one. */

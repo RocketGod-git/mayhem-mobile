@@ -1012,7 +1012,9 @@ object Tuning {
 }
 
 /** Frequency at horizontal fraction [frac] of a span centred on [centerHz], rounded to 1 kHz. */
-fun spanHz(centerHz: Long, spanHz: Int, frac: Float): Long = Math.round((centerHz + ((frac - 0.5f) * spanHz).toLong()) / 1000.0) * 1000L
+/** The frequency under [frac] of the span; a wide span centered near the bottom of the radio reaches below zero hertz,
+ *  and that half is the mirror, so it reads as the 10 kHz floor. */
+fun spanHz(centerHz: Long, spanHz: Int, frac: Float): Long = maxOf(10_000L, Math.round((centerHz + ((frac - 0.5f) * spanHz).toLong()) / 1000.0) * 1000L)
 
 /** Axis labels for a span centred on [centerHz] with width [spanHz]. */
 fun centredLabels(centerHz: Long, spanHz: Int): List<Pair<Float, String>> {

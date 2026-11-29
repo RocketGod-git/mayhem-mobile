@@ -805,7 +805,8 @@ object SdrEngine {
     /** Keep a tuned channel this far inside the span edge before the radio follows it. */
     private const val VIEW_GUARD = 100_000L
     /** The lowest channel still inside the span with the radio at its floor: AM at 540 kHz is in view at 2 Msps. */
-    fun listenFloor(guard: Long): Long = maxOf(0L, FREQ_MIN_HZ - (_rateHz.value / 2 - guard))
+    /** Nothing is worth listening to under 10 kHz; with the center at its floor a wide span reaches below zero hertz. */
+    fun listenFloor(guard: Long): Long = maxOf(10_000L, FREQ_MIN_HZ - (_rateHz.value / 2 - guard))
 
     /** The frequency being listened to: the radio's LO plus where the channel sits in the span. */
     fun channelHz(): Long = _freqHz.value + _offsetHz.value

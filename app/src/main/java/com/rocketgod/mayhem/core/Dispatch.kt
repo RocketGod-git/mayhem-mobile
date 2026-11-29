@@ -157,7 +157,8 @@ object Dispatch {
     }
 
     // ------------------------------------------------------------------------------------------------ the scan
-    data class Scan(val windows: List<FleetProcessor.Window> = emptyList(), val idx: Int = 0, val dwellEnd: Long = 0L, val found: Boolean = false)
+    /** [paused]: the scan is paused by hand (the ‹ ❚❚ › buttons), so the receiver stays on the window you put it on. */
+    data class Scan(val windows: List<FleetProcessor.Window> = emptyList(), val idx: Int = 0, val dwellEnd: Long = 0L, val found: Boolean = false, val paused: Boolean = false)
     private val _scan = MutableStateFlow(Scan())
     val scan: StateFlow<Scan> = _scan.asStateFlow()
 
@@ -263,6 +264,8 @@ object Dispatch {
             if (s != null && lk.hz != 0L && (lk.hz < s.spanLo || lk.hz > s.spanHi)) tuneLock()
             return
         }
+        // paused by hand: stay on this window until the scan is resumed
+        if (sc.paused) { _scan.value = sc.copy(found = true, dwellEnd = now + 6_000); return }
         val live = s != null && s.carriers.any { (it.role == "control" || it.role == "rest") && it.hz > s.spanLo && it.hz < s.spanHi && now - it.lastDecodeMs < 5_000 }
         // AUTO holds the window where clear voice is heard, looks elsewhere now and then, and scans while nothing has earned it
         val a = auto
@@ -274,6 +277,14 @@ object Dispatch {
             saveAuto(now)
         }
     }
+    /** ‹ and ›: the previous or next window of the band, and the scan pauses there; [dir] 0 pauses or resumes. */
+    fun stepWindow(dir: Int) {
+        val sc = _scan.value; val n = sc.windows.size
+        if (dir == 0) { _scan.value = sc.copy(paused = !sc.paused); return }
+        if (n < 2) return
+        val i = ((sc.idx + dir) % n + n) % n
+        _scan.value = sc.copy(idx = i, paused = true); tune(sc.windows[i].hz); auto?.moved(i, System.currentTimeMillis())
+    }
     /** What the head line says the scan is doing. */
     fun scanText(now: Long): String {
         val sc = _scan.value; val v = _visit.value; val a = auto
@@ -282,6 +293,7 @@ object Dispatch {
         return when {
             v != null -> "CHECKING POSITIONS · BACK IN ${left(v.until)} s"
             _lock.value != null -> "LOCKED"
+            sc.windows.size > 1 && sc.paused -> "PAUSED · ${sc.idx + 1}/${sc.windows.size}"
             sc.windows.size > 1 -> when (a?.mode) {
                 "hold" -> "${if (autoBand) "AUTO" else "SCAN"} · HOLDING WHERE THE VOICE IS"
                 "survey" -> "AUTO · FIRST PASS · ${sc.idx + 1}/${sc.windows.size} · NEXT ${left(sc.dwellEnd)} s"

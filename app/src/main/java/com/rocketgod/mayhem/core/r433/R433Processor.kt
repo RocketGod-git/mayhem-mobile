@@ -2,6 +2,12 @@ package com.rocketgod.mayhem.core.r433
 
 import com.rocketgod.mayhem.Diag
 import com.rocketgod.mayhem.core.IqProcessor
+import com.rocketgod.mayhem.core.apps.ism.CarFields
+import com.rocketgod.mayhem.core.apps.ism.Fam
+import com.rocketgod.mayhem.core.apps.ism.IsmProtos
+import com.rocketgod.mayhem.core.apps.ism.RemoteFields
+import com.rocketgod.mayhem.core.apps.ism.WeatherFields
+import com.rocketgod.mayhem.core.apps.ism.pirate.PPProtos
 import com.rocketgod.mayhem.core.r433.devices.resetBluelineId
 import com.rocketgod.mayhem.core.r433.devices.resetSparsnasSensorId
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,16 +47,50 @@ data class R433Report(
 )
 
 /** One line about a protocol, for the list of everything the receiver can recognize. */
-data class R433Protocol(val num: Int, val name: String, val what: String, val coding: String, val bands: List<Double>, val doubtful: Boolean)
+/** [group]: which part of the list it sits in: tire, key, remote, weather or other. */
+data class R433Protocol(val num: Int, val name: String, val what: String, val coding: String, val bands: List<Double>, val doubtful: Boolean, val group: String = "other")
 
 private val CODING = mapOf(3 to "Manchester", 4 to "level per bit", 5 to "pulse position", 6 to "pulse width", 8 to "level per bit, raw",
     9 to "differential Manchester", 10 to "pulse width, Oregon v1", 11 to "level per bit, clocked", 12 to "NRZ-S", 13 to "return to zero, inverted",
     16 to "frequency shift, level per bit", 17 to "frequency shift, pulse width", 18 to "frequency shift, Manchester")
 
-fun protocolList(): List<R433Protocol> = listOf(R433Protocol(0, "Z-Wave", "home automation network (ITU-T G.9959): switches, locks, sensors and their controller",
+/** Which part of the protocol list an rtl_433 protocol belongs in, from what it is. */
+private fun groupOf(name: String, what: String): String {
+    val t = "$name $what"
+    return when {
+        Regex("""\btpms\b|tire|tyre""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "tire"
+        Regex("""weather|thermo|hygro|temperature|rain gauge|anemometer""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "weather"
+        Regex("""\b(car key|car remote|key ?fob|keyless|keeloq)\b""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "key"
+        Regex("""remote|doorbell|gate|garage|blind""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "remote"
+        else -> "other"
+    }
+}
+private val GROUP_ORDER = listOf("tire", "key", "remote", "weather", "other")
+
+/** Every key, remote and weather decoder that runs on each burst, by name. */
+private fun keyProtocols(): List<R433Protocol> {
+    val out = LinkedHashMap<String, R433Protocol>()
+    for (p in IsmProtos.all()) {
+        val kind = when (p.family) { Fam.WEATHER -> "weather"; Fam.REMOTE -> "remote"; else -> "key" }
+        val name = when (kind) { "weather" -> WeatherFields.name(p.sensorType); "remote" -> RemoteFields.name(p.sensorType); else -> CarFields.name(p.sensorType) }
+        if (name.isNotEmpty() && name != "Unknown") out.getOrPut("$kind/$name") { R433Protocol(0, name, keyWhat(kind), "on-off keying", emptyList(), false, kind) }
+    }
+    val (am, fm) = PPProtos.all()
+    for (d in am) out.getOrPut("key/${d.name}") { R433Protocol(0, d.name, keyWhat("key"), "on-off keying", emptyList(), false, "key") }
+    for (d in fm) {
+        val k = "key/${d.name}"; val e = out[k]
+        out[k] = e?.copy(coding = if (e.coding.contains("frequency")) e.coding else "on-off keying or frequency shift") ?: R433Protocol(0, d.name, keyWhat("key"), "frequency shift", emptyList(), false, "key")
+    }
+    return out.values.toList()
+}
+private fun keyWhat(kind: String) = when (kind) { "key" -> "car key fob"; "remote" -> "remote control (gate, garage, doorbell, socket)"; else -> "weather sensor" }
+
+/** Everything that runs on each burst: the rtl_433 protocols and Z-Wave, then the car key, remote and weather decoders,
+ *  grouped with tire sensors first and in protocol order within a group. */
+fun protocolList(): List<R433Protocol> = (listOf(R433Protocol(0, "Z-Wave", "home automation network (ITU-T G.9959): switches, locks, sensors and their controller",
     "frequency shift, R1 9.6k Manchester, R2 40k and R3 100k NRZ", listOf(908.42, 916.0), false)) + R433Registry.all.map { d ->
-    R433Protocol(d.num, d.name, d.what ?: "", CODING[d.modulation] ?: d.modulation.toString(), d.bands.map { it / 1e6 }, d.disabled)
-}.sortedBy { it.num }
+    R433Protocol(d.num, d.name, d.what ?: "", CODING[d.modulation] ?: d.modulation.toString(), d.bands.map { it / 1e6 }, d.disabled, groupOf(d.name, d.what ?: ""))
+} + keyProtocols()).sortedWith(compareBy<R433Protocol>({ GROUP_ORDER.indexOf(it.group) }, { if (it.num != 0) it.num else Int.MAX_VALUE }, { it.name }))
 
 private fun keyOf(model: String, d: R433Data): String =
     listOf(model, d["id"]?.let { fmtValue(it) } ?: "", d["channel"]?.let { fmtValue(it) } ?: "", d["subtype"]?.let { fmtValue(it) } ?: "")

@@ -271,6 +271,9 @@ private fun detailFields(h: HeardDevice): List<Pair<String, String>> {
     return out
 }
 
+/** The headings of the protocol list's groups. */
+private val PGROUP = mapOf("tire" to "TIRE SENSORS (TPMS)", "key" to "CAR KEYS", "remote" to "REMOTES", "weather" to "WEATHER SENSORS", "other" to "EVERYTHING ELSE")
+
 /** Everything the receiver can recognize, so "nothing there" can be told from "not supported". */
 @Composable
 private fun ProtocolList(protocols: List<R433Protocol>, modifier: Modifier) {
@@ -287,7 +290,11 @@ private fun ProtocolList(protocols: List<R433Protocol>, modifier: Modifier) {
                     "and wake up when a car moves: 315 in the US, 433.92 in Europe. Tap a card for everything it sent.",
                     color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f), modifier = Modifier.padding(horizontal = d.dp(4f), vertical = d.dp(6f)))
             }
-            itemsIndexed(protocols, key = { _, p -> p.num }) { i, p ->
+            itemsIndexed(protocols, key = { i, p -> "$i/${p.num}/${p.name}" }) { i, p ->
+                if (i == 0 || protocols[i - 1].group != p.group) {
+                    Text("${PGROUP[p.group] ?: "EVERYTHING ELSE"} · ${protocols.count { it.group == p.group }}", color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                        fontSize = d.sp(10f), letterSpacing = 1.5.sp, modifier = Modifier.padding(start = d.dp(4f), top = d.dp(8f), bottom = d.dp(3f)))
+                }
                 Row(Modifier.fillMaxWidth()
                     .background(if (i % 2 == 0) Color.Transparent else Palette.panel.copy(alpha = 0.6f), RoundedCornerShape(3.dp))
                     .padding(vertical = d.dp(3f), horizontal = d.dp(4f))) {

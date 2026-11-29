@@ -626,6 +626,12 @@ private fun FleetHead(s: FleetSnap?, scan: Dispatch.Scan, now: Long, accent: Col
             Text(if (s != null) "${mhz(s.spanLo, 3)}–${mhz(s.spanHi, 3)} MHz · ${liveCarriers(s, now).size} carriers · ${s.slots} decoding" else "", color = Palette.muted, fontFamily = Mono,
                 fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text(scanText, color = if (scan.found) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+            // step back, pause or resume, step on: by hand, through the band's windows
+            if (scan.windows.size > 1 && Dispatch.lock.value == null && Dispatch.visit.value == null) {
+                Chip("‹", false, accent) { Dispatch.stepWindow(-1) }
+                Chip(if (scan.paused) "▶" else "❚❚", scan.paused, accent) { Dispatch.stepWindow(0) }
+                Chip("›", false, accent) { Dispatch.stepWindow(1) }
+            }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             val sites = s?.systems?.sumOf { it.sites.size } ?: 0
