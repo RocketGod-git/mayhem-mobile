@@ -536,7 +536,8 @@ private fun CellCard(c: CellRow, s: CellSnap, now: Long, selected: Boolean, acce
                 Text(if (c.band != null) "B${c.band}${if (c.tdd) " TDD" else ""}" else "LTE", color = Color(0xFF05080A), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(10f), letterSpacing = 1.2.sp,
                     modifier = Modifier.clip(RoundedCornerShape(d.dp(6f))).background(accent).padding(horizontal = d.dp(7f), vertical = d.dp(4f)))
                 Column(Modifier.weight(1f)) {
-                    Text(ops.ifEmpty { "operator not read yet" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 2)
+                    // a carrier wider than this radio samples never sends its SIB1 here, so say what reads it rather than "yet"
+                    Text(ops.ifEmpty { if (!c.fullBand && c.mib != null && c.nrb > s.maxRb) "operator needs a HackRF" else "operator not read yet" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 2)
                     Text("${clMhz(c.hz)} MHz${if (c.earfcn != null) " · EARFCN ${c.earfcn}" else ""} · ${CL_BW[c.nrb]?.let { "$it MHz" } ?: "-"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
