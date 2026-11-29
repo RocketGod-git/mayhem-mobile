@@ -927,6 +927,10 @@ export class FleetProcessor implements IqProcessor {
     // the call on this signal and slot, where the grant put it (the receiver may sit on a piece of the same signal)
     const near = this.calls.calls.find(k => k.kind === 'call' && k.onAir && k.proto === 'TETRA' && k.sys === s.key && k.slot === tn - 1 && Math.abs(k.hz - c.hz) <= 13_000);
     const call = this.calls.voice(s.key, 'TETRA', near ? near.hz : c.hz, tn - 1, 30 * frames.filter(f => f.length).length, now);
+    // a cell encrypting on the air interface, and no grant for this call read in the clear: its speech is encrypted
+    // too, so it is not played and AUTO does not hold the band for it
+    const t = s.tetra;
+    if (t && t.aie && t.encSdus > 0 && !call.tg && call.sec !== 'enc') this.calls.security(call, { enc: true, from: 'AIE' });
     this.calls.frames(call, frames);
   }
   /** A TETRA unit heard: what it did, with the group when there is one. */

@@ -14,7 +14,7 @@
 import type { Emit, IqProcessor } from '../core.js';
 import { PulseDetect, PulseKind } from './detect.js';
 import { BurstChannels, MAX_CHANNELS, type BurstChannel } from './channels.js';
-import { KeyDecoders, type KeyReading } from './keys.js';
+import { KeyDecoders, keyProtocols, type KeyReading } from './keys.js';
 import { R433 } from './runner.js';
 import { REGISTRY, type R433Data, type RDevice } from './device.js';
 import { describeBurst, shapeSummary, type BurstShape } from './analyze.js';
@@ -48,6 +48,8 @@ export interface R433Protocol {
   num: number;
   name: string;
   what: string;
+  /** Which part of the list it sits in: tire sensors, car keys, remotes, weather sensors, or everything else. */
+  group: 'tire' | 'key' | 'remote' | 'weather' | 'other';
   /** How the bits are carried, in words rather than a number. */
   coding: string;
   /** Which bands this is normally found in, in megahertz. */
@@ -68,17 +70,37 @@ const CODING: Record<number, string> = {
   18: 'frequency shift, Manchester',
 };
 
-/** Everything registered, in protocol order — what the receiver can recognise. */
+/** Which part of the protocol list an rtl_433 protocol belongs in, from what it is. */
+function groupOf(name: string, what: string): R433Protocol['group'] {
+  const t = `${name} ${what}`;
+  if (/\btpms\b|tire|tyre/i.test(t)) return 'tire';
+  if (/weather|thermo|hygro|temperature|rain gauge|anemometer/i.test(t)) return 'weather';
+  if (/\b(car key|car remote|key ?fob|keyless|keeloq)\b/i.test(t)) return 'key';
+  if (/remote|doorbell|gate|garage|blind/i.test(t)) return 'remote';
+  return 'other';
+}
+const GROUP_ORDER: R433Protocol['group'][] = ['tire', 'key', 'remote', 'weather', 'other'];
+
+/** Everything that runs on each burst: the rtl_433 protocols and Z-Wave, then the car key, remote and weather
+ *  decoders, grouped with tire sensors first and in protocol order within a group. */
 export function protocolList(): R433Protocol[] {
-  const zwave: R433Protocol = { num: 0, name: 'Z-Wave', what: 'home automation network (ITU-T G.9959): switches, locks, sensors and their controller', coding: 'frequency shift, R1 9.6k Manchester, R2 40k and R3 100k NRZ', bands: [908.42, 916], doubtful: false };
-  return [zwave, ...REGISTRY.map(d => ({
+  const zwave: R433Protocol = { num: 0, name: 'Z-Wave', what: 'home automation network (ITU-T G.9959): switches, locks, sensors and their controller', coding: 'frequency shift, R1 9.6k Manchester, R2 40k and R3 100k NRZ', bands: [908.42, 916], doubtful: false, group: 'other' };
+  const r433 = REGISTRY.map(d => ({
     num: d.num,
     name: d.name,
     what: d.what ?? '',
     coding: CODING[d.modulation] ?? String(d.modulation),
     bands: (d.bands ?? []).map(hz => hz / 1e6),
     doubtful: !!d.disabled,
-  })).sort((a, b) => a.num - b.num)];
+    group: groupOf(d.name, d.what ?? ''),
+  }));
+  const keys = keyProtocols().map(k => ({
+    num: 0, name: k.name,
+    what: k.kind === 'key' ? 'car key fob' : k.kind === 'remote' ? 'remote control (gate, garage, doorbell, socket)' : 'weather sensor',
+    coding: k.fm ? 'frequency shift' : 'on-off keying', bands: [], doubtful: false, group: k.kind,
+  }));
+  const all: R433Protocol[] = [zwave, ...r433, ...keys];
+  return all.sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group) || (a.num || 1e6) - (b.num || 1e6) || a.name.localeCompare(b.name));
 }
 
 /** What we remember about one device we have heard. */

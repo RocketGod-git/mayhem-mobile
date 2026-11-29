@@ -10,9 +10,9 @@
 
 import { Fam, type FProto } from '../ism/base.js';
 import { allProtos } from '../ism/registry.js';
-import { parseWeather } from '../ism/weather-fields.js';
-import { parseRemote } from '../ism/remote-fields.js';
-import { parseCar } from '../ism/car-fields.js';
+import { parseWeather, weatherName } from '../ism/weather-fields.js';
+import { parseRemote, remoteName } from '../ism/remote-fields.js';
+import { parseCar, carName } from '../ism/car-fields.js';
 import type { PPDecoder, PPHit } from '../ism/pirate/pp-base.js';
 import { ppAll } from '../ism/pirate/protos.js';
 
@@ -237,6 +237,21 @@ export class KeySlicer {
 }
 
 /** One full set of decoders, fed by one slicer. */
+/** Every key, remote and weather decoder that runs on each burst, by name, for the protocol list. */
+export function keyProtocols(): { kind: 'key' | 'remote' | 'weather'; name: string; fm: boolean }[] {
+  const out = new Map<string, { kind: 'key' | 'remote' | 'weather'; name: string; fm: boolean }>();
+  for (const p of allProtos()) {
+    const kind = p.family === Fam.WEATHER ? 'weather' : p.family === Fam.REMOTE ? 'remote' : 'key';
+    const name = kind === 'weather' ? weatherName(p.sensorType) : kind === 'remote' ? remoteName(p.sensorType) : carName(p.sensorType);
+    if (name && name !== 'Unknown' && !out.has(`${kind}/${name}`)) out.set(`${kind}/${name}`, { kind, name, fm: false });
+  }
+  const pp = ppAll();
+  for (const [list, fm] of [[pp.am, false], [pp.fm, true]] as const) {
+    for (const d of list) { const k = `key/${d.name}`, e = out.get(k); if (e) e.fm = e.fm || fm; else out.set(k, { kind: 'key', name: d.name, fm }); }
+  }
+  return [...out.values()];
+}
+
 export class KeyDecoders {
   readonly slicer: KeySlicer;
   private readonly protos: FProto[];

@@ -415,7 +415,10 @@ const VIEW_GUARD = 100_000;
 /** The radio's center goes no lower than this, but what you listen to may sit anywhere in the span below it. */
 const LO_FLOOR_HZ = 1_000_000;
 /** The lowest channel still inside the span with the center at its floor: AM at 540 kHz is in view at 2 Msps. */
-const listenFloor = (guard: number) => Math.max(0, LO_FLOOR_HZ - (state.rate / 2 - guard));
+/** Nothing is worth listening to under 10 kHz; with the center at its floor a wide span reaches below zero hertz,
+ *  and that half of the picture is the mirror, not a frequency. */
+const LISTEN_MIN_HZ = 10_000;
+const listenFloor = (guard: number) => Math.max(LISTEN_MIN_HZ, LO_FLOOR_HZ - (state.rate / 2 - guard));
 /** The frequency being listened to, wherever you are: HAM keeps its own dial while the radio's LO sits elsewhere. */
 const tunedHz = () => state.app === 'ham' ? state.ham.freq : state.freq;
 /** The favorite matching what is tuned now, if there is one. */
@@ -2299,7 +2302,7 @@ function tunableScope(id: string, rows: number, spectrumHeight?: number): Scope 
   const snap = state.app === 'ham' ? 100 : 1000;
   const hzAt = (f: number) => spanCenter() + (f - 0.5) * state.rate;
   // release on a classified signal: snap to its center and fit the filter; elsewhere: the frequency under the finger
-  const target = (f: number) => { const hz = hzAt(f), s = signalAt(hz); return s ? { hz: signalDial(s), s } : { hz: Math.round(hz / snap) * snap, s: null }; };
+  const target = (f: number) => { const hz = Math.max(listenFloor(state.app === 'ham' ? HAM_GUARD : VIEW_GUARD), hzAt(f)), s = signalAt(hz); return s ? { hz: signalDial(s), s } : { hz: Math.round(hz / snap) * snap, s: null }; };
   return new Scope($(id), 0, {
     rows, spectrumHeight,
     onTap: f => {
@@ -3915,6 +3918,8 @@ function drawR433(): void {
 }
 
 /** Everything the receiver can recognise, so it is possible to tell "nothing there" from "not supported". */
+/** The headings of the protocol list's groups. */
+const R433_PGROUP: Record<string, string> = { tire: 'TIRE SENSORS (TPMS)', key: 'CAR KEYS', remote: 'REMOTES', weather: 'WEATHER SENSORS', other: 'EVERYTHING ELSE' };
 function drawR433Protocols(): void {
   const r = state.r433;
   const tog = q('#r433-ptoggle');
@@ -3931,7 +3936,8 @@ function drawR433Protocols(): void {
     + 'and motion detectors, gas and electricity meters, gate and blind remotes, doorbells, smoke alarms, leak '
     + 'detectors and cooking probes — anything that talks in the clear. Bursts that none of them claim are still '
     + 'listed, described by their timings.</div>'
-    + r.protocols.map((p, i) => `<div class="devrow p${i % 2 ? ' alt' : ''}">`
+    + r.protocols.map((p, i) => (i === 0 || r.protocols[i - 1].group !== p.group ? `<div class="p-group">${R433_PGROUP[p.group] ?? 'OTHER'} · ${r.protocols.filter(x => x.group === p.group).length}</div>` : '')
+      + `<div class="devrow p${i % 2 ? ' alt' : ''}">`
       + `<div class="p-name"><b>${esc(p.name)}</b>${p.num ? `<i>${p.num}</i>` : ''}${p.doubtful ? '<i class="tag q" title="no checksum, so a reading from it is worth a second look">?</i>' : ''}</div>`
       + (p.what ? `<div class="p-what">${esc(p.what)}</div>` : '')
       + `<div class="p-meta">${esc(p.coding)}${p.bands.length ? ` · ${p.bands.map(b => b.toFixed(2)).join(', ')} MHz` : ''}${p.doubtful ? ' · no checksum, so it can misread other traffic; it runs anyway' : ''}</div>`
@@ -5789,6 +5795,8 @@ const fleetUi = {
   lock: loadDispatchLock(), vu: { key: '', db: -90 },
   /** A short look at a band where a position-reporting system lives, and when the last one was. */
   visit: null as { home: number; until: number; sys: string } | null, lastVisit: Date.now() - 60_000, knownAt: 0,
+  /** The scan is paused by hand (the ‹ ❚❚ › buttons): the receiver stays on the window you put it on. */
+  paused: false,
 };
 /** Systems and unit positions are kept on the device: every position ever decoded stays on the map. */
 const KNOWN_KEY = 'mm.fleet.known';
@@ -5960,6 +5968,8 @@ function fleetDwell(): void {
     if (fleetUi.visit) { if (now >= fleetUi.visit.until) { tune(fleetUi.visit.home); fleetUi.visit = null; fleetUi.lastVisit = now; fleetUi.dwellEnd = Math.max(fleetUi.dwellEnd, now + 6_000); refreshFleet(true); } fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     if (s && dispatchVisitDue(s, now)) { fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     // locked: the receiver stays with the locked system (and goes back to it if something moved it)
+    // paused by hand: stay on this window until the scan is resumed
+    if (fleetUi.paused) { fleetUi.found = true; fleetUi.dwellEnd = now + 6_000; fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     if (fleetUi.lock) { fleetUi.found = true; fleetUi.dwellEnd = now + 6_000; if (s && fleetUi.lock.hz && (fleetUi.lock.hz < s.spanLo || fleetUi.lock.hz > s.spanHi)) dispatchTuneLock(); fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     const live = s ? s.carriers.some(c => (c.role === 'control' || c.role === 'rest') && c.hz > s.spanLo && c.hz < s.spanHi && now - c.lastDecodeMs < 5_000) : false;
     // AUTO holds the window where clear voice is heard, looks elsewhere now and then, and scans while nothing has earned it
@@ -5975,8 +5985,16 @@ function fleetDwell(): void {
   };
   fleetUi.scanTimer = window.setTimeout(check, 500);
 }
+/** ‹ and ›: the previous or next window of the band, and the scan pauses there; ❚❚ / ▶ (dir 0) pauses or resumes. */
+function fleetStepWindow(dir: number): void {
+  const n = fleetUi.windows.length;
+  if (!dir) { fleetUi.paused = !fleetUi.paused; refreshFleet(true); return; }
+  if (n < 2) return;
+  fleetUi.idx = (fleetUi.idx + dir + n) % n; fleetUi.paused = true;
+  tune(fleetUi.windows[fleetUi.idx].hz); fleetAuto?.moved(fleetUi.idx, Date.now()); refreshFleet(true);
+}
 function fleetSetBand(b: string): void {
-  fleetUi.band = b; fleetUi.windows = fleetWindows(); fleetUi.idx = 0;
+  fleetUi.band = b; fleetUi.windows = fleetWindows(); fleetUi.idx = 0; fleetUi.paused = false;
   tune(fleetUi.windows[0].hz); fleetDwell(); refreshFleet(true);
 }
 function fleetSetSpan(r: number): void {
@@ -6095,6 +6113,7 @@ function renderFleet(view: HTMLElement): void {
     if (l) dispatchLock(l); else log('no system to lock on yet, wait for one to show or lock from its card');
   };
   $('fl-now').onclick = (e) => { if (special(e)) return; pick(e); };
+  const head = q('#fl-head'); if (head) head.onclick = (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-flstep]'); if (b) fleetStepWindow(Number(b.dataset.flstep)); };
   const callClick = (e: Event) => {
     if (special(e)) return;
     const t = e.target as HTMLElement;
@@ -6149,11 +6168,11 @@ const flPill = (text: string, tone: '' | 'ok' | 'red' | 'acc' = '') => `<span cl
 function fleetHead(s: FleetSnap | null, now: number): string {
   const sites = s ? s.systems.reduce((n, x) => n + x.sites.length, 0) : 0, units = s?.units.length ?? 0, live = s ? s.carriers.filter(c => c.hz > s.spanLo && c.hz < s.spanHi && now - c.lastMs < 4_000) : [];
   const w = fleetUi.windows[fleetUi.idx], c = s?.centerHz ?? w?.hz ?? 0, band = FLEET_BANDS.find(b => c >= b[2] - 2e6 && c <= b[3] + 2e6) ?? FLEET_BANDS.find(b => b[0] === w?.band);
-  const scan = fleetUi.visit ? `CHECKING POSITIONS · BACK IN ${Math.max(0, Math.ceil((fleetUi.visit.until - now) / 1000))} s` : fleetUi.lock ? 'LOCKED' : fleetUi.windows.length > 1 ? (fleetAuto?.mode === 'hold' ? `${fleetUi.band === 'AUTO' ? 'AUTO' : 'SCAN'} · HOLDING WHERE THE VOICE IS` : fleetAuto?.mode === 'survey' ? `AUTO · FIRST PASS · ${fleetUi.idx + 1}/${fleetUi.windows.length} · NEXT ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : fleetAuto?.mode === 'look' ? `LOOKING AROUND · BACK IN ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : `${fleetUi.band === 'AUTO' ? 'AUTO SCAN' : 'SCAN'} · ${fleetUi.idx + 1}/${fleetUi.windows.length} · ${fleetUi.found ? 'STAYING' : 'NEXT'} ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s`) : 'HOLDING';
+  const scan = fleetUi.visit ? `CHECKING POSITIONS · BACK IN ${Math.max(0, Math.ceil((fleetUi.visit.until - now) / 1000))} s` : fleetUi.lock ? 'LOCKED' : fleetUi.windows.length > 1 && fleetUi.paused ? `PAUSED · ${fleetUi.idx + 1}/${fleetUi.windows.length}` : fleetUi.windows.length > 1 ? (fleetAuto?.mode === 'hold' ? `${fleetUi.band === 'AUTO' ? 'AUTO' : 'SCAN'} · HOLDING WHERE THE VOICE IS` : fleetAuto?.mode === 'survey' ? `AUTO · FIRST PASS · ${fleetUi.idx + 1}/${fleetUi.windows.length} · NEXT ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : fleetAuto?.mode === 'look' ? `LOOKING AROUND · BACK IN ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : `${fleetUi.band === 'AUTO' ? 'AUTO SCAN' : 'SCAN'} · ${fleetUi.idx + 1}/${fleetUi.windows.length} · ${fleetUi.found ? 'STAYING' : 'NEXT'} ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s`) : 'HOLDING';
   const span = s ? `${fleetMhz(s.spanLo, 3)}–${fleetMhz(s.spanHi, 3)} MHz` : '';
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
   const onAir = s?.calls.filter(c => c.onAir && c.kind === 'call' && !c.outside).length ?? 0;
-  return `<div class="fl-watch"><b>${esc(band ? band[1] + ' MHz' : '')}</b><small>${span}${s ? ` · ${live.length} carriers · ${s.slots} decoding` : ''}</small><em class="${fleetUi.found ? 'on' : ''}">${scan}</em></div>`
+  return `<div class="fl-watch"><b>${esc(band ? band[1] + ' MHz' : '')}</b><small>${span}${s ? ` · ${live.length} carriers · ${s.slots} decoding` : ''}</small><em class="${fleetUi.found ? 'on' : ''}">${scan}</em>${fleetUi.windows.length > 1 && !fleetUi.lock && !fleetUi.visit ? `<span class="fl-step"><button class="chip" data-flstep="-1" title="previous window, and stay there">‹</button><button class="chip ${fleetUi.paused ? 'on' : ''}" data-flstep="0" title="${fleetUi.paused ? 'resume the scan' : 'pause the scan here'}">${fleetUi.paused ? '▶' : '❚❚'}</button><button class="chip" data-flstep="1" title="next window, and stay there">›</button></span>` : ''}</div>`
     + `<div class="fl-count">${tile(s?.systems.length ?? 0, 'SYSTEMS')}${tile(sites, 'SITES')}${tile(units, 'UNITS')}<span class="${onAir ? 'air' : ''}"><b>${onAir}</b><small>ON AIR</small></span>${tile(s?.perMin ?? 0, 'GRANTS/MIN')}${tile(s?.blocks ?? 0, 'BLOCKS')}</div>`;
 }
 function fleetIdenRows(idens: FleetIden[]): string {

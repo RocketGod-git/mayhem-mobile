@@ -31,12 +31,13 @@ import { PPScherKhan } from './scher-khan.js';
 import { PPStarLine } from './star-line.js';
 import { PPSubaru } from './subaru.js';
 import { PPVag } from './vag.js';
+import { PPHyundaiFsk } from './hyundai-fsk.js';
 
 /** Fresh decoders: the AM set and the FM set. */
 export function ppAll(): { am: PPDecoder[]; fm: PPDecoder[] } {
   const am: PPDecoder[] = [new PPChryslerV0(), new PPFiatV0(), new PPFiatV1(), new PPFiatV2(), new PPFordV0(), new PPHondaV1(), new PPKiaV1(),
     new PPKiaV2(), new PPMazdaV0(), new PPPsa(), new PPRenaultV0(), new PPRenaultV1(), new PPStarLine(), new PPSubaru(), new PPVag()];
   const fm: PPDecoder[] = [new PPFordV1(), new PPFordV2(), new PPFordV3(), new PPHondaStatic(), new PPHondaV2(), new PPKiaV0(), new PPKiaV3V4(),
-    new PPKiaV5(), new PPKiaV6(), new PPKiaV7(), new PPScherKhan(), new PPMazdaV0(), new PPPsa(), new PPRenaultV1(), new PPLandRoverFsk()];
+    new PPKiaV5(), new PPKiaV6(), new PPKiaV7(), new PPScherKhan(), new PPMazdaV0(), new PPPsa(), new PPRenaultV1(), new PPLandRoverFsk(), new PPHyundaiFsk()];
   return { am, fm };
 }
