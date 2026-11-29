@@ -4482,14 +4482,41 @@ interface MetersSnap { nets: MeshNetRow[]; devices: MeshDev[]; links: { a: numbe
 /** The Meters screen: CARDS shows every device live; MAP puts the ones that broadcast a position where they say they
  *  are (only positions decoded off the air), with the mesh links between them. A tap on a card or a pin opens
  *  everything decoded from that device. */
-const meters = { snap: null as MetersSnap | null, view: 'cards' as 'cards' | 'map' | 'log', sel: '', full: false, drawn: 0, timer: 0, drawPending: 0 };
-const meshSync = (s: number) => s === MESH_GRIDSTREAM ? 'Gridstream' : s === MESH_SUN ? '802.15.4g' : s === -4 ? '106 kbaud' : s === 0x9C0015 ? '9C··15' : s.toString(16).toUpperCase().padStart(6, '0');
-const hx = (v: number, w: number) => v.toString(16).toUpperCase().padStart(w, '0');
-function meshClockAt(d: MeshDev, ms: number): number {
-  if (d.clock < 0) return -1;
-  const v = d.clock + Math.round(d.clockRate * (ms - d.clockMs) / 1000);
-  return d.net === MESH_GRIDSTREAM ? ((v % 16_800) + 16_800) % 16_800 : v & 0xFFFF;
+const meters = { snap: null as MetersSnap | null, view: 'cards' as 'cards' | 'map' | 'log', sel: '', full: false, drawn: 0, timer: 0, drawPending: 0,
+  /** The network the cards are narrowed to ('' for all), and each network's color, given in the order networks are first heard. */
+  netFilter: '', colors: new Map<string, string>() };
+/** One color per network, distinct in light and dark themes. */
+const NET_PALETTE = ['#4f9dff', '#ffb547', '#3ddc84', '#ff6b8a', '#b388ff', '#2ed3c6', '#ff8a3d', '#c6e04a', '#f06bd6', '#8fb4ff', '#ffd166', '#7ae0a8'];
+/** Title case for a commodity: "electric" -> "Electric meter". */
+const meterNoun = (c: string) => { const k = (c || '').toLowerCase(); return k === 'electric' || k === 'gas' || k === 'water' || k === 'heat' ? `${k[0].toUpperCase()}${k.slice(1)} meter` : k && k !== 'unknown' ? `Meter (${k})` : 'Meter'; };
+/**
+ * Who and what a device is, in words a person wants first: the owner (the utility when the frames name it, else the
+ * maker), what it is, and the network it belongs to (its tag, color and filter tab). Gridstream meters with no
+ * utility of their own take the one their network's CRC seed names.
+ */
+function meterWho(d: MeshDev, nets: MeshNetRow[]): { owner: string; what: string; netKey: string; netLabel: string; known: boolean } {
+  if (d.net === MESH_GRIDSTREAM) {
+    const netU = nets.find(n => n.sync === MESH_GRIDSTREAM)?.utilities ?? [];
+    const u = (d.utility || (netU.length === 1 ? netU[0] : '')).replace(/ \(.*\)$/, '');
+    return { owner: u || 'Landis+Gyr Gridstream', what: 'Electric meter', netKey: `gs:${u}`, netLabel: u ? `${u} · Gridstream` : 'Gridstream', known: !!u };
+  }
+  if (d.net === MESH_ERT) {
+    const maker = d.maker || 'Meter';
+    return { owner: maker, what: meterNoun(d.commodity), netKey: `ert:${d.ertKind}`, netLabel: d.ertKind || maker, known: true };
+  }
+  if (d.net === MESH_FLEXNET) return { owner: 'Sensus FlexNet', what: 'Meter network tower', netKey: 'flexnet', netLabel: 'FlexNet 940 MHz', known: true };
+  if (d.net === MESH_SUN) {
+    const id = (d.fields.find(f => f.name === 'NETWORK ID')?.value ?? '').replace(/ /g, '');
+    return { owner: 'Unidentified mesh radio', what: 'Owner not named on the air', netKey: `sun:${id}`, netLabel: `802.15.4g mesh ${id.slice(0, 4)}`, known: false };
+  }
+  return { owner: 'Unidentified mesh radio', what: 'Owner not named on the air', netKey: `net:${d.net}`, netLabel: `${meshSync(d.net)} mesh`, known: false };
 }
+function netColor(key: string): string {
+  let c = meters.colors.get(key);
+  if (!c) { c = NET_PALETTE[meters.colors.size % NET_PALETTE.length]; meters.colors.set(key, c); }
+  return c;
+}
+const meshSync = (s: number) => s === MESH_GRIDSTREAM ? 'Gridstream' : s === MESH_SUN ? '802.15.4g' : s === -4 ? '106 kbaud' : s === 0x9C0015 ? '9C··15' : s.toString(16).toUpperCase().padStart(6, '0');
 function meshPerSecond(d: MeshDev): number {
   const h = d.hops; if (h.length < 2 || h[h.length - 1].ms <= h[0].ms) return 0;
   return (h.length - 1) / ((h[h.length - 1].ms - h[0].ms) / 1000);
@@ -4503,6 +4530,7 @@ function renderMeters(view: HTMLElement): void {
     <section class="controls">
       <div id="mt-sum" class="mt-sum"></div>
       <div class="ctlrow">${segHtml(['cards', 'map', 'log'].map(v => `<button data-mtview="${v}">${v.toUpperCase()}</button>`))}<button id="mt-full" class="ib" title="full screen" aria-label="full screen">${meters.full ? EXIT_SVG : FULL_SVG}</button>${pauseClearHtml('ert')}</div>
+      <div id="mt-nets" class="mt-nets"></div>
       <div id="mt-stage" class="mt-stage"><div id="mt-cards" class="mt-cards"></div><div id="mt-map" class="panel map"></div><div id="mt-nopos" class="mt-nopos">no positions yet</div><div id="mt-detail" class="mt-detail" hidden></div></div>
       <div id="mt-log">${logHtml('ert', 'watching the band for meters…')}</div>
       ${presetHtml('CENTER', [['904.0', 904_000_000], ['911.6', 911_600_000], ['916.0', 916_000_000], ['920.0', 920_000_000], ['925.0', 925_000_000], ['868.6 EU', 868_600_000], ['940.6 FlexNet', 940_600_000, undefined, 2_000_000]])}
@@ -4512,6 +4540,7 @@ function renderMeters(view: HTMLElement): void {
   scope = attach(tunableScope('scope', 80, 70));
   qa<HTMLButtonElement>('[data-mtview]', view).forEach(b => b.onclick = () => { meters.view = b.dataset.mtview as typeof meters.view; refreshMeters(true); });
   $('mt-full').onclick = () => setMetersFull(!meters.full);
+  $('mt-nets').onclick = (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-mnet]'); if (b) { meters.netFilter = meters.netFilter === b.dataset.mnet ? '' : b.dataset.mnet!; refreshMeters(true); } };
   $('mt-cards').onclick = (e) => { const c = (e.target as HTMLElement).closest<HTMLElement>('[data-mdev]'); if (c) { meters.sel = meters.sel === c.dataset.mdev ? '' : c.dataset.mdev!; refreshMeters(true); } };
   $('mt-detail').onclick = (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-mdo]'); if (!b) return;
@@ -4564,11 +4593,6 @@ function meshSpark(v: number[], fill: boolean, label: string): string {
   const pts = v.map((x, i) => `${(W * i / (v.length - 1)).toFixed(1)},${(H - H * (x - lo) / sp).toFixed(1)}`);
   return `<div class="mt-spark ${fill ? '' : 'cons'}"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${fill ? `<polygon points="${pts.join(' ')} ${W},${H} 0,${H}" class="f"/>` : ''}<polyline points="${pts.join(' ')}" class="p"/></svg>${label ? `<b>${label}</b>` : ''}</div>`;
 }
-/** What a meter card says it is: ELECTRIC METER, WATER METER, ... */
-function meterKind(commodity: string): string {
-  const c = (commodity || '').toLowerCase();
-  return c === 'electric' || c === 'gas' || c === 'water' || c === 'heat' ? `${c.toUpperCase()} METER` : c && c !== 'unknown' ? `METER · ${c.toUpperCase()}` : 'UTILITY METER';
-}
 /** An interval history as bars, newest at the left as the meter sends it. */
 function meterBars(v: number[], h: number): string {
   const W = 300, n = v.length, top = Math.max(1, ...v), bw = W / Math.max(n, 1);
@@ -4578,44 +4602,46 @@ function meterBars(v: number[], h: number): string {
 /** One transmitter, live: its id, its hop clock running on between frames, a trail of where its last hops landed
  *  across the span (newest at the bottom, brightest), its signal over the recent frames, and the last frame. The
  *  card lights up as each frame arrives. */
-function meshCard(d: MeshDev, now: number): string {
+function meshCard(d: MeshDev, now: number, nets: MeshNetRow[]): string {
   const age = d.lastMs > 0 ? (now - d.lastMs) / 1000 : 1e9, flash = Math.max(0, 1 - age / 0.7);
   // bursty senders go quiet for a while between bursts: a device stays lit for a minute, and once found it stays on
   // the board, dimmed only a little
-  const live = age < 60, ertM = d.net === MESH_ERT, gs = d.net === MESH_GRIDSTREAM, sun = d.net === MESH_SUN, fn = d.net === MESH_FLEXNET;
-  const kind = ertM ? meterKind(d.commodity) : gs ? 'GRIDSTREAM METER' : sun ? '802.15.4g NODE' : fn ? 'FLEXNET BASE STATION' : 'TRANSMITTER';
-  const sunNet = sun ? (d.fields.find(f => f.name === 'NETWORK ID')?.value ?? '').replace(/ /g, '') : '';
-  const sub = ertM ? d.ertKind : gs ? (d.utility ? d.utility.replace(/ \(.*\)$/, '') : d.lat !== null ? 'POSITION ON AIR' : 'LANDIS+GYR') : sun ? `NET ${sunNet}` : fn ? 'SENSUS · 940 MHz' : `NET ${meshSync(d.net)}`;
-  const status = live ? 'LIVE' : d.lastMs === 0 ? 'ADDRESSED' : age < 120 ? `${Math.floor(age)} s ago` : `${Math.floor(age / 60)} min ago`;
-  let clock: string;
+  const live = age < 60, ertM = d.net === MESH_ERT, gs = d.net === MESH_GRIDSTREAM, fn = d.net === MESH_FLEXNET;
+  const who = meterWho(d, nets), color = netColor(who.netKey);
+  const status = live ? 'LIVE' : d.lastMs === 0 ? 'HEARD OF' : age < 120 ? `${Math.floor(age)} s ago` : `${Math.floor(age / 60)} min ago`;
+  // the big number: the reading where the meter sends one, else the most useful thing it does send
+  let big: string, small: string;
   if (ertM) {
     const u = d.unit ? ` ${esc(d.unit)}` : '', up = Math.round((d.cons - d.consFirst) * 1000) / 1000;
-    clock = d.cons < 0 ? `<b>--</b><small>NO REGISTER IN ITS FRAMES</small><em>${d.frames} readings</em>`
-      : `<b>${d.cons}<i>${u}</i></b><small>${up > 0 ? `+${up}${u} SINCE HEARD` : d.unit ? 'READING' : 'REGISTER COUNT'}</small><em>${d.frames} readings</em>`;
+    if (d.cons < 0) { big = '--'; small = 'NO READING IN ITS FRAMES'; }
+    else { big = `${d.cons}<i>${u}</i>`; small = up > 0 ? `+${up}${u} SINCE FIRST HEARD` : d.unit ? 'READING' : 'ON THE DIAL'; }
+  } else if (gs) {
+    const up = d.uptimeS < 0 ? -1 : d.uptimeS + Math.trunc((now - d.uptimeMs) / 1000);
+    if (up >= 0) {
+      const days = Math.floor(up / 86400), since = new Date(now - up * 1000);
+      big = days >= 1 ? `${days}<i> day${days === 1 ? '' : 's'}</i>` : `${Math.floor(up / 3600)}<i> h</i>`;
+      small = `WITH POWER · SINCE ${since.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }).toUpperCase()}${days < 1 ? ' ' + since.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : ''}`;
+    } else { big = `${d.frames}<i> frame${d.frames === 1 ? '' : 's'}</i>`; small = 'ON THE MESH · USAGE IS SENT ENCRYPTED'; }
+  } else if (fn) {
+    const v = d.wanVotes as Record<string, number>;
+    big = `${v.messages ?? 0}<i> messages</i>`; small = `${d.frames} FRAMES · ${v.headers ?? 0} HEADERS`;
+  } else {
+    big = `${d.frames}<i> frame${d.frames === 1 ? '' : 's'}</i>`; small = `${meshPerSecond(d).toFixed(1)} A SECOND · CONTENT NOT READABLE`;
   }
-  else {
-    const c = meshClockAt(d, now);
-    if (gs) {
-      const up = d.uptimeS < 0 ? -1 : d.uptimeS + Math.trunc((now - d.uptimeMs) / 1000);
-      const p2 = (x: number) => String(x).padStart(2, '0');
-      clock = `<b>${c >= 0 ? (c / 100).toFixed(2).padStart(6, '0') : '---.--'}</b><small>${up >= 0 ? `HOP s · UP ${Math.floor(up / 86400)}d ${p2(Math.floor(up / 3600) % 24)}h ${p2(Math.floor(up / 60) % 60)}m ${p2(up % 60)}s` : 'HOP s'}</small>`;
-    } else if (sun) clock = `<b>${d.clock >= 0 ? hx(d.clock, 2) : '--'}</b><small>FRAME COUNTER</small>`;
-    else if (fn) { const v = d.wanVotes as Record<string, number>; clock = `<b>F${String(d.clock).padStart(3, '0')}</b><small>${v.messages ?? 0} MESSAGES · ${v.headers ?? 0} HEADERS</small><em>${d.frames} frames</em>`; }
-    else clock = `<b>${c >= 0 ? hx(c, 4) : '----'}</b><small>${d.clockRate !== 0 ? `HOP CLOCK ${d.clockRate >= 0 ? '+' : ''}${d.clockRate.toFixed(0)}/s` : 'HOP CLOCK'}</small>`;
-    if (!fn) clock += `<em>${d.frames} · ${meshPerSecond(d).toFixed(1)}/s</em>`;
-  }
-  return `<div class="mt-card ${meters.sel === d.key ? 'sel' : ''} ${live ? '' : 'dim'}" data-mdev="${esc(d.key)}" style="--flash:${flash.toFixed(2)}">`
-    + `<div class="mt-h"><span class="mt-id ${d.label.length > 2 ? '' : 'big'}">${esc(d.label)}</span><span class="mt-k"><b>${kind}</b><small class="${d.lat !== null ? 'pos' : ''}">${esc(sub)}</small>${d.address >= 0 ? `<i>NODE ID ${hx(d.address, 6)} · ${d.address}</i>` : ''}</span><span class="mt-live ${live ? 'on' : ''}"><i></i>${status}</span></div>`
-    + `<div class="mt-clk">${clock}</div>`
+  const id = d.label;
+  return `<div class="mt-card net ${meters.sel === d.key ? 'sel' : ''} ${live ? '' : 'dim'} ${who.known ? 'known' : ''}" data-mdev="${esc(d.key)}" style="--flash:${flash.toFixed(2)};--net:${color}">`
+    + `<div class="mt-h"><span class="mt-k who"><b>${esc(who.owner)}</b><small>${esc(who.what)} · <span class="mt-uid">${esc(id)}</span></small></span><span class="mt-live ${live ? 'on' : ''}"><i></i>${status}</span></div>`
+    + `<div class="mt-clk"><b>${big}</b><small>${small}</small></div>`
     + (ertM ? (d.intervals ? meterBars(d.intervals, 34) : meshSpark(d.consHistory, false, '')) : meshHopTrail(d, now) + meshSpark(d.snr, true, d.snr.length ? `+${d.snr[d.snr.length - 1]} dB` : ''))
-    + `<div class="mt-hex">${esc(d.lastHex)}</div></div>`;
+    + `<div class="mt-foot"><span class="mt-net"><i></i>${esc(who.netLabel)}</span>${d.lat !== null ? '<span class="mt-pos">ON THE MAP</span>' : ''}</div></div>`;
 }
 /** Everything decoded from one device, field by field, with MAP when it has a position. */
 function meshDetail(d: MeshDev, onMap: boolean): string {
-  const kind = d.net === MESH_ERT ? meterKind(d.commodity) : d.net === MESH_GRIDSTREAM ? 'GRIDSTREAM METER' : d.net === MESH_SUN ? '802.15.4g NODE' : d.net === MESH_FLEXNET ? 'FLEXNET BASE STATION' : `MESH NODE · ${meshSync(d.net)}`;
+  const who = meterWho(d, meters.snap?.nets ?? []);
+  const kind = `${who.owner.toUpperCase()} · ${who.what.toUpperCase()}`;
   const votes = Object.values(d.wanVotes);
   const bars = d.intervals ? `<div class="mt-iv"><b>INTERVAL HISTORY</b><span>${esc(d.intervalNote)}</span>${meterBars(d.intervals, 70)}</div>` : '';
-  return `<div class="mt-dh"><b>${esc(d.label)}</b><span>${kind}</span>${onMap ? '<button class="chip" data-mdo="map">MAP</button>' : ''}${meters.view === 'map' ? '<button class="chip" data-mdo="cards">CARDS</button>' : ''}<button class="chip" data-mdo="close">✕</button></div>`
+  return `<div class="mt-dh" style="--net:${netColor(who.netKey)}"><b>${esc(d.label)}</b><span>${esc(kind)}</span>${onMap ? '<button class="chip" data-mdo="map">MAP</button>' : ''}${meters.view === 'map' ? '<button class="chip" data-mdo="cards">CARDS</button>' : ''}<button class="chip" data-mdo="close">✕</button></div>`
     + bars + `<div class="mt-fields">${d.fields.map(f => `<div><b>${esc(f.name)}</b><span>${esc(U.fmtText(f.value))}</span></div>`).join('')}`
     + (d.net === MESH_GRIDSTREAM && votes.length > 1 ? `<p>position heard ${Math.max(...votes)}× of ${votes.reduce((a, b) => a + b, 0)} beacons (the most-heard one is shown)</p>` : '') + '</div>';
 }
@@ -4639,6 +4665,17 @@ function refreshMeters(force = false): void {
     + nets.slice(0, 3).map(metersNetLine).join('') + (ertN ? `<div>METERS · ${meterCounts(devs)}</div>` : '')
     + (fnN ? `<div>FLEXNET · ${fnN} base station${fnN === 1 ? '' : 's'}</div>` : '');
   qa<HTMLButtonElement>('[data-mtview]').forEach(b => { const v = b.dataset.mtview; b.classList.toggle('on', v === meters.view); b.textContent = v === 'cards' ? `DEVICES ${devs.length}` : v === 'map' ? `MAP ${pins.length}` : 'LOG'; b.hidden = v === 'log' && meters.full; });
+  // one tab per network, in its color, with how many devices it has; known owners first
+  const tabs = q('#mt-nets');
+  if (tabs) {
+    const groups = new Map<string, { label: string; n: number; known: boolean }>();
+    for (const d of devs) { const w = meterWho(d, nets); const g = groups.get(w.netKey) ?? { label: w.netLabel, n: 0, known: w.known }; g.n++; groups.set(w.netKey, g); }
+    if (meters.netFilter && !groups.has(meters.netFilter)) meters.netFilter = '';
+    const order = [...groups.entries()].sort((a, b) => +b[1].known - +a[1].known || b[1].n - a[1].n);
+    tabs.hidden = groups.size < 2;
+    tabs.innerHTML = `<button data-mnet="" class="${meters.netFilter ? '' : 'on'}">ALL ${devs.length}</button>`
+      + order.map(([k, g]) => `<button data-mnet="${esc(k)}" class="${meters.netFilter === k ? 'on' : ''}" style="--net:${netColor(k)}"><i></i>${esc(g.label)} ${g.n}</button>`).join('');
+  }
   const cards = q('#mt-cards'), mapEl = q('#mt-map'), logEl = q('#mt-log'), nopos = q('#mt-nopos'), det = q('#mt-detail'), stage = q('#mt-stage');
   if (!cards || !mapEl || !logEl || !nopos || !det || !stage) return;
   cards.hidden = meters.view !== 'cards'; mapEl.hidden = meters.view !== 'map';
@@ -4646,8 +4683,10 @@ function refreshMeters(force = false): void {
   nopos.hidden = meters.view !== 'map' || pins.length > 0;
   if (meters.view === 'cards' && !paused.has('ert')) {
     const top = cards.scrollTop;
-    const list = [...devs].sort((a, b) => a.firstMs - b.firstMs || (a.key < b.key ? -1 : 1));
-    cards.innerHTML = list.length ? list.map(d => meshCard(d, now)).join('') : emptyState('ert');
+    // meters whose owner the frames name come first, then the rest; each group in the order first heard
+    const shown = devs.filter(d => !meters.netFilter || meterWho(d, nets).netKey === meters.netFilter);
+    const list = shown.sort((a, b) => (+meterWho(b, nets).known - +meterWho(a, nets).known) || a.firstMs - b.firstMs || (a.key < b.key ? -1 : 1));
+    cards.innerHTML = list.length ? list.map(d => meshCard(d, now, nets)).join('') : emptyState('ert');
     cards.scrollTop = top;
   }
   const picked = devs.find(d => d.key === meters.sel);

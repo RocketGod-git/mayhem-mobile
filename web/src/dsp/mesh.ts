@@ -1400,10 +1400,12 @@ export class MeshDecoder implements IqProcessor {
     // a card for: every meter; a Gridstream meter heard twice, or addressed by others three times (one reference
     // alone is as likely a bit error in an id), or once with its utility's CRC; a device of a network that is really there
     const shown = new Set(this.nets.map(n => n.sync));
+    const gsVerified = (this.netMap.get(GRIDSTREAM)?.utilities?.length ?? 0) > 0;
     this.devices = [...this.devMap.values()].filter(d => {
       if (d.net === ERT) return true;
-      // (a frame whose CRC checked with its utility's seed has its id right the first time)
-      if (d.net === GRIDSTREAM) return d.frames >= 2 || d.addressed >= 3 || d.utility !== '';
+      // (a frame whose CRC checked with its utility's seed has its id right the first time; and once the network has
+      // been verified with a utility's seed, every meter heard sending on it is shown)
+      if (d.net === GRIDSTREAM) return d.frames >= 2 || d.addressed >= 3 || d.utility !== '' || (gsVerified && d.frames >= 1);
       if (d.net === SUN || d.net === FAST || d.net === FLEXNET) return true;
       return d.frames >= 5 && shown.has(d.net);
     }).sort((a, b) => b.lastMs - a.lastMs || a.id - b.id);

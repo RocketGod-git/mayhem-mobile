@@ -1341,7 +1341,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .mt-fields p { grid-column: 1 / -1; font-size: 9px; color: var(--muted); margin: 4px 0 0; }
 .seg button.off { opacity: 0.45; }
 .view.ert.metersfull { position: fixed; inset: 0; z-index: 60; margin: 0; padding: 10px; background: var(--paper); display: block !important; overflow: hidden; }
-.view.ert.metersfull > .visual, .view.ert.metersfull > .controls > :not(.ctlrow):not(.mt-stage):not(.mt-sum) { display: none !important; }
+.view.ert.metersfull > .visual, .view.ert.metersfull > .controls > :not(.ctlrow):not(.mt-stage):not(.mt-sum):not(.mt-nets) { display: none !important; }
 .view.ert.metersfull > .controls > .ctlrow ~ .ctlrow { display: none !important; }
 .view.ert.metersfull > .controls { height: 100%; max-height: none; display: flex !important; flex-direction: column; overflow: hidden; padding: 0; }
 .view.ert.metersfull .mt-stage { flex: 1; min-height: 0; }
@@ -3639,3 +3639,26 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .ble-ch.c37 { background: #4f9dff; }
 .ble-ch.c38 { background: #3ddc84; }
 .ble-ch.c39 { background: #ffb547; }
+/* Meters: each card in its network's color, the owner and what it is first, the network as a tag */
+.mt-card.net { --accent: var(--net); padding-left: 14px; }
+.mt-card.net::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 4px; border-radius: 0 4px 4px 0; background: var(--net); box-shadow: 0 0 8px color-mix(in srgb, var(--net) 60%, transparent); }
+.mt-card.net.sel { border-color: var(--net); }
+.mt-k.who b { font-size: 15px; letter-spacing: 0.3px; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mt-card.net:not(.known) .mt-k.who b { font-size: 12px; color: var(--muted); }
+.mt-k.who small { font-size: 11px; color: var(--ink); opacity: 0.85; }
+.mt-uid { color: var(--net); font-weight: 700; letter-spacing: 0.5px; }
+.mt-clk b i { font-style: normal; }
+.mt-foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mt-net { display: inline-flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; letter-spacing: 1px; color: var(--net); text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, var(--net) 14%, transparent); }
+.mt-net i, .mt-nets button i { width: 7px; height: 7px; border-radius: 50%; background: var(--net); flex: none; }
+.mt-pos { font-size: 9px; font-weight: 700; letter-spacing: 1px; color: var(--accent); }
+.mt-nets { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 6px; scrollbar-width: none; }
+.mt-nets[hidden] { display: none; }
+.mt-nets button { --net: var(--accent); display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; padding: 6px 10px; border-radius: 999px; cursor: pointer;
+  color: var(--ink); background: var(--surface); border: 1px solid color-mix(in srgb, var(--net) 45%, transparent); }
+.mt-nets button.on { background: color-mix(in srgb, var(--net) 26%, var(--surface)); border-color: var(--net); box-shadow: 0 0 10px color-mix(in srgb, var(--net) 35%, transparent); }
+.mt-dh b { color: var(--net, var(--accent)); }
+.mt-k.who b { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.mt-card.net .mt-clk { flex-wrap: wrap; row-gap: 2px; }
+.mt-card.net .mt-clk b { white-space: nowrap; }
+.mt-card.net .mt-clk small { white-space: normal; flex: 1 1 120px; line-height: 1.3; }
