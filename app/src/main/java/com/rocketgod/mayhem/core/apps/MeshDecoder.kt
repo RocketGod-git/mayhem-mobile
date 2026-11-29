@@ -1257,9 +1257,9 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
         d.fnMessages += msgs.size; flexnetMessages += msgs.size
         d.lastHex = FlexnetDecoder.line(f)
         if (msgs.isNotEmpty()) {
-            val k = "${FlexnetDecoder.where(f)} · ${msgs.joinToString(", ") { "${it.changed} slots" }}"
+            val k = "${FlexnetDecoder.where(f)} · ${msgs.joinToString(", ") { "${it.changed} words" }}"
             val by = d.fieldsBy.toMutableMap()
-            by[k] = msgs.flatMap { m -> m.slots.mapIndexed { i, x -> MeshField("SLOT $i", FlexnetDecoder.slotText(x)) } }
+            by[k] = msgs.flatMap { m -> FlexnetDecoder.messageFields(m) }
             val order = (listOf(k) + d.fieldOrder).toMutableList()
             while (order.size > 8) by.remove(order.removeAt(order.size - 1))
             d.fieldsBy = by; d.fieldOrder = order

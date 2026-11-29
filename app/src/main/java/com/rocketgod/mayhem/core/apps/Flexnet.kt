@@ -49,7 +49,26 @@ class FlexnetDecoder(fs: Double) : FmSink {
      * and is not compared (it differs from block to block even when the rest is idle), but a message's slots start there.
      */
     enum class Kind { HEADER, MESSAGE, BLOCK }
-    data class Block(val kind: Kind, val changed: Int, val slots: List<Slot>)
+    data class Block(
+        val kind: Kind, val changed: Int, val slots: List<Slot>,
+        /** A header: the length its first word gives the message after it (0: none), and whether it opens the cycle. */
+        val declared: Int? = null, val cycleStart: Boolean = false,
+        /** A message, read by its layout (see [parseMessage]). */
+        val msg: Message? = null,
+    )
+    /** A message's control word: its code (bits 8-12), its low byte, and whether the code agrees with the ID count. */
+    data class Control(val code: Int, val value: Int, val idsMatch: Boolean)
+    /**
+     * A message as its words lay out (worked out from our recordings; the meaning of each field is not published):
+     * IDs (21-bit words, 18xxxx-1Axxxx in the traffic heard), then a control word whose top byte counts those IDs
+     * (0x0B less 4 for each: 0B with none, 07 with one, 03 with two, 1F with three, 1B with four) and whose low byte
+     * varies, then data bytes one to a word (00F5xx, 08F4xx, 0806xx), any other words, and a last word that is the same
+     * for every message of the same shape (1DB82B after every three-word message heard, 19B929 after five-word ones).
+     * A message from a short frame (lead word ending 1E) has no control word.
+     */
+    data class Message(val words: List<Int?>, val ids: List<Int>, val control: Control?, val bytes: List<Int>, val extra: List<Int?>, val last: Int?)
+    /** A header block's first word read: the message length it gives (0: none), and whether it opens the cycle. */
+    data class Header(val length: Int, val cycleStart: Boolean)
     /** A frame: where it sits in the cycle, how many blocks it ran, its blocks other than idle, the check counts, and
      *  each block's lead word (slot 0's data word; null when its check failed), in order. */
     data class Frame(val cycle: Int, val frame: Int, val fiw: Int, val blocks: Int, val idle: Int, val content: List<Block>,
@@ -87,6 +106,8 @@ class FlexnetDecoder(fs: Double) : FmSink {
     private var okB = 0; private var tot = 0
     /** A short block held back until the next one shows whether the frame went on. */
     private var short: Pair<Int, List<Slot>>? = null
+    /** The message length the frame's header gave (null: no header seen this frame). */
+    private var declared: Int? = null
     /** How often each block (its slots' data words) has been heard: the commonest is the idle block. */
     private class Seen(var n: Int, val slots: List<Slot>)
     private val seen = LinkedHashMap<String, Seen>()
@@ -168,7 +189,7 @@ class FlexnetDecoder(fs: Double) : FmSink {
         val f = if (c == null) -1 else PagerBch.flexData(c)
         if (f < 0 || nibbleSum(f) != 0xF) { stats.fiwBad++; st = SEARCH; return }
         fiw = f; cycle = (f ushr 4) and 0xF; frame = (f ushr 8) and 0x7F
-        blocks = 0; content = ArrayList(); idleN = 0; leads = ArrayList(); okB = 0; tot = 0; short = null
+        blocks = 0; content = ArrayList(); idleN = 0; leads = ArrayList(); declared = null; okB = 0; tot = 0; short = null
         stats.frames++
         onSync?.invoke()
         st = SYNC2; n = 0; mag = 0.0; altK.fill(0); altN.fill(0); altAcc.fill(0.0)
@@ -237,6 +258,22 @@ class FlexnetDecoder(fs: Double) : FmSink {
             val top = seen.values.maxByOrNull { it.n }
             if (top != null && top.n >= 3) idle = top.slots
         }
+        // a header announces itself: its first word ends DC (DF at the start of the cycle) and gives the message's length
+        val h = headerWord(slots[0].lo)
+        if (h != null && blocks == 1) {
+            declared = h.length
+            content += Block(Kind.HEADER, 16, slots, declared = h.length, cycleStart = h.cycleStart); stats.headers++
+            return
+        }
+        // the block after a header holds the message it announced, slot 0 on; the frame's other blocks are filler
+        val dn = declared
+        if (dn != null && blocks >= 2) {
+            if (dn > 0 && blocks == 2) {
+                val part = slots.take(dn)
+                content += Block(Kind.MESSAGE, dn, part, msg = parseMessage(part.map { it.lo })); stats.messages++
+            } else { idleN++; stats.idle++ }
+            return
+        }
         val id = idle
         if (id != null) {
             // a slot differs when its checked word differs from idle's (a slot that failed its check cannot say)
@@ -245,8 +282,19 @@ class FlexnetDecoder(fs: Double) : FmSink {
             if (changed == 0) { idleN++; stats.idle++; return }
             // the message runs from slot 0 to its last changed slot
             var last = 15; while (last > 0 && !diff[last]) last--
-            if (changed >= 14) { content += Block(Kind.HEADER, 16, slots); stats.headers++ }
-            else { content += Block(Kind.MESSAGE, last + 1, slots.subList(0, last + 1).toList()); stats.messages++ }
+            if (changed >= 14) { content += Block(Kind.HEADER, 16, slots); stats.headers++; return }
+            // a short frame's block opens with its lead word (ending 1E); one that keeps the idle block's lead is the idle
+            // block with bit errors, not a message
+            val lead = slots[0].lo
+            // a lead lost to bit errors and only a few slots off idle: the idle block, damaged
+            if (lead == null && changed <= 3) { idleN++; stats.idle++; return }
+            val part = slots.subList(0, last + 1).toList()
+            if (lead != null && (lead and 0xFF) == 0x1E) {
+                if (id[0].lo != null && lead == id[0].lo) { idleN++; stats.idle++; return }
+                content += Block(Kind.MESSAGE, last + 1, part, msg = parseMessage(part.drop(1).map { it.lo }, true)); stats.messages++
+                return
+            }
+            content += Block(Kind.MESSAGE, last + 1, part, msg = parseMessage(part.map { it.lo })); stats.messages++
         } else content += Block(Kind.BLOCK, 16, slots)
     }
 
@@ -280,6 +328,64 @@ class FlexnetDecoder(fs: Double) : FmSink {
         private val PAIRS = arrayOf(intArrayOf(0, 1), intArrayOf(2, 3))
         private fun nibbleSum(d: Int) = ((d and 0xF) + ((d ushr 4) and 0xF) + ((d ushr 8) and 0xF) + ((d ushr 12) and 0xF) + ((d ushr 16) and 0xF) + ((d ushr 20) and 1)) and 0xF
         private fun hex6(v: Int?) = if (v == null) "------" else "%06X".format(v)
+        private fun hex2(v: Int) = "%02X".format(v)
+        /** The tags of the words that carry one data byte in their low 8 bits. */
+        private val BYTE_TAGS = intArrayOf(0x00F5, 0x08F4, 0x0806)
+
+        /**
+         * A header block's first word: low byte DC (DF opening the cycle), bits 15-20 clear; bit 13 set when a message
+         * follows, and then its length in words is 17 less bits 8-12 (0x2E: 3 words, 0x2C: 5, 0x2A: 7, 0x28: 9, 0x26: 11,
+         * 0x2F: 2). Null for any other word.
+         */
+        fun headerWord(w: Int?): Header? {
+            if (w == null || (w ushr 15) != 0) return null
+            val lo = w and 0xFF
+            if (lo != 0xDC && lo != 0xDF) return null
+            val f = (w ushr 8) and 0x7F
+            return Header(if (f and 0x20 != 0) 17 - (f and 0x1F) else 0, lo == 0xDF)
+        }
+        /** A message's words laid out as IDs, control word, data bytes, other words and its last word (see [Message]). */
+        fun parseMessage(words: List<Int?>, short: Boolean = false): Message {
+            fun isByte(w: Int?) = w != null && (w ushr 8) in BYTE_TAGS
+            fun isControl(w: Int?) = w != null && w < 0x2000 && ((w ushr 8) and 3) == 3
+            val ids = ArrayList<Int>(); var control: Control? = null; val bytes = ArrayList<Int>(); val extra = ArrayList<Int?>()
+            // a long frame's message closes with an ID; a short frame's runs to its data bytes
+            val end = if (short) words.size else words.size - 1
+            var i = 0
+            while (i < end && !isControl(words[i]) && !isByte(words[i])) { words[i]?.let { ids += it }; i++ }
+            if (i < end && isControl(words[i])) {
+                val w = words[i]!!; val code = (w ushr 8) and 0x1F
+                control = Control(code, w and 0xFF, code == ((0x0B - 4 * ids.size) and 0x1F))
+                i++
+            }
+            while (i < end && isByte(words[i])) { bytes += words[i]!! and 0xFF; i++ }
+            while (i < end) { extra += words[i]; i++ }
+            val last = if (!short && words.size > 1) words[words.size - 1] else null
+            return Message(words, ids, control, bytes, extra, last)
+        }
+        /** A message's fields for a detail panel: what its layout gives, then every word as received. */
+        fun messageFields(b: Block): List<MeshField> {
+            val m = b.msg; val out = ArrayList<MeshField>()
+            if (m != null) {
+                if (m.ids.isNotEmpty()) out += MeshField("IDS", m.ids.joinToString(" ") { hex6(it) })
+                m.control?.let { c -> out += MeshField("CONTROL", "${hex2(c.code)}:${hex2(c.value)} (code, value)" + if (c.idsMatch) "" else " · its ID count does not match") }
+                if (m.bytes.isNotEmpty()) out += MeshField("DATA BYTES", m.bytes.joinToString(" ") { hex2(it) })
+                if (m.extra.isNotEmpty()) out += MeshField("OTHER WORDS", m.extra.joinToString(" ") { hex6(it) })
+                if (m.last != null) out += MeshField("LAST WORD", hex6(m.last))
+            }
+            out += MeshField("WORDS", b.slots.joinToString(" ") { slotText(it) })
+            return out
+        }
+        /** A parsed message in one line. */
+        fun messageText(m: Message): String {
+            val parts = ArrayList<String>()
+            if (m.ids.isNotEmpty()) parts += "IDs " + m.ids.joinToString(" ") { hex6(it) }
+            m.control?.let { c -> parts += "control ${hex2(c.code)}:${hex2(c.value)}" + if (c.idsMatch) "" else " (ID count does not match)" }
+            if (m.bytes.isNotEmpty()) parts += "bytes " + m.bytes.joinToString(" ") { hex2(it) }
+            if (m.extra.isNotEmpty()) parts += "then " + m.extra.joinToString(" ") { hex6(it) }
+            if (m.last != null) parts += "last " + hex6(m.last)
+            return parts.joinToString(" · ")
+        }
 
         fun where(f: Frame): String = "C${f.cycle}F" + f.frame.toString().padStart(3, '0')
         /** A slot as text: its data word, and its high bits after a slash. */
@@ -290,11 +396,16 @@ class FlexnetDecoder(fs: Double) : FmSink {
         fun summary(f: Frame): String {
             if (f.content.isEmpty()) return "idle · lead ${lead(f)} · ${f.blocks} block${if (f.blocks == 1) "" else "s"}"
             return f.content.joinToString(" · ") { b ->
-                when (b.kind) { Kind.HEADER -> "header"; Kind.MESSAGE -> "message of ${b.changed} slot${if (b.changed == 1) "" else "s"}"; Kind.BLOCK -> "block" }
+                when (b.kind) {
+                    Kind.HEADER -> "header" + (if (b.declared != null) (if (b.declared != 0) " (${b.declared}-word message)" else " (no message)") else "") +
+                        (if (b.cycleStart) ", cycle start" else "")
+                    Kind.MESSAGE -> "message of ${b.changed} word${if (b.changed == 1) "" else "s"}"
+                    Kind.BLOCK -> "block"
+                }
             } + " · ${f.blocks} blocks"
         }
         fun line(f: Frame): String {
-            val msg = f.content.filter { it.kind != Kind.HEADER }.joinToString(" | ") { b -> b.slots.joinToString(" ") { slotText(it) } }
+            val msg = f.content.filter { it.kind != Kind.HEADER }.joinToString(" | ") { b -> b.msg?.let { messageText(it) } ?: b.slots.joinToString(" ") { slotText(it) } }
             return "FLEXNET ${where(f)} ${summary(f)}" + if (msg.isNotEmpty()) " · $msg" else ""
         }
     }
