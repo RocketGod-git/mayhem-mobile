@@ -1307,13 +1307,15 @@ object SdrEngine {
                     val wantRds = rdsOn && m == Mode.WFM
                     val tuned = _freqHz.value
                     if (wantRds != rdsWas || (wantRds && tuned != rdsFreq)) { rdsDec.reset(); rdsN = 0; rdsWas = wantRds; rdsFreq = tuned; if (wantRds) _rds.value = null }
-                    val wantSame = sameOn && m == Mode.NFM
+                    // weather alerts, radio IDs and HD ride on the plain receiver only, never under an app of its own
+                    val plainRx = processor == null
+                    val wantSame = sameOn && plainRx && m == Mode.NFM
                     if (wantSame != sameWas) { sameDec.reset(0); sameN = 0; sameWas = wantSame }
                     // a retune starts the ID reader fresh, so an ID is never put on the channel after it
-                    val wantIds = idsOn && m == Mode.NFM; val idsAtHz = _freqHz.value + _offsetHz.value
+                    val wantIds = idsOn && plainRx && m == Mode.NFM; val idsAtHz = _freqHz.value + _offsetHz.value
                     if (!wantIds) { ids = null; idsN = 0 } else if (idsAtHz != idsHz) { ids?.reset(); idsN = 0 }
                     idsHz = idsAtHz
-                    val wantHd = hdOn && m == Mode.WFM
+                    val wantHd = hdOn && plainRx && m == Mode.WFM
                     if (wantHd != hdWas) { hdDet.reset(); hdWas = wantHd }
                     val hd0 = System.nanoTime()
                     if (wantHd && abs(_offsetHz.value) < rate / 2 - 240_000) runCatching { hdDet.push(item, nSamp, rate, _offsetHz.value.toDouble()) }

@@ -4,13 +4,16 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /*
- * US LTE downlink presets, low to high (36.101 Table 5.5-1 operating bands, Table 5.7.3-1 EARFCN; B29 is downlink
- * only, B48 is the CBRS TDD band) and carrier finding from a stitched power profile: a downlink carrier is a flat
- * block of 1.08, 2.7, 4.5, 9, 13.5 or 18 MHz occupied (N_RB x 180 kHz) whose center sits on the 100 kHz raster.
+ * LTE downlink presets, low to high, for two regions (36.101 Table 5.5-1 operating bands, Table 5.7.3-1 EARFCN), and
+ * carrier finding from a stitched power profile: a downlink carrier is a flat block of 1.08, 2.7, 4.5, 9, 13.5 or
+ * 18 MHz occupied (N_RB x 180 kHz) whose center sits on the 100 kHz raster.
+ * AMERICAS: the US bands (B29 is downlink only, B48 is the CBRS TDD band). INTL: Europe, Africa, the Middle East and
+ * most of Asia and Oceania (B28 as Europe uses it, 758 to 788 MHz; B32 is downlink only; B38 and B40 are TDD).
+ * (web: dsp/cell/bands.ts)
  */
 data class BandPreset(val id: String, val label: String, val bands: List<Int>, val lo: Long, val hi: Long, val tdd: Boolean)
 
-val CELL_BANDS = listOf(
+private val AMERICAS = listOf(
     BandPreset("B71", "B71", listOf(71), 617_000_000, 652_000_000, false),
     BandPreset("B29", "B29", listOf(29), 717_000_000, 728_000_000, false),
     BandPreset("B12", "B12/17", listOf(12, 17), 729_000_000, 746_000_000, false),
@@ -23,6 +26,24 @@ val CELL_BANDS = listOf(
     BandPreset("B41", "B41 TDD", listOf(41), 2_496_000_000, 2_690_000_000, true),
     BandPreset("B48", "B48 CBRS", listOf(48), 3_550_000_000, 3_700_000_000, true),
 )
+private val INTL = listOf(
+    BandPreset("B28", "B28", listOf(28), 758_000_000, 788_000_000, false),
+    BandPreset("B20", "B20", listOf(20), 791_000_000, 821_000_000, false),
+    BandPreset("B5", "B5", listOf(5), 869_000_000, 894_000_000, false),
+    BandPreset("B8", "B8", listOf(8), 925_000_000, 960_000_000, false),
+    BandPreset("B32", "B32", listOf(32), 1_452_000_000, 1_496_000_000, false),
+    BandPreset("B3", "B3", listOf(3), 1_805_000_000, 1_880_000_000, false),
+    BandPreset("B1", "B1", listOf(1), 2_110_000_000, 2_170_000_000, false),
+    BandPreset("B40", "B40 TDD", listOf(40), 2_300_000_000, 2_400_000_000, true),
+    BandPreset("B38", "B38 TDD", listOf(38), 2_570_000_000, 2_620_000_000, true),
+    BandPreset("B7", "B7", listOf(7), 2_620_000_000, 2_690_000_000, false),
+)
+/** The band plan AUTO sweeps: "AMERICAS" or "INTL". */
+@Volatile var cellRegion = "AMERICAS"
+/** The bands of the region in use. */
+val CELL_BANDS: List<BandPreset> get() = if (cellRegion == "INTL") INTL else AMERICAS
+/** A first guess from the clock's time zone: an America/ zone is AMERICAS, any other INTL. */
+fun guessCellRegion(): String = if (java.util.TimeZone.getDefault().id.startsWith("America/")) "AMERICAS" else "INTL"
 val OCCUPIED_MHZ = listOf(6 to 1.08, 15 to 2.7, 25 to 4.5, 50 to 9.0, 75 to 13.5, 100 to 18.0)
 /** Sample rate that holds a whole carrier of n RBs (a power-of-two FFT at 15 kHz). */
 fun rateForRb(nrb: Int): Int = when { nrb <= 6 -> 1_920_000; nrb <= 15 -> 3_840_000; nrb <= 25 -> 7_680_000; nrb <= 75 -> 15_360_000; else -> 30_720_000 }

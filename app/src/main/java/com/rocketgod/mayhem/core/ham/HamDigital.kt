@@ -139,6 +139,8 @@ object HamDigital {
     fun pitchChanged(hz: Double) { demod.onDsp { cw.setPitch(hz) } }
 
     private fun tick() {
+        // only while the ham receiver is the one running: nothing ticks for an app left behind
+        if (com.rocketgod.mayhem.core.SdrEngine.processor !== demod) return
         val m = _settings.value.mode
         val dv = if (dvMode()) dmr.status() else null
         _dmr.value = dv

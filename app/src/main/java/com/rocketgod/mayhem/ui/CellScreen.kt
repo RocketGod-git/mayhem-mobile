@@ -309,7 +309,7 @@ fun CellScreen(accent: Color) {
         }
     }
 
-    PacketFrame(accent, Apps.cellLog, tag = "CELL", title = "CELL TOWERS · ALERTS", roomy = true, waterfall = wf,
+    PacketFrame(accent, Apps.cellLog, tag = "CELL", title = "CELL TOWERS · ALERTS", roomy = true, waterfall = wf, retune = { Apps.cellManual(it) },
         widePane = { m ->
             Column(m) {
                 Row(Modifier.padding(start = d.dp(2f), bottom = d.dp(6f)), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
@@ -332,6 +332,10 @@ fun CellScreen(accent: Color) {
             }
         },
         controls = {
+            val region by Apps.cellRegion.collectAsState()
+            ClSeg(listOf("AMERICAS", "EUROPE · ASIA · AFRICA"), if (region == "INTL") 1 else 0, accent, Modifier.fillMaxWidth().padding(bottom = d.dp(6f))) {
+                Apps.setCellRegion(if (it == 1) "INTL" else "AMERICAS")
+            }
             ClSeg(listOf("AUTO") + CELL_BANDS.map { it.label }, (listOf("AUTO") + CELL_BANDS.map { it.id }).indexOf(band), accent, Modifier.fillMaxWidth()) {
                 Apps.setCellBand(if (it == 0) "AUTO" else CELL_BANDS[it - 1].id)
             }
@@ -537,7 +541,7 @@ private fun CellCard(c: CellRow, s: CellSnap, now: Long, selected: Boolean, acce
                     modifier = Modifier.clip(RoundedCornerShape(d.dp(6f))).background(accent).padding(horizontal = d.dp(7f), vertical = d.dp(4f)))
                 Column(Modifier.weight(1f)) {
                     // a carrier wider than this radio samples never sends its SIB1 here, so say what reads it rather than "yet"
-                    Text(ops.ifEmpty { if (!c.fullBand && c.mib != null && c.nrb > s.maxRb) "operator needs a HackRF" else "operator not read yet" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 2)
+                    Text(ops.ifEmpty { if (!c.fullBand && c.mib != null && c.nrb > s.maxRb && Apps.cellRtl()) "operator needs a HackRF" else "operator not read yet" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 2)
                     Text("${clMhz(c.hz)} MHz${if (c.earfcn != null) " · EARFCN ${c.earfcn}" else ""} · ${CL_BW[c.nrb]?.let { "$it MHz" } ?: "-"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
@@ -572,7 +576,7 @@ private fun CellCard(c: CellRow, s: CellSnap, now: Long, selected: Boolean, acce
                 if (sm?.warning?.sib10 == true || sm?.warning?.sib11 == true) add("ETWS SCHEDULED" to Palette.danger)
                 if (c.alerts > 0) add("${c.alerts} ALERT${if (c.alerts == 1) "" else "S"}" to Palette.danger)
                 if (sm?.barred == "barred") add("BARRED" to Palette.muted)
-                if (!c.fullBand && sm == null && c.mib != null) add((if (c.nrb > s.maxRb) "MIB ONLY · CARRIER WIDER THAN THE SPAN" else "MIB ONLY") to Palette.muted)
+                if (!c.fullBand && sm == null && c.mib != null) add((if (c.nrb > s.maxRb && Apps.cellRtl()) "MIB ONLY · CARRIER WIDER THAN THE SPAN" else "MIB ONLY") to Palette.muted)
             }
             if (flags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) { for ((t, col) in flags) ClPill(t, col) }
         }
@@ -720,7 +724,7 @@ private fun CellDetailPanel(c: CellRow, s: CellSnap, det: CellDetail?, scan: App
                     FieldGrid(listOf("BANDWIDTH" to "n${m.bandwidth} (${m.bandwidth} RBs)", "PHICH" to "${m.phichDuration} · Ng ${m.phichResource}", "CRS PORTS" to "${m.ports} (from the CRC mask)",
                         "SFN" to "${m.sfn}", "SIB1-BR (LTE-M)" to (if (m.sib1BR > 0) "scheduled, index ${m.sib1BR}" else "not scheduled"), "RAW" to m.bits), labelWidth = 104f, minColumn = 320f)
                 }
-                if (!c.fullBand && sm == null) dim(if (c.nrb > s.maxRb) "this carrier (${c.nrb} RBs) is wider than the span this radio samples (${s.maxRb} RBs): cell search and MIB only" else "SIB1 and the SI messages come next")
+                if (!c.fullBand && sm == null) dim(if (c.nrb > s.maxRb && Apps.cellRtl()) "this carrier (${c.nrb} RBs) is wider than the span this radio samples (${s.maxRb} RBs): cell search and MIB only" else "SIB1 and the SI messages come next; a weak cell may take several SI cycles")
                 if (sm != null) {
                     sect("SIB1")
                     FieldGrid(listOf("OPERATOR" to sm.plmns.joinToString(" · ") { "${it.id}${if (it.name.isNotEmpty()) " ${it.name}" else ""}" },

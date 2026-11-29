@@ -376,8 +376,10 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
     private fun cellFor(pci: Int, tdd: Boolean, now: Long, hz: Long = centerHz): Cell {
         val key = "${Math.round(hz / 1e5)}:$pci"
         return cells.getOrPut(key) {
+            // the band a neighbor on this carrier read from its SIB1, else the region's band at this frequency
+            val sib = cells.values.firstOrNull { (it.summary?.band ?: 0) > 0 && Math.abs(it.hz - hz) < 50_000 }?.summary?.band
             val b = bandOf(hz)
-            val c = Cell(key, hz, pci, b?.bands?.get(0), null, tdd, now, now)
+            val c = Cell(key, hz, pci, sib ?: b?.bands?.get(0), null, tdd, now, now)
             if (c.band != null) c.earfcn = dlEarfcnForMhz(c.band!!, hz / 1e6)
             addLog(now, hz, pci, "CELL", "new cell PCI $pci${if (tdd) " (TDD)" else ""}", "")
             c
@@ -485,7 +487,11 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
                 try {
                     val sm = sib1Summary(s1)
                     cell.summary = sm
-                    if (sm.band > 0) { cell.band = sm.band; cell.earfcn = dlEarfcnForMhz(sm.band, cell.hz / 1e6) }
+                    if (sm.band > 0) {
+                        cell.band = sm.band; cell.earfcn = dlEarfcnForMhz(sm.band, cell.hz / 1e6)
+                        // a cell on the same carrier whose SIB1 is not read yet is on the same band
+                        for (o in cells.values) if (o !== cell && o.summary == null && Math.abs(o.hz - cell.hz) < 50_000) { o.band = cell.band; o.earfcn = cell.earfcn }
+                    }
                 } catch (_: Exception) { }
                 val s = cell.summary
                 addLog(now, cell.hz, cell.pci, "SIB1", if (s != null) "PLMN ${s.plmns.joinToString(", ") { it.id + (if (it.name.isNotEmpty()) " ${it.name}" else "") }} · TAC ${s.tac} · eNB ${s.enbId}/${s.cellId} · band ${s.band} · ${s.schedule.size} SI" else "SIB1", hex)

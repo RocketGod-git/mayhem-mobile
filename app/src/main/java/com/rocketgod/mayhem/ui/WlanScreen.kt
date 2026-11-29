@@ -90,6 +90,46 @@ private fun panTitle(p: ZbPan) = if (p.pan >= 0) "PAN ${hex4(p.pan)}" else "No P
 private fun stackText(p: ZbPan) = if (p.stack == "non-standard MAC") "802.15.4 radio, not an 802.15.4 MAC" else p.stack.ifEmpty { "802.15.4" }
 private fun mhz(hz: Double) = "${(hz / 1e6).roundToInt()} MHz"
 
+// ---- sort and filter: the cards hold still unless asked to move (web: wlArrange in wlan-ui.ts) ----------------------
+private val WL_SORTS = listOf("NEWEST", "A-Z", "SIGNAL", "BUSIEST")
+private val WL_FILTERS = listOf(
+    listOf("all" to "ALL", "named" to "NAMED", "hidden" to "HIDDEN", "open" to "OPEN", "wps" to "WPS"),
+    listOf("all" to "ALL", "on" to "CONNECTED", "probe" to "PROBING", "rand" to "RANDOM MAC"),
+    listOf("all" to "ALL", "zigbee" to "ZIGBEE", "thread" to "THREAD", "other" to "OTHER"),
+)
+/** SIGNAL and BUSIEST change with every frame, so their order is redone this often, not on every redraw. */
+private const val WL_RESORT_MS = 5_000L
+private class WlRow(val key: String, val name: String, val first: Long, val snr: Double, val busy: Int, val tags: List<String>)
+private fun netRow(n: WifiNet) = WlRow("net:${n.bssid}", if (n.ssid.isNotEmpty()) n.ssid.lowercase(Locale.US) else "\uffff${n.bssid}", n.first, n.snr,
+    n.beacons + n.probeResps + n.data, listOf(if (n.ssid.isNotEmpty()) "named" else "hidden", if (n.security == "Open") "open" else "",
+        if (n.wps?.let { !it.manufacturer.isNullOrEmpty() || !it.model.isNullOrEmpty() || !it.serial.isNullOrEmpty() } == true) "wps" else ""))
+private fun cliRow(c: WifiClient) = WlRow("cli:${c.mac}", (if (c.random) "\uffff${c.mac}" else "${Wlan.vendorOf(c.mac).ifEmpty { "\ufffe" }} ${c.mac}").lowercase(Locale.US),
+    c.first, c.snr, c.frames.values.sum(), listOf(if (c.bssid.isNotEmpty()) "on" else "", if (c.probes.isNotEmpty()) "probe" else "", if (c.random) "rand" else ""))
+private fun panRow(p: ZbPan) = WlRow("pan:${p.key}", if (p.pan >= 0) hex4(p.pan) else "\uffff${p.key}", p.first, p.snr, p.frames, listOf(stackTag(p).lowercase(Locale.US)))
+private val byNew = Comparator<WlRow> { a, b -> b.first.compareTo(a.first).takeIf { it != 0 } ?: a.key.compareTo(b.key) }
+private fun sigOf(r: WlRow) = if (r.snr.isFinite()) r.snr else -1e9
+private val WL_CMP = listOf(byNew,
+    Comparator<WlRow> { a, b -> a.name.compareTo(b.name).takeIf { it != 0 } ?: a.key.compareTo(b.key) },
+    Comparator<WlRow> { a, b -> sigOf(b).compareTo(sigOf(a)).takeIf { it != 0 } ?: byNew.compare(a, b) },
+    Comparator<WlRow> { a, b -> b.busy.compareTo(a.busy).takeIf { it != 0 } ?: byNew.compare(a, b) })
+/** The order SIGNAL and BUSIEST hold between resorts, one per list. */
+private class WlHeld { var sort = -1; var at = 0L; var rank: Map<String, Int> = emptyMap() }
+/** The card keys to show, filtered and in order, and how many each filter holds. NEWEST and A-Z never reorder what is already there. */
+private fun wlArrange(rows: List<WlRow>, sort: Int, filter: String, held: WlHeld, now: Long): Pair<List<String>, Map<String, Int>> {
+    val counts = HashMap<String, Int>().apply { put("all", rows.size) }
+    for (r in rows) for (t in r.tags) if (t.isNotEmpty()) counts[t] = (counts[t] ?: 0) + 1
+    val kept = if (filter == "all") rows else rows.filter { filter in it.tags }
+    val c = WL_CMP[sort]
+    val out = if (sort >= 2) {
+        if (held.sort != sort || now - held.at >= WL_RESORT_MS) {
+            held.sort = sort; held.at = now
+            held.rank = rows.sortedWith(c).withIndex().associate { (i, r) -> r.key to i }
+        }
+        kept.sortedWith(compareBy<WlRow> { held.rank[it.key] ?: Int.MAX_VALUE }.then(byNew))
+    } else { held.sort = sort; kept.sortedWith(c) }
+    return out.map { it.key } to counts
+}
+
 private const val WL_NOTE = "Wi-Fi at 2.4 GHz and 802.15.4 (Zigbee, Thread, Matter) from one HackRF at 20 Msps, receive only. A channel is 20 MHz wide, so only the frames centered on the tuned channel decode: SWEEP steps through channels 1 to 13 and a stop at 2480 MHz for 802.15.4 channels 25 and 26; tap a channel to stay on it. Read here: 802.11b (1 and 2 Mbps) and 802.11g (6 to 54 Mbps) frames, which carry every beacon and probe; 802.11n frames are counted. Every 802.15.4 channel inside the 20 MHz is read at once. Networks show their name, maker, channel, security, standard, rates, country, vendor elements, and the WPS manufacturer, model and serial when the router sends them. Clients show the networks they probe for; a randomized MAC is marked, and one phone can show up under several. Encrypted payloads are counted and named, never read."
 
 /**
@@ -107,6 +147,9 @@ fun WlanScreen(accent: Color) {
     var view by rememberSaveable { mutableIntStateOf(0) }
     var sel by rememberSaveable { mutableStateOf("") }
     var held by remember { mutableStateOf<WlanSnap?>(null) }
+    var sort by rememberSaveable { mutableIntStateOf(0) }
+    var filters by rememberSaveable { mutableStateOf(listOf("all", "all", "all")) }
+    val holds = remember { List(3) { WlHeld() } }
     var heldLog by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(sweep) {
         while (sweep) {
@@ -147,19 +190,33 @@ fun WlanScreen(accent: Color) {
                 ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent, Modifier.fillMaxHeight()) {
                     if (held == null) { held = snap; heldLog = logSnap.lines } else { held = null; heldLog = null }
                 }
-                IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Wlan.clear(); sel = ""; if (held != null) { held = WlanSnap(); heldLog = emptyList() } }
+                IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Wlan.clear(); sel = ""; holds.forEach { it.sort = -1 }; if (held != null) { held = WlanSnap(); heldLog = emptyList() } }
             }
             if (view == 3) {
                 LogList(heldLog ?: logSnap.lines, Modifier.fillMaxWidth().weight(1f), total = if (heldLog == null) logSnap.total else null, accent = accent, emptyKey = "wlan")
             } else Box(Modifier.fillMaxWidth().weight(1f)) {
-                val keys: List<String> = when (view) { 0 -> s.nets.map { "net:${it.bssid}" }; 1 -> s.clients.map { "cli:${it.mac}" }; else -> s.pans.map { "pan:${it.key}" } }
-                if (keys.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
+                val rows = when (view) { 0 -> s.nets.map(::netRow); 1 -> s.clients.map(::cliRow); else -> s.pans.map(::panRow) }
+                val (keys, counts) = wlArrange(rows, sort, filters[view], holds[view], now)
+                if (rows.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
                     val stageH = maxHeight
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         EmptyState("wlan", Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
                         AppNote(WL_NOTE)
                     }
-                } else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
+                } else Column(Modifier.fillMaxSize()) {
+                  BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = d.dp(6f))) {
+                    val fs = WL_FILTERS[view]
+                    val sortBar = @Composable { m: Modifier -> SegBar(WL_SORTS, sort, accent, m) { sort = it } }
+                    val filterBar = @Composable { m: Modifier ->
+                        SegBar(fs.map { (k, l) -> "$l ${counts[k] ?: 0}" }, fs.indexOfFirst { it.first == filters[view] }.coerceAtLeast(0), accent, m) { i ->
+                            filters = filters.toMutableList().also { it[view] = fs[i].first }
+                        }
+                    }
+                    if (maxWidth > 640.dp) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) { sortBar(Modifier.weight(4f)); filterBar(Modifier.weight(5f)) }
+                    else Column(verticalArrangement = Arrangement.spacedBy(d.dp(6f))) { sortBar(Modifier); filterBar(Modifier) }
+                  }
+                  if (keys.isEmpty()) Text("Nothing here under this filter.", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(d.dp(8f)))
+                  else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                     items(keys, key = { it }) { k ->
                         val pick = { sel = if (sel == k) "" else k }
@@ -170,6 +227,7 @@ fun WlanScreen(accent: Color) {
                         }
                     }
                     item(key = "note", span = { GridItemSpan(maxLineSpan) }) { AppNote(WL_NOTE) }
+                  }
                 }
                 val kind = sel.substringBefore(':'); val key = sel.substringAfter(':')
                 val m = Modifier.align(Alignment.BottomCenter).padding(d.dp(6f))

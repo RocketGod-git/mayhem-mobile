@@ -319,6 +319,16 @@ object Apps {
     @Volatile var cellFile: File? = null
     /** AUTO or one band id from [com.rocketgod.mayhem.core.cell.CELL_BANDS]. */
     private val _cellBand = MutableStateFlow("AUTO")
+    private var cellPrefs: android.content.SharedPreferences? = null
+    /** The band plan AUTO sweeps (see [com.rocketgod.mayhem.core.cell.cellRegion]): picked before, else from the time zone. */
+    private val _cellRegion = MutableStateFlow("AMERICAS")
+    val cellRegion: StateFlow<String> = _cellRegion.asStateFlow()
+    fun setCellRegion(r: String) {
+        val v = if (r == "INTL") "INTL" else "AMERICAS"
+        com.rocketgod.mayhem.core.cell.cellRegion = v; _cellRegion.value = v
+        runCatching { cellPrefs?.edit()?.putString("cellRegion", v)?.apply() }
+        setCellBand("AUTO")
+    }
     val cellBand: StateFlow<String> = _cellBand.asStateFlow()
     /** The scan: survey a band in windows, visit each carrier found, dwell for its SI cycle; or stay on one carrier. */
     data class CellScan(val phase: String = "survey", val bandIdx: Int = 0, val windows: List<Long> = emptyList(), val wi: Int = 0,
@@ -411,6 +421,11 @@ object Apps {
         if (playing() != MayhemApp.CELL) { _cellScan.value = CellScan(); return }
         cellSurvey(bandIdx = 0)
     }
+    /** Tuned by hand (the dial, the keypad, the waterfall): stay on that frequency; AUTO or a band scans again. */
+    fun cellManual(hz: Long) {
+        _cellScan.value = _cellScan.value.copy(phase = "stay", stayHz = hz)
+        cellGo(hz, 0)
+    }
     /** STAY HERE on one carrier, or (tapped again) back to the scan. */
     fun cellStay(hz: Long) {
         val sc = _cellScan.value
@@ -459,6 +474,9 @@ object Apps {
         com.rocketgod.mayhem.core.hd.HdApp.init(ctx)
         com.rocketgod.mayhem.core.atsc.AtscApp.init(ctx)
         com.rocketgod.mayhem.core.wlan.Wlan.init(ctx)
+        cellPrefs = ctx.getSharedPreferences("mayhem", Context.MODE_PRIVATE)
+        val r = cellPrefs?.getString("cellRegion", null) ?: com.rocketgod.mayhem.core.cell.guessCellRegion()
+        com.rocketgod.mayhem.core.cell.cellRegion = r; _cellRegion.value = r
     }
 
     /** The fastest LoRa rate this radio delivered every sample at, this run (0: not limited), and when it last stepped. */
