@@ -323,7 +323,7 @@ object PagerEngine {
     private fun newSlot(hz: Long, t: Long): Slot {
         lateinit var slot: Slot
         val rx = PagerChannelRx(hz, object : PagerSink {
-            override fun onPage(p: PagerPage) { if (p.protocol != "ReFLEX") slot.pages++; addPage(hz, p) }
+            override fun onPage(p: PagerPage) { slot.pages++; addPage(hz, p) }
             override fun onSync(protocol: String, rate: String) {
                 val at = now(); slot.lastSync = at; slot.syncs++; slot.protocol = protocol; slot.rate = rate
             }
@@ -439,8 +439,6 @@ object PagerEngine {
      */
     private fun addPage(hz: Long, p: PagerPage) {
         val t = now()
-        // a ReFLEX frame card: one per carrier, kept current, never for a copy
-        if (p.protocol == "ReFLEX") { if (!isCopy(hz)) place(hz, p, t, null); return }
         if (p.text.isBlank()) { show(hz, p, t, null); return }
         var replace: Long? = null
         synchronized(recent) {
@@ -512,7 +510,7 @@ object PagerEngine {
         }
         val m = PagerMessage(nextId++, t, hz, p, isCallOut(p.text))
         _messages.value = if (cur.size >= MAX_MESSAGES) listOf(m) + cur.subList(0, MAX_MESSAGES - 1) else listOf(m) + cur
-        // a ReFLEX frame card has no capcode
+        // a card with no capcode adds none
         if (p.capcode >= 0) synchronized(caps) { caps += p.capcode; _capcodes.value = caps.size }
         return m.id
     }

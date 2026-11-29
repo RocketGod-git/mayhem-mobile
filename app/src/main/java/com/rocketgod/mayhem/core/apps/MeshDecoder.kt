@@ -133,6 +133,8 @@ data class MeshDevice(
     var talksTo: Set<Long> = emptySet(),
     /** Gridstream: how many frames from other meters were addressed to it. */
     var addressed: Int = 0,
+    /** FlexNet base station: its idle frames, headers and messages heard. */
+    var fnIdle: Int = 0, var fnHeaders: Int = 0, var fnMessages: Int = 0,
 ) {
     val key: String get() = meterKey.ifEmpty { "$net/$id" }
     val label: String get() = when (net) {
@@ -140,6 +142,7 @@ data class MeshDevice(
         MeshDecoder.GRIDSTREAM -> "%08X".format(id)
         MeshDecoder.SUN -> "%014X".format(id)
         MeshDecoder.FAST -> "106 kbaud"
+        MeshDecoder.FLEXNET -> "%.4f".format(id / 1e6)
         else -> "%02X".format(id)
     }
     /** The clock now, run on from the last frame at its rate (16 bits, wrapping). */
@@ -1230,6 +1233,54 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
         devMap[key] = d
     }
 
+    /** The log, for the other receivers the Meters app runs beside this one. */
+    fun logLine(s: String) = log.add(s)
+
+    /** FlexNet frames heard, and the messages among them, for the network line. */
+    var flexnetFrames = 0; private set
+    var flexnetMessages = 0; private set
+    /**
+     * A frame from a FlexNet base station: its card (one per carrier) counts frames and what they carried, and keeps
+     * the latest messages slot by slot.
+     */
+    fun flexnetFrame(hz: Long, f: FlexnetDecoder.Frame, db: Float) {
+        val ms = now(); val key = "$FLEXNET/$hz"
+        val d = devMap[key] ?: MeshDevice(FLEXNET, hz, firstMs = ms)
+        d.frames++; d.lastMs = ms; flexnetFrames++
+        d.ertKind = "Sensus FlexNet base station"; d.commodity = "network"
+        d.hops = (d.hops + MeshHop(hz, ms)).takeLast(48)
+        d.snr = (d.snr + Math.round(db)).takeLast(60)
+        d.clock = f.frame; d.clockMs = ms; d.clockRate = 0.0
+        if (f.content.isEmpty()) d.fnIdle++
+        d.fnHeaders += f.content.count { it.kind == FlexnetDecoder.Kind.HEADER }
+        val msgs = f.content.filter { it.kind == FlexnetDecoder.Kind.MESSAGE }
+        d.fnMessages += msgs.size; flexnetMessages += msgs.size
+        d.lastHex = FlexnetDecoder.line(f)
+        if (msgs.isNotEmpty()) {
+            val k = "${FlexnetDecoder.where(f)} · ${msgs.joinToString(", ") { "${it.changed} slots" }}"
+            val by = d.fieldsBy.toMutableMap()
+            by[k] = msgs.flatMap { m -> m.slots.mapIndexed { i, x -> MeshField("SLOT $i", FlexnetDecoder.slotText(x)) } }
+            val order = (listOf(k) + d.fieldOrder).toMutableList()
+            while (order.size > 8) by.remove(order.removeAt(order.size - 1))
+            d.fieldsBy = by; d.fieldOrder = order
+        }
+        d.fields = listOf(
+            MeshField("NETWORK", "Sensus FlexNet (utility meters), base station outbound"),
+            MeshField("FREQUENCY", "%.4f MHz".format(hz / 1e6)),
+            MeshField("SIGNAL", "+${Math.round(db)} dB"),
+            MeshField("FRAMES", "${d.frames}"),
+            MeshField("LAST FRAME", "cycle ${f.cycle}, frame ${f.frame} (frames are 1.875 s, 128 to a cycle) · ${FlexnetDecoder.summary(f)}"),
+            MeshField("LEAD WORD", FlexnetDecoder.lead(f)),
+            MeshField("IDLE FRAMES", "${d.fnIdle}"),
+            MeshField("HEADERS", "${d.fnHeaders} (every 8th frame is long: a header, then a message or idle)"),
+            MeshField("MESSAGES", "${d.fnMessages}"),
+            MeshField("WORDS CHECKED", "${f.okB} of ${f.total} in the last frame"),
+            MeshField("SLOTS", "each slot: 21 data bits (checked) / 32 more bits as sent (check bits over the same data: every data word always comes with the same 32, so they carry nothing more)"),
+        ) + d.fieldOrder.flatMap { k2 -> listOf(MeshField("──", "MESSAGE $k2")) + (d.fieldsBy[k2] ?: emptyList()) }
+        devMap[key] = d
+        flush()
+    }
+
     /** Publish the tables now (they otherwise refresh at most four times a second). */
     fun flush() {
         foldGridstream()
@@ -1250,7 +1301,7 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
                 ERT -> true
                 // (a frame whose CRC checked with its utility's seed has its id right the first time)
                 GRIDSTREAM -> d.frames >= 2 || d.addressed >= 3 || d.utility.isNotEmpty()
-                SUN, FAST -> true
+                SUN, FAST, FLEXNET -> true
                 else -> d.frames >= 5 && shown.contains(d.net)
             }
         }.sortedWith(compareByDescending<MeshDevice> { it.lastMs }.thenBy { it.id }).map { it.copy() }
@@ -1275,6 +1326,8 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
         const val FAST = -4
         const val FAST_BAUD = 106_400
         const val FAST_SYNC = 0x39717DF1
+        /** Sensus FlexNet base stations (940-941 MHz), one card per carrier. */
+        const val FLEXNET = -5
         /** The 38.4 kbaud network whose sync word carries a channel byte in its middle: 9C, the channel, 15. */
         const val HOP9C = 0x9C0015
         /** CRC-16 starts of the SUN networks heard (0x1877: the 911.6 MHz network), tried before the standard's own. */

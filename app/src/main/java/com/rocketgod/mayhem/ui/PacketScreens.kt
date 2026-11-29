@@ -88,14 +88,19 @@ import java.util.Locale
  *  screen, so the decoded feed or log under them keeps its share. */
 private fun fitVisual(d: Dims, preferredDp: Float): Dp = minOf(d.dp(preferredDp), maxOf(140.dp, (d.heightDp * 0.30f).dp))
 
-/** A preset frequency as a tile: [title] large, [sub] under it. */
-internal class Preset(val title: String, val sub: String, val hz: Long)
+/** A preset frequency as a tile: [title] large, [sub] under it. A preset can carry a span too ([rate], 0 for none):
+ *  a wider span is narrowed to it (Meters' FlexNet: a narrow span its receivers can follow). */
+internal class Preset(val title: String, val sub: String, val hz: Long, val rate: Int = 0)
 
 /** Presets as a tile row, the one the radio sits on lit. */
 @Composable
 internal fun PresetTiles(accent: Color, presets: List<Preset>, width: Dp = 92.dp, shift: Long = 0L) {
     val freq by SdrEngine.freqHz.collectAsState()
-    TileRow(presets.map { Tile(it.title, it.sub, freq - shift == it.hz) }, accent, width) { SdrEngine.tune(presets[it].hz + shift) }
+    TileRow(presets.map { Tile(it.title, it.sub, freq - shift == it.hz) }, accent, width) {
+        val p = presets[it]
+        if (p.rate > 0 && SdrEngine.rateHz.value > p.rate) SdrEngine.setRate(p.rate)
+        SdrEngine.tune(p.hz + shift)
+    }
 }
 
 /** A short muted note under a row of controls: what the app decodes, and how to get the most from it. */
@@ -539,7 +544,7 @@ private fun PageCard(r: PageRow, accent: Color, f: PagerFilter) {
                         modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(if (capOn) accent else Palette.panel)
                             .clickable { f.capcode = if (capOn) null else p.capcode }.padding(horizontal = d.dp(6f), vertical = d.dp(2f)))
                 } else {
-                    // a ReFLEX frame card: no capcode was decoded, so it shows where in the cycle the frame was
+                    // a card with no capcode: it shows where the protocol placed it
                     Text(p.where, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f),
                         modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(Palette.panel).padding(horizontal = d.dp(6f), vertical = d.dp(2f)))
                 }

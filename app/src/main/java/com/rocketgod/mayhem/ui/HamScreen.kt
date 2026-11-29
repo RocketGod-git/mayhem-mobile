@@ -198,8 +198,8 @@ internal fun HamReadout(accent: Color, meter: Boolean = true) {
         },
         lamp = {
             when {
-                s.mode == Mode.NFM && s.squelch > 0 && !m.open -> Lamp("SQUELCHED", Palette.muted)
-                s.mode == Mode.NFM && s.squelch > 0 -> Lamp("OPEN", Palette.ok)
+                s.mode == Mode.NFM && Ham.sql(s) > 0 && !m.open -> Lamp("SQUELCHED", Palette.muted)
+                s.mode == Mode.NFM && Ham.sql(s) > 0 -> Lamp("OPEN", Palette.ok)
                 else -> Lamp("RX", Palette.ok)
             }
         })

@@ -417,7 +417,7 @@ class FlexDecoder(private val log: PacketLog) : IqProcessor {
     }
 }
 
-/** Pager RX: FLEX (with ReFLEX, the same family of frame) and POCSAG side by side on the same discriminator stream
+/** Pager RX: FLEX and POCSAG side by side on the same discriminator stream
  *  by default (what PDW does on a PC), or just one of them. */
 class PagerDecoder(private val log: PacketLog) : IqProcessor {
     enum class Which(val label: String) { FLEX("FLEX"), POCSAG("POCSAG"), BOTH("FLEX + POCSAG") }
@@ -429,10 +429,6 @@ class PagerDecoder(private val log: PacketLog) : IqProcessor {
      *  frequency error is a DC on the discriminator), which the older single-channel decoder did not. */
     private var pocsag: com.rocketgod.mayhem.core.pager.PocsagDecoder? = null
     private var pocsagRate = 0
-    /** ReFLEX rides with FLEX: each frame it reads goes on the packet log as a line. */
-    private var reflex: com.rocketgod.mayhem.core.pager.ReflexDecoder? = null
-    private var reflexRate = 0
-    private val quiet = object : com.rocketgod.mayhem.core.pager.PagerSink { override fun onPage(p: com.rocketgod.mayhem.core.pager.PagerPage) {} }
     private val sink = object : com.rocketgod.mayhem.core.pager.PagerSink {
         override fun onPage(p: com.rocketgod.mayhem.core.pager.PagerPage) {
             val func = p.where.removePrefix("func ").toIntOrNull() ?: 0
@@ -458,18 +454,13 @@ class PagerDecoder(private val log: PacketLog) : IqProcessor {
     val which: StateFlow<Which> = _which.asStateFlow()
     fun select(w: Which) { _which.value = w }
     override val wantsFm: Boolean get() = true
-    override fun reset(rate: Int) { pocsag = null; pocsagRate = 0; reflex = null; reflexRate = 0; flex = null; flexRate = 0 }
+    override fun reset(rate: Int) { pocsag = null; pocsagRate = 0; flex = null; flexRate = 0 }
     override fun onIq(iq: ByteArray, len: Int, rate: Int) {}
     override fun onFm(samples: FloatArray, n: Int, rate: Int) {
         val w = _which.value
         if (w != Which.POCSAG) {
             if (flex == null || rate != flexRate) { flexRate = rate; flex = com.rocketgod.mayhem.core.pager.FlexDecoder(flexSink, rate.toDouble()) }
             flex!!.push(samples, n)
-            if (reflex == null || rate != reflexRate) {
-                reflexRate = rate
-                reflex = com.rocketgod.mayhem.core.pager.ReflexDecoder(quiet, rate.toDouble()).also { d -> d.onFrame = { f -> log.add(f.line) } }
-            }
-            reflex!!.push(samples, n)
         }
         if (w != Which.FLEX) {
             if (pocsag == null || rate != pocsagRate) { pocsagRate = rate; pocsag = com.rocketgod.mayhem.core.pager.PocsagDecoder(sink, rate.toDouble()) }

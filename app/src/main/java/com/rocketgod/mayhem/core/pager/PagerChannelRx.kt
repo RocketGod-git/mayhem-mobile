@@ -8,14 +8,20 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** What a channel's discriminator feeds: the pager decoders, or another app's (the Meters app's FlexNet decoder). */
+fun interface FmSink { fun push(xs: FloatArray, n: Int) }
+
 /**
- * One pager channel cut out of the SDR's wide IQ stream: mixed to baseband by a numerically controlled oscillator,
+ * One narrow channel cut out of the SDR's wide IQ stream: mixed to baseband by a numerically controlled oscillator,
  * filtered and decimated in two FIR stages (to ~240 kHz, then to ~48 kHz with a channel filter tight enough that
- * the next 25 kHz channel is gone), FM-discriminated, and fed to a FLEX, a POCSAG and a ReFLEX decoder. Several of these
- * run on one buffer, so one SDR listens to every busy pager channel in its window at once.
+ * the next 25 kHz channel is gone), FM-discriminated, and fed to its decoders (a FLEX and a POCSAG decoder unless
+ * [sinksAt] makes others, for the channel's output rate). Several of these run on one buffer, so one SDR listens to
+ * every busy pager channel in its window at once. [cutHz]: the channel filter's cutoff (10 kHz: the next 25 kHz pager
+ * channel is gone).
  */
-class PagerChannelRx(val hz: Long, sink: PagerSink) {
-    private val sink = sink
+class PagerChannelRx(hz: Long, private val sink: PagerSink, private val sinksAt: ((Double) -> List<FmSink>)? = null,
+                     private val cutHz: Double = 10_000.0) {
+    var hz = hz; private set
     var outRate = 0.0; private set
     private var rate = 0
     private var center = 0L
@@ -28,9 +34,7 @@ class PagerChannelRx(val hz: Long, sink: PagerSink) {
     private var h2i = FloatArray(2); private var h2q = FloatArray(2); private var p2 = 0; private var c2 = 0
     private var lastI = 0f; private var lastQ = 0f
     private var out = FloatArray(4096); private var nOut = 0
-    private var flex: FlexDecoder? = null
-    private var pocsag: PocsagDecoder? = null
-    private var reflex: ReflexDecoder? = null
+    private var sinks: List<FmSink> = emptyList()
     private var pow = 0.0
     /** Channel power after the channel filter, dB relative to full scale (for the UI's signal bar). */
     val powerDb: Double get() = 10.0 * ln(pow + 1e-12) / ln(10.0) - 42.0
@@ -45,14 +49,21 @@ class PagerChannelRx(val hz: Long, sink: PagerSink) {
             d2 = maxOf(1, (inter / 48_000.0).roundToInt())
             outRate = inter / d2
             t1 = lowpass(5 * d1 + 1, 50_000.0 / rate)
-            t2 = lowpass(127, 10_000.0 / inter)
+            t2 = lowpass(127, cutHz / inter)
             h1i = FloatArray(t1.size * 2); h1q = FloatArray(t1.size * 2); p1 = 0; c1 = 0
             h2i = FloatArray(t2.size * 2); h2q = FloatArray(t2.size * 2); p2 = 0; c2 = 0
-            flex = FlexDecoder(sink, outRate)
-            pocsag = PocsagDecoder(sink, outRate)
-            reflex = ReflexDecoder(sink, outRate)
+            sinks = sinksAt?.invoke(outRate) ?: FlexDecoder(sink, outRate).let { f -> PocsagDecoder(sink, outRate).let { p ->
+                listOf(FmSink { xs, n -> f.push(xs, n) }, FmSink { xs, n -> p.push(xs, n) }) } }
         }
         val w = -2.0 * PI * (hz - center) / rate
+        sr = cos(w); si = sin(w)
+    }
+
+    /** Moves the channel to [to] without disturbing its filters or decoders. */
+    fun retune(to: Long) {
+        hz = to
+        if (rate == 0) return
+        val w = -2.0 * PI * (to - center) / rate
         sr = cos(w); si = sin(w)
     }
 
@@ -95,9 +106,7 @@ class PagerChannelRx(val hz: Long, sink: PagerSink) {
     private fun drain() {
         if (nOut == 0) return
         tap?.invoke(out, nOut)
-        flex?.push(out, nOut)
-        pocsag?.push(out, nOut)
-        reflex?.push(out, nOut)
+        for (d in sinks) d.push(out, nOut)
         nOut = 0
     }
 

@@ -91,6 +91,7 @@ fun MetersScreen(accent: Color) {
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(100); value = System.currentTimeMillis() } }.value
 
     val ertCount = devices.count { it.net == MeshDecoder.ERT }
+    val fnCount = devices.count { it.net == MeshDecoder.FLEXNET }
     val mapItems = devices.mapNotNull { dv ->
         val la = dv.lat; val lo = dv.lon
         if (la != null && lo != null) GeoItem(dv.key, la, lo, dv.label, GeoItem.Kind.DEVICE) else null
@@ -153,7 +154,8 @@ fun MetersScreen(accent: Color) {
     PacketFrame(accent, Apps.metersLog, tag = "METERS", title = "UTILITY METERS", roomy = true, waterfall = wf,
         onWaterfall = { Apps.setWaterfall(MayhemApp.ERT, !wf) }, controls = {
         PresetTiles(accent, listOf(Preset("904.0", "low", 904_000_000L), Preset("911.6", "lower mid", 911_600_000L), Preset("916.0", "mid", 916_000_000L),
-            Preset("920.0", "upper mid", 920_000_000L), Preset("925.0", "high", 925_000_000L), Preset("868.6 EU", "M-Bus", 868_600_000L)))
+            Preset("920.0", "upper mid", 920_000_000L), Preset("925.0", "high", 925_000_000L), Preset("868.6 EU", "M-Bus", 868_600_000L),
+            Preset("940.6", "FlexNet", 940_600_000L, 2_000_000)))
         val why = Radio.rateWhy(MeshDecoder.RATE)
         val whyWide = Radio.rateWhy(MeshDecoder.WIDE)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
@@ -172,10 +174,11 @@ fun MetersScreen(accent: Color) {
         // the log is a tab of its own (LOG), so the cards and the waterfall share the height between them
         Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Column(verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
-                if (nets.isEmpty() && ertCount == 0) Text(if (bursts > 0) "$bursts bursts heard, no network locked yet" else "watching the band for meters",
+                if (nets.isEmpty() && ertCount == 0 && fnCount == 0) Text(if (bursts > 0) "$bursts bursts heard, no network locked yet" else "watching the band for meters",
                     color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                 for (n in nets.take(3)) NetLine(n, accent)
                 if (ertCount > 0) Text("METERS · ${meterCounts(devices)}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
+                if (fnCount > 0) Text("FLEXNET · $fnCount base station${if (fnCount == 1) "" else "s"}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
             }
             switcher(true, Modifier.fillMaxWidth())
             stage(Modifier.fillMaxWidth().weight(1f))
@@ -221,6 +224,7 @@ private fun MeshDetail(dev: MeshDevice, accent: Color, modifier: Modifier, onMap
         MeshDecoder.ERT -> meterKind(dev.commodity)
         MeshDecoder.GRIDSTREAM -> "GRIDSTREAM METER"
         MeshDecoder.SUN -> "802.15.4g NODE"
+        MeshDecoder.FLEXNET -> "FLEXNET BASE STATION"
         else -> "MESH NODE · ${MeshDecoder.syncName(dev.net)}"
     }
     Column(modifier.fillMaxWidth().clip(shape).background(Palette.panel.copy(alpha = 0.94f))
@@ -270,6 +274,7 @@ private fun MeshDeviceCard(dev: MeshDevice, accent: Color, centerHz: Long, rate:
     val ert = dev.net == MeshDecoder.ERT
     val gs = dev.net == MeshDecoder.GRIDSTREAM
     val sun = dev.net == MeshDecoder.SUN
+    val fn = dev.net == MeshDecoder.FLEXNET
     Column(Modifier.fillMaxWidth().alpha(if (live) 1f else 0.8f).clip(shape)
         .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.10f + 0.14f * flash), Palette.panel)))
         .border(if (selected) 2.5.dp else (1 + 1.4f * flash).dp, accent.copy(alpha = if (selected) 1f else 0.22f + 0.7f * flash), shape)
@@ -278,9 +283,9 @@ private fun MeshDeviceCard(dev: MeshDevice, accent: Color, centerHz: Long, rate:
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             Text(dev.label, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(if (dev.label.length > 2) 18f else 30f))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(if (ert) meterKind(dev.commodity) else if (gs) "GRIDSTREAM METER" else if (sun) "802.15.4g NODE" else "TRANSMITTER", color = Palette.ink, fontFamily = Mono,
+                Text(if (ert) meterKind(dev.commodity) else if (gs) "GRIDSTREAM METER" else if (sun) "802.15.4g NODE" else if (fn) "FLEXNET BASE STATION" else "TRANSMITTER", color = Palette.ink, fontFamily = Mono,
                     fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1)
-                Text(if (ert) dev.ertKind else if (gs) (if (dev.utility.isNotEmpty()) dev.utility.replace(UTILITY_PLACE, "") else if (dev.lat != null) "POSITION ON AIR" else "LANDIS+GYR") else if (sun) "NET " + (dev.fields.firstOrNull { it.name == "NETWORK ID" }?.value ?: "").replace(" ", "") else "NET ${MeshDecoder.syncName(dev.net)}",
+                Text(if (ert) dev.ertKind else if (gs) (if (dev.utility.isNotEmpty()) dev.utility.replace(UTILITY_PLACE, "") else if (dev.lat != null) "POSITION ON AIR" else "LANDIS+GYR") else if (sun) "NET " + (dev.fields.firstOrNull { it.name == "NETWORK ID" }?.value ?: "").replace(" ", "") else if (fn) "SENSUS · 940 MHz" else "NET ${MeshDecoder.syncName(dev.net)}",
                     color = if (dev.lat != null) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
                 if (dev.address >= 0) Text("NODE ID %06X · %d".format(dev.address, dev.address), color = accent, fontFamily = Mono,
                     fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1)
@@ -319,12 +324,16 @@ private fun MeshDeviceCard(dev: MeshDevice, accent: Color, centerHz: Long, rate:
                     Text(if (dev.clock >= 0) "%02X".format(dev.clock) else "--", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
                     Text("FRAME COUNTER", color = Palette.muted, fontFamily = Mono,
                         fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
+                } else if (fn) {
+                    Text("F%03d".format(dev.clock), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
+                    Text("${dev.fnMessages} MESSAGES · ${dev.fnHeaders} HEADERS", color = Palette.muted, fontFamily = Mono,
+                        fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
                 } else {
                     Text(if (c >= 0) "%04X".format(c) else "----", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
                     Text(if (dev.clockRate != 0.0) "HOP CLOCK %+.0f/s".format(dev.clockRate) else "HOP CLOCK", color = Palette.muted, fontFamily = Mono,
                         fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
                 }
-                Text("%d · %.1f/s".format(dev.frames, dev.perSecond()), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                Text(if (fn) "${dev.frames} frames" else "%d · %.1f/s".format(dev.frames, dev.perSecond()), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold,
                     fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(3f)))
             }
         }

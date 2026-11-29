@@ -105,6 +105,21 @@ private fun bleAgo(ms: Long): String = when {
 /** Live while it keeps advertising: phones and tags send several times a second, so ten quiet seconds means gone. */
 private const val BLE_LIVE_MS = 10_000L
 
+/** How long HOP listens to each advertising channel. Advertisers send on all three in turn every 20 ms to 10 s. */
+private const val BLE_HOP_MS = 2500L
+/** One color per advertising channel, on the channel tiles and on each card's tags. */
+private fun bleChColor(ch: Int): Color = when (ch) { 37 -> Color(0xFF4F9DFF); 38 -> Color(0xFF3DDC84); 39 -> Color(0xFFFFB547); else -> Palette.muted }
+/** The advertising channels a device was heard on (from its kept advertisements). */
+private fun bleChannels(dv: BleDevice): List<Int> = listOf(37, 38, 39).filter { ch -> dv.history.any { it.ch == ch } }
+
+/** An advertising channel's colored tag. */
+@Composable
+private fun BleChTag(ch: Int) {
+    val d = rememberDims()
+    Text("$ch", color = Color(0xFF0B0F16), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1,
+        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(bleChColor(ch)).padding(horizontal = d.dp(4f)))
+}
+
 /** The card stage's switcher: the cards or the log, with PAUSE and CLEAR beside it. */
 @Composable
 private fun StageBar(labels: List<String>, view: Int, accent: Color, paused: Boolean, onView: (Int) -> Unit, onPause: () -> Unit, onClear: () -> Unit,
@@ -218,6 +233,18 @@ fun BtleScreen(accent: Color) {
     var sel by rememberSaveable { mutableStateOf("") }
     var held by remember { mutableStateOf<List<BleDevice>?>(null) }
     var heldLog by remember { mutableStateOf<List<String>?>(null) }
+    // HOP: the receiver steps through the three advertising channels (they are 24 to 78 MHz apart, wider than any span)
+    var hop by rememberSaveable { mutableStateOf(false) }
+    // show only the devices heard on this advertising channel (0: all)
+    var chFilter by rememberSaveable { mutableIntStateOf(0) }
+    fun setChannel(ch: Int) { Apps.btle.channel = ch; SdrEngine.tune(BtleDecoder.channelFreq(ch)) }
+    LaunchedEffect(hop) {
+        while (hop) {
+            delay(BLE_HOP_MS)
+            val ch = Apps.btle.channel
+            setChannel(if (ch == 37) 38 else if (ch == 38) 39 else 37)
+        }
+    }
     // where you are, so a tracker still heard after you have moved is flagged too; only when location is already allowed
     LaunchedEffect(Unit) { Geo.start(ctx) }
     LaunchedEffect(fix) { Apps.blePos = fix?.let { BlePos(it.first, it.second) } }
@@ -232,7 +259,7 @@ fun BtleScreen(accent: Color) {
             delay(250)
         }
     }.value
-    val devs = held ?: live
+    val devs = (held ?: live).let { all -> if (chFilter != 0) all.filter { dv -> dv.history.any { it.ch == chFilter } } else all }
     val alerts = live.filter { it.alert.isNotEmpty() }
     val picked = live.firstOrNull { it.mac == sel }
 
@@ -249,20 +276,28 @@ fun BtleScreen(accent: Color) {
         },
         controls = {
             val chans = intArrayOf(37, 38, 39)
-            TileRow(chans.map { ch -> val hz = BtleDecoder.channelFreq(ch); Tile("CH $ch", "${hz / 1_000_000} MHz", freq == hz) }, accent, width = 104.dp) { i ->
-                val ch = chans[i]; Apps.btle.channel = ch; SdrEngine.tune(BtleDecoder.channelFreq(ch))
+            TileRow(chans.map { ch -> val hz = BtleDecoder.channelFreq(ch); Tile("$ch", "${hz / 1_000_000} MHz", freq == hz && !hop, tag = bleChColor(ch)) } +
+                Tile("HOP", "${BLE_HOP_MS / 1000.0} s each", hop), accent, width = 104.dp) { i ->
+                if (i == chans.size) hop = !hop else { hop = false; setChannel(chans[i]) }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
+                RowLabel("SHOW")
+                val opts = listOf(0, 37, 38, 39)
+                SegBar(opts.map { if (it == 0) "ALL" else "CH $it" }, opts.indexOf(chFilter), accent, Modifier.weight(1f)) { chFilter = opts[it] }
             }
             if (alerts.isNotEmpty()) BleWarn(if (alerts.size == 1) "⚠ ${alerts[0].alert}" else "⚠ ${alerts.size} TRACKERS ARE STAYING NEAR YOU", big = true)
         },
         body = {
-            StageBar(listOf("DEVICES ${live.size}", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
+            StageBar(listOf("DEVICES ${devs.size}", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
                 onPause = { if (held == null) { held = live; heldLog = snap.lines } else { held = null; heldLog = null } },
                 onClear = { Apps.bleClear(); sel = ""; if (held != null) { held = emptyList(); heldLog = emptyList() } },
             )
             if (view == 1) {
                 LogList(heldLog ?: snap.lines, Modifier.fillMaxWidth().weight(1f), total = if (heldLog == null) snap.total else null, accent = accent, emptyKey = "btle")
             } else Box(Modifier.fillMaxWidth().weight(1f)) {
-                val note = "One card per device, by its address: the maker from its manufacturer ID, the type from what it advertises (Find My, Tile, SmartTag, " +
+                val note = "BLE advertises on three channels, 2402, 2426 and 2480 MHz: farther apart than any radio's span, so one is heard at a time. " +
+                    "HOP steps through all three; each card's colored tags show the channels its device was heard on, and SHOW narrows the list to one channel. " +
+                    "One card per device, by its address: the maker from its manufacturer ID, the type from what it advertises (Find My, Tile, SmartTag, " +
                     "Find Hub, iBeacon, Eddystone, Fast Pair, AirPods, phones, watches). A tracker that stays near you for 20 minutes, or is still there after " +
                     "you move 500 m (with location allowed), is flagged. Phones and tags change their random address every 15 minutes or so, so one phone can " +
                     "show up as several cards over time."
@@ -313,8 +348,11 @@ private fun BleCard(dv: BleDevice, accent: Color, now: Long, selected: Boolean, 
             Text("${dv.count} packets", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(3f)))
         }
         RssiSpark(dv.rssi, accent, Modifier.fillMaxWidth().height(d.dp(24f)))
-        Text("${dv.mac} · ${if (dv.random) "random" else "public"} · first ${bleAgo(now - dv.firstMs)}", color = Palette.muted, fontFamily = Mono,
-            fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+            for (ch in bleChannels(dv)) BleChTag(ch)
+            Text("${dv.mac} · ${if (dv.random) "random" else "public"} · first ${bleAgo(now - dv.firstMs)}", color = Palette.muted, fontFamily = Mono,
+                fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -325,6 +363,7 @@ private fun BleDetail(dv: BleDevice, accent: Color, now: Long, modifier: Modifie
     val kind = kindLabel(dv.kind)
     val edge = if (dv.alert.isNotEmpty()) Palette.danger else accent
     val more = buildList {
+        add("Channels" to listOf(37, 38, 39).joinToString(" · ") { ch -> "$ch: ${dv.history.count { it.ch == ch }}" } + " (of the ${dv.history.size} advertisements kept)")
         add("First heard" to "${clockOf(dv.firstMs)} · ${bleAgo(now - dv.firstMs)}")
         add("Last heard" to "${clockOf(dv.lastMs)} · ${bleAgo(now - dv.lastMs)}")
         if (dv.firstPos != null) add("Moved with you" to Units.fmtDist(dv.movedM / 1000))
@@ -338,7 +377,7 @@ private fun BleDetail(dv: BleDevice, accent: Color, now: Long, modifier: Modifie
                 val narrow = d.widthDp < 560
                 for (h in dv.history.asReversed()) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                     Text(clockOf(h.ms), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, modifier = Modifier.width(d.dp(if (narrow) 62f else 70f)))
-                    Text("CH ${h.ch}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, modifier = Modifier.width(d.dp(36f)))
+                    Box(Modifier.width(d.dp(36f))) { BleChTag(h.ch) }
                     Text("${Math.round(h.db)} dB", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, modifier = Modifier.width(d.dp(42f)))
                     if (!narrow) Text(h.pduType, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, modifier = Modifier.width(d.dp(110f)))
                     Text(h.raw, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
@@ -422,6 +461,18 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false) {
     var focusKey by remember { mutableIntStateOf(0) }
     var held by remember { mutableStateOf<List<AcRow>?>(null) }
     var heldLog by remember { mutableStateOf<List<String>?>(null) }
+    // HOP: the receiver steps through the three advertising channels (they are 24 to 78 MHz apart, wider than any span)
+    var hop by rememberSaveable { mutableStateOf(false) }
+    // show only the devices heard on this advertising channel (0: all)
+    var chFilter by rememberSaveable { mutableIntStateOf(0) }
+    fun setChannel(ch: Int) { Apps.btle.channel = ch; SdrEngine.tune(BtleDecoder.channelFreq(ch)) }
+    LaunchedEffect(hop) {
+        while (hop) {
+            delay(BLE_HOP_MS)
+            val ch = Apps.btle.channel
+            setChannel(if (ch == 37) 38 else if (ch == 38) 39 else 37)
+        }
+    }
     // where you are (the map's home, and positions that cannot be this aircraft's), and the airport list
     LaunchedEffect(Unit) { Geo.start(ctx); Airports.load(ctx) }
     val home = fix?.let { LatLon(it.first, it.second) }

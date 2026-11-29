@@ -65,7 +65,10 @@ object Ham {
         val agc: AgcMode = AgcMode.SLOW,
         val nr: Boolean = false,
         val anf: Boolean = false,
-        val squelch: Int = 6,
+        /** FM squelch, dB over the floor (0: off, every signal heard). */
+        val squelch: Int = 0,
+        /** The Satellites app's own FM squelch, kept apart from Ham Radio's: off by default, since a pass is weak and brief. */
+        val satSquelch: Int = 0,
         val volume: Float = 1f,
         /** Listening on the repeater input; [back] is the output to return to. */
         val rev: Boolean = false,
@@ -378,6 +381,9 @@ object Ham {
     fun toggleNr() = update { it.copy(nr = !it.nr) }
     fun toggleAnf() = update { it.copy(anf = !it.anf) }
     fun setSquelch(db: Int) = update { it.copy(squelch = db) }
+    fun setSatSquelch(db: Int) = update { it.copy(satSquelch = db) }
+    /** The FM squelch the receiver runs: Satellites' own while that app has it, else Ham Radio's. */
+    fun sql(s: State = _state.value): Int = if (host == Host.SAT) s.satSquelch else s.squelch
     fun setVolume(v: Float) { update { it.copy(volume = v) }; if (monitoring) monitorSend() }
 
     /** Jump to a band's calling frequency in the mode it expects. */
@@ -422,7 +428,7 @@ object Ham {
                 agc = s.agc,
                 nr = s.nr,
                 anf = s.anf,
-                squelchDb = if (s.mode == Mode.NFM) s.squelch else 0,
+                squelchDb = if (s.mode == Mode.NFM) sql(s) else 0,
                 volume = s.volume,
             )
         )

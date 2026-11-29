@@ -118,6 +118,12 @@ private fun SatTrack(accent: Color) {
             ToggleBox(if (u.track) "LISTENING · DOPPLER ON" else "LISTEN · TRACK DOPPLER", u.track, accent, Modifier.weight(2f).fillMaxHeight()) { Sats.toggleTrack() }
             ToggleBox("REFRESH TLE", false, accent, Modifier.weight(1f).fillMaxHeight()) { Sats.refreshTles() }
         }
+        // the satellites' own FM squelch: OFF hears everything, even a signal too weak to open it
+        Row(Modifier.fillMaxWidth().padding(top = d.dp(8f)), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
+            val steps = listOf(0, 3, 6, 10, 15)
+            RowLabel("SQL")
+            SegBar(steps.map { if (it == 0) "OFF" else "$it" }, steps.indexOf(s.satSquelch), accent, Modifier.weight(1f)) { Ham.setSatSquelch(steps[it]) }
+        }
         val radio by com.rocketgod.mayhem.core.Radio.kind.collectAsState()
         if (svc.up != null && radio == com.rocketgod.mayhem.core.Radio.Kind.RTLSDR) Box(Modifier.padding(top = d.gap)) { ReceiveOnlyNote(accent) }
         else if (svc.up != null) {

@@ -263,8 +263,9 @@ fun VolumeMuteCard(key: String, accent: Color) {
     }
 }
 
-/** One tile in a [TileRow]: a name, a line under it (a range, a frequency), lit when it is where you are. */
-class Tile(val title: String, val sub: String, val on: Boolean, val dim: Boolean = false)
+/** One tile in a [TileRow]: a name, a line under it (a range, a frequency), lit when it is where you are. [tag]: the
+ *  name sits on a chip of that color (BLE's advertising channels). */
+class Tile(val title: String, val sub: String, val on: Boolean, val dim: Boolean = false, val tag: Color? = null)
 
 /**
  * Tiles in one scrolling row, the lit one scrolled into view: bands, presets, channels. Each is [width] wide so a
@@ -295,7 +296,10 @@ fun TileRow(tiles: List<Tile>, accent: Color, width: Dp = 74.dp, onPick: (Int) -
                 }
                 .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onPick(i) }
                 .padding(horizontal = d.dp(8f), vertical = d.dp(6f))) {
-                Text(t.title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+                val tag = t.tag
+                if (tag != null) Text(t.title, color = Color(0xFF0B0F16), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+                    modifier = Modifier.clip(RoundedCornerShape(d.dp(4f))).background(tag).padding(horizontal = d.dp(5f)))
+                else Text(t.title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
                 Text(t.sub, color = if (t.on) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
             }
         }
