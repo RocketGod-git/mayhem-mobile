@@ -21,7 +21,9 @@ import kotlin.math.sqrt
 
 /**
  * Analog repeater signaling, one transmission at a time: carrier cut, CW ID, selcall (ZVEI1/2/3, CCIR1/2, EEA, EIA),
- * 2-tone pages, MDC-1200, FleetSync I and II, other 1200 and 2400 baud bursts, CTCSS and its reverse burst, DCS and its turn-off code,
+ * 2-tone pages, MDC-1200, FleetSync I and II, marine DSC (ITU-R M.493 on VHF channel 70: 1200 baud on 1300 Hz, a 1, and
+ * 2100 Hz, ten bits a symbol, the phasing, every symbol on DX and again on RX, checked by the ECC; laid out as SDRangel's
+ * DSC decoder reads it), other 1200 and 2400 baud bursts, CTCSS and its reverse burst, DCS and its turn-off code,
  * the courtesy tone and its fingerprint, the tail, time-outs and kerchunks. The same as the web's
  * dsp/hamid/analog.ts, step for step, so every platform reads the same.
  */
@@ -43,6 +45,8 @@ data class AnalogTx(
     val ctcss: Double, val dcs: Int, val reverseBurst: Int, val dcsTurnOff: Boolean,
     val courtesy: CourtesyTone?, val cw: CwId?,
     val selcall: List<Selcall>, val twoTone: List<TwoTone>, val mdc: List<MdcPacket>, val fleetsync: List<FleetSync>, val data: List<DataBurst>,
+    /** Marine DSC calls (VHF channel 70). */
+    val dsc: List<DscCall>,
     val timeout: Boolean, val kerchunk: Boolean,
     /** A carrier with no voice and no signaling, keyed [KERCHUNK_MAX_S] to [NO_VOICE_MAX_S]: too long for a kerchunk. */
     val noVoice: Boolean = false,
@@ -382,6 +386,162 @@ fun decodeMdc(y: FloatArray, from: Int, to: Int, rate: Double, t0S: Double): Lis
         ph++
     }
     return out
+}
+
+// ------------------------------------------------------------------------------------------------ marine DSC
+/**
+ * A marine DSC call: its format and category by name, the station called (MMSI, or "" for all ships), the caller,
+ * the telecommands, and for distress the vessel in distress, the nature, its position and the time (UTC).
+ */
+data class DscCall(
+    val format: Int, val formatName: String, var category: Int = -1, var categoryName: String = "", var to: String = "", var from: String = "",
+    var tc1: String = "", var tc2: String = "", var distressId: String = "", var nature: String = "", var lat: Double? = null, var lon: Double? = null,
+    var time: String = "", var channel: String = "", val eos: String = "", val atS: Double = 0.0,
+)
+private val DSC_FORMATS = mapOf(102 to "GEOGRAPHIC AREA", 112 to "DISTRESS", 114 to "GROUP", 116 to "ALL SHIPS", 120 to "INDIVIDUAL", 123 to "INDIVIDUAL AUTOMATIC")
+private val DSC_CATEGORIES = mapOf(100 to "ROUTINE", 108 to "SAFETY", 110 to "URGENCY", 112 to "DISTRESS")
+private val DSC_NATURE = mapOf(100 to "FIRE, EXPLOSION", 101 to "FLOODING", 102 to "COLLISION", 103 to "GROUNDING", 104 to "LISTING, CAPSIZING", 105 to "SINKING", 106 to "DISABLED AND ADRIFT",
+    107 to "UNDESIGNATED", 108 to "ABANDONING SHIP", 109 to "PIRACY OR ARMED ATTACK", 110 to "MAN OVERBOARD", 112 to "EPIRB EMISSION")
+private val DSC_TC1 = mapOf(100 to "FM VOICE", 101 to "FM VOICE DUPLEX", 103 to "POLLING", 104 to "UNABLE TO COMPLY", 105 to "END OF CALL", 106 to "DATA", 109 to "SSB VOICE",
+    110 to "DISTRESS ACKNOWLEDGMENT", 112 to "DISTRESS RELAY", 113 to "TELEX FEC", 115 to "TELEX ARQ", 118 to "TEST", 121 to "POSITION UPDATE", 126 to "NO INFORMATION")
+private val DSC_TC2 = mapOf(100 to "NO REASON", 101 to "CONGESTION", 102 to "BUSY", 103 to "QUEUED", 104 to "BARRED", 105 to "NO OPERATOR", 106 to "OPERATOR UNAVAILABLE",
+    107 to "EQUIPMENT DISABLED", 108 to "UNABLE TO USE CHANNEL", 109 to "UNABLE TO USE MODE", 110 to "NOT PARTY TO CONFLICT", 111 to "MEDICAL TRANSPORT", 112 to "PAY PHONE",
+    113 to "FAX", 126 to "NO INFORMATION")
+private val DSC_EOS = mapOf(117 to "ACK REQUESTED", 122 to "ACK", 127 to "END")
+private fun dscEnd(v: Int) = v == 117 || v == 122 || v == 127
+/** A DSC symbol's ten bits (a 1 is 1300 Hz) to its value, or -1 when its zero count does not match. */
+fun dscSymbol(bits: IntArray, at: Int): Int {
+    var v = 0; var zeros = 0
+    for (i in 0 until 7) { val b = bits[at + i] and 1; v = v or (b shl i); if (b == 0) zeros++ }
+    val chk = ((bits[at + 7] and 1) shl 2) or ((bits[at + 8] and 1) shl 1) or (bits[at + 9] and 1)
+    return if (chk == zeros) v else -1
+}
+/** A symbol's ten bits as sent. */
+fun dscBits(v: Int): List<Int> {
+    val out = ArrayList<Int>(); var zeros = 0
+    for (i in 0 until 7) { val b = (v shr i) and 1; out.add(b); if (b == 0) zeros++ }
+    out.add((zeros shr 2) and 1); out.add((zeros shr 1) and 1); out.add(zeros and 1)
+    return out
+}
+/**
+ * A whole DSC transmission as sent (the dot pattern, the phasing, every message symbol on DX and again on RX two
+ * symbols later, the closing EOS on DX), as bits, for the tests' transmitter. [msg]: format twice, the fields, EOS, ECC.
+ */
+fun dscTransmission(msg: List<Int>): List<Int> {
+    val eos = msg[msg.size - 2]
+    val dx = listOf(125, 125, 125, 125, 125, 125) + msg + listOf(eos, eos)
+    val rx = listOf(111, 110, 109, 108, 107, 106, 105, 104) + msg
+    val bits = ArrayList<Int>(); for (i in 0 until 20) bits.add(if (i and 1 == 1) 0 else 1)
+    for (i in 0 until max(dx.size, rx.size)) { bits.addAll(dscBits(dx.getOrNull(i) ?: eos)); bits.addAll(dscBits(rx.getOrNull(i) ?: eos)) }
+    return bits
+}
+/** The ECC of a message (format twice, the fields, EOS): what goes after it. */
+fun dscEcc(msg: List<Int>): Int { var e = 0; for (i in 1 until msg.size) e = e xor msg[i]; return e }
+private fun dig2(v: Int) = v.toString().padStart(2, '0')
+/** A message (format twice, then the fields, EOS, ECC) to a call, or null when the ECC or a field fails. */
+fun dscParse(m: List<Int>, atS: Double = 0.0): DscCall? {
+    val eosAt = m.indices.firstOrNull { it >= 8 && dscEnd(m[it]) } ?: return null
+    if (eosAt + 1 >= m.size) return null
+    var ecc = 0; for (k in 1..eosAt) ecc = ecc xor m[k]
+    if (ecc != m[eosAt + 1]) return null
+    val fmt = m[0]; val fmtName = DSC_FORMATS[fmt] ?: return null; if (m[1] != fmt) return null
+    var i = 2
+    fun digits(n: Int): String? { val sb = StringBuilder(); for (k in 0 until n) { val v = m.getOrNull(i++); if (v == null || v > 99) return null; sb.append(dig2(v)) }; return sb.toString() }
+    fun mmsi(d: String?) = d?.substring(0, 9)
+    val call = DscCall(fmt, fmtName, eos = DSC_EOS[m[eosAt]] ?: "", atS = atS)
+    if (fmt == 102 || fmt == 114 || fmt == 120 || fmt == 123) { val a = digits(5) ?: return null; call.to = if (fmt == 102) a else a.substring(0, 9) }
+    if (fmt != 112) { call.category = m.getOrElse(i++) { -1 }; call.categoryName = DSC_CATEGORIES[call.category] ?: ""; if (call.categoryName.isEmpty()) return null }
+    else { call.category = 112; call.categoryName = "DISTRESS" }
+    call.from = mmsi(digits(5)) ?: return null
+    // a position: quadrant (0 NE, 1 NW, 2 SE, 3 SW), latitude degrees and minutes, longitude degrees and minutes
+    fun pos(): Boolean {
+        val d = digits(5) ?: return false
+        if (d == "9999999999") return true
+        val q = d.substring(0, 1).toInt(); val lat = d.substring(1, 3).toInt() + d.substring(3, 5).toInt() / 60.0; val lon = d.substring(5, 8).toInt() + d.substring(8, 10).toInt() / 60.0
+        if (q > 3 || lat > 90 || lon > 180) return false
+        call.lat = if (q >= 2) -lat else lat; call.lon = if (q == 1 || q == 3) -lon else lon
+        return true
+    }
+    // nature, position, time (8888 when not known) and the telecommand for the communications that follow
+    fun distress(): String? {
+        val n = m.getOrElse(i++) { -1 }; call.nature = DSC_NATURE[n] ?: ""; if (call.nature.isEmpty()) return null
+        if (!pos()) return null
+        val t = digits(2) ?: return null; if (t != "8888") call.time = "${t.substring(0, 2)}:${t.substring(2)}"
+        return DSC_TC1[m.getOrElse(i++) { -1 }] ?: ""
+    }
+    if (fmt == 112) { val tc = distress(); if (tc == null || i != eosAt) return null; call.tc1 = tc; return call }
+    call.tc1 = DSC_TC1[m.getOrElse(i++) { -1 }] ?: ""; if (call.tc1.isEmpty()) return null
+    if (call.category == 112) {
+        // a distress acknowledgment or relay: the vessel in distress and its alert
+        call.distressId = mmsi(digits(5)) ?: return null
+        call.tc2 = distress() ?: return null
+        return call
+    }
+    val t2 = m.getOrElse(i) { -1 }; call.tc2 = DSC_TC2[t2] ?: DSC_TC1[t2] ?: ""; i++
+    // the working channel or frequency (three symbols; 126 three times is none; a position when it starts with 55)
+    if (i + 3 <= eosAt) {
+        if (m[i] == 55) pos()
+        else if (!(m[i] == 126 && m[i + 1] == 126 && m[i + 2] == 126)) {
+            val d = digits(3)
+            if (d != null && d[0] == '9') call.channel = "VHF ${d.substring(2).toInt()}"
+            else if (d != null && d[0] in "012") call.channel = "${String.format(Locale.US, "%.4f", d.toInt() * 100 / 1e6)} MHz"
+        }
+    }
+    return call
+}
+/** DSC calls in a stretch of audio at [rate]: both tone senses are tried, and each bit phase. */
+fun decodeDsc(y: FloatArray, from: Int, to: Int, rate: Double, t0S: Double): List<DscCall> {
+    val sps = rate / 1200; val nb = floor((to - from - sps) / sps).toInt()
+    if (nb < 200) return emptyList()
+    val C = fskDemod(y, from, to, rate, 1700.0, 1200.0); val out = ArrayList<DscCall>()
+    var ph = 0
+    while (ph < 8 && out.isEmpty()) {
+        val d = DoubleArray(nb) { k -> cumAt(C, ph * sps / 8 + (k + 1) * sps) - cumAt(C, ph * sps / 8 + k * sps) }
+        for (sense in intArrayOf(1, -1)) {
+            // 2100 Hz, the 0, is above the mixer's 1700 Hz
+            val bits = IntArray(nb) { if (d[it] * sense < 0) 1 else 0 }
+            var o = 0
+            while (o + 200 <= bits.size && out.isEmpty()) {
+                fun s(k: Int) = if (k >= 0 && o + 10 * k + 10 <= bits.size) dscSymbol(bits, o + 10 * k) else -1
+                // a DX phasing 125, an RX phasing symbol after it, then the next pair with RX one lower
+                val b = s(1)
+                if (s(0) != 125 || b < 105 || b > 111 || s(2) != 125 || s(3) != b - 1) { o++; continue }
+                // the stream's first DX phasing symbol: RX 111 is the second symbol of the stream
+                val start = 1 - 2 * (111 - b) - 1
+                fun sym(k: Int) = s(start + k)
+                val msg = ArrayList<Int>()
+                for (t in 0 until 40) {
+                    val dx = sym(12 + 2 * t); val rx = sym(17 + 2 * t); val v = if (dx >= 0) dx else rx
+                    if (v < 0) break
+                    msg.add(v)
+                    if (t >= 9 && dscEnd(v)) {
+                        val e1 = sym(14 + 2 * t); val e2 = sym(19 + 2 * t); val ecc = if (e1 >= 0) e1 else e2
+                        if (ecc >= 0) dscParse(msg + ecc, t0S + (o * sps) / rate)?.let { out.add(it) }
+                        break
+                    }
+                }
+                o++
+            }
+            if (out.isNotEmpty()) break
+        }
+        ph++
+    }
+    return out
+}
+/** A DSC call as one line: "DSC DISTRESS, from MMSI 366123450, sinking, 37.8000 N 122.4167 W, 14:32 UTC". */
+fun dscText(d: DscCall): String {
+    val lat = d.lat; val lon = d.lon
+    val pos = if (lat != null && lon != null) "${String.format(Locale.US, "%.4f", abs(lat))} ${if (lat >= 0) "N" else "S"} ${String.format(Locale.US, "%.4f", abs(lon))} ${if (lon >= 0) "E" else "W"}" else ""
+    val parts = arrayListOf("DSC ${if (d.format == 112) "DISTRESS" else "${d.formatName} ${d.categoryName}"}", "from MMSI ${d.from}")
+    if (d.to.isNotEmpty()) parts.add(if (d.format == 102) "to area ${d.to}" else "to MMSI ${d.to}")
+    if (d.distressId.isNotEmpty()) parts.add("vessel in distress ${d.distressId}")
+    if (d.nature.isNotEmpty()) parts.add(d.nature.lowercase())
+    if (pos.isNotEmpty()) parts.add(pos)
+    if (d.time.isNotEmpty()) parts.add("${d.time} UTC")
+    if (d.tc1.isNotEmpty() && d.tc1 != "NO INFORMATION") parts.add(d.tc1.lowercase())
+    if (d.tc2.isNotEmpty() && d.tc2 != "NO INFORMATION") parts.add(d.tc2.lowercase())
+    if (d.channel.isNotEmpty()) parts.add("work on ${d.channel}")
+    return parts.joinToString(", ")
 }
 
 // ------------------------------------------------------------------------------------------------ FleetSync
@@ -739,7 +899,7 @@ class AnalogSignaling(val fs: Double, val audio: Boolean = false) {
                 a.hz < 280 || a.hz > 3000 || b.hz < 280 || b.hz > 3000) { i++; continue }
             twoTone.add(TwoTone(jsr(a.hz).toInt(), jsr(b.hz).toInt(), a.ms, b.ms, startS + a.atS)); a.used = true; b.used = true; i += 2
         }
-        val mdc = ArrayList<MdcPacket>(); val fleetsync = ArrayList<FleetSync>(); val data = ArrayList<DataBurst>()
+        val mdc = ArrayList<MdcPacket>(); val fleetsync = ArrayList<FleetSync>(); val data = ArrayList<DataBurst>(); val dsc = ArrayList<DscCall>()
         t = 0
         while (t < fr.nF) {
             // a search frame is in the data band and louder than the quiet carrier (whose noise is in that band too)
@@ -752,8 +912,10 @@ class AnalogSignaling(val fs: Double, val audio: Boolean = false) {
                 val from = max(0, t * H - 24 * H); val to = min(y.size, u * H + N + 24 * H)
                 val got = decodeMdc(y, from, to, rate, startS)
                 val fsy = if (got.isNotEmpty()) emptyList() else decodeFleetSync(y, from, to, rate, startS)
+                val dc = if (got.isNotEmpty() || fsy.isNotEmpty()) emptyList() else decodeDsc(y, from, to, rate, startS)
                 if (got.isNotEmpty()) mdc.addAll(got)
                 else if (fsy.isNotEmpty()) fleetsync.addAll(fsy)
+                else if (dc.isNotEmpty()) dsc.addAll(dc)
                 else if (strict >= 10 && strict >= 0.55 * (u - t) && (u - t) * H / rate >= 0.12 && (u - t) * H / rate <= 1.2) {
                     var hs = 0.0; var hn = 0; for (j in t until u) if (fr.fsk[j] && fr.E[j] > vThr) { hs += fr.hi[j]; hn++ }
                     val rd = burstRead(y, t * H, min(y.size, u * H + N), rate, if (hs / hn > 0.08) 2400 else 1200)
@@ -788,11 +950,11 @@ class AnalogSignaling(val fs: Double, val audio: Boolean = false) {
         val tailS = if (unkeyS >= 0) r2(durS - unkeyS) else -1.0
         val timeout = durS >= 25 && lastVoiceS >= 0 && durS - lastVoiceS < 0.25 && courtesy == null
         // a keyup with no voice keyed under KERCHUNK_MAX_S (to its courtesy tone when it has one) is a kerchunk; one up to NO_VOICE_MAX_S is a carrier with no voice
-        val quiet = voiceS < 0.3 && cw == null && selcall.isEmpty() && twoTone.isEmpty() && mdc.isEmpty() && fleetsync.isEmpty() && data.isEmpty() && durS < NO_VOICE_MAX_S
+        val quiet = voiceS < 0.3 && cw == null && selcall.isEmpty() && twoTone.isEmpty() && mdc.isEmpty() && fleetsync.isEmpty() && data.isEmpty() && dsc.isEmpty() && durS < NO_VOICE_MAX_S
         val kerchunk = quiet && (if (unkeyS >= 0) unkeyS else durS) < KERCHUNK_MAX_S
         val noVoice = quiet && !kerchunk
         return AnalogTx(jsr(startS * 1000) / 1000, jsr(durS * 1000) / 1000, r2(voiceS), if (unkeyS >= 0) r2(unkeyS) else -1.0, tailS, ctcss, dcs, rb, dcsTurnOff,
-            courtesy, cw, selcall, twoTone, mdc, fleetsync, data, timeout, kerchunk, noVoice)
+            courtesy, cw, selcall, twoTone, mdc, fleetsync, data, dsc, timeout, kerchunk, noVoice)
     }
 
     private fun remember(tx: AnalogTx) {
@@ -860,6 +1022,7 @@ fun analogSummary(tx: AnalogTx): List<String> {
     for (m in tx.mdc) out.add("MDC-1200 unit ${m.unit}${if (m.label.isNotEmpty()) " " + m.label else " op " + m.op.toString(16).uppercase().padStart(2, '0')}")
     fun fid(v: Int) = if (v < 0) "all" else v.toString()
     for (f in tx.fleetsync) out.add("FleetSync ${if (f.baud == 2400) "II" else "I"} ${fid(f.fromFleet)}-${fid(f.fromUnit)} to ${fid(f.toFleet)}-${fid(f.toUnit)}")
+    for (d in tx.dsc) out.add(dscText(d))
     for (d in tx.data) out.add("${d.baud} baud data burst${if (d.hex.isNotEmpty()) " " + d.hex else ""}")
     if (tx.ctcss != 0.0) out.add("PL ${String.format(Locale.US, "%.1f", tx.ctcss)}${if (tx.reverseBurst != 0) ", reverse burst ${tx.reverseBurst}°" else ""}")
     if (tx.dcs != 0) out.add("DCS ${tx.dcs.toString().padStart(3, '0')}${if (tx.dcsTurnOff) ", turn-off code" else ""}")

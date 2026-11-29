@@ -197,6 +197,8 @@ class DmrFramer {
     var onBurst: (DmrEvent) -> Unit = {}
     /** A voice burst: its slot from the CACH, the 144 dibits, and its place in the superframe (0 = the one with the sync). */
     var onVoice: (slot: Int, dibits: IntArray, n: Int) -> Unit = { _, _, _ -> }
+    /** Every base station burst's 24 CACH bits (the TACT and the Short LC fragment), voice and data alike. */
+    var onCach: ((cach: IntArray) -> Unit)? = null
     private class Sf(var slot: Int)
     private class Q(val at: Long, val voice: Boolean, val n: Int, val sf: Sf, val ms: Boolean = false)
     private val sm = SyncMatch()
@@ -243,6 +245,7 @@ class DmrFramer {
     private fun add(q: Q) { queue.add(q); queue.sortBy { it.at } }
     private fun emit(q: Q) {
         val d = IntArray(144) { hist[(hp + it) % 144] }
+        onCach?.let { f -> if (!q.ms) { val cach = IntArray(24); for (i in 0 until 12) { cach[2 * i] = d[i] shr 1; cach[2 * i + 1] = d[i] and 1 }; f(cach) } }
         if (q.voice) {
             val cach = IntArray(24)
             for (i in 0 until 12) { cach[2 * i] = d[i] shr 1; cach[2 * i + 1] = d[i] and 1 }

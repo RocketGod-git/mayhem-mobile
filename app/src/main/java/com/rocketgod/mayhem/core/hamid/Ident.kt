@@ -53,6 +53,15 @@ fun identOf(s: HamIdSnap): HamIdent? {
         val tx = (s.analog?.txs ?: emptyList()).firstOrNull { it.mdc.isNotEmpty() || it.fleetsync.isNotEmpty() }
         if (tx != null && tx.mdc.isNotEmpty()) { id.alias = "MDC ${tx.mdc[0].unit}"; id.emergency = tx.mdc.any { it.emergency } }
         else if (tx != null) { val f = tx.fleetsync[0]; id.alias = "FleetSync ${if (f.fromFleet < 0) "all" else f.fromFleet}-${if (f.fromUnit < 0) "all" else f.fromUnit}" }
+        else {
+            // a marine DSC call names the calling vessel by its MMSI; a distress alert, relay or acknowledgment is an emergency
+            val d = (s.analog?.txs ?: emptyList()).flatMap { it.dsc }.firstOrNull()
+            if (d != null) {
+                id.alias = "MMSI ${d.from}"; id.emergency = d.category == 112
+                val lat = d.lat; val lon = d.lon
+                if (lat != null && lon != null) id.text = "${d.nature.ifEmpty { d.categoryName }} at ${String.format(java.util.Locale.US, "%.4f", lat)}, ${String.format(java.util.Locale.US, "%.4f", lon)}"
+            }
+        }
         return id
     }
     // (analog signaling read on a digital channel is the 4FSK itself: a kerchunk, a tone; none of it is said)

@@ -99,6 +99,7 @@ import com.rocketgod.mayhem.core.fleet.DispatchView
 import com.rocketgod.mayhem.core.fleet.Lock
 import com.rocketgod.mayhem.core.fleet.TgPrefs
 import com.rocketgod.mayhem.core.fleet.UnitRow
+import com.rocketgod.mayhem.core.fleet.FleetBands
 import com.rocketgod.mayhem.core.fleet.FleetProcessor
 import com.rocketgod.mayhem.core.fleet.FleetSnap
 import com.rocketgod.mayhem.core.fleet.GrantRow
@@ -148,6 +149,7 @@ private fun dispatchAudioNote(c: CallRow, codecs: List<String>): String = when {
     c.audioMs > 0 -> ""
     c.decoded >= 10 && c.badFrames > 0.5 * c.decoded -> "weak signal"
     c.sec == "unknown" && c.voiceMs > 0 -> "no voice decoded yet"
+    c.codec == "provoice" -> "ProVoice, digital voice that is not decoded"
     c.codec !in codecs -> if (c.codec == "imbe") "no audio yet, the P25 full-rate vocoder is not built" else if (c.codec == "tetra") "no audio yet, the TETRA codec is not built" else "no audio yet, the half-rate vocoder for ${if (c.proto == "DMR") "DMR" else "Phase 2"} is not built"
     c.voiceMs > 0 -> ""
     else -> "voice channel not heard"
@@ -346,7 +348,7 @@ fun FleetScreen(accent: Color) {
             else Lamp("LISTENING", Palette.accent2, blink = true)
         },
         controls = {
-            FlSeg(listOf("AUTO") + FleetProcessor.BANDS.map { if (it.id == "TBAND") "T-BAND" else it.id }, (listOf("AUTO") + FleetProcessor.BANDS.map { it.id }).indexOf(band), accent, Modifier.fillMaxWidth()) {
+            FlSeg(listOf("AUTO") + FleetProcessor.BANDS.map { it.label }, (listOf("AUTO") + FleetProcessor.BANDS.map { it.id }).indexOf(band), accent, Modifier.fillMaxWidth()) {
                 Apps.setFleetBand(if (it == 0) "AUTO" else FleetProcessor.BANDS[it - 1].id)
             }
             if (kind != Radio.Kind.RTLSDR) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
@@ -508,7 +510,7 @@ private fun TgGrid(tiles: List<DispatchView.TgTile>, s: FleetSnap?, hold: String
                             false, false, Palette.muted, accent, null) { Dispatch.followTalkgroup("") }
                         else {
                             val sys = s?.systems?.firstOrNull { it.key == t.sys }
-                            TgTileBox(Modifier.weight(1f).fillMaxHeight(), "TG ${t.tg}", (sys?.let { DispatchView.protoLabel(it.proto) + "  " + Dispatch.sysTitle(it) }) ?: t.sys,
+                            TgTileBox(Modifier.weight(1f).fillMaxHeight(), "TG ${DispatchView.tgText(t.sys, t.tg)}", (sys?.let { DispatchView.protoLabel(it.proto) + "  " + Dispatch.sysTitle(it) }) ?: t.sys,
                                 if (t.live) "ON THE AIR" else if (t.lastMs > 0) DispatchView.agoShort(now - t.lastMs).let { if (it == "now") it else "$it ago" } else "not heard yet",
                                 t.live, t.sec, t.followed, t.muted, t.emergency, colorOf(t.sys), accent, { acts.pick("tg:${t.key}") }) { Dispatch.followTalkgroup(t.key) }
                         }
@@ -617,12 +619,12 @@ private fun FlDim(text: String, modifier: Modifier = Modifier) {
 private fun FleetHead(s: FleetSnap?, scan: Dispatch.Scan, now: Long, accent: Color) {
     val d = rememberDims()
     val w = scan.windows.getOrNull(scan.idx); val c = s?.centerHz ?: w?.hz ?: 0L
-    val band = FleetProcessor.BANDS.firstOrNull { c >= it.lo - 2_000_000 && c <= it.hi + 2_000_000 } ?: FleetProcessor.BANDS.firstOrNull { it.id == w?.band }
+    val band = FleetBands.bandAt(FleetProcessor.BANDS, c, w?.band ?: "")
     val scanText = Dispatch.scanText(now)
     val onAir = s?.calls?.count { it.onAir && it.kind == "call" && !it.outside } ?: 0
     Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(band?.let { "${it.label} MHz" } ?: "", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1)
+            Text(band?.let { "${it.name} MHz" } ?: "", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1)
             Text(if (s != null) "${mhz(s.spanLo, 3)}–${mhz(s.spanHi, 3)} MHz · ${liveCarriers(s, now).size} carriers · ${s.slots} decoding" else "", color = Palette.muted, fontFamily = Mono,
                 fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text(scanText, color = if (scan.found) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
@@ -791,11 +793,12 @@ private fun OnAirCard(c: CallRow, s: FleetSnap, now: Long, audioOn: Boolean, fol
     val sys = s.systems.firstOrNull { it.key == c.sys }
     val playing = s.playing == c.key && audioOn; val ended = !c.onAir
     val badge = if (ended) "ENDED" else if (c.emergency) "EMERGENCY" else if (c.outside) "OTHER SYSTEM" else if (c.muted) "MUTED" else if (playing) "PLAYING" else "ON AIR"
-    val lpName = if (c.proto == "NXDN" || c.proto == "SMARTNET") "CH" else "LPCN"; val lp = if (c.lpcn >= 0) " · $lpName ${c.lpcn}" else ""
+    val analogTrunk = c.proto == "SMARTNET" || c.proto == "MPT1327" || c.proto == "EDACS" || c.proto == "LTR"
+    val lpName = if (c.proto == "NXDN" || c.proto == "SMARTNET") "CH" else if (analogTrunk) DispatchView.chanWord(c.sys) else "LPCN"; val lp = if (c.lpcn >= 0) " · $lpName ${c.lpcn}" else ""
     val ch = if (c.hz > 0) "${mhz(c.hz)} MHz${if (c.tdma) " · TDMA S${c.slot + 1}" else if (c.proto == "DMR" || c.proto == "TETRA") " · TS${c.slot + 1}" else ""}$lp"
-        else if (c.lpcn >= 0) "$lpName ${c.lpcn}${if (c.proto == "DMR") " · TS${c.slot + 1}" else ""} · ${if (c.proto == "SMARTNET") "channel plan not known" else "learning its frequency"}" else "channel not resolved"
+        else if (c.lpcn >= 0) "$lpName ${c.lpcn}${if (c.proto == "DMR") " · TS${c.slot + 1}" else ""} · ${if (analogTrunk) "channel plan not known" else "learning its frequency"}" else "channel not resolved"
     // a Type II voice channel the radio cannot see from here: the follow goes there when it is the call to hear
-    val away = if (c.proto == "SMARTNET" && c.onAir && c.hz > 0 && (c.hz < s.spanLo || c.hz > s.spanHi) && !following) " · $SN_AWAY" else ""
+    val away = if (analogTrunk && c.onAir && c.hz > 0 && (c.hz < s.spanLo || c.hz > s.spanHi) && !following) " · $SN_AWAY" else ""
     val car = if (c.hz > 0) s.carriers.firstOrNull { abs(it.hz - c.hz) < 3_200 && it.callsign.isNotEmpty() } else null
     val note = dispatchAudioNote(c, s.codecs)
     val blink = (now / 500) % 2 == 1L
@@ -976,6 +979,13 @@ private fun SiteBlock(sys: SystemRow, site: SiteRow, s: FleetSnap, now: Long, co
             }
         }
         when (sys.proto) {
+            "MPT1327", "EDACS", "LTR" -> {
+                val word = DispatchView.chanWord(sys.key)
+                FlKv(listOfNotNull(if (sys.proto == "EDACS" && sys.cc > 0) "CONTROL CHANNEL" to "LCN ${sys.cc}" else null, if (sys.proto == "LTR" && site.rest >= 0) "FREE" to "$word ${site.rest}" else null,
+                    if (site.time.isNotEmpty()) "CHANNEL PLAN" to site.time.uppercase() else null))
+                if (site.lcns.isNotEmpty()) FlChips("CHANNELS", site.lcns.map { "$word ${it.lcn} ${mhz(it.hz)}" to (sys.proto == "LTR" && it.lcn == site.rest) }, col)
+                if (site.neighbors.isNotEmpty()) FlChips("ADJACENT", site.neighbors.map { "${it.label.uppercase()}${if (it.ch.isNotEmpty()) " ${it.ch}" else ""}" to false }, col)
+            }
             "SMARTNET" -> {
                 FlKv(listOfNotNull(if (site.site >= 0) "CONTROL CHANNEL" to "${site.site}" else null))
                 PlanLine(site, col)
@@ -1005,7 +1015,8 @@ private fun SiteBlock(sys: SystemRow, site: SiteRow, s: FleetSnap, now: Long, co
                         site.busy.filter { n -> site.lcns.none { it.lcn == n } }.map { "LCN $it busy" to false }
                     FlChips("CHANNELS", chips, col)
                 }
-                FlKv(listOfNotNull("UNITS" to "${site.units}", if (site.rest >= 0) "REST" to "LCN ${site.rest}" else null))
+                FlKv(listOfNotNull("UNITS" to "${site.units}", if (site.rest >= 0) (if (sys.trunk == "XPT") "FREE" else "REST") to "LCN ${site.rest}" else null))
+                if (site.neighbors.isNotEmpty()) FlChips("ADJACENT", site.neighbors.map { "${it.label.uppercase()}${if (it.ch.isNotEmpty()) " ${it.ch.uppercase()}" else ""}" to false }, col)
             }
         }
     }
@@ -1126,7 +1137,7 @@ private fun TgBars(s: FleetSnap, now: Long, colorOf: (String) -> Color, pick: (S
     val top = tgs.maxOf { it.recent.size }.coerceAtLeast(1)
     Column(Modifier.fillMaxWidth().panel().padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
         for (t in tgs) Row(Modifier.fillMaxWidth().clickable { pick("tg:${t.key}") }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text("TG ${t.tg}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(84f)), maxLines = 1)
+            Text("TG ${DispatchView.tgText(t.sys, t.tg)}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(84f)), maxLines = 1)
             FlBar(t.recent.size.toFloat() / top, colorOf(t.sys), Modifier.weight(1f).height(d.dp(7f)))
             Text("${t.recent.size} · ${flAgo(now - t.lastMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
         }
@@ -1140,7 +1151,7 @@ private fun GrantLine(g: GrantRow, now: Long, col: Color, pick: (String) -> Unit
     val d = rememberDims()
     val flash = max(0f, 1 - (now - g.ms) / 1200f)
     val lp = g.lpcn ?: -1
-    val nx = g.sys.startsWith("NXDN") || g.sys.startsWith("SMARTNET")
+    val nx = g.sys.startsWith("NXDN") || g.sys.startsWith("SMARTNET") || g.sys.startsWith("MPT1327") || g.sys.startsWith("EDACS") || g.sys.startsWith("LTR") || g.ch.startsWith("LSN")
     val ch = if (g.hz > 0) mhz(g.hz) + (if (g.tdma) " · TDMA S${g.slot + 1}" else if (nx) " · ${g.ch}" else if (lp >= 0) " · TS${g.slot + 1} · LPCN $lp" else "")
         else g.ch + (if (nx) "" else if (lp >= 0) " · TS${g.slot + 1}" else if (g.tdma && g.slot >= 0) " · TS${g.slot + 1}" else "")
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(d.dp(8f))).background(Brush.horizontalGradient(listOf(col.copy(alpha = 0.06f + 0.25f * flash), Palette.panel)))
@@ -1149,7 +1160,7 @@ private fun GrantLine(g: GrantRow, now: Long, col: Color, pick: (String) -> Unit
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         Box(Modifier.size(d.dp(4f), d.dp(18f)).background(col, RoundedCornerShape(2.dp)))
         Text(flClock(g.ms), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
-        Text(if (g.group) "TG ${g.tg}" else "UNIT ${g.tg}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+        Text("${if (g.group) "TG" else "UNIT"} ${DispatchView.tgText(g.sys, g.tg)}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
         Text(if (g.src != 0) "← ${g.src}" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, modifier = Modifier.weight(1f))
         Text(ch, color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
         if (g.emergency) FlPill("EMERG", Palette.danger)
@@ -1197,7 +1208,13 @@ private class CardSec(val title: String, val wide: Boolean = false, val body: @C
 /** What kind of system it is, as the cards name it. */
 private fun sysType(x: SystemRow, s: FleetSnap): String = when (x.proto) {
     "P25" -> if (s.carriers.any { it.sys == x.key && it.tdma } || s.calls.any { it.sys == x.key && it.tdma }) "P25 PHASE 1 AND 2" else "P25 PHASE 1"
-    "DMR" -> when (x.trunk) { "CAPACITY PLUS" -> "DMR CAPACITY PLUS"; "TIER III" -> "DMR TIER III"; else -> "DMR" }
+    "DMR" -> when (x.trunk) {
+        "CAPACITY PLUS" -> "DMR CAPACITY PLUS"; "LINKED CAPACITY PLUS" -> "DMR LINKED CAPACITY PLUS"; "CONNECT PLUS" -> "DMR CONNECT PLUS"
+        "CAPACITY MAX" -> "DMR CAPACITY MAX"; "XPT" -> "DMR HYTERA XPT"; "TIER III" -> "DMR TIER III"; else -> "DMR"
+    }
+    "MPT1327" -> "MPT 1327"
+    "EDACS" -> if (x.trunk.startsWith("EDACS EA")) "EDACS EXTENDED ADDRESSING ${x.trunk.drop(9)}" else x.trunk.ifEmpty { "EDACS" }
+    "LTR" -> if (x.trunk == "LTR") "LTR" else "LTR PASSPORT"
     "NXDN" -> if (x.trunk.isNotEmpty()) "NXDN ${x.trunk}" else "NXDN"
     "SMARTNET" -> "MOTOROLA TYPE II"
     "DPMR" -> "dPMR"
@@ -1260,7 +1277,7 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
                 else if (tr.isEmpty()) CardNote(if (s.ref) "position reports outside the system's area, not placed" else "position reports waiting for your location to resolve")
             })
             if (calls.isNotEmpty()) secs.add(CardSec("CALLS") { CardCalls(calls, 10, now, me, colorOf, acts) })
-            if (u.tgCounts.isNotEmpty()) secs.add(CardSec("TALKGROUPS") { CardTags(u.tgCounts.take(16).map { (tg, n) -> Triple("TG $tg", "$n", "tg:${u.sys}/$tg") }, col, acts) })
+            if (u.tgCounts.isNotEmpty()) secs.add(CardSec("TALKGROUPS") { CardTags(u.tgCounts.take(16).map { (tg, n) -> Triple("TG ${DispatchView.tgText(u.sys, tg)}", "$n", "tg:${u.sys}/$tg") }, col, acts) })
             val site = u.site.ifEmpty { calls.firstOrNull { it.site.isNotEmpty() }?.site ?: "" }
             val slots = calls.filter { it.proto == "DMR" || it.proto == "TETRA" || it.tdma }.map { it.slot + 1 }.distinct()
             val freqs = (u.carriers.map { k -> s.carriers.firstOrNull { it.key == k }?.hz ?: k } + calls.map { it.hz }.filter { it > 0 }).distinct().sorted()
@@ -1286,7 +1303,7 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
             col = colorOf(sysKey); tgKey = key
             val calls = s.calls.filter { it.kind == "call" && it.group && it.sys == sysKey && it.tg == tg }
             val onAir = calls.firstOrNull { it.onAir }
-            id = "TG $tg"; kindLabel = "TALKGROUP"; label = sys?.let { Dispatch.sysTitle(it) } ?: sysKey
+            id = "TG ${DispatchView.tgText(sysKey, tg)}"; kindLabel = "TALKGROUP"; label = sys?.let { Dispatch.sysTitle(it) } ?: sysKey
             chips.add(seenChip(max(t?.lastMs ?: 0L, calls.maxOfOrNull { if (it.onAir) now else it.endMs } ?: 0L), now))
             if (onAir != null) chips.add(CardChip(if (s.playing == onAir.key) "PLAYING" else "ON THE AIR", ChipTone.OK, true))
             if (calls.any { it.emergency }) chips.add(CardChip("EMERGENCY", ChipTone.RED))
@@ -1325,6 +1342,10 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
                     if (n > 0) "${Math.round(100.0 * enc / n)}%" to "ENCRYPTED" else null))
                 val ids = when (x.proto) {
                     "SMARTNET" -> arrayOf<Pair<String, String?>>("SYSTEM ID" to hx(x.sysId, 4), "CHANNEL PLAN" to x.sites.firstOrNull { it.time.isNotEmpty() }?.time)
+                    "MPT1327" -> arrayOf<Pair<String, String?>>("SYSTEM IDENTITY" to "${x.sysId}", "CHANNEL PLAN" to x.sites.firstOrNull { it.time.isNotEmpty() }?.time)
+                    "EDACS" -> arrayOf<Pair<String, String?>>((if (x.trunk.startsWith("EDACS EA")) "SYSTEM ID" else "SITE") to (if (x.trunk.startsWith("EDACS EA")) hx(x.sysId, 4) else "${x.sysId}"),
+                        "CONTROL CHANNEL" to (if (x.cc > 0) "LCN ${x.cc}" else null), "CHANNEL PLAN" to x.sites.firstOrNull { it.time.isNotEmpty() }?.time)
+                    "LTR" -> arrayOf<Pair<String, String?>>((if (x.trunk == "LTR") "AREA" else "SITE") to "${x.sysId}", "CHANNEL PLAN" to x.sites.firstOrNull { it.time.isNotEmpty() }?.time)
                     "NXDN" -> when (x.trunk) {
                         "CONVENTIONAL" -> arrayOf<Pair<String, String?>>("RAN" to "${x.sysId}")
                         "TYPE-D" -> arrayOf<Pair<String, String?>>("SITE CODE" to "${x.sysId}")
@@ -1344,7 +1365,7 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
                     else FlChips("LOGICAL CHANNELS", x.lpcns.map { "LPCN ${it.lpcn} ${mhz(it.hz)} · ${it.votes} calls" to true }, col)
                 }
             })
-            if (busiest.isNotEmpty()) secs.add(CardSec("BUSIEST TALKGROUPS") { CardTags(busiest.map { (tg, c) -> Triple("TG $tg", "$c", "tg:${x.key}/$tg") }, col, acts) })
+            if (busiest.isNotEmpty()) secs.add(CardSec("BUSIEST TALKGROUPS") { CardTags(busiest.map { (tg, c) -> Triple("TG ${DispatchView.tgText(x.key, tg)}", "$c", "tg:${x.key}/$tg") }, col, acts) })
             if (placed.isNotEmpty()) secs.add(CardSec("COVERAGE") {
                 CardUnitsMap("sys:${x.key}", placed, col, me, acts)
                 val la0 = placed.minOf { it.lat!! }; val la1 = placed.maxOf { it.lat!! }; val lo0 = placed.minOf { it.lon!! }; val lo1 = placed.maxOf { it.lon!! }

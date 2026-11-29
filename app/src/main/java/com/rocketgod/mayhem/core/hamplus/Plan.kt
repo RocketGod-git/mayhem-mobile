@@ -23,6 +23,8 @@ val HP_BANDS: List<HpBand> = listOf(
     HpBand("6M", "6 m", 51_000_000, 54_000_000),
     HpBand("10M", "10 m", 29_500_000, 29_700_000),
     // VHF channels sit 7.5 kHz apart on a 2.5 kHz grid; UHF and 900 MHz are 12.5 kHz channels split to 6.25 kHz
+    // the 30 to 50 MHz low band: 20 kHz channels (state police, highway, forestry, farm and utility users)
+    HpBand("LOWB", "Low band business", 30_000_000, 50_000_000, biz = true),
     HpBand("VHFB", "VHF business", 150_000_000, 174_000_000, biz = true),
     HpBand("UHFB", "UHF business", 450_000_000, 470_000_000, biz = true, grid = 6_250),
     HpBand("900B", "900 business", 935_000_000, 941_000_000, biz = true, grid = 6_250),
@@ -60,6 +62,9 @@ private val NAMED: List<Named> = listOf(
     Named(467_850_000L, "SILVER STAR ITINERANT", "simplex"), Named(467_875_000L, "GOLD STAR ITINERANT", "simplex"),
     Named(467_900_000L, "RED STAR ITINERANT", "simplex"), Named(467_925_000L, "BLUE STAR ITINERANT", "simplex"),
     Named(469_500_000L, "ITINERANT", "simplex"), Named(469_550_000L, "ITINERANT", "simplex"),
+    // marine VHF: DSC on channel 70 (read in the analog signaling), distress and calling on 16, bridge to bridge on 13
+    Named(156_525_000L, "MARINE CH 70 DSC", "data"), Named(156_800_000L, "MARINE CH 16 DISTRESS", "simplex"), Named(156_450_000L, "MARINE CH 9 CALLING", "simplex"),
+    Named(156_650_000L, "MARINE CH 13 BRIDGE TO BRIDGE", "simplex"),
 )
 
 /** A segment of a band plan: what it is used for and, for repeater outputs, where the inputs are. */

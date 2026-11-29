@@ -76,7 +76,8 @@ class Call(
 
 /** A grant as the control channel gave it. */
 data class GrantIn(val sys: String, val proto: String, val tg: Int, val group: Boolean, val src: Int, val hz: Long, val slot: Int, val tdma: Boolean,
-                   val encrypted: Boolean, val emergency: Boolean, val site: String, val lpcn: Int? = null, val chDerived: Boolean? = null, val efr: Boolean = false)
+                   val encrypted: Boolean, val emergency: Boolean, val site: String, val lpcn: Int? = null, val chDerived: Boolean? = null, val efr: Boolean = false,
+                   /** EDACS digital voice: ProVoice, shown and not decoded. */ val provoice: Boolean = false)
 /** Link control as the voice channel gave it. */
 data class LcIn(val group: Boolean, val dst: Int, val src: Int, val emergency: Boolean, val privacy: Boolean)
 /** What one source on the air said about a call's security. */
@@ -105,12 +106,15 @@ private const val ID_AFTER_MS = 15_000L
  */
 /** The vocoder of a call: IMBE for P25 Phase 1, AMBE+2 for DMR and Phase 2, the TETRA ACELP codec for TETRA. */
 fun liveMs(proto: String, tdma: Boolean): Long = if (proto == "P25" && !tdma) 600L else 360L
+/** The protocols whose voice is analog FM on the channel (EDACS's ProVoice calls aside). */
+private val ANALOG = setOf("SMARTNET", "MPT1327", "EDACS", "LTR")
 /**
  * The vocoder of a call: IMBE for P25 Phase 1, AMBE+2 half rate for DMR, Phase 2 and NXDN, the TETRA ACELP codec for
- * TETRA. NXDN's EFR (its 9600 bps full rate) is the IMBE frame: [efr]. Motorola Type II voice is analog FM.
+ * TETRA. NXDN's EFR (its 9600 bps full rate) is the IMBE frame: [efr]. Motorola Type II, MPT 1327, EDACS and LTR
+ * voice is analog FM; EDACS digital voice is ProVoice ([provoice]), which is not decoded.
  */
-fun codecOf(proto: String, tdma: Boolean, efr: Boolean = false): String =
-    if (proto == "SMARTNET") CodecIds.FM else if (proto == "TETRA") CodecIds.TETRA else if ((proto == "P25" && !tdma) || (proto == "NXDN" && efr)) CodecIds.IMBE else CodecIds.AMBE2
+fun codecOf(proto: String, tdma: Boolean, efr: Boolean = false, provoice: Boolean = false): String =
+    if (provoice) CodecIds.PROVOICE else if (proto in ANALOG) CodecIds.FM else if (proto == "TETRA") CodecIds.TETRA else if ((proto == "P25" && !tdma) || (proto == "NXDN" && efr)) CodecIds.IMBE else CodecIds.AMBE2
 
 private fun callGrid(hz: Long): Long = Math.round(hz / 6250.0) * 6250
 /** How long the talkgroup of a call just heard keeps first claim on the audio: the reply in a conversation. */
@@ -181,7 +185,7 @@ class CallTracker(private val now: () -> Long) {
         }
         // grant updates trail a call for a moment after its terminator: they do not open it again
         if (c == null && calls.any { x -> x.kind == "call" && !x.onAir && x.end == "terminator" && now - x.endMs < TRAIL_MS && x.sys == g.sys && x.tg == g.tg && (g.hz == 0L || x.hz == 0L || callGrid(x.hz) == callGrid(g.hz)) }) return null
-        val codec = codecOf(g.proto, g.tdma, g.efr)
+        val codec = codecOf(g.proto, g.tdma, g.efr, g.provoice)
         if (c == null) c = create(g.sys, g.proto, g.hz, g.slot, codec, now, g.tg, g.group, g.src, g.tdma, g.emergency, g.site, g.lpcn ?: -1, g.chDerived ?: false)
         c.tg = if (g.tg != 0) g.tg else c.tg; c.group = g.group; c.sys = g.sys.ifEmpty { c.sys }; if (g.hz != 0L) { c.hz = g.hz; c.slot = g.slot }; c.tdma = g.tdma; c.codec = codec
         if (g.lpcn != null && g.lpcn >= 0) c.lpcn = g.lpcn
@@ -263,8 +267,8 @@ class CallTracker(private val now: () -> Long) {
             if (said.grant == 1 || said.aie) { sec = "enc"; from = if (said.aie) "AIE" else "grant" }
             else if (said.grant == 0) { sec = "clear"; from = "grant" }
             c.protectedHint = false
-        } else if (c.proto == "SMARTNET") {
-            // analog FM heard on the channel: nothing on a Type II control channel says more
+        } else if (c.proto in ANALOG) {
+            // analog FM heard on the channel: nothing on a Type II, MPT 1327, EDACS or LTR control channel says more
             if (said.lc == 0) { sec = "clear"; from = "analog" }
             c.protectedHint = false
         } else if (c.proto == "NXDN") {

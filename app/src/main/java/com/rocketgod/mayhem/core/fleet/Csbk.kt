@@ -2,10 +2,13 @@ package com.rocketgod.mayhem.core.fleet
 
 /**
  * DMR control signaling blocks to named fields: the ETSI TS 102 361-2/-4 CSBKs (Tier III Aloha, broadcasts, grants,
- * acknowledgements) and, under feature set ID 0x10, the block formats derived from our own recordings (Capacity Plus
- * channel status, unit report header and unit report, with the vendor check).
+ * acknowledgments) and, under feature set ID 0x10, the block formats derived from our own recordings (Capacity Plus
+ * channel status, unit report header and unit report, with the vendor check). The vendor Tier III systems as DSD-FME's
+ * dmr_csbk.c reads them (their makers document none of it): Motorola Connect Plus (feature set 0x06: neighbors, voice
+ * and data grants, slot termination), Hytera XPT (0x68: site status, adjacent sites) and the Capacity Plus neighbor list
+ * that Linked Capacity Plus sends (0x10, opcode 0x3B).
  */
-class Csbk(val op: Int, val fid: Int, val last: Boolean, val hex: String,
+class Csbk(val op: Int, val fid: Int, var last: Boolean, val hex: String,
            /** Checked by its CRC; the derived unit-report formats have none known. */ val verified: Boolean) {
     var name = ""
     val fields = ArrayList<Field>()
@@ -17,7 +20,16 @@ class Csbk(val op: Int, val fid: Int, val last: Boolean, val hex: String,
     var lonLo: Int? = null; var latLo: Int? = null; var noFix: Boolean = false
     /** Capacity Plus channel status: fragment (3 whole, 2 first, 1 last), its 7 payload octets, and what a whole one says. */
     var frag: Int? = null; var payload: IntArray? = null; var status: CapStatus? = null
+    /** The vendor system the block names ("CONNECT PLUS", "XPT", "LINKED CAPACITY PLUS"), and the neighbor sites it lists. */
+    var vendor: String? = null; var neighbors: List<CsbkNeighbor>? = null
+    /** Hytera XPT site status: the free repeater and each logical slot's status and talkgroup (8 bits, as sent). */
+    var xpt: XptStatus? = null
 }
+/** A neighbor site a vendor CSBK lists: its number and its rest (or free) channel, -1 when it gives none. */
+data class CsbkNeighbor(val site: Int, val rest: Int)
+/** Hytera XPT site status: the free repeater, and each logical slot number with its status and talkgroup. */
+data class XptStatus(val free: Int, val lsns: List<XptLsn>)
+data class XptLsn(val lsn: Int, val status: Int, val tg: Int)
 
 /** What a Capacity Plus channel status says about each busy logical channel (LCN 1 and 2 are one repeater's two slots, inferred). */
 data class CapStatus(val voice: List<Pair<Int, Int>>, val other: List<Pair<Int, Int>>)
@@ -55,6 +67,8 @@ object Csbks {
         fun add(k: String, v: String) { c.fields.add(Field(k, v)) }
         fun sysF(v: Int) { val s = sysCode(v); c.sysCode = v; c.net = s.net; c.site = s.site; c.model = s.model; add("SYSTEM CODE", "${hx(v, 4)} (${s.model} net ${s.net} site ${s.site})") }
         if (fid == 0x10) return vendor10(b, c, ::add)
+        if (fid == 0x06) return connectPlus(b, c, ::add)
+        if (fid == 0x68) return xpt(b, c, ::add)
         if (fid != 0) { c.name = "FID ${hx(fid, 2)} CSBK ${hx(op, 2)}"; c.kind = "vendor"; add("PAYLOAD", Codes.hex(b, 2, 10)); return c }
         c.name = OPS[op] ?: "CSBK ${hx(op, 2)}"
         when (op) {
@@ -121,13 +135,65 @@ object Csbks {
                 else add("POSITION", "no fix")
                 add("STATUS", hx(b[2], 2))
             }
-            0x3b -> { c.kind = "sysbcast"; c.name = "PERIODIC SYSTEM BROADCAST"; add("PAYLOAD", Codes.hex(b, 2, 10)) }
+            0x3b -> {
+                // six neighbor sites, each a site number and its rest channel (a nibble each, from octet 4): Linked Capacity Plus
+                val nb = (0 until 6).map { CsbkNeighbor((b[4 + it] shr 4) and 15, b[4 + it] and 15) }.filter { it.site > 0 }
+                if (nb.isNotEmpty()) { c.kind = "neighbors"; c.vendor = "LINKED CAPACITY PLUS"; c.name = "ADJACENT SITES"; c.neighbors = nb; add("SITES", nb.joinToString(", ") { "site ${it.site} rest ${it.rest}" }) }
+                else { c.kind = "sysbcast"; c.name = "PERIODIC SYSTEM BROADCAST"; add("PAYLOAD", Codes.hex(b, 2, 10)) }
+            }
             0x08 -> {
                 c.kind = "callann"; c.name = "CALL ANNOUNCEMENT"
                 val a = w(3); val z = w(6); add("ID A", if (a == 0xffff) "all" else "$a"); add("ID B", if (z == 0xffff) "all" else "$z")
                 if (a != 0xffff) c.unit = a
             }
             else -> { c.derived = false; c.kind = "vendor"; c.name = "FID 10 CSBK ${hx(op, 2)}"; add("PAYLOAD", Codes.hex(b, 2, 10)) }
+        }
+        return c
+    }
+
+    /** Motorola Connect Plus (feature set 0x06). */
+    private fun connectPlus(b: IntArray, c: Csbk, add: (String, String) -> Unit): Csbk {
+        val op = c.op
+        fun u24(i: Int) = (b[i] shl 16) or (b[i + 1] shl 8) or b[i + 2]
+        c.vendor = "CONNECT PLUS"; c.derived = true
+        when (op) {
+            0x01 -> {
+                val nb = intArrayOf(2, 3, 4, 5, 6).map { b[it] and 0x3f }.filter { it > 0 }.map { CsbkNeighbor(it, -1) }
+                c.kind = "neighbors"; c.name = "CONNECT PLUS NEIGHBORS"; c.neighbors = nb; add("SITES", if (nb.isNotEmpty()) nb.joinToString(", ") { "${it.site}" } else "none listed")
+            }
+            0x03 -> {
+                val opt = b[9]
+                c.kind = "grant"; c.name = if (opt == 3) "CONNECT PLUS PRIVATE VOICE GRANT" else "CONNECT PLUS VOICE GRANT"
+                c.src = u24(2); c.dst = u24(5); c.lpcn = (b[8] shr 4) and 15; c.slot = (b[8] shr 3) and 1; c.group = opt != 3; c.emergency = false
+                add("CHANNEL", "LCN ${c.lpcn} slot ${c.slot!! + 1}"); add(if (c.group == true) "TALKGROUP" else "TARGET", "${c.dst}"); add("SOURCE", "${c.src}"); add("OPTIONS", hx(opt, 2))
+            }
+            0x06 -> {
+                c.kind = "datagrant"; c.name = "CONNECT PLUS DATA GRANT"; c.dst = u24(2); c.lpcn = (b[5] shr 4) and 15; c.slot = (b[5] shr 3) and 1
+                add("CHANNEL", "LCN ${c.lpcn} slot ${c.slot!! + 1}"); add("TARGET", "${c.dst}")
+            }
+            0x0c -> { c.kind = "end"; c.name = "CONNECT PLUS SLOT TERMINATION"; c.dst = u24(2); add("TARGET", "${c.dst}") }
+            else -> { c.kind = "vendor"; c.name = "CONNECT PLUS CSBK ${hx(op, 2)}"; add("PAYLOAD", Codes.hex(b, 2, 10)) }
+        }
+        return c
+    }
+    /** Hytera XPT (feature set 0x68): the two top bits of octet 0 are the block's place in its sequence, not LB and PF. */
+    private fun xpt(b: IntArray, c: Csbk, add: (String, String) -> Unit): Csbk {
+        val op = c.op; val seq = (b[0] shr 6) and 3
+        fun bit(p: Int, n: Int): Int { var v = 0; for (i in 0 until n) { val q = p + i; v = v * 2 + ((b[q shr 3] shr (7 - (q and 7))) and 1) }; return v }
+        c.vendor = "XPT"; c.derived = true; c.last = true
+        when (op) {
+            0x0a -> {
+                val free = bit(16, 4); val lsns = (0 until 6).map { XptLsn(seq * 6 + it + 1, bit(20 + it * 2, 2), b[4 + it] and 255) }
+                c.kind = "xpt"; c.name = "XPT SITE STATUS"; c.xpt = XptStatus(free, lsns); c.rest = free
+                c.busy = lsns.filter { it.tg > 0 || it.status == 2 }.map { it.lsn }
+                add("FREE REPEATER", "$free")
+                for (x in lsns) if (x.tg != 0 || x.status == 2) add("LSN ${x.lsn}", if (x.tg != 0) "TG ${x.tg}${if (x.status == 2) " private" else ""}" else "private")
+            }
+            0x0b -> {
+                val nb = (0 until 4).map { CsbkNeighbor(bit(16 + it * 16, 5), bit(24 + it * 16, 4)) }.filter { it.site > 0 }
+                c.kind = "neighbors"; c.name = "XPT ADJACENT SITES"; c.neighbors = nb; add("SITES", nb.joinToString(", ") { "site ${it.site} free ${it.rest}" }.ifEmpty { "none listed" })
+            }
+            else -> { c.kind = "vendor"; c.name = "XPT CSBK ${hx(op, 2)}"; add("PAYLOAD", Codes.hex(b, 2, 10)) }
         }
         return c
     }

@@ -38,8 +38,8 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
- * Dispatch: a receive-only monitor for P25, DMR, TETRA, NXDN and Motorola Type II trunked radio, and conventional dPMR. Finds every carrier in the span, gives the
- * live ones a channel each (the control channels and the channels of calls on the air keep theirs, the rest take
+ * Dispatch: a receive-only monitor for P25, DMR (Tier III and the vendor systems on it), TETRA, NXDN, Motorola Type II,
+ * MPT 1327, EDACS and LTR trunked radio, and conventional dPMR. Finds every carrier in the span, gives the live ones a channel each (the control channels and the channels of calls on the air keep theirs, the rest take
  * turns), decodes the control signaling and builds the systems, sites, channel tables, grants, registrations, unit
  * positions and calls from what is on the air. DMR packet data is put back together (hamid/DmrPdu.kt) for unit
  * positions (LIP, LRRP, NMEA) and text messages. Labels are only what the air carries. Publishes a snapshot (at most two
@@ -132,6 +132,8 @@ data class UnitRow(
 data class GrantRow(
     val ms: Long, var lastMs: Long, val sys: String, val kind: String, val tg: Int, val group: Boolean, var src: Int, val ch: String, val hz: Long, val slot: Int,
     val tdma: Boolean, val emergency: Boolean, val encrypted: Boolean, val carrierHz: Long, val site: String, val lpcn: Int? = null, val chDerived: Boolean? = null,
+    /** EDACS digital voice: ProVoice, shown and not decoded. */
+    val provoice: Boolean = false,
 )
 data class TgRow(val key: String, val sys: String, val tg: Int, val firstMs: Long, val lastMs: Long, val grants: Int, val recent: List<Long>, val members: List<Int>, val history: List<GrantRow>)
 data class LogRow(val ms: Long, val hz: Long, val proto: String, val name: String, val text: String, val hex: String, val ok: Boolean)
@@ -200,9 +202,14 @@ private class Carrier(val key: Long, val hz: Long, now: Long) {
     var nxdnAdj: LinkedHashMap<String, NxdnAdj>? = null; var nxdnRan = -1; var nxdnRanN = 0; var nxdnService: Int? = null
     /** A Type-D repeater's call as its SCCH builds it up: source (INFO3), destination (INFO2/INFO4), cipher (INFO1). */
     var nxdnD: NxdnD? = null
+    /** DMR: what the Short LC on its CACH said last (the vendor system, its network and site). */
+    var slc: SlcSeen? = null
     fun row() = CarrierRow(key, hz, levelDb, peakDb, firstMs, lastMs, onMs, heardMs, cls, role, sys, nac, cc, frames, blocks, crcOk, lastDecodeMs, envCv, eye,
         decoding, callsign, tdma, lcn, callsignMs, ident, identMs, identEmergency)
 }
+private class SlcSeen(val vendor: String, val net: Int, val site: Int, val model: String, val ms: Long)
+/** A neighbor site a system names (DMR vendor systems, MPT 1327, EDACS), with the channel it gives (-1 none). */
+private class TrunkNeighbor(val label: String, val ch: Int, val ms: Long)
 private class OswCc(val cc: Int) { var plan: SmartNet.Plan? = null; var offset = 0L; var how = "" }
 /** Motorola Type II: the channels granted (count). Each control channel has its own plan (Carrier.osw). */
 private class OswSys { val chans = LinkedHashMap<Int, Int>() }
@@ -214,7 +221,7 @@ private class Site(val key: String, val sys: String, val rfss: Int, val site: In
     val carriers = LinkedHashSet<Long>(); val neighbors = LinkedHashMap<String, NeighborAt>(); val secondary = LinkedHashSet<Int>()
     var time = ""; var lra = -1; var cls = -1; val idens = LinkedHashMap<Int, Iden>()
 }
-private class Sys(val key: String, val proto: String, val color: Int, val wacn: Int, val sysId: Int, var cc: Int, val fid: Int, val net: Int, val model: String,
+private class Sys(val key: String, val proto: String, val color: Int, val wacn: Int, val sysId: Int, var cc: Int, val fid: Int, var net: Int, var model: String,
                   val firstMs: Long, var lastMs: Long, var derived: Boolean) {
     val idens = LinkedHashMap<Int, Iden>(); var trunk = ""
     val lcns = LinkedHashMap<Int, Pair<Long, Int>>(); val lcnVotes = LinkedHashMap<String, LinkedHashMap<Int, Int>>(); var rest = -1; var busy: List<Int> = emptyList()
@@ -229,6 +236,12 @@ private class Sys(val key: String, val proto: String, val color: Int, val wacn: 
     var osw: OswSys? = null
     /** Capacity Plus: what the latest channel status said of each busy logical channel, and when it was heard. */
     var cap: CapSys? = null
+    /** MPT 1327, EDACS, LTR: the channels granted (count). */
+    var chans: LinkedHashMap<Int, Int>? = null
+    /** The neighbor sites the system names (DMR vendor systems, MPT 1327, EDACS), with the channel each gives. */
+    var neighbors: LinkedHashMap<String, TrunkNeighbor>? = null
+    /** EDACS Extended Addressing: the site number. */
+    var siteNo: Int? = null
 }
 /** A busy Capacity Plus logical channel: in voice or not, its talkgroup or the ID on it, when heard, its last grant. */
 private class CapLcn(val voice: Boolean, val tg: Int, val ms: Long, var grantMs: Long)
@@ -271,9 +284,14 @@ private fun gridKey(hz: Long): Long = gridKey(hz.toDouble())
 private fun allUnits(cs: Csbk, id: Int): Boolean = cs.fid == 0x10 && id == 0xffff
 private fun tetraBand(hz: Long): Boolean = hz < 925_000_000L || hz > 960_000_000L
 private fun round6(x: Double): Double = Math.round(x * 1e6) / 1e6
+/** The trunked systems whose voice is analog FM on the channel granted (EDACS's ProVoice calls aside). */
+private val ANALOG_VOICE = setOf("SMARTNET", "MPT1327", "EDACS", "LTR")
+/** EDACS frames a carrier sends before its layout (Standard or Extended Addressing) is decided. */
+private const val EDACS_DECIDE = 4
 
 private class TetraChan(val rx: TetraRx, val ddc: Ddc?) { var oi = FloatArray(0); var oq = FloatArray(0) }
 private class DdcBuf(val ddc: Ddc) { var oi = FloatArray(0); var oq = FloatArray(0) }
+private class EdacsWide(val rx: List<EdacsRx>, val ddc: Ddc?) { var oi = FloatArray(0); var oq = FloatArray(0) }
 
 /** [baseband]: samples arrive already mixed to 0 Hz at that rate (a recorded channel clip), no down-converter. */
 private class Chan(val key: Long, var hz: Double, center: Long, rate: Int, now: Long, baseband: Double = 0.0) {
@@ -286,6 +304,13 @@ private class Chan(val key: Long, var hz: Double, center: Long, rate: Int, now: 
     val dmr = DmrFramer()
     /** Motorola Type II signaling words, and analog FM voice on a channel a Type II grant named. */
     val osw: OswRx; var fm: FmVoice? = null
+    /** MPT 1327 codewords and LTR words off the channel's discriminator. */
+    val mpt: MptRx; val ltr: LtrRx
+    /** EDACS at both rates off the discriminator, and on its own wider down-converter once a carrier shows its syncs. */
+    val edacs: List<EdacsRx>; var edacsWide: EdacsWide? = null
+    var onEdacs: (EdacsFrame) -> Unit = {}
+    /** The Short LC on the CACH of every base station burst. */
+    val slc = SlcAssembler()
     /** MDC-1200 and FleetSync on a carrier that is analog or not classed yet, off the channel's own discriminator. */
     var ids: AnalogIds? = null
     private var dI = 0f; private var dQ = 0f; private var disc = FloatArray(0)
@@ -334,6 +359,10 @@ private class Chan(val key: Long, var hz: Double, center: Long, rate: Int, now: 
         fs = if (baseband > 0) baseband else ddc.outRate
         rx = SymbolRx(fs)
         osw = OswRx(fs)
+        mpt = MptRx(fs); ltr = LtrRx(fs)
+        edacs = listOf(EdacsRx(fs, 9600), EdacsRx(fs, 4800))
+        for (r in edacs) r.onFrame = { f -> onEdacs(f) }
+        dmr.onCach = { cach -> slc.push(cach) }
         cw = CwReader(fs)
         // the voice frames' payload (nine vocoder frames and the link control of each LDU) is read by the HAM receiver's
         // P25 decoder, driven by this channel's frame syncs
@@ -357,11 +386,21 @@ private class Chan(val key: Long, var hz: Double, center: Long, rate: Int, now: 
         }
     }
     /** Something on the channel looks like a signal Dispatch reads (syncs, words through their check, training sequences). */
-    fun hinted(): Boolean = p25.clean > 0 || p25.syncs >= 2 || dmr.syncs >= 2 || osw.good >= 2 || (nxdn?.any { it.framer.gridSyncs > 0} ?: false) ||
+    fun hinted(): Boolean = p25.clean > 0 || p25.syncs >= 2 || dmr.syncs >= 2 || osw.good >= 2 || mpt.good >= 2 || ltr.good >= 1 || edacs.any { it.syncs >= 2 } || (nxdn?.any { it.framer.gridSyncs > 0} ?: false) ||
         (tetra?.let { it.rx.stats.bschOk > 0 || it.rx.stats.trainings >= 3 } ?: false)
     /** The turn of a carrier nothing has decoded is over. */
     fun turnOver(now: Long): Boolean = now - openedMs >= (if (quick && !hinted()) AUDITION_FIRST_MS else AUDITION_MS)
-    fun retarget(center: Long) { ddc.offsetHz = hz - center; this.center = center; tetra?.ddc?.offsetHz = tetraHz - center; nxdnDdc?.let { it.ddc.offsetHz = hz - center } }
+    fun retarget(center: Long) { ddc.offsetHz = hz - center; this.center = center; tetra?.ddc?.offsetHz = tetraHz - center; nxdnDdc?.let { it.ddc.offsetHz = hz - center }; edacsWide?.ddc?.offsetHz = hz - center }
+    /**
+     * EDACS on 48 kS/s off its own down-converter, 12 kHz wide (a 9600 bit/s channel is wider than the narrow channels'
+     * filter), or the baseband itself when it is fast enough.
+     */
+    fun edacsOn() {
+        if (edacsWide != null) return
+        fun mk(fs: Double) = listOf(EdacsRx(fs, 9600), EdacsRx(fs, 4800)).onEach { x -> x.onFrame = { f -> onEdacs(f) } }
+        if (rate > 0) { val d = Ddc(12_000.0, 48_000.0, 63); d.reset(rate.toDouble()); d.offsetHz = hz - center; edacsWide = EdacsWide(mk(d.outRate), d) }
+        else if (fs >= 38_400) edacsWide = EdacsWide(mk(fs), null)
+    }
     /** The sample rate an NXDN receiver at [baud] gets: [wide] for an NXDN96 channel known as one. */
     fun nxdnFs(baud: Int, wide: Boolean): Double {
         if (!wide || baud == 2400 || rate == 0) return fs
@@ -386,6 +425,11 @@ private class Chan(val key: Long, var hz: Double, center: Long, rate: Int, now: 
             val j = nd.push(fi, fq, n, nx.oi, nx.oq)
             for (r in rs) if (r.fs != fs) r.push(nx.oi, nx.oq, j)
         } else if (nx != null && rs != null) nxdnDdc = null
+        val w = edacsWide; val wd = w?.ddc
+        if (w != null && wd != null) {
+            val k = wd.maxOut(n); if (w.oi.size < k) { w.oi = FloatArray(k); w.oq = FloatArray(k) }
+            val j = wd.push(fi, fq, n, w.oi, w.oq); for (r in w.rx) r.push(w.oi, w.oq, j)
+        }
         val tc = tetra; val td = tc?.ddc
         if (tc != null && td != null) {
             val k = td.maxOut(n); if (tc.oi.size < k) { tc.oi = FloatArray(k); tc.oq = FloatArray(k) }
@@ -393,17 +437,23 @@ private class Chan(val key: Long, var hz: Double, center: Long, rate: Int, now: 
         }
     }
     /** Baseband straight to the TETRA receiver (a recorded or synthesized channel at its own rate). */
-    fun tetraBaseband(zi: FloatArray, zq: FloatArray, m: Int) { val tc = tetra; if (tc != null && tc.ddc == null) tc.rx.push(zi, zq, m) }
+    fun tetraBaseband(zi: FloatArray, zq: FloatArray, m: Int) {
+        val tc = tetra; if (tc != null && tc.ddc == null) tc.rx.push(zi, zq, m)
+        val w = edacsWide; if (w != null && w.ddc == null) for (r in w.rx) r.push(zi, zq, m)
+    }
     fun channel(zi: FloatArray, zq: FloatArray, m: Int, now: Long) {
         // decoded frames, not bare syncs, mark the channel digital: a keyed CW tone can pass for a sync now and then
         val s0 = p25.clean + dmr.bursts
         rx.push(zi, zq, m)
         osw.push(zi, zq, m); fm?.push(zi, zq, m)
-        ids?.let { a ->
-            if (disc.size < m) disc = FloatArray(m)
-            for (k in 0 until m) { val i = zi[k]; val q = zq[k]; disc[k] = kotlin.math.atan2(q * dI - i * dQ, i * dI + q * dQ); dI = i; dQ = q }
-            a.push(disc, m)
-        }
+        // one discriminator for the receivers that read the FM audio: MPT 1327, LTR, EDACS on the narrow channel, MDC-1200 and FleetSync
+        if (disc.size < m) disc = FloatArray(m)
+        for (k in 0 until m) { val i = zi[k]; val q = zq[k]; disc[k] = kotlin.math.atan2(q * dI - i * dQ, i * dI + q * dQ); dI = i; dQ = q }
+        mpt.push(disc, m); ltr.push(disc, m)
+        for (r in edacs) r.pushDisc(disc, m)
+        // syncs on the narrow channel: the carrier gets its own wider EDACS receiver
+        if (edacsWide == null && edacs.any { it.syncs > 0 }) edacsOn()
+        ids?.push(disc, m)
         p2?.push(zi, zq, m)
         nxdn?.let { for (r in it) if (r.fs == fs) r.push(zi, zq, m) }
         nxdnSyncCheck()
@@ -583,6 +633,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
             c.lastMs = now; c.levelDb = Math.round(db * 10) / 10.0; c.peakDb = max(c.peakDb, c.levelDb)
             chans[c.key]?.hz = hz
             if (keyed && oswLearners.isNotEmpty() && c.role != "control" && c.role != "rest") oswKeyUp(hz, now)
+            if (keyed && chanPlans.isNotEmpty() && c.role != "control" && c.role != "rest") planKeyUp(hz, now)
         }
         for (c in carriers.values) if (c.key !in seen && inSpan(c.hz) && now - c.lastMs > 1_000) chans[c.key]?.cw?.end()
         pending = true
@@ -619,7 +670,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         // control and rest channels, and the ones carrying unit reports, come first (the locked system's when locked);
         // the channels of calls on the air come right after them, never in their place
         val lock = calls.prefs.lock?.sys ?: ""
-        fun core0(c: Carrier) = (c.role == "control" || c.role == "rest" || reportsOn(c, now)) && (lock.isEmpty() || c.sys.isEmpty() || c.sys == lock)
+        fun core0(c: Carrier) = (c.role == "control" || c.role == "rest" || c.cls == "LTR" || c.cls == "LTR PASSPORT" || reportsOn(c, now)) && (lock.isEmpty() || c.sys.isEmpty() || c.sys == lock)
         // one control channel a P25 site is enough: the others the same site's are heard on (a secondary control channel, or
         // the copies of a strong one the receiver makes beside it) wait their turns like any carrier
         val bestOfSite = HashMap<String, Carrier>()
@@ -714,11 +765,17 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         ch.p25v.onLc = { lc -> P25Data.gpsLc(lc, ch.p25v.status(ch.t).source)?.let { unitData(c, it) } }
         ch.cw.onText = { t -> cwText(c, t) }
         ch.osw.onOsw = { o, gap -> oswWord(c, ch, o, gap) }
+        ch.mpt.onWord = { w -> mptWord(c, ch, w) }
+        ch.ltr.onLtr = { w -> ltrWord(c, ch, w) }; ch.ltr.onPassport = { w -> passportWord(c, ch, w) }
+        ch.onEdacs = { f -> edacsFrame(c, f) }
+        ch.slc.onSlc = { x -> slcApply(c, x) }
+        if (c.cls == "EDACS") ch.edacsOn()
         // an analog carrier, or one not classed yet, is read for MDC-1200 and FleetSync from its first sample (the ID leads the over)
         if (c.sys.isEmpty() && (c.cls == "" || c.cls == "ANALOG FM")) ch.ids = AnalogIds(ch.fs).also { a -> a.onId = { id -> analogId(c, id) } }
         if (c.tdma) p2On(c, ch)
         chans[c.key] = ch
-        if (calls.at("", c.hz, 0)?.proto == "SMARTNET") fmOn(c, ch)
+        val on = calls.at("", c.hz, 0)
+        if (on != null && on.proto in ANALOG_VOICE && on.codec == CodecIds.FM) fmOn(c, ch)
     }
     /** A Phase 2 TDMA channel: its S-ISCH syncs class it and keep it decoding. */
     private fun p2On(c: Carrier, ch: Chan) {
@@ -1332,12 +1389,12 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         post(true)
     }
     /** A carrier keyed up at [hz] at [ms] (the tests' synthetic carriers). */
-    @Synchronized fun feedKeyUp(hz: Long, ms: Long) = oswKeyUp(hz.toDouble(), ms)
+    @Synchronized fun feedKeyUp(hz: Long, ms: Long) { oswKeyUp(hz.toDouble(), ms); planKeyUp(hz.toDouble(), ms) }
     /** A Type II voice channel: analog FM voice to the call on the air there. */
     private fun fmOn(c: Carrier, ch: Chan) {
         if (ch.fm != null) return
         val f = FmVoice(ch.fs); ch.fm = f
-        f.onPcm = { pcm, open -> val call = calls.at("", c.hz, 0); if (call != null && call.proto == "SMARTNET") { calls.analog(call, pcm, open); if (open) pending = true } }
+        f.onPcm = { pcm, open -> val call = calls.at("", c.hz, 0); if (call != null && call.proto in ANALOG_VOICE && call.codec == CodecIds.FM) { calls.analog(call, pcm, open); if (open) pending = true } }
     }
     private fun oswSites(s: Sys): List<SiteRow> {
         val cs = carriers.values.filter { it.sys == s.key && it.cls == "MOTOROLA TYPE II" }
@@ -1349,6 +1406,270 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
                 if (o != null) text.ifEmpty { "channel plan not known" } else "", c.callsign, listOf(c.key), lcns, -1, emptyList(), emptyList(), 0, -1, -1,
                 SitePlan(text, o?.how ?: "", c.hz))
         }
+    }
+    // ------------------------------------------------------------------------------------------------ MPT 1327, EDACS, LTR
+    /**
+     * Channel numbers to frequencies for the systems whose air never says them: the numbers a channel gives for itself
+     * (an MPT 1327 traffic channel's call maintenance, an LTR repeater's own number, an EDACS site's control channel
+     * LCN) pin it to where it is heard, and the rest come from a plan learned off grants and the carriers that key up
+     * after them, as for Type II.
+     */
+    private class ChanPlan { val learner = OswLearner(); val pins = LinkedHashMap<Int, Long>() }
+    private val chanPlans = LinkedHashMap<String, ChanPlan>()
+    private fun planOf(sys: String): ChanPlan = chanPlans.getOrPut(sys) { ChanPlan() }
+    private fun pin(sys: String, ch: Int, hz: Long) {
+        val p = planOf(sys); val was = p.pins[ch]
+        if (was == null || abs(was - hz) > 1_000) { p.pins[ch] = hz; pending = true }
+    }
+    /** A channel's frequency by number: pinned, else from the plan learned; 0 when neither knows it. */
+    private fun planHz(sys: String, ch: Int): Long {
+        val p = chanPlans[sys] ?: return 0L
+        p.pins[ch]?.let { return it }
+        val l = p.learner.plan; return if (l != null) l.base + l.step * ch else 0L
+    }
+    /** [planHz], moved onto a live carrier within [SmartNet.PLAN_TOL_HZ] that is not a control channel when there is one. */
+    private fun chanHz(sys: String, ch: Int, now: Long): Long {
+        val hz = planHz(sys, ch); if (hz == 0L) return 0L
+        var best: Carrier? = null
+        for (x in carriers.values) {
+            if (x.role == "control" || now - x.lastMs >= LIVE_MS || abs(x.hz - hz) > SmartNet.PLAN_TOL_HZ) continue
+            if (best == null || abs(x.hz - hz) < abs(best.hz - hz)) best = x
+        }
+        return best?.hz ?: hz
+    }
+    private fun planText(sys: String): String {
+        val p = chanPlans[sys] ?: return "channel plan not known yet"
+        val l = p.learner.plan
+        if (l != null) return "channel plan learned: channel 0 at ${SmartNet.mhz(l.base)} MHz, ${SmartNet.khz(l.step)} kHz steps"
+        return if (p.pins.isNotEmpty()) "${p.pins.size} channel${if (p.pins.size == 1) "" else "s"} read on the air, the rest not known yet" else "channel plan not known yet"
+    }
+    /** A carrier keyed up at [hz]: the plans still learning hear of it. */
+    private fun planKeyUp(hz: Double, now: Long) {
+        for ((sys, p) in chanPlans) {
+            if (p.learner.plan != null || !p.learner.keyUp(hz, now)) continue
+            addLog(LogRow(now, Math.round(hz), sys.substringBefore(' '), "CHANNEL PLAN", planText(sys), "", true))
+            pending = true
+        }
+    }
+    private fun trunkSys(key: String, proto: String, trunk: String, sysId: Int, now: Long): Sys {
+        val s = systems[key] ?: newSys(key, proto, -1, sysId, -1, -1, -1, "", now)
+        s.trunk = trunk.ifEmpty { s.trunk }; s.lastMs = now
+        if (s.chans == null) s.chans = LinkedHashMap()
+        return s
+    }
+    /** Another decoder has read [c] lately: a low-speed word's short check passing on it is chance, not a class of its own. */
+    private fun otherClass(c: Carrier, cls: String, now: Long): Boolean =
+        c.cls.isNotEmpty() && c.cls != cls && c.cls != "ANALOG FM" && !c.cls.startsWith("UNKNOWN") && c.lastDecodeMs > 0 && now - c.lastDecodeMs < 10_000
+    /** The one system whose key starts with [prefix], or "" when there are none or several. */
+    private fun onlySys(prefix: String): String { val k = systems.keys.filter { it.startsWith(prefix) }; return if (k.size == 1) k[0] else "" }
+    /** A neighbor site a system names, by its label, with the channel it gives for it (-1 none). */
+    private fun neighbor(s: Sys, label: String, ch: Int, now: Long) {
+        val m = s.neighbors ?: LinkedHashMap<String, TrunkNeighbor>().also { s.neighbors = it }
+        val was = m[label]; if (was == null || was.ch != ch) pending = true
+        m[label] = TrunkNeighbor(label, ch, now)
+    }
+    /** A grant on one of these systems: the channel counted, the plan told when it has to learn the channel. */
+    private fun trunkGrant(s: Sys, c: Carrier, kind: String, tg: Int, group: Boolean, src: Int, ch: Int, chText: String, hz: Long, site: String, update: Boolean, now: Long,
+                           emergency: Boolean = false, provoice: Boolean = false) {
+        s.chans?.let { it[ch] = (it[ch] ?: 0) + (if (update) 0 else 1) }
+        if (hz == 0L && !update) planOf(s.key).learner.grant(ch, now)
+        grant(s.key, GrantRow(now, now, s.key, kind, tg, group, src, chText, hz, 0, false, emergency, false, c.hz, site, ch, provoice = provoice), update)
+    }
+    private fun mhz5(hz: Long) = "%.5f".format(java.util.Locale.US, hz / 1e6)
+
+    /** An MPT 1327 codeword through its check. A carrier is MPT 1327 on its third, with half the codeword slots read passing. */
+    private fun mptWord(c: Carrier, ch: Chan, w: MptWord) {
+        val now = now(); val rx = ch.mpt
+        // a control channel reads every slot; a traffic channel signals in short bursts between its voice, a sync and a
+        // codeword or two: three codewords right after their sync there
+        if (c.cls != "MPT 1327") { if (rx.good < 3 || (rx.good < 0.5 * rx.expected && rx.synced < 3)) return; c.cls = "MPT 1327" }
+        if (w.sync == 'C') c.role = "control" else if (c.role != "control") c.role = "voice"
+        c.frames++; c.blocks = rx.expected; c.crcOk = rx.good; c.lastDecodeMs = now; blocks++
+        mptEvent(c, Mpt1327.parse(w), now)
+    }
+    private fun mptEvent(c: Carrier, e: MptEvent, now: Long) {
+        fun log(name: String, text: String) = addLog(LogRow(now, c.hz, "MPT 1327", name, text, "", true))
+        if (e.kind == "ccsc") {
+            val s = trunkSys("MPT1327 ${e.sys}", "MPT1327", "MPT 1327", e.sys, now)
+            if (c.sys != s.key) { c.sys = s.key; pending = true }
+            s.heardHz.add(c.key)
+            return
+        }
+        // a traffic channel's system: the one that granted the call on it, else the only MPT 1327 system heard
+        val key = c.sys.ifEmpty { onlySys("MPT1327") }; val s = if (key.isNotEmpty()) systems[key] else null
+        s?.lastMs = now
+        when (e.kind) {
+            "grant" -> {
+                val who = "${Mpt1327.idText(e.pfix, e.ident)} ← ${Mpt1327.idText(e.pfix, e.from)}"; val name = if (e.data) "GO TO CHANNEL (DATA)" else "GO TO CHANNEL"
+                if (s == null) { log(name, "$who · CH ${e.ch} · system not heard yet"); return }
+                val hz = chanHz(s.key, e.ch, now); val tg = Mpt1327.tg(e.pfix, e.ident); val src = Mpt1327.tg(e.pfix, e.from)
+                trunkGrant(s, c, if (e.data) "datagrant" else "grant", tg, true, if (e.from != 0) src else 0, e.ch, "CH ${e.ch}", hz, "system ${s.sysId}", false, now)
+                if (e.from != 0) touchUnit(s.key, src, c, now, "grant", NxdnUnitMsg("", "$name $who · CH ${e.ch}"), "", tg)
+                log(name, "$who · CH ${e.ch}${if (hz != 0L) " · ${mhz5(hz)} MHz" else ""}")
+            }
+            "maint", "clear" -> {
+                // a traffic channel says its own number: that is where the number is
+                if (s != null && c.role != "control") { pin(s.key, e.ch, c.hz); if (c.sys.isEmpty()) c.sys = s.key; c.lcn = "CH ${e.ch}" }
+                if (e.kind == "clear") { calls.terminate(c.sys, c.hz, 0, now); log("CLEAR DOWN", "CH ${e.ch} · back to control channel ${e.cont}"); return }
+                if (s != null && e.ident != 0 && c.role != "control") trunkGrant(s, c, "grant", Mpt1327.tg(e.pfix, e.ident), true, 0, e.ch, "CH ${e.ch}", c.hz, "system ${s.sysId}", true, now)
+                log("CALL MAINTENANCE", "${Mpt1327.idText(e.pfix, e.ident)} · CH ${e.ch}")
+            }
+            "bcast" -> {
+                val adj = e.sysdef == 4 || e.sysdef == 5
+                if (s != null && adj) neighbor(s, "adjacent site ${e.adj}", e.ch, now)
+                log("BROADCAST", "${e.name} · SYSTEM ${e.sys}${if (e.sysdef <= 1 || adj) " · CH ${e.ch}" else ""}${if (adj) " · site ${e.adj}" else ""}")
+            }
+            "aloha" -> log(e.name, "${if (e.ident != 0 && e.ident != 8191) "${Mpt1327.idText(e.pfix, e.ident)} · " else ""}frame length ${e.n} · wait ${e.wait}")
+            "move" -> log("MOVE", "${Mpt1327.idText(e.pfix, e.ident)} · to control channel ${e.cont}")
+            "ahoy", "ack" -> {
+                if (s != null && e.ident > 0 && e.ident < 8100) touchUnit(s.key, Mpt1327.tg(e.pfix, e.ident), c, now, e.name.lowercase(), NxdnUnitMsg("", "${e.name} ${Mpt1327.idText(e.pfix, e.ident)}"), "")
+                log(e.name, "${Mpt1327.idText(e.pfix, e.ident)}${if (e.ident2 != 0) " · ${Mpt1327.idText(e.pfix, e.ident2)}" else ""}")
+            }
+            else -> log(e.name, "not read")
+        }
+    }
+
+    /** EDACS: the last frame read on each carrier (the narrow and the wide receiver both read it), and the evidence of each layout. */
+    private class EdacsLast(val m1: Int, val m2: Int, val ms: Long)
+    private class EdacsMode { var ea = 0; var std = 0; var n = 0; var held = ArrayList<EdacsFrame>() }
+    private val edacsLast = HashMap<Long, EdacsLast>()
+    private val edacsMode = HashMap<Long, EdacsMode>()
+    private fun edacsFrame(c: Carrier, f: EdacsFrame) {
+        val now = now(); val last = edacsLast[c.key]
+        if (last != null && last.m1 == f.m1 && last.m2 == f.m2 && now - last.ms < 30) return
+        edacsLast[c.key] = EdacsLast(f.m1, f.m2, now)
+        c.cls = "EDACS"; c.role = "control"; c.frames++; c.crcOk++; c.blocks++; c.lastDecodeMs = now; blocks++
+        // the two layouts read the same bits differently: the first frames wait until the carrier has shown which it sends
+        val md = edacsMode.getOrPut(c.key) { EdacsMode() }
+        md.n++; if (Edacs.eaHint(f)) md.ea++; if (Edacs.stdHint(f)) md.std++
+        if (md.n < EDACS_DECIDE) { md.held.add(f); return }
+        val ea = md.ea >= 2 && md.ea > md.std
+        for (x in md.held + f) for (e in Edacs.parse(x, ea)) edacsEvent(c, e, ea, x.baud, now)
+        md.held = ArrayList()
+    }
+    private fun edacsEvent(c: Carrier, e: EdacsEvent, ea: Boolean, baud: Int, now: Long) {
+        fun log(name: String, text: String) = addLog(LogRow(now, c.hz, "EDACS", name, "$baud · $text", "", true))
+        if (e.kind == "site" || e.kind == "sysinfo") {
+            val s = if (e.kind == "site") trunkSys("EDACS SITE ${e.site}", "EDACS", "EDACS $baud", e.site, now) else trunkSys("EDACS EA ${hx(e.sysId, 4)}", "EDACS", "EDACS EA $baud", e.sysId, now)
+            if (c.sys != s.key) { c.sys = s.key; pending = true }
+            s.heardHz.add(c.key)
+            if (e.ccLcn in 1..25) { pin(s.key, e.ccLcn, c.hz); c.lcn = "LCN ${e.ccLcn}"; s.cc = e.ccLcn }
+            if (e.kind == "site") log("SITE", "site ${e.site} · control channel LCN ${e.ccLcn}${if (e.priority != 0) " · priority ${e.priority}" else ""}${if (e.failsoft) " · FAILSOFT" else ""}${if (e.aux) " · auxiliary control channel" else ""}")
+            else log("SYSTEM INFORMATION", "system ${hx(e.sysId, 4)} · control channel LCN ${e.ccLcn}")
+            return
+        }
+        val s = if (c.sys.isNotEmpty()) systems[c.sys] else null
+        s?.lastMs = now
+        when (e.kind) {
+            "easite" -> { if (s != null) { s.siteNo = e.site; s.net = e.area }; log("SITE", "site ${e.site} · area ${e.area}"); return }
+            "adjacent" -> { if (s != null) neighbor(s, "site ${e.site}", e.lcn, now); log("ADJACENT SITE", "site ${e.site} · control channel LCN ${e.lcn}"); return }
+            "login" -> {
+                if (s != null && e.src != 0) touchUnit(s.key, e.src, c, now, "login", NxdnUnitMsg("", "LOGIN ${e.src} to ${e.tg}"), "", if (e.tg != 0) e.tg else null)
+                log("LOGIN", "unit ${e.src} · group ${if (ea) "${e.tg}" else "${e.tg} (${Edacs.afs(e.tg)})"}")
+                return
+            }
+            "other" -> { log(e.name, "not read"); return }
+        }
+        val who = if (e.group) (if (e.call == "allcall") "ALL" else if (ea) "TG ${e.tg}" else "GROUP ${e.tg} (${Edacs.afs(e.tg)})") else "UNIT ${e.tg}"
+        val what = when (e.call) { "voice" -> if (e.digital) "PROVOICE CALL" else "VOICE CALL"; "data" -> "DATA CALL"; "allcall" -> "ALL CALL"; "interconnect" -> "INTERCONNECT CALL"; else -> "TEST CALL" }
+        val name = "$what${if (e.update) " UPDATE" else ""}${if (e.emergency) " · EMERGENCY" else ""}"
+        if (s == null) { log(name, "$who · LCN ${e.lcn} · site not heard yet"); return }
+        if (e.lcn < 1 || e.lcn > 25) { log(name, "$who · ${if (e.lcn > 25) "status ${e.lcn} (busy, queued or denied)" else "no channel"}"); return }
+        val hz = chanHz(s.key, e.lcn, now)
+        // an all call is shown on talkgroup 0 (no talkgroup on the air)
+        trunkGrant(s, c, if (e.call == "data") "datagrant" else if (e.group) "grant" else "u2u", e.tg, e.group, e.src, e.lcn, "LCN ${e.lcn}", hz,
+            s.siteNo?.let { "site $it" } ?: "site ${s.sysId}", e.update, now, e.emergency, e.digital && e.call != "data")
+        if (e.src != 0 && !e.update) touchUnit(s.key, e.src, c, now, "grant", NxdnUnitMsg("", "$name $who · LCN ${e.lcn}"), "", if (e.group) e.tg else null)
+        if (!e.update) log(name, "$who${if (e.src != 0) " ← ${e.src}" else ""} · LCN ${e.lcn}${if (hz != 0L) " · ${mhz5(hz)} MHz" else ""}${if (e.digital) " · not decoded" else ""}")
+    }
+
+    /** LTR: the repeater's word. A carrier is LTR on its third word through the check. */
+    private fun ltrWord(c: Carrier, ch: Chan, w: LtrWord) {
+        val now = now()
+        if (otherClass(c, "LTR", now)) return
+        if (c.cls != "LTR") { if (ch.ltr.good < 3) return; c.cls = "LTR" }
+        if (c.role != "control") c.role = "voice"
+        c.frames++; c.crcOk = ch.ltr.good; c.blocks = ch.ltr.good; c.lastDecodeMs = now; blocks++
+        val s = trunkSys("LTR ${w.area}", "LTR", "LTR", w.area, now)
+        if (c.sys != s.key) { c.sys = s.key; pending = true }
+        s.heardHz.add(c.key)
+        val tg = Ltr.tg(w.area, w.home, w.group)
+        fun log(name: String, text: String) = addLog(LogRow(now, c.hz, "LTR", name, text, "", true))
+        if (w.ch == 31) { calls.terminate(s.key, c.hz, 0, now); log("TURN-OFF", "${Ltr.tgText(tg)} · free repeater ${w.free}"); return }
+        // each repeater gives its own number on every word it sends
+        pin(s.key, w.ch, c.hz); c.lcn = "REPEATER ${w.ch}"; s.rest = w.free
+        if (w.group == 255 && w.ch == w.free) { log("IDLE", "repeater ${w.ch} · free repeater ${w.free}"); return }
+        trunkGrant(s, c, "grant", tg, true, 0, w.ch, "REPEATER ${w.ch}", c.hz, "area ${w.area}", false, now)
+        log("CALL", "${Ltr.tgText(tg)} · repeater ${w.ch} · home repeater ${w.home} · free repeater ${w.free}${if (w.inbound) " · from a radio" else ""}")
+    }
+    /** LTR Passport: the band each site's idle message names, by system. */
+    private val ppBand = HashMap<String, Int>()
+    private fun passportWord(c: Carrier, ch: Chan, w: PassportWord) {
+        val now = now()
+        if (otherClass(c, "LTR PASSPORT", now)) return
+        if (c.cls != "LTR PASSPORT") { if (ch.ltr.good < 3) return; c.cls = "LTR PASSPORT" }
+        if (c.role != "control") c.role = "voice"
+        c.frames++; c.crcOk = ch.ltr.good; c.blocks = ch.ltr.good; c.lastDecodeMs = now; blocks++
+        val s = trunkSys("LTR PASSPORT ${w.site}", "LTR", "LTR PASSPORT", w.site, now)
+        if (c.sys != s.key) { c.sys = s.key; pending = true }
+        s.heardHz.add(c.key)
+        val k = Ltr.passportKind(w)
+        fun log(name: String, text: String) = addLog(LogRow(now, c.hz, "PASSPORT", name, text, "", true))
+        when (k) {
+            "idle" -> {
+                val band = w.group and 15; val nband = (w.group shr 8) and 15; ppBand[s.key] = band
+                val nhz = Ltr.passportHz(nband, w.free)
+                if (w.free != 0) neighbor(s, "neighbor on channel ${w.free}", w.free, now)
+                log("IDLE", "site ${w.site} · band $band${if (w.free != 0) " · neighbor channel ${w.free}${if (nhz != 0L) " (${"%.4f".format(java.util.Locale.US, nhz / 1e6)} MHz)" else ""}" else ""}")
+            }
+            "end" -> { calls.terminate(s.key, c.hz, 0, now); log("CALL END", "site ${w.site}") }
+            "call" -> {
+                val band = ppBand[s.key]; val hz = if (band != null) Ltr.passportHz(band, w.ch).takeIf { it != 0L } ?: c.hz else c.hz
+                trunkGrant(s, c, "grant", w.group, true, 0, w.ch, "CH ${w.ch}", hz, "site ${w.site}", false, now)
+                log("CALL", "TG ${w.group} · channel ${w.ch} · site ${w.site}")
+            }
+            "radio", "register" -> {
+                touchUnit(s.key, w.radio, c, now, if (k == "radio") "radio ID" else "registration", NxdnUnitMsg("", "RADIO ${w.radio}"), "")
+                log(if (k == "radio") "RADIO ID" else "REGISTRATION", "radio ${w.radio}")
+            }
+            else -> log(k.uppercase(), "type ${w.type} · channel ${w.ch} · group ${w.group}")
+        }
+    }
+    /** The sites of an MPT 1327 or EDACS system (one a control channel) or of an LTR system (one for all its repeaters). */
+    private fun trunkSites(s: Sys): List<SiteRow> {
+        val mine = carriers.values.filter { it.sys == s.key }
+        val groups: List<List<Carrier>> = if (s.proto == "LTR") (if (mine.isNotEmpty()) listOf(mine) else emptyList()) else mine.filter { it.role == "control" }.map { listOf(it) }
+        val p = chanPlans[s.key]
+        val nums = ((s.chans?.keys ?: emptySet()) + (p?.pins?.keys ?: emptySet())).toSortedSet()
+        val word = if (s.proto == "EDACS") "LCN" else if (s.proto == "LTR" && s.trunk == "LTR") "REPEATER" else "CH"
+        val lcns = nums.map { Lcn(it, planHz(s.key, it), 0) }.filter { it.hz > 0 }
+        val nbs = (s.neighbors?.values ?: emptyList()).map { nb -> Neighbor(nb.label, 0L, if (nb.ch >= 0) "$word ${nb.ch}" else "", -1, false) }
+        return groups.map { g ->
+            val c = g[0]
+            val label = if (s.proto == "LTR") (if (s.trunk == "LTR") "area ${s.sysId}" else "site ${s.sysId}") else if (s.proto == "MPT1327") "${"%.4f".format(java.util.Locale.US, c.hz / 1e6)} MHz" else "site ${s.siteNo ?: s.sysId}"
+            SiteRow("${s.key}/${c.key}", label, -1, s.sysId, -1, g.map { it.hz }.sorted(), g.maxOf { it.lastMs }, g.maxOf { it.levelDb }, nbs, emptyList(), planText(s.key),
+                g.firstOrNull { it.callsign.isNotEmpty() }?.callsign ?: "", g.map { it.key }, lcns, s.rest, s.busy, emptyList(), 0, -1, -1)
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ DMR Short LC
+    /** A Short LC read off a DMR carrier's CACH: the vendor systems name themselves there. */
+    private fun slcApply(c: Carrier, x: Slc) {
+        val now = now()
+        if (c.cls != "DMR") return
+        val was = c.slc
+        c.slc = SlcSeen(x.vendor ?: was?.vendor ?: "", x.net ?: was?.net ?: -1, x.site ?: was?.site ?: -1, x.model ?: was?.model ?: "", now)
+        val s = if (c.dmrSys.isNotEmpty()) systems[c.dmrSys] else null
+        if (s != null) {
+            when {
+                x.vendor == "CONNECT PLUS" -> { s.trunk = "CONNECT PLUS"; x.net?.let { s.net = it }; if (x.control == true) c.role = "control" }
+                x.vendor == "CAPACITY MAX" -> s.trunk = "CAPACITY MAX"
+                x.vendor == "XPT" -> { s.trunk = "XPT"; x.free?.let { if (it != 0) s.rest = it } }
+                x.vendor == "CAPACITY PLUS" -> { if (s.trunk != "LINKED CAPACITY PLUS") s.trunk = "CAPACITY PLUS" }
+                (x.op == 2 || x.op == 3) && s.net < 0 && x.net != null -> { s.net = x.net!!; s.model = x.model ?: s.model }
+            }
+        }
+        addLog(LogRow(now, c.hz, "DMR", x.name, "CC ${c.cc} · SHORT LC · ${x.name}${if (x.text.isNotEmpty()) " · ${x.text}" else ""}", "", true))
     }
     private fun classify(c: Carrier, ch: Chan, now: Long) {
         if (c.tdma && ch.p2 == null) p2On(c, ch)
@@ -1680,11 +2001,15 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
     }
     private fun dmrSystem(c: Carrier, cs: Csbk, cc: Int, now: Long): Sys {
         var key = c.dmrSys
+        val v = c.slc
         if (cs.verified && cs.sysCode != null) key = "DMR ${cs.model} ${cs.net}"
-        else if (key.isEmpty()) key = "DMR CC$cc FID ${hx(cs.fid, 2)}"
+        // a vendor system that names its network in the Short LC is kept by it (Connect Plus), one with system parameters there by those
+        else if (key.isEmpty()) key = if (v != null && v.vendor == "CONNECT PLUS" && v.net >= 0) "DMR CONNECT PLUS ${v.net}" else if (v != null && v.model.isNotEmpty() && v.net >= 0) "DMR ${v.model} ${v.net}" else "DMR CC$cc FID ${hx(cs.fid, 2)}"
         c.dmrSys = key; c.sys = key
-        val s = systems[key] ?: newSys(key, "DMR", -1, -1, cc, cs.fid, cs.net ?: -1, cs.model ?: "", now, cs.derived)
+        val s = systems[key] ?: newSys(key, "DMR", -1, -1, cc, cs.fid, cs.net ?: (if (v != null && v.net >= 0) v.net else -1), cs.model ?: v?.model ?: "", now, cs.derived)
+            .also { if (v != null && v.vendor.isNotEmpty()) it.trunk = v.vendor }
         s.lastMs = now; s.cc = cc; s.heardHz.add(c.key); if (cs.derived) s.derived = true
+        cs.vendor?.let { if (it != "LINKED CAPACITY PLUS" && s.trunk != it) s.trunk = it }
         return s
     }
     private fun dmrApply(c: Carrier, cs: Csbk, slot: Int, s: Sys, now: Long) {
@@ -1702,18 +2027,33 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
             }
             "unithdr" -> cs.unit?.let { if (!allUnits(cs, it)) { c.hdr = Hdr(now, slot); touchUnit(s.key, it, c, now, "unit report header", cs, ""); if (cs.lcn != null) capData(s, c, slot, cs, now) } }
             "unitrpt" -> if (cs.unit != null && !allUnits(cs, cs.unit!!)) { unitReport(s, c, cs, now); capData(s, c, slot, cs, now) }
+            "neighbors" -> {
+                if (cs.vendor == "LINKED CAPACITY PLUS") s.trunk = "LINKED CAPACITY PLUS"
+                for (nb in cs.neighbors ?: emptyList()) neighbor(s, "site ${nb.site}", nb.rest, now)
+            }
+            "xpt" -> {
+                s.trunk = "XPT"; cs.rest?.let { if (it != 0) s.rest = it }
+                // an active logical slot with its talkgroup (8 bits, as the status carries it) is a call there
+                for (x in cs.xpt?.lsns ?: emptyList()) if (x.tg != 0 && x.status == 3)
+                    grant(s.key, GrantRow(now, now, s.key, "grant", x.tg, true, 0, "LSN ${x.lsn}", 0L, (x.lsn - 1) and 1, false, false, false, c.hz, "", x.lsn), true)
+            }
+            "datagrant" -> {
+                val dst = cs.dst ?: return
+                val lp = cs.lpcn ?: -1
+                grant(s.key, GrantRow(now, now, s.key, "datagrant", dst, false, dst, "LCN $lp", s.lpcnHz[lp] ?: 0L, cs.slot ?: 0, false, false, false, c.hz, "", lp), false)
+            }
             "grant" -> {
-                if (cs.verified && cs.fid == 0) s.trunk = "TIER III"
+                if (cs.verified && cs.fid == 0) s.trunk = if (s.trunk == "CAPACITY MAX") "CAPACITY MAX" else "TIER III"
                 val dst = cs.dst ?: return
                 val lp = cs.lpcn ?: -1; val hz = s.lpcnHz[lp] ?: 0L
                 pendingGrants = ArrayList(pendingGrants.filter { now - it.ms < 3_000 })
                 pendingGrants.add(PendingGrant(s.key, dst, cs.group == true, lp, cs.slot ?: 0, now))
-                grant(s.key, GrantRow(now, now, s.key, if (cs.group == true) "grant" else "u2u", dst, cs.group == true, cs.src ?: 0, "LPCN $lp", hz, cs.slot ?: 0,
+                grant(s.key, GrantRow(now, now, s.key, if (cs.group == true) "grant" else "u2u", dst, cs.group == true, cs.src ?: 0, "${if (cs.vendor != null) "LCN" else "LPCN"} $lp", hz, cs.slot ?: 0,
                     false, cs.emergency == true, false, c.hz, "", lp, hz > 0), false)
                 cs.src?.let { if (it != 0) touchUnit(s.key, it, c, now, "grant", cs, "", if (cs.group == true) dst else null) }
             }
             "ack", "unit", "aloha", "callann" -> {
-                if (cs.kind == "aloha" && cs.verified) s.trunk = "TIER III"
+                if (cs.kind == "aloha" && cs.verified && s.trunk != "CAPACITY MAX") s.trunk = "TIER III"
                 val id = if (cs.kind == "callann") cs.unit else cs.dst
                 if (id != null && id != 0 && id < 0xfffff0 && !allUnits(cs, id)) touchUnit(s.key, id, c, now, if (cs.kind == "ack") "acknowledged" else cs.name.lowercase(), cs, "")
             }
@@ -1887,9 +2227,13 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
     /** A grant, or an update of one already on the feed (the same talkgroup on the same channel within 5 s). */
     private fun grant(sys: String, g: GrantRow, update: Boolean, efr: Boolean = false) {
         if (g.kind != "datagrant") {
-            val p25 = sys.startsWith("P25"); val tetra = sys.startsWith("TETRA"); val nxdn = sys.startsWith("NXDN"); val sn = sys.startsWith("SMARTNET")
-            val call = calls.grant(GrantIn(sys, if (p25) "P25" else if (tetra) "TETRA" else if (nxdn) "NXDN" else if (sn) "SMARTNET" else "DMR", g.tg, g.group, g.src, g.hz, if (p25) (if (g.tdma) g.slot else 0) else g.slot, g.tdma, g.encrypted, g.emergency,
-                g.site, g.lpcn, g.chDerived, efr), g.ms)
+            val p25 = sys.startsWith("P25"); val tetra = sys.startsWith("TETRA"); val nxdn = sys.startsWith("NXDN")
+            val proto = if (p25) "P25" else if (tetra) "TETRA" else if (nxdn) "NXDN" else if (sys.startsWith("SMARTNET")) "SMARTNET" else if (sys.startsWith("MPT1327")) "MPT1327"
+                else if (sys.startsWith("EDACS")) "EDACS" else if (sys.startsWith("LTR")) "LTR" else "DMR"
+            // analog FM on the voice channel (Type II, MPT 1327, EDACS, LTR), not EDACS ProVoice
+            val sn = proto in ANALOG_VOICE && !g.provoice
+            val call = calls.grant(GrantIn(sys, proto, g.tg, g.group, g.src, g.hz, if (p25) (if (g.tdma) g.slot else 0) else g.slot, g.tdma, g.encrypted, g.emergency,
+                g.site, g.lpcn, g.chDerived, efr, g.provoice), g.ms)
             // a voice channel inside the span is listened to from the grant on, not from the next channel assignment
             if (call != null && call.onAir && !call.muted && call.hz != 0L && rate > 0 && inSpan(call.hz)) {
                 val vc = carrierAt(call.hz.toDouble()); if (vc.role.isEmpty()) vc.role = "voice"; if (vc.sys.isEmpty()) vc.sys = sys
@@ -1898,7 +2242,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
                 if (tetra && ch != null && ch.tetra == null) tetraOn(vc, ch)
                 // an NXDN voice channel is read from its first frame, at the system's symbol rate
                 if (nxdn && ch != null && ch.nxdn == null) nxdnOn(vc, ch, systems[sys]?.nxdnBaud ?: 0)
-                // a Type II voice channel carries analog FM
+                // a Type II, MPT 1327, EDACS or LTR voice channel carries analog FM
                 if (sn && ch != null) fmOn(vc, ch)
             } else if (sn && call != null && call.onAir && call.hz != 0L) {
                 // a recorded channel fed as its own baseband
@@ -2081,8 +2425,10 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
             val call = g.firstOrNull { it.callsign.isNotEmpty() }?.callsign ?: ""; val keys = g.map { it.key }.toSet()
             val lcns = s.lcns.filter { (_, v) -> gridKey(v.first) in keys || g.any { it.hz == v.first } }.map { (l, v) -> Lcn(l, v.first, v.second) }.sortedBy { it.lcn }
             val ids = HashSet<Int>(); for (c in g) ids.addAll(c.unitIds.keys)
-            SiteRow("${s.key}/$n", call.ifEmpty { if (s.net >= 0) "site ${s.net}" else "site $n" }, -1, n, -1, g.map { it.hz }.sorted(), g.maxOf { it.lastMs }, g.maxOf { it.levelDb },
-                emptyList(), emptyList(), "", call, g.map { it.key }, lcns, s.rest, s.busy, emptyList(), ids.size, -1, -1)
+            val slcSite = g.firstOrNull { (it.slc?.site ?: 0) > 0 }?.slc?.site
+            val nbs = (s.neighbors?.values ?: emptyList()).map { nb -> Neighbor(nb.label, 0L, if (nb.ch > 0) "${if (s.trunk == "XPT") "free" else "rest"} ${nb.ch}" else "", -1, false) }
+            SiteRow("${s.key}/$n", call.ifEmpty { if (slcSite != null) "site $slcSite" else if (s.net >= 0) "site ${s.net}" else "site $n" }, -1, slcSite ?: n, -1, g.map { it.hz }.sorted(), g.maxOf { it.lastMs }, g.maxOf { it.levelDb },
+                nbs, emptyList(), "", call, g.map { it.key }, lcns, s.rest, s.busy, emptyList(), ids.size, -1, -1)
         }
     }
     private fun buildSnapshot(): FleetSnap {
@@ -2118,10 +2464,16 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
                 }
                 "NXDN" -> nxdnSites(s)
                 "SMARTNET" -> oswSites(s)
+                "MPT1327", "EDACS", "LTR" -> trunkSites(s)
                 else -> dmrSites(s)
             }
             for (st in siteRows) for (k in st.carriers) for (u in units.values) if (u.sys == s.key && k in u.carriers) unitSite[u.key] = st.label
+            val vendor = if (s.proto == "DMR" && (s.trunk == "CONNECT PLUS" || s.trunk == "CAPACITY MAX" || s.trunk == "XPT" || s.trunk == "LINKED CAPACITY PLUS")) s.trunk else ""
             val label = when {
+                vendor.isNotEmpty() -> "${if (vendor == "XPT") "HYTERA XPT" else vendor}${if (s.net >= 0) " · NETWORK ${s.net}" else ""} · COLOR CODE ${s.cc}"
+                s.proto == "MPT1327" -> "MPT 1327 · SYSTEM ${s.sysId}"
+                s.proto == "EDACS" -> if (s.trunk.startsWith("EDACS EA")) "EDACS EXTENDED ADDRESSING · SYSTEM ${hx(s.sysId, 4)}" else "EDACS · SITE ${s.sysId}"
+                s.proto == "LTR" -> if (s.trunk == "LTR") "LTR · AREA ${s.sysId}" else "LTR PASSPORT · SITE ${s.sysId}"
                 s.proto == "DPMR" -> "dPMR · CONVENTIONAL · COLOR CODE ${s.cc}"
                 s.proto == "SMARTNET" -> "MOTOROLA TYPE II · SYSTEM ${hx(s.sysId, 4)}"
                 s.proto == "NXDN" && s.trunk == "CONVENTIONAL" -> "NXDN · CONVENTIONAL · RAN ${s.sysId}"
@@ -2213,6 +2565,13 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
     @Synchronized fun feedDmrBurst(hz: Long, dibits: IntArray) { val b = Codes.dmrReadBurst(dibits) ?: return; dmrBurst(carrierAt(hz.toDouble()), DmrEvent(b, dibits)) }
     /** One recorded DMR voice burst (144 dibits) heard on [hz]: [n] is its place in the superframe (0 has the sync). */
     @Synchronized fun feedDmrVoice(hz: Long, slot: Int, dibits: IntArray, n: Int) { val c = carrierAt(hz.toDouble()); dmrSeen[c.key] = now(); dmrVoice(c, null, slot, dibits, n) }
+    /** One base station burst's 24 CACH bits heard on [hz] (the tests' synthesized Short LCs). */
+    @Synchronized fun feedCach(hz: Long, cach: IntArray) {
+        val c = carrierAt(hz.toDouble())
+        val a = cachAsm.getOrPut(c.key) { SlcAssembler().also { it.onSlc = { x -> slcApply(c, x) } } }
+        a.push(cach)
+    }
+    private val cachAsm = HashMap<Long, SlcAssembler>()
     /** A recorded channel clip, complex baseband at [fs] mixed to 0 Hz from [hz]: decoded as a channel of the span. */
     @Synchronized fun feedBaseband(hz: Long, fs: Double, zi: FloatArray, zq: FloatArray, n: Int) {
         val c = carrierAt(hz.toDouble()); val now = now()
@@ -2268,7 +2627,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         .put("slots", i.slots).put("form", i.form).put("raw", i.raw)
     private fun grantJson(g: GrantRow) = JSONObject().put("ms", g.ms).put("lastMs", g.lastMs).put("sys", g.sys).put("kind", g.kind).put("tg", g.tg).put("group", g.group)
         .put("src", g.src).put("ch", g.ch).put("hz", g.hz).put("slot", g.slot).put("tdma", g.tdma).put("emergency", g.emergency).put("encrypted", g.encrypted)
-        .put("carrierHz", g.carrierHz).put("site", g.site).also { j -> g.lpcn?.let { j.put("lpcn", it) }; g.chDerived?.let { j.put("chDerived", it) } }
+        .put("carrierHz", g.carrierHz).put("site", g.site).also { j -> g.lpcn?.let { j.put("lpcn", it) }; g.chDerived?.let { j.put("chDerived", it) }; if (g.provoice) j.put("provoice", true) }
     private fun reportJson(r: UnitReport) = JSONObject().put("ms", r.ms).put("hz", r.hz).put("kind", r.kind).put("hex", r.hex).put("verified", r.verified)
         .put("lat", r.lat ?: JSONObject.NULL).put("lon", r.lon ?: JSONObject.NULL).put("text", r.text)
     private fun carrierJson(c: CarrierRow) = JSONObject().put("key", c.key).put("hz", c.hz).put("levelDb", c.levelDb).put("peakDb", c.peakDb).put("firstMs", c.firstMs)
@@ -2298,6 +2657,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
     @Synchronized fun clear() {
         carriers.clear(); systems.clear(); sites.clear(); units.clear(); anchorsDirty = true; embAsm.clear(); aliases.clear(); unitAlias.clear(); tgs.clear(); grants = ArrayList(); logRows.clear(); logSeen.clear()
         chans.clear(); bbFir.clear(); blocks = 0; colorNext = 0; calls.clear(); pendingGrants = ArrayList(); nxdnPending = ArrayList(); oswParsers.clear(); oswLearners.clear(); pdus.clear()
+        chanPlans.clear(); edacsMode.clear(); edacsLast.clear(); ppBand.clear()
         post(true)
     }
 
@@ -2305,12 +2665,10 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         private val CLOCK = ThreadLocal.withInitial { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US) }
         private val ISO = ThreadLocal.withInitial { java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") } }
 
-        /** The bands Dispatch scans: id, label, low and high edge (Hz). */
-        val BANDS = listOf(
-            Band("VHF", "VHF 150–174", 150_000_000L, 174_000_000L), Band("TETRA", "TETRA 380–430", 380_000_000L, 430_000_000L), Band("UHF", "UHF 450–470", 450_000_000L, 470_000_000L),
-            Band("TBAND", "T-BAND 470–512", 470_000_000L, 512_000_000L), Band("700", "700 769–775", 769_000_000L, 775_000_000L),
-            Band("800", "800 851–869", 851_000_000L, 869_000_000L), Band("900", "900 935–941", 935_000_000L, 941_000_000L),
-        )
+        /** The land mobile bands for where the device is (Bands.kt): 380 to 420 MHz is federal in North America, TETRA elsewhere. */
+        val BANDS: List<FleetBand> = FleetBands.bandsFor(runCatching { java.util.TimeZone.getDefault().id }.getOrDefault(""))
+        /** A ham band of the region: Dispatch's AUTO never sends the receiver to one. */
+        fun inHam(hz: Long): Boolean = FleetBands.inHamBand(hz, BANDS === FleetBands.NA)
         val SPANS = listOf(2_400_000 to "2.4 MHz", 8_000_000 to "8 MHz", 20_000_000 to "20 MHz")
         /** The centers a band is heard from: one when the span covers it, else even steps across it. */
         fun windows(band: String, rate: Int): List<Window> {
@@ -2320,9 +2678,9 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
                 val n = max(1, ceil((b.hi - b.lo) / use).toInt())
                 for (i in 0 until n) out.add(Window(b.id, (if (n == 1) (b.lo + b.hi) / 2.0 else b.lo + use / 2 + i * ((b.hi - b.lo - use) / (n - 1))).roundToLong() + 3_125))
             }
-            return out
+            // AUTO stays in its lane: no window in a ham band (the bands above hold none; this keeps it so)
+            return if (band == "AUTO") out.filter { !inHam(it.hz) } else out
         }
     }
-    data class Band(val id: String, val label: String, val lo: Long, val hi: Long)
     data class Window(val band: String, val hz: Long)
 }

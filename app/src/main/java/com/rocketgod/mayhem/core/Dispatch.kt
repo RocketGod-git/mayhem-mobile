@@ -118,6 +118,13 @@ object Dispatch {
 
     /** The short system title, the way its card names it. */
     fun sysTitle(x: SystemRow): String = when {
+        x.proto == "MPT1327" -> "MPT SYS ${x.sysId}"
+        x.proto == "EDACS" -> if (x.trunk.startsWith("EDACS EA")) "EDACS SYS ${hx(x.sysId, 4)}" else "EDACS SITE ${x.sysId}"
+        x.proto == "LTR" -> if (x.trunk == "LTR") "LTR AREA ${x.sysId}" else "PASSPORT SITE ${x.sysId}"
+        x.proto == "DMR" && x.trunk == "CONNECT PLUS" -> "CON+ ${if (x.net >= 0) "NET ${x.net}" else "CC ${x.cc}"}"
+        x.proto == "DMR" && x.trunk == "CAPACITY MAX" -> "CAP MAX ${if (x.net >= 0) "NET ${x.net}" else "CC ${x.cc}"}"
+        x.proto == "DMR" && x.trunk == "XPT" -> "XPT CC ${x.cc}"
+        x.proto == "DMR" && x.trunk == "LINKED CAPACITY PLUS" -> "LCP CC ${x.cc}"
         x.proto == "DPMR" -> "dPMR CC ${x.cc}"
         x.proto == "SMARTNET" -> "TYPE II SYS ${hx(x.sysId, 4)}"
         x.proto == "NXDN" && x.trunk == "CONVENTIONAL" -> "NXDN RAN ${x.sysId}"

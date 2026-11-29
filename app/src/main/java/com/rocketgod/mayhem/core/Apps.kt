@@ -74,7 +74,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     val tech: String get() = when (this) {
         AUDIO -> "WFM · NFM · AM · SSB · RDS"
         HD -> "NRSC-5 · IBOC · FM HYBRID"
-        FLEET -> "P25 · DMR · NXDN · TETRA · SMARTNET"
+        FLEET -> "P25 · DMR · NXDN · TETRA · SMARTNET · MPT 1327 · EDACS · LTR"
         PAGER -> "POCSAG · FLEX"
         LORA -> "LORA · MESHTASTIC · MESHCORE · LORAWAN"
         ADSB -> "ADS-B · MODE S · 1090 MHZ"

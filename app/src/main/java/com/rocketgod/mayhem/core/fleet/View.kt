@@ -89,7 +89,19 @@ object DispatchView {
     /** What the now-playing bar names, or null when nothing is heard. */
     fun nowPlaying(calls: List<CallRow>, playing: String): CallRow? = if (playing.isNotEmpty()) calls.firstOrNull { it.key == playing && it.onAir } else null
     /** The talkgroup or unit a call is to, as the cards name it. */
-    fun callWho(c: CallRow): String = if (c.tg != 0) "${if (c.group) "TG" else "UNIT"} ${c.tg}" else "UNKNOWN TALKGROUP"
+    fun callWho(c: CallRow): String = if (c.tg != 0) "${if (c.group) "TG" else "UNIT"} ${tgText(c.sys, c.tg)}" else "UNKNOWN TALKGROUP"
+    /**
+     * A talkgroup or unit number as the system's radios show it: LTR area-home-group (0-05-004), MPT 1327 prefix and
+     * ident (14-4176), an EDACS Standard group with its agency, fleet and subfleet (765 · 05-155); others as the number.
+     */
+    fun tgText(sys: String, tg: Int): String {
+        if (sys.startsWith("LTR ") && !sys.startsWith("LTR PASSPORT")) return "${(tg shr 13) and 1}-${((tg shr 8) and 31).toString().padStart(2, '0')}-${(tg and 255).toString().padStart(3, '0')}"
+        if (sys.startsWith("MPT1327")) { val id = tg % 8192; return if (id == 8191) "ALL" else if (id == 8190) "SYSTEM" else "${tg / 8192}-$id" }
+        if (sys.startsWith("EDACS SITE") && tg > 0 && tg < 2048) return "$tg · ${((tg shr 7) and 15).toString().padStart(2, '0')}-${((tg shr 3) and 15).toString().padStart(2, '0')}${tg and 7}"
+        return tg.toString()
+    }
+    /** What a system calls a channel number: EDACS a logical channel (LCN), LTR a repeater, the others a channel. */
+    fun chanWord(sys: String): String = if (sys.startsWith("EDACS")) "LCN" else if (sys.startsWith("LTR ") && !sys.startsWith("LTR PASSPORT")) "REPEATER" else "CH"
 
     // ------------------------------------------------------------------------------------------------ detail cards
     /** What a unit's track says: reports placed, time span, distance covered, the latest speed and course, moving or not. */
@@ -193,6 +205,6 @@ object DispatchView {
         if (hold.isNotEmpty()) return "only TG ${hold.substring(hold.lastIndexOf('/') + 1)} is heard${if (lock != null) ", locked on ${lock.label}" else ""}"
         return if (lock != null) "every talkgroup on ${lock.label}, first to talk is heard" else "every talkgroup, first to talk is heard"
     }
-    /** A call's or system's protocol as its badge says it: P25, P25 P2 (a Phase 2 TDMA call), DMR, NXDN, TETRA, TYPE II. */
-    fun protoLabel(proto: String, tdma: Boolean = false): String = if (proto == "SMARTNET") "TYPE II" else if (proto == "P25" && tdma) "P25 P2" else proto
+    /** A call's or system's protocol as its badge says it: P25, P25 P2 (a Phase 2 TDMA call), DMR, NXDN, TETRA, TYPE II, MPT 1327, EDACS, LTR. */
+    fun protoLabel(proto: String, tdma: Boolean = false): String = if (proto == "SMARTNET") "TYPE II" else if (proto == "MPT1327") "MPT 1327" else if (proto == "P25" && tdma) "P25 P2" else proto
 }
