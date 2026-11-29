@@ -29,6 +29,8 @@ import { AudioFader, MAKEUP } from './dsp/fleet/codec.js';
 import { CellProcessor } from './dsp/cell/cell.js';
 import { AtscProcessor } from './dsp/atsc/atsc.js';
 import { AtscPool, ATSC_POOL_NAME, startAtscPoolWorker } from './dsp/atsc/pool.js';
+import { WlanCensus } from './dsp/wlan/census.js';
+import { ZbRemote, ZB_WORKER_NAME, startZbWorker } from './dsp/wlan/zbworker.js';
 import { SondeProcessor } from './dsp/sonde/front.js';
 import { UatProcessor } from './dsp/uat/demod.js';
 import { IsmDecoder } from './dsp/ism/ism.js';
@@ -154,6 +156,21 @@ function atscPoolFor(r: number): AtscPool | null {
     catch (e) { emit({ type: 'log', line: `ATSC: no burst decoders (${(e as Error).message}), bursts decode inline` }); return null; }
   }
   return atscPool.failed ? null : atscPool;
+}
+/**
+ * The 2.4 GHz census: Wi-Fi networks and clients, and 802.15.4 (Zigbee, Thread) on every channel inside the span.
+ * 802.15.4 runs on a worker of its own when there is one (made the first time the app opens).
+ */
+const wlan = new WlanCensus(emit);
+let wlanZbRemote = false;
+function wlanOpen(): WlanCensus {
+  if (!wlanZbRemote && typeof Worker !== 'undefined') {
+    wlanZbRemote = true;
+    try { wlan.zb = new ZbRemote(new URL(import.meta.url), f => wlan.onZb(f)); emit({ type: 'log', line: 'Wi-Fi: 802.15.4 on its own worker' }); }
+    catch (e) { emit({ type: 'log', line: `Wi-Fi: 802.15.4 inline (${(e as Error).message})` }); }
+  }
+  wlan.setCenter(centreHz); wlan.zb.setCenter(centreHz);
+  return wlan;
 }
 /** Sondes: every carrier in the 400–406 MHz band (or 1680 MHz), every sonde type on each. */
 const sonde = new SondeProcessor(emit);
@@ -430,7 +447,7 @@ self.onmessage = (e: MessageEvent) => {
       if (processor === lora && typeof m.centreHz === 'number' && m.centreHz !== centreHz) { dropQueued(); lora.gap(0); }
       if (typeof m.rate === 'number') rate = m.rate;
       if (typeof m.specBins === 'number') setSpecBins(m.specBins);
-      if (typeof m.centreHz === 'number') { centreHz = m.centreHz; if (processor === sonde) sonde.setCenter(centreHz); }
+      if (typeof m.centreHz === 'number') { centreHz = m.centreHz; if (processor === sonde) sonde.setCenter(centreHz); if (processor === wlan) wlan.setCenter(centreHz); }
       // The channel being demodulated is the span center plus the offset, not the span center.
       orbcomm.channelHz = centreHz + offsetHz;
       if (typeof m.offsetHz === 'number') offsetHz = m.offsetHz;
@@ -474,6 +491,11 @@ self.onmessage = (e: MessageEvent) => {
       else if (m.cmd === 'export') emit({ type: 'atscExport', ...atsc.exportAll() });
       else if (m.cmd === 'restore') { atsc.restore(m.state as Parameters<AtscProcessor['restore']>[0]); atscSaved = atsc.version; }
       else if (m.cmd === 'clear') atsc.clear();
+      break;
+    case 'wlan':
+      if (m.cmd === 'clear') wlan.clear();
+      else if (m.cmd === 'post') wlan.post();
+      else if (m.cmd === 'parts') { wlan.wifiOn = m.wifi !== false; wlan.zbOn = m.zb !== false; }
       break;
     case 'sondeBand': sonde.setBand(m.id as string); break;
     case 'sondeHints': sonde.setHints(m.hz as number[]); break;
@@ -558,6 +580,7 @@ function makeProcessor(app: string, m: Record<string, unknown>): IqProcessor | n
     case 'trains': trains.centerHz = centreHz; if (m.band === 'EOT' || m.band === 'PTC') trains.band = m.band; return trains;
     case 'fleet': fleet.centerHz = centreHz; return fleet;
     case 'atsc': atsc.centerHz = centreHz; return atsc;
+    case 'wlan': return wlanOpen();
     case 'subghz': return ism;
     case 'r433': r433.centerHz = centreHz; return r433;
     case 'analyzer': return analyzer;
@@ -836,6 +859,7 @@ function flushAudio(): void {
 // Started as one of the LoRa pool's workers: that is all this script does then.
 if ((self as unknown as { name?: string }).name === POOL_WORKER_NAME) startPoolWorker();
 if ((self as unknown as { name?: string }).name === ATSC_POOL_NAME) startAtscPoolWorker();
+if ((self as unknown as { name?: string }).name === ZB_WORKER_NAME) startZbWorker();
 
 /**
  * A file opened in the Analyzer: a recording (.cu8 .u8 .iq unsigned, .cs8 signed; the rate from its name, else 2 Msps)

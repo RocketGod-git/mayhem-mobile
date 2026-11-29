@@ -12,6 +12,8 @@ import { SKINS, applySkin, currentSkin, loadSkin } from './theme.js';
 import { glyph } from './glyphs.js';
 import { Scope, WF_ICON, centredLabels, rangeLabels, rowToSpec, setWaterfallLut } from './scope.js';
 import { btleChannelFreq } from './dsp/btle.js';
+import type { WlanSnap } from './dsp/wlan/model.js';
+import { WLAN_STOPS, WLAN_DWELL_MS, loadOui, netCard, netDetail, clientCard, clientDetail, panCard, panDetail } from './wlan-ui.js';
 import { BleTracker, KIND_LABEL, parseAdv, type BleDevice } from './ble.js';
 import { AcarsPlanes, labelMeaning, normReg, parseAcarsLine, type AcarsMsg } from './acars-planes.js';
 import { AcarsStats, Vdl2Tracker, VDL2_CHANNELS, distKm, acarsFor, airlineOf, kindLabelOf, msgInsight, numChips, planeInsight, xidSummary, type Airport, type AvlcFrame, type MsgInsight, type PlaneInsight, type VdlAircraft, type VdlStation } from './acars-insight.js';
@@ -102,7 +104,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'vdl2' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'lookingglass' | 'search' | 'capture' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'lookingglass' | 'search' | 'capture' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -128,6 +130,7 @@ const APPS: AppDef[] = [
   { id: 'aprs', title: 'Ham Map', blurb: 'APRS · FT8 · JS8', cat: 'Receive' },
   { id: 'ert', title: 'Utility Meters', blurb: 'ERT · R900 · ORION · M-Bus · Gridstream', cat: 'Receive' },
   { id: 'btle', title: 'Bluetooth', blurb: 'BLE advertising · 2.4 GHz', cat: 'Receive' },
+  { id: 'wlan', title: 'Wi-Fi', blurb: 'networks · clients · Zigbee', cat: 'Receive' },
   { id: 'sat', title: 'Satellites', blurb: 'track and decode', cat: 'Receive' },
   { id: 'satcom', title: 'Satcom', blurb: 'Inmarsat · EGC · Aero ACARS', cat: 'Receive' },
   { id: 'sondes', title: 'Weather Balloons', blurb: 'radiosondes · 400–⁠406 MHz', cat: 'Receive' },
@@ -1134,6 +1137,7 @@ function open(app: AppId | null): void {
     case 'gmrs': gmrsOpen(); break;
     case 'cell': cellOpen(); break;
     case 'atsc': atscOpen(); break;
+    case 'wlan': wlanOpen(); break;
     case 'devices':
       // Always open on 433.92, whatever the last visit left behind. The band is remembered while the app is
       // up, and the hop moves it along on its own, so without this a session that wandered to 915 would come
@@ -1869,6 +1873,7 @@ const EMPTY: Record<string, [string, string, string[]]> = {
   hd: ['hd', 'No HD stations yet', ['AUTO finds the stations across the FM band, then visits the strong ones from the bottom up until each fills in', 'Most big FM stations in the US are hybrid: name, songs, logos and album art come in within a minute or two', 'Each program (HD1 to HD8) plays its digital audio; HD1 plays the analog FM until its digital is ready']],
   vdl2: ['vdl2', 'Waiting for VDL2 messages', ['Every VDL2 channel from 136.10 to 136.975 MHz is decoded at once; 136.975 is the common one', 'Aircraft talk to ground stations every few minutes, more near an airport; an antenna that sees the sky hears them 200 miles out']],
   acars: ['acars', 'Waiting for ACARS messages', ['Aircraft send them every few minutes; 131.550 is the busiest US channel', 'Near an airport, or with an antenna that sees the sky, you hear aircraft up to 200 miles out']],
+  wlan: ['wlan', 'Nothing heard yet', ['SWEEP visits Wi-Fi channels 1 to 13 and 2480 MHz, less than half a second each: routers beacon ten times a second', 'Only frames centered on the tuned channel decode, so each network shows up on its own channel', 'Zigbee and Thread nodes talk less often than routers: leave it running']],
   btle: ['btle', 'Waiting for BLE advertisements', ['Phones, earbuds and watches advertise several times a second: start on CH 37', 'BLE is low power: hold the radio within a few meters of a device']],
   lora: ['lora', 'No nodes yet', ['Meshtastic nodes beacon about every 15 minutes: leave it running', 'AREA picks where you are; a HackRF hears 10 MHz of its channels at once, and steps down by itself if the radio drops samples']],
   sondes: ['sondes', 'No weather balloons yet', ['Weather services launch around 00:00 and 12:00 UTC; a sonde climbs for about 90 minutes and is heard 200+ miles out', 'Every type is decoded on its own: leave it running and they show up']],
@@ -2120,6 +2125,7 @@ function render(app: AppId | null): void {
     case 'cell': renderCell(view); break;
     case 'atsc': renderAtsc(view); break;
     case 'btle': renderBle(view); break;
+    case 'wlan': renderWlan(view); break;
     case 'vdl2': renderAcars(view, 'vdl2'); break;
     case 'acars': renderAcars(view, 'acars'); break;
     case 'devices': renderR433(view); break;
@@ -4233,6 +4239,94 @@ function refreshBle(force = false): void {
   else if (all.length) setLamp(`${all.length} DEVICE${all.length === 1 ? '' : 'S'}`, 'ok');
 }
 
+// ---- Wi-Fi: every network, client and 802.15.4 network heard at 2.4 GHz, receive only ------------------------------
+type WlanView = 'nets' | 'clients' | 'zb' | 'log';
+const wlanUi = { snap: null as (WlanSnap & { centerHz: number }) | null, view: 'nets' as WlanView, sel: '', sweep: true, stop: 0, timer: 0, sweepTimer: 0, drawn: 0, pending: 0 };
+const WLAN_RATE = 20e6;
+function wlanOpen(): void {
+  void loadOui().then(() => refreshWlan(true));
+  configure('NONE', WLAN_STOPS[wlanUi.stop].hz, WLAN_RATE, 32, 32, false, 'wlan');
+  wlanSetSweep(wlanUi.sweep);
+}
+function wlanGo(i: number): void { wlanUi.stop = (i + WLAN_STOPS.length) % WLAN_STOPS.length; tune(WLAN_STOPS[wlanUi.stop].hz); refreshWlanChips(); }
+function wlanSetSweep(on: boolean): void {
+  wlanUi.sweep = on;
+  clearInterval(wlanUi.sweepTimer);
+  if (on) wlanUi.sweepTimer = window.setInterval(() => { if (state.app !== 'wlan' || !wlanUi.sweep) { clearInterval(wlanUi.sweepTimer); return; } wlanGo(wlanUi.stop + 1); }, WLAN_DWELL_MS);
+  refreshWlanChips();
+}
+function refreshWlanChips(): void {
+  qa<HTMLElement>('[data-wlch]').forEach(b => {
+    const sweep = b.dataset.wlch === 'sweep', here = !sweep && Number(b.dataset.wlch) === wlanUi.stop;
+    b.classList.toggle('on', sweep ? wlanUi.sweep : here && !wlanUi.sweep);
+    b.classList.toggle('here', here && wlanUi.sweep);
+  });
+}
+function renderWlan(view: HTMLElement): void {
+  const why = radio ? blockedBecause(APP_NEEDS.wlan, radio.limits) : '';
+  view.innerHTML = `
+    <section class="${visCls('wlan')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
+    <section class="controls">${why ? `<div class="note warn">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz at 20 Msps.</div>` : ''}
+      <div class="row wl-chs">${WLAN_STOPS.map((st, i) => `<button class="chip" data-wlch="${i}" title="${(st.hz / 1e6).toFixed(0)} MHz">${st.label}</button>`).join('')}<button class="chip" data-wlch="sweep" title="step through every stop, ${WLAN_DWELL_MS / 1000} s on each">SWEEP</button></div>
+      <div class="ctlrow">${segHtml((['nets', 'clients', 'zb', 'log'] as WlanView[]).map(v => `<button data-wlview="${v}">${v}</button>`))}${pauseClearHtml('wlan')}</div>
+      <div id="wl-stage" class="mt-stage"><div id="wl-cards" class="mt-cards"></div><div id="wl-detail" class="mt-detail" hidden></div></div>
+      <div id="wl-log" class="wl-log" hidden></div>
+      <div id="wl-stats" class="health"></div>
+      <div class="note about">Wi-Fi at 2.4 GHz and 802.15.4 (Zigbee, Thread, Matter) from one HackRF at 20 Msps, receive only. A channel is 20 MHz wide, so only the frames centered on the tuned channel decode: SWEEP steps through channels 1 to 13 and a stop at 2480 MHz for 802.15.4 channels 25 and 26; tap a channel to stay on it. Read here: 802.11b (1 and 2 Mbps) and 802.11g (6 to 54 Mbps) frames, which carry every beacon and probe; 802.11n frames are counted. Every 802.15.4 channel inside the 20 MHz is read at once. Networks show their name, maker, channel, security, standard, rates, country, vendor elements, and the WPS manufacturer, model and serial when the router sends them. Clients show the networks they probe for; a randomized MAC is marked, and one phone can show up under several. Encrypted payloads are counted and named, never read.</div>
+    </section>`;
+  scope = attach(new Scope($('scope'), 0, { rows: 80, spectrumHeight: 70 }));
+  qa<HTMLButtonElement>('[data-wlch]', view).forEach(b => b.onclick = () => { if (b.dataset.wlch === 'sweep') { wlanSetSweep(!wlanUi.sweep); return; } wlanSetSweep(false); wlanGo(Number(b.dataset.wlch)); });
+  qa<HTMLButtonElement>('[data-wlview]', view).forEach(b => b.onclick = () => { wlanUi.view = b.dataset.wlview as WlanView; wlanUi.sel = ''; refreshWlan(true); });
+  const pick = (e: Event) => {
+    const c = (e.target as HTMLElement).closest<HTMLElement>('[data-wl]');
+    if (!c) return;
+    const k = c.dataset.wl!;
+    if (k.startsWith('cli:') && wlanUi.view !== 'clients') wlanUi.view = 'clients';
+    wlanUi.sel = wlanUi.sel === k ? '' : k;
+    refreshWlan(true);
+  };
+  $('wl-cards').onclick = pick;
+  $('wl-detail').onclick = (e) => { if ((e.target as HTMLElement).closest('[data-wdo="close"]')) { wlanUi.sel = ''; refreshWlan(true); return; } pick(e); };
+  clearInterval(wlanUi.timer);
+  wlanUi.timer = window.setInterval(() => { if (state.app !== 'wlan') { clearInterval(wlanUi.timer); clearInterval(wlanUi.sweepTimer); return; } refreshWlan(); }, 1000);
+  refreshWlanChips(); refreshWlan(true);
+}
+function refreshWlan(force = false): void {
+  if (state.app !== 'wlan') return;
+  const now = Date.now();
+  if (!force && now - wlanUi.drawn < 400) { clearTimeout(wlanUi.pending); wlanUi.pending = window.setTimeout(() => refreshWlan(true), 450); return; }
+  wlanUi.drawn = now;
+  const s = wlanUi.snap;
+  const n: Record<WlanView, number> = { nets: s?.nets.length ?? 0, clients: s?.clients.length ?? 0, zb: s?.pans.length ?? 0, log: s?.log.length ?? 0 };
+  const label: Record<WlanView, string> = { nets: 'NETWORKS', clients: 'CLIENTS', zb: 'ZIGBEE', log: 'LOG' };
+  qa<HTMLButtonElement>('[data-wlview]').forEach(b => { const v = b.dataset.wlview as WlanView; b.classList.toggle('on', v === wlanUi.view); b.textContent = `${label[v]} ${n[v]}`; });
+  const stage = q('#wl-stage'), cards = q('#wl-cards'), det = q('#wl-detail'), logEl = q('#wl-log'), stats = q('#wl-stats');
+  if (!stage || !cards || !det || !logEl || !stats) return;
+  stage.hidden = wlanUi.view === 'log'; logEl.hidden = wlanUi.view !== 'log';
+  if (s) {
+    const st = s.stats;
+    const zbWhere = st.zbWorker > 0 ? ' on its own core' : st.zbWorker < 0 ? ' inline (its worker did not start)' : '';
+    stats.textContent = `HEARD ${st.wifiFrames} Wi-Fi frames (${st.wifiBad} damaged, ${st.ht} 802.11n, ${st.cck} CCK) · ${st.zbFrames} 802.15.4 · CPU ${st.cpuMs} ms a second for Wi-Fi, ${st.zbCpuMs} for 802.15.4${zbWhere}${st.skipped ? ` · ${st.skipped} bursts skipped` : ''}${st.zbDropped ? ` · ${st.zbDropped} 802.15.4 buffers dropped` : ''}`;
+  }
+  if (paused.has('wlan')) return;
+  if (wlanUi.view === 'log') logEl.innerHTML = s?.log.length ? s.log.map(l => `<div>${esc(l)}</div>`).join('') : emptyState('wlan');
+  else {
+    const top = cards.scrollTop;
+    const html = !s ? '' : wlanUi.view === 'nets' ? s.nets.map(x => netCard(x, now, wlanUi.sel === `net:${x.bssid}`)).join('')
+      : wlanUi.view === 'clients' ? s.clients.map(x => clientCard(x, s, now, wlanUi.sel === `cli:${x.mac}`)).join('')
+        : s.pans.map(x => panCard(x, now, wlanUi.sel === `pan:${x.key}`)).join('');
+    cards.innerHTML = html || emptyState('wlan');
+    cards.scrollTop = top;
+  }
+  const kind = wlanUi.sel.slice(0, 3), key = wlanUi.sel.slice(4);
+  const net = kind === 'net' ? s?.nets.find(x => x.bssid === key) : undefined;
+  const cli = kind === 'cli' ? s?.clients.find(x => x.mac === key) : undefined;
+  const pan = kind === 'pan' ? s?.pans.find(x => x.key === key) : undefined;
+  det.hidden = !(net || cli || pan);
+  if (net || cli || pan) { const top = det.scrollTop; det.innerHTML = net ? netDetail(net, s, now) : cli ? clientDetail(cli, s, now) : panDetail(pan!, s, now); det.scrollTop = top; }
+  if (s && (n.nets || n.zb)) setLamp(`${n.nets} NETWORK${n.nets === 1 ? '' : 'S'}${n.zb ? ` · ${n.zb} PAN${n.zb === 1 ? '' : 'S'}` : ''}`, 'ok');
+}
+
 // ---- ACARS and VDL2: one card per aircraft (VDL2: by ICAO address, ACARS or not), a map, the activity, the log ----
 type AcarsView = 'cards' | 'map' | 'stats' | 'log';
 type AcarsUi = { planes: AcarsPlanes; stats: AcarsStats; vdl: Vdl2Tracker; view: AcarsView; sel: string; drawn: number; pending: number; timer: number };
@@ -4841,11 +4935,11 @@ function trBrake(u: EotUnit): [string, 'red' | 'ok'] | null {
 /* Waterfalls that can be put away (the Android app's WATERFALL button). On a wide screen each starts shown; on a phone
  * BLE, ADS-B and Trains start without it (their bursts hardly show on it, and the cards or the map get the room), while
  * Meters, LoRa and ACARS keep it. A choice is remembered per app. */
-const WF_PHONE: Partial<Record<AppId, boolean>> = { hamplus: false, cb: false, gmrs: false, hd: false, sondes: false, btle: false, adsb: false, trains: false, fleet: false, cell: false, atsc: false, ert: true, lora: true, acars: true, vdl2: true };
+const WF_PHONE: Partial<Record<AppId, boolean>> = { hamplus: false, cb: false, gmrs: false, hd: false, sondes: false, btle: false, wlan: false, adsb: false, trains: false, fleet: false, cell: false, atsc: false, ert: true, lora: true, acars: true, vdl2: true };
 const WF_SVG = WF_ICON;
 /** The apps whose waterfall can be put away. The button is the scope's own (Scope.setHide, top left corner), wired
  *  for these apps in wireCommon, so no screen draws one of its own. */
-const WF_HIDE = new Set<AppId>(['adsb', 'uat', 'btle', 'acars', 'vdl2', 'ert', 'lora', 'sondes', 'trains', 'fleet', 'hd', 'cell', 'atsc']);
+const WF_HIDE = new Set<AppId>(['adsb', 'uat', 'btle', 'wlan', 'acars', 'vdl2', 'ert', 'lora', 'sondes', 'trains', 'fleet', 'hd', 'cell', 'atsc']);
 function wfShown(app: AppId): boolean {
   let v: string | null = null;
   try { v = localStorage.getItem('mm.wf.' + app); } catch { /* storage blocked */ }
@@ -10509,7 +10603,7 @@ function wireCommon(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-wf]', view).forEach(b => b.onclick = () => { const a = b.dataset.wf as AppId; setWf(a, !wfShown(a)); });
   const fav = q<HTMLButtonElement>('#fav', view); if (fav) { fav.onclick = toggleFav; refreshFav(); }
   const fkey = q<HTMLButtonElement>('#fkey', view);
-  if (fkey) { if (state.app === 'adsb' || state.app === 'btle') fkey.remove(); else fkey.onclick = () => freqEntry(); }
+  if (fkey) { if (state.app === 'adsb' || state.app === 'btle' || state.app === 'wlan') fkey.remove(); else fkey.onclick = () => freqEntry(); }
   qa<HTMLButtonElement>('[data-app]', view).forEach(b => b.onclick = () => openPicked(b.dataset.app as AppId));
   qa<HTMLButtonElement>('[data-satview]', view).forEach(b => b.onclick = () => { state.ham.sat.view = b.dataset.satview as typeof state.ham.sat.view; open('sat'); });
   qa<HTMLButtonElement>('[data-mode]', view).forEach(b => b.onclick = () => setMode(b.dataset.mode as Mode));
@@ -10576,6 +10670,7 @@ function redraw(id: string): void {
     case 'cell': refreshList(id); refreshCell(true); break;
     case 'atsc': refreshList(id); refreshAtsc(true); break;
     case 'btle': refreshList(id); refreshBle(true); break;
+    case 'wlan': refreshWlan(true); break;
     case 'vdl2': case 'acars': refreshList(id); refreshAcars(true); break;
     default: refreshList(id);
   }
@@ -10591,6 +10686,7 @@ function clearApp(id: string): void {
     case 'adsb': state.aircraft = []; state.frames = 0; state.adsbSel = ''; break;
     case 'devices': state.r433.heard = []; break;
     case 'btle': bleUi.tracker.clear(); bleUi.sel = ''; break;
+    case 'wlan': wlanUi.snap = null; wlanUi.sel = ''; worker?.postMessage({ type: 'wlan', cmd: 'clear' }); break;
     case 'vdl2': case 'acars': acarsUis[id].planes.clear(); acarsUis[id].stats.clear(); acarsUis[id].vdl.clear(); acarsUis[id].sel = ''; break;
     case 'psat': state.psat.frames = []; state.psat.heard = 0; state.psat.bad = 0; break;
     case 'ert': meters.snap = null; meters.sel = ''; break;
@@ -11140,6 +11236,7 @@ function ensureWorker(): Worker {
       case 'cellExport': cellExport(m.csv as string, m.json as string); break;
       case 'cellState': cellSave(m.state); break;
       case 'atsc': atscUi.snap = m as unknown as AtscSnap; refreshAtsc(); break;
+      case 'wlan': wlanUi.snap = m as unknown as WlanSnap & { centerHz: number }; refreshWlan(); break;
       case 'atscStill': void atscOnStill(m); break;
       case 'atscDetail': atscOnDetail(m); break;
       case 'atscExport': atscExport(m.csv as string, m.json as string); break;
@@ -11648,7 +11745,7 @@ function bindDesktop(): void {
     }
     const d = t.closest?.('.fd') as HTMLElement | null;
     if (d) { e.preventDefault(); nudgeDigit(d, e.deltaY < 0 ? 1 : -1); return; }
-    if (!t.closest?.('.scope') || state.app === 'lookingglass' || state.app === 'search' || state.app === 'adsb' || state.app === 'btle') return;
+    if (!t.closest?.('.scope') || state.app === 'lookingglass' || state.app === 'search' || state.app === 'adsb' || state.app === 'btle' || state.app === 'wlan') return;
     if (e.ctrlKey || e.metaKey) return;                                   // the scope zooms on ctrl+wheel
     e.preventDefault();
     if (e.altKey) { stepIdx = e.deltaY > 0 ? Math.min(STEPS.length - 1, stepIdx + 1) : Math.max(0, stepIdx - 1); return; }
@@ -11768,7 +11865,7 @@ function initShell(): void {
 const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
   js8: ['JS8', 'HF MESSAGING'],
   hamplus: ['REPEATERS', 'EVERY CHANNEL · EVERY TALKER'], cb: ['CB RADIO', 'ALL 40 CHANNELS'], gmrs: ['GMRS', 'ALL 30 CHANNELS · MURS'], pager: ['PAGER', 'PAGER MESSAGES'], hd: ['HD RADIO', 'STATION DATA · ART · TRAFFIC'], vdl2: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], acars: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], trains: ['TRAINS', 'END OF TRAIN · TRAIN CONTROL'], fleet: ['DISPATCH', 'TRUNKED DISPATCH · CALLS'], cell: ['CELL', 'CELL TOWERS · ALERTS'], atsc: ['TV', 'DIGITAL TV'],
-  ert: ['METERS', 'UTILITY METERS'], lora: ['MESH', 'MESH RADIO TEXT'], sondes: ['BALLOONS', 'WEATHER BALLOONS'], btle: ['BLUETOOTH', 'BLUETOOTH DEVICES'], adsb: ['AIRCRAFT', 'AIRCRAFT OVERHEAD'], ais: ['SHIPS', 'SHIPS NEARBY'], aprs: ['HAM MAP', 'STATIONS ON THE MAP'], uat: ['FLIGHT UAT', 'FLIGHT WEATHER · SMALL PLANES'],
+  ert: ['METERS', 'UTILITY METERS'], lora: ['MESH', 'MESH RADIO TEXT'], sondes: ['BALLOONS', 'WEATHER BALLOONS'], btle: ['BLUETOOTH', 'BLUETOOTH DEVICES'], wlan: ['WI-FI', 'NETWORKS · CLIENTS · ZIGBEE'], adsb: ['AIRCRAFT', 'AIRCRAFT OVERHEAD'], ais: ['SHIPS', 'SHIPS NEARBY'], aprs: ['HAM MAP', 'STATIONS ON THE MAP'], uat: ['FLIGHT UAT', 'FLIGHT WEATHER · SMALL PLANES'],
   devices: ['DEVICES', 'KEYS · REMOTES · SENSORS'], spectrum: ['SPECTRUM', 'ANALYZER · ZERO SPAN'], analyzer: ['ANALYZER', 'CAPTURE · DEMOD · COMPARE'], capture: ['CAPTURE', 'RAW IQ TO FILE'], prowl: ['PROWL', 'HUNTING FOR VOICE'], lookingglass: ['GLASS', 'WIDEBAND SWEEP'],
   search: ['SEARCH', 'ACTIVE FREQUENCIES'], transmit: ['TX', 'IDLE'], troll: ['TROLL', 'IDLE'],
 };
@@ -11784,7 +11881,7 @@ const APP_TECH: Partial<Record<AppId, string>> = {
   ais: 'AIS · 161.975 / 162.025 MHZ', satcom: 'INMARSAT · STD-C EGC · AERO · L-BAND', cell: 'LTE · SIB · WEA · ETWS', devices: 'OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ',
   js8: 'JS8 · 8-FSK · HF USB', ham: 'SSB · CW · FM · FT8 · SSTV',
   hamplus: 'FM · DMR · D-STAR · FUSION · P25 · NXDN · M17', cb: 'CB · 26.965–27.405 MHZ · AM · FM · SSB', gmrs: 'GMRS · FRS · MURS · NFM · CTCSS · DCS', aprs: 'APRS · AX.25 · 144.390 MHZ',
-  ert: 'ERT · R900 · ORION · M-BUS · GRIDSTREAM', btle: 'BLE · ADVERTISING · 2.4 GHZ', sat: 'SGP4 · DOPPLER · APT · LRPT · AX.25',
+  ert: 'ERT · R900 · ORION · M-BUS · GRIDSTREAM', btle: 'BLE · ADVERTISING · 2.4 GHZ', wlan: '802.11B/G · 802.15.4 · 2.4 GHZ', sat: 'SGP4 · DOPPLER · APT · LRPT · AX.25',
   sondes: 'RS41 · DFM · M10 · 400–406 MHZ', atsc: 'ATSC 1.0 · 8VSB · PSIP', prowl: 'NFM · VOICE ACTIVITY HUNT',
   spectrum: 'FFT ANALYZER · ZERO SPAN', analyzer: 'OOK · FSK · BURST DEMOD', lookingglass: 'WIDEBAND FFT SWEEP',
   search: 'SQUELCH SCAN · ACTIVITY SEARCH', capture: 'RAW IQ · SIGNED 8-BIT .C8', transmit: 'OOK · CW · POCSAG · APRS · RTTY · ADS-B',

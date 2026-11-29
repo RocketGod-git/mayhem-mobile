@@ -46,6 +46,8 @@ const PATHS: Record<string, { d: string; circles?: [number, number, number][]; d
   // a lattice mast with its antennas, waves going out to both sides
   cell: { d: 'M50 30 L34 92 M50 30 L66 92 M41 66 H59 M37 80 H63 M45 48 H55 ' + arc(50, 26, 14, 140, 220, 16) + arc(50, 26, 26, 145, 215, 14) + arc(50, 26, 14, -40, 40, 16) + arc(50, 26, 26, -35, 35, 14), circles: [[50, 26, 4]] },
   btle: { d: 'M32 30 L68 68 L50 88 L50 12 L68 32 L32 70' },
+  // the Wi-Fi fan: three arcs over a dot
+  wlan: { d: arc(50, 80, 20, 225, 315, 15) + arc(50, 80, 40, 225, 315, 9) + arc(50, 80, 60, 225, 315, 6), dot: [50, 80, 6] },
   prowl: { d: arc(50, 64.8, 40.8, -158.8, -21.2, 11.47) + arc(50, 35.2, 40.8, 21.2, 158.8, 11.47) + 'M50 30 Q57 50 50 70 Q43 50 50 30 Z' },
   subghz: { d: 'M50 92 L50 42 M50 35 A7 7 0 1 0 50 49 A7 7 0 1 0 50 35 Z ' + 'M32.7 32 A20 20 0 0 1 67.3 32 M22.3 26 A32 32 0 0 1 77.7 26 M20 92 L80 92' },
   tpms: { d: 'M50 10 A40 40 0 1 0 50 90 A40 40 0 1 0 50 10 Z M50 30 A20 20 0 1 0 50 70 A20 20 0 1 0 50 30 Z M64 36 L78 22 M36 36 L22 22 M36 64 L22 78 M64 64 L78 78' },

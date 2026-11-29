@@ -142,6 +142,8 @@ export const APP_NEEDS: Record<string, AppNeeds> = {
   // dongle HAM opens on 146.520 instead of being dimmed (hamOpen in main.ts).
   // Bluetooth advertising sits at 2.4 GHz, well past the top of an R82xx.
   btle: { freqHz: 2_402_000_000 },
+  // Wi-Fi: a whole 20 MHz channel at 2.4 GHz
+  wlan: { freqHz: 2_412_000_000, rateHz: 20_000_000 },
   transmit: { tx: true },
 };
 

@@ -23,6 +23,7 @@ export const HOW: Record<string, [string, string, string]> = {
   cb: ['CB Radio hears all 40 CB channels at once. Every channel that carries a voice is demodulated in its own mode, AM, FM, USB or LSB, read from the transmission itself or set by hand on the channel\'s card with a clarifier for SSB. A steady unmodulated carrier keeps a channel shut. The time machine keeps every transmission to replay.', '26.965–27.405 MHz · channel 9 emergency · 19 highway · 36 to 40 sideband', 'A HackRF at 2 MS/s or an RTL-SDR at 2.4 MS/s hears the whole band. Tap a channel for its card, its mode and the clarifier.'],
   aprs: ['Amateur packet radio: positions, weather stations and short messages, with FT8 and JS8 stations placed by their grid.', '144.390 North America · 144.800 Europe', ''],
   ert: ['Utility meters, three ways at once: Itron ERT meters (SCM, SCM+, IDM) and Neptune R900 water meters with their readings, the hopping smart-meter mesh networks, Landis+Gyr Gridstream meters with their IDs, and IEEE 802.15.4g SUN-FSK nodes with their device and network IDs.', '902–928 MHz', 'A HackRF watches 19.2 MHz at once; an RTL-SDR 2 MHz, and the presets move it across the band.'],
+  wlan: ['Every Wi-Fi network and client heard at 2.4 GHz, and every Zigbee, Thread and Matter (802.15.4) network, receive only: names, makers, channels, security, standards, country, WPS model and serial, the networks phones probe for. Encrypted payloads are counted, never read.', '2.412–2.472 GHz · 2.480 GHz', 'Needs a HackRF at 20 Msps. Only the frames centered on the tuned channel decode, so SWEEP visits every channel in turn.'],
   btle: ['Bluetooth Low Energy advertising: the beacons phones, trackers and wearables send.', '2.402 · 2.426 · 2.480 GHz', 'Needs a HackRF: 2.4 GHz is above an RTL-SDR\'s range.'],
   sat: ['Tracks what is overhead, follows each pass\'s Doppler shift, and decodes what the satellite sends.', '145.800 ISS · 137 MHz · 437 MHz cubesats', 'Passes last 5–15 minutes; an outdoor antenna helps.'],
   sondes: ['Weather balloons: Vaisala RS41 decoded, found on its own with no type to pick. A card per sonde with its height, climb, temperature, humidity and pressure; MAP shows its track and where it will land.', '400–406 MHz · 1680 MHz', 'Weather services launch around 00:00 and 12:00 UTC. A HackRF watches the whole 400–406 MHz band at once; an RTL-SDR steps across it.'],
@@ -38,7 +39,7 @@ export const HOW: Record<string, [string, string, string]> = {
 };
 
 /** The apps that only work on a HackRF (the HOW row's badge). */
-export const NEEDS_HACKRF = ['btle', 'transmit', 'troll'];
+export const NEEDS_HACKRF = ['btle', 'wlan', 'transmit', 'troll'];
 
 /** The field notes: the things people ask about. */
 export const TIPS: [string, string][] = [

@@ -1,0 +1,148 @@
+/**
+ * The Wi-Fi app on the page: network, client and 802.15.4 cards, their detail panels, and the vendor table (an OUI
+ * list fetched the first time the app opens). No state of its own beyond what the page passes in.
+ */
+import type { WifiClient, WifiNet, WlanSnap, ZbNode, ZbPan } from './dsp/wlan/model.js';
+import { wifiCenter, zbCenter } from './dsp/wlan/model.js';
+
+const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+/** The sweep: Wi-Fi channels 1 to 13, then 2480 MHz for 802.15.4 channels 25 and 26. */
+export const WLAN_STOPS: { label: string; hz: number }[] = [
+  ...Array.from({ length: 13 }, (_, i) => ({ label: String(i + 1), hz: wifiCenter(i + 1) })),
+  { label: '2480', hz: 2480e6 },
+];
+export const WLAN_DWELL_MS = 400;
+
+// ---- vendors ---------------------------------------------------------------------------------------------------
+const OUI = new Map<string, string>();
+let ouiLoad: Promise<void> | null = null;
+/** Reads assets/oui.txt ("name<TAB>OUI,OUI,..." lines) once. */
+export function loadOui(): Promise<void> {
+  ouiLoad ??= fetch('assets/oui.txt').then(r => (r.ok ? r.text() : '')).then(t => parseOui(t)).catch(() => undefined);
+  return ouiLoad;
+}
+export function parseOui(t: string): void {
+  for (const line of t.split('\n')) {
+    if (!line || line[0] === '#') continue;
+    const tab = line.indexOf('\t');
+    if (tab < 0) continue;
+    const name = line.slice(0, tab);
+    for (const o of line.slice(tab + 1).split(',')) if (o) OUI.set(o.trim().toUpperCase(), name);
+  }
+}
+/** The company behind a MAC address, '' when it is randomized or unknown. */
+export function vendorOf(mac: string): string {
+  const b0 = parseInt(mac.slice(0, 2), 16);
+  if (b0 & 2) return '';
+  return OUI.get(mac.replace(/:/g, '').slice(0, 6).toUpperCase()) ?? '';
+}
+
+// ---- helpers ---------------------------------------------------------------------------------------------------
+export const wlAgo = (ms: number) => ms < 2_000 ? 'now' : ms < 60_000 ? `${Math.floor(ms / 1000)} s ago` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)} min ago` : `${Math.floor(ms / 3_600_000)} h ago`;
+const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 8);
+const LIVE_MS = 8_000;
+const hex4 = (v: number) => v.toString(16).padStart(4, '0').toUpperCase();
+const field = (name: string, value: string) => `<div><b>${esc(name)}</b><span>${esc(value)}</span></div>`;
+const secTag = (s: string) => s === 'Open' ? 'OPEN' : s.toUpperCase();
+const netTitle = (n: WifiNet) => n.ssid || '(hidden network)';
+/** The owner of a BSSID: its vendor, or that it is locally administered (a second SSID on one router, or a mesh). */
+const bssidMaker = (n: WifiNet) => vendorOf(n.bssid) || (n.random ? 'locally administered BSSID' : 'unknown maker');
+const ssidOfBssid = (snap: WlanSnap | null, b: string) => snap?.nets.find(n => n.bssid === b)?.ssid ?? '';
+
+function card(sel: boolean, live: boolean, key: string, kind: string, tag: string, tagCls: string, title: string, sub: string, big: string, bigLabel: string, right: string, foot: string, extra = ''): string {
+  return `<div class="mt-card wl ${sel ? 'sel' : ''} ${live ? '' : 'dim'}" data-wl="${esc(kind)}:${esc(key)}">`
+    + `<div class="mt-h"><span class="ble-k ${tagCls}">${esc(tag)}</span><span class="mt-k"><b>${esc(title)}</b><small>${esc(sub)}</small></span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : ''}</span></div>`
+    + extra
+    + `<div class="mt-clk"><b>${esc(big)}</b><small>${esc(bigLabel)}</small><em>${esc(right)}</em></div>`
+    + `<div class="mt-hex">${esc(foot)}</div></div>`;
+}
+
+// ---- networks ----------------------------------------------------------------------------------------------------
+export function netCard(n: WifiNet, now: number, sel: boolean): string {
+  const live = now - n.last < LIVE_MS;
+  const w = n.wps, wpsLine = w && (w.manufacturer || w.model || w.serial)
+    ? `<div class="wl-wps">WPS · ${esc([w.manufacturer, w.model, w.modelNo && w.modelNo !== w.model ? w.modelNo : '', w.serial ? `s/n ${w.serial}` : ''].filter(Boolean).join(' · '))}</div>` : '';
+  const sub = [bssidMaker(n), `ch ${n.ch}`, n.gen, n.country].filter(Boolean).join(' · ');
+  const right = `${n.beacons + n.probeResps} heard${n.clients.length ? ` · ${n.clients.length} client${n.clients.length === 1 ? '' : 's'}` : ''}`;
+  return card(sel, live, n.bssid, 'net', secTag(n.security), n.security === 'Open' ? 'trk' : '', netTitle(n), sub, `${Math.round(n.snr)} dB`, 'SIGNAL', right, `${n.bssid} · first ${wlAgo(now - n.first)}`, wpsLine);
+}
+export function netDetail(n: WifiNet, snap: WlanSnap | null, now: number): string {
+  const w = n.wps;
+  const rows = [
+    field('BSSID', n.bssid), field('Maker', bssidMaker(n)), field('Channel', `${n.ch} (${(wifiCenter(n.ch) / 1e6).toFixed(0)} MHz)`),
+    field('Security', n.security), field('Standard', n.gen), field('Rates', n.rates.length ? `${n.rates.join(', ')} Mbps` : '-'),
+    field('Country', n.country || '-'), field('Beacon interval', n.beaconTu ? `${n.beaconTu} TU (${Math.round(n.beaconTu * 1.024)} ms)` : '-'),
+    field('Vendor elements', n.vendorIes.join(', ') || '-'), field('Heard', `${n.beacons} beacons · ${n.probeResps} probe responses · last at ${n.phy}`),
+    field('Data frames', n.data ? `${n.data} (${n.dataProtected} encrypted, not read)` : '-'),
+    field('First heard', `${clock(n.first)} · ${wlAgo(now - n.first)}`), field('Last heard', `${clock(n.last)} · ${wlAgo(now - n.last)}`),
+  ];
+  if (w) {
+    if (w.manufacturer) rows.push(field('WPS manufacturer', w.manufacturer));
+    if (w.model) rows.push(field('WPS model', w.model));
+    if (w.modelNo) rows.push(field('WPS model number', w.modelNo));
+    if (w.serial) rows.push(field('WPS serial', w.serial));
+    if (w.deviceName) rows.push(field('WPS device name', w.deviceName));
+    if (w.deviceType) rows.push(field('WPS device type', w.deviceType));
+    if (w.configured !== undefined) rows.push(field('WPS state', w.configured ? 'configured' : 'not configured'));
+  }
+  const clients = n.clients.map(c => snap?.clients.find(x => x.mac === c)).filter((c): c is WifiClient => !!c);
+  return `<div class="mt-dh"><b>${esc(netTitle(n))}</b><span>${esc(secTag(n.security))} · ${esc(bssidMaker(n).toUpperCase())}</span><button class="chip" data-wdo="close">✕</button></div>`
+    + `<div class="mt-fields">${rows.join('')}</div>`
+    + (clients.length ? `<div class="caption">CLIENTS · ${clients.length}</div><div class="wl-rows">${clients.map(c => `<div data-wl="cli:${esc(c.mac)}"><span>${esc(c.mac)}</span><span>${esc(c.random ? 'random' : vendorOf(c.mac) || 'unknown')}</span><span>${Math.round(c.snr)} dB</span><span>${esc(wlAgo(now - c.last))}</span></div>`).join('')}</div>` : '');
+}
+
+// ---- clients -----------------------------------------------------------------------------------------------------
+const probeText = (c: WifiClient) => c.probes.length ? c.probes.map(p => p ? `"${p}"` : 'any network').join(', ') : '';
+export function clientCard(c: WifiClient, snap: WlanSnap | null, now: number, sel: boolean): string {
+  const live = now - c.last < LIVE_MS;
+  const maker = c.random ? 'randomized MAC' : vendorOf(c.mac) || 'unknown maker';
+  const on = c.bssid ? (ssidOfBssid(snap, c.bssid) || c.bssid) : '';
+  const looks = probeText(c);
+  const extra = looks ? `<div class="wl-wps">LOOKING FOR · ${esc(looks)}</div>` : '';
+  const frames = Object.values(c.frames).reduce((a, b) => a + b, 0);
+  return card(sel, live, c.mac, 'cli', c.random ? 'RANDOM' : 'DEVICE', c.random ? 'trk' : '', c.mac, [maker, on ? `on ${on}` : '', `ch ${c.ch}`].filter(Boolean).join(' · '), `${Math.round(c.snr)} dB`, 'SIGNAL', `${frames} frames`, `first ${wlAgo(now - c.first)}`, extra);
+}
+export function clientDetail(c: WifiClient, snap: WlanSnap | null, now: number): string {
+  const rows = [
+    field('MAC', `${c.mac}${c.random ? ' (randomized: changes, so one phone can show up as several)' : ''}`),
+    field('Maker', c.random ? 'hidden by the random address' : vendorOf(c.mac) || 'unknown'),
+    field('Connected to', c.bssid ? `${ssidOfBssid(snap, c.bssid) || '(network not heard)'} · ${c.bssid}` : '-'),
+    field('Looking for', probeText(c) || '-'), field('Probe requests', String(c.probeCount)),
+    field('Frames', Object.entries(c.frames).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'),
+    field('Encrypted data', c.dataProtected ? `${c.dataProtected} frames, not read` : '-'),
+    field('Channel', String(c.ch)), field('First heard', `${clock(c.first)} · ${wlAgo(now - c.first)}`), field('Last heard', `${clock(c.last)} · ${wlAgo(now - c.last)}`),
+  ];
+  return `<div class="mt-dh"><b>${esc(c.mac)}</b><span>${esc(c.random ? 'RANDOMIZED MAC' : (vendorOf(c.mac) || 'UNKNOWN MAKER').toUpperCase())}</span><button class="chip" data-wdo="close">✕</button></div>`
+    + `<div class="mt-fields">${rows.join('')}</div>`;
+}
+
+// ---- 802.15.4 ----------------------------------------------------------------------------------------------------
+const stackTag = (p: ZbPan) => /Thread|6LoWPAN/.test(p.stack) ? 'THREAD' : /Zigbee/.test(p.stack) ? 'ZIGBEE' : p.stack === 'non-standard MAC' ? 'OTHER' : '802.15.4';
+const panTitle = (p: ZbPan) => p.pan >= 0 ? `PAN ${hex4(p.pan)}` : 'No PAN ID';
+const stackText = (p: ZbPan) => p.stack === 'non-standard MAC' ? '802.15.4 radio, not an 802.15.4 MAC' : p.stack || '802.15.4';
+export function panCard(p: ZbPan, now: number, sel: boolean): string {
+  const live = now - p.last < LIVE_MS;
+  const sub = [stackText(p), `ch ${p.ch} · ${(zbCenter(p.ch) / 1e6).toFixed(0)} MHz`].join(' · ');
+  const right = `${p.frames} frames${p.nodes.length ? ` · ${p.nodes.length} node${p.nodes.length === 1 ? '' : 's'}` : ''}`;
+  const foot = p.secured ? `${p.secured} encrypted (not read) · first ${wlAgo(now - p.first)}` : `first ${wlAgo(now - p.first)}`;
+  return card(sel, live, p.key, 'pan', stackTag(p), p.secured ? '' : 'trk', panTitle(p), sub, `${Math.round(p.snr)} dB`, 'SIGNAL', right, foot);
+}
+export function panDetail(p: ZbPan, snap: WlanSnap | null, now: number): string {
+  const nodes = (snap?.nodes ?? []).filter(n => n.panKey === p.key);
+  const rows = [
+    field('PAN ID', p.pan >= 0 ? `0x${hex4(p.pan)}` : '-'), field('Channel', `${p.ch} (${(zbCenter(p.ch) / 1e6).toFixed(0)} MHz)`),
+    field('Stack', stackText(p)), field('Frames', Object.entries(p.types).map(([k, v]) => `${k} ${v}`).join(' · ')),
+    field('Encrypted', p.secured ? `${p.secured} frames with MAC security, not read` : 'none heard'),
+    field('Last unencrypted payload', p.sample || '-'),
+    field('First heard', `${clock(p.first)} · ${wlAgo(now - p.first)}`), field('Last heard', `${clock(p.last)} · ${wlAgo(now - p.last)}`),
+  ];
+  return `<div class="mt-dh"><b>${esc(panTitle(p))}</b><span>${esc(stackTag(p))} · CH ${p.ch}</span><button class="chip" data-wdo="close">✕</button></div>`
+    + `<div class="mt-fields">${rows.join('')}</div>`
+    + (nodes.length ? `<div class="caption">NODES · ${nodes.length}</div><div class="wl-rows">${nodes.map(n => nodeRow(n, now)).join('')}</div>` : '');
+}
+function nodeRow(n: ZbNode, now: number): string {
+  const sent = Object.entries(n.frames).map(([k, v]) => `${k} ${v}`).join(' · ');
+  const kind = n.addr.length === 16 ? 'long' : 'short';
+  return `<div><span>${esc(n.addr.length === 16 ? n.addr.replace(/(..)(?=.)/g, '$1:') : `0x${n.addr.toUpperCase()}`)}</span><span>${kind}${n.coordinator ? ' · coordinator' : ''}</span><span>${esc(sent || 'addressed only')}${n.secured ? ` · ${n.secured} encrypted` : ''}</span><span>${Number.isFinite(n.snr) ? `${Math.round(n.snr)} dB` : ''} ${esc(wlAgo(now - n.last))}</span></div>`;
+}
