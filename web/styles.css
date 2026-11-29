@@ -2009,6 +2009,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .mt-card.wl .mt-k b { font-size: 12px; letter-spacing: .5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wl-wps { font-size: 9px; font-weight: 700; letter-spacing: .5px; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wl-chs .chip { min-width: 34px; justify-content: center; }
+.wl-sort { flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.wl-sort[hidden] { display: none; }
+.wl-sort .chip { font-size: 9px; padding: 3px 7px; }
+.wl-sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
 .wl-chs .chip.here { border-color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
 .wl-rows { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; font-size: 9px; }
 .wl-rows > div { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.2fr) 80px; gap: 6px; color: var(--muted); cursor: pointer; }

@@ -354,8 +354,10 @@ export class CellProcessor implements IqProcessor {
     const hz = at, key = `${Math.round(hz / 1e5)}:${pci}`;
     let c = this.cells.get(key);
     if (!c) {
+      // the band a neighbor on this carrier read from its SIB1, else the region's band at this frequency
+      const sib = [...this.cells.values()].find(o => o.summary && o.summary.band > 0 && Math.abs(o.hz - hz) < 50_000);
       const b = bandOf(hz);
-      c = { key, hz, pci, band: b ? b.bands[0] : null, earfcn: null, tdd, firstMs: now, lastMs: now, mibMs: 0, sib1Ms: 0, mib: null, snrDb: 0, levelDb: 0, cfoHz: 0, pssScore: 0,
+      c = { key, hz, pci, band: sib ? sib.summary!.band : b ? b.bands[0] : null, earfcn: null, tdd, firstMs: now, lastMs: now, mibMs: 0, sib1Ms: 0, mib: null, snrDb: 0, levelDb: 0, cfoHz: 0, pssScore: 0,
         mibCount: 0, sib1Count: 0, dciCount: 0, tbOk: 0, tbFail: 0, sib1: null, sib1Hex: '', summary: null, sibs: new Map(), siGot: new Map(), timing: null, ctl: [], pending: new Map() };
       if (c.band) c.earfcn = dlEarfcnForMhz(c.band, hz / 1e6);
       this.cells.set(key, c);
@@ -464,7 +466,11 @@ export class CellProcessor implements IqProcessor {
         cell.sib1Hex = hex;
         try {
           cell.summary = sib1Summary(parts.sib1);
-          if (cell.summary.band > 0) { cell.band = cell.summary.band; cell.earfcn = dlEarfcnForMhz(cell.band, cell.hz / 1e6); }
+          if (cell.summary.band > 0) {
+            cell.band = cell.summary.band; cell.earfcn = dlEarfcnForMhz(cell.band, cell.hz / 1e6);
+            // a cell on the same carrier whose SIB1 is not read yet is on the same band
+            for (const o of this.cells.values()) if (o !== cell && !o.summary && Math.abs(o.hz - cell.hz) < 50_000) { o.band = cell.band; o.earfcn = cell.earfcn; }
+          }
         } catch { /* partial SIB1 */ }
         const s = cell.summary;
         this.addLog(now, cell.hz, cell.pci, 'SIB1', s ? `PLMN ${s.plmns.map(p => p.id + (p.name ? ` ${p.name}` : '')).join(', ')} · TAC ${s.tac} · eNB ${s.enbId}/${s.cellId} · band ${s.band} · ${s.schedule.length} SI` : 'SIB1', hex);

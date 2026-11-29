@@ -27,6 +27,7 @@ import { FleetProcessor, type TgPrefs, type KnownState } from './dsp/fleet/fleet
 import type { OswCustom } from './dsp/fleet/smartnet.js';
 import { AudioFader, MAKEUP } from './dsp/fleet/codec.js';
 import { CellProcessor } from './dsp/cell/cell.js';
+import { setCellRegion, type CellRegion } from './dsp/cell/bands.js';
 import { AtscProcessor } from './dsp/atsc/atsc.js';
 import { AtscPool, ATSC_POOL_NAME, startAtscPoolWorker } from './dsp/atsc/pool.js';
 import { WlanCensus } from './dsp/wlan/census.js';
@@ -307,7 +308,8 @@ function setDigital(mode: string, opts: Record<string, unknown>): void {
   ham.digital = wanted;
 }
 setInterval(() => {
-  if (digiMode === 'off') return;
+  // only while HAM (or another app that runs the ham receiver) is the open one: nothing ticks for an app left behind
+  if (digiMode === 'off' || processor !== ham) return;
   const dv = dvMode() ? dmr.status() : null;
   if (dv) post({ type: 'dmr', status: dv });
   if (dvMode()) post({ type: 'p25', status: dmr.p25.status(dmr.samples) });
@@ -486,6 +488,8 @@ self.onmessage = (e: MessageEvent) => {
       else if (m.cmd === 'export') emit({ type: 'cellExport', ...cell.exportAll() });
       else if (m.cmd === 'clearAlerts') cell.clearAlerts();
       else if (m.cmd === 'restore') { cell.restore(m.state as Parameters<CellProcessor['restore']>[0]); cellSaved = cell.version; }
+      else if (m.cmd === 'region') setCellRegion(m.region as CellRegion);
+      break;
     case 'atsc':
       if (m.cmd === 'detail') { const d = atsc.detail(m.key as string); if (d) emit({ type: 'atscDetail', ...d }); }
       else if (m.cmd === 'export') emit({ type: 'atscExport', ...atsc.exportAll() });
@@ -681,7 +685,8 @@ function process(iq: Int8Array): void {
   }
 
   // HD Radio sidebands reach 200 kHz either side of the station; the detector needs them inside the span.
-  if (hdOn && mode === 'WFM' && Math.abs(offsetHz) < rate / 2 - 240_000) hd.push(iq, nSamp, rate, offsetHz);
+  // (only for the plain receiver, Radio and Home: an app of its own never has it running underneath)
+  if (hdOn && !processor && mode === 'WFM' && Math.abs(offsetHz) < rate / 2 - 240_000) hd.push(iq, nSamp, rate, offsetHz);
   // (and nothing is demodulated while HD AUTO looks across the band at a wide rate: only the spectrum runs then)
   if (mode !== 'NONE' && !demodHold && Math.abs(offsetHz) < rate / 2 - 40_000) {       // a channel slid off the span is silent
     const mixing = offsetHz !== 0, offW = -2 * Math.PI * offsetHz / rate, offDr = Math.cos(offW), offDi = Math.sin(offW);
@@ -785,8 +790,9 @@ function process(iq: Int8Array): void {
         }
         if (wantFm) { fmBuf[fmN++] = s; if (fmN >= fmBuf.length) { p!.onFm!(fmBuf, fmN, interRate); fmN = 0; } }
         if (rdsOn && mode === 'WFM') { rdsBuf[rdsN++] = s; if (rdsN >= rdsBuf.length) { rds.push(rdsBuf, rdsN, interRate); rdsN = 0; } }
-        if (sameOn && mode === 'NFM') { if (sameRate !== interRate) { same.reset(interRate); sameRate = interRate; } sameBuf[sameN++] = s; if (sameN >= sameBuf.length) { same.onFm(sameBuf, sameN, interRate); sameN = 0; } }
-        if (idsOn && mode === 'NFM') { idsBuf[idsN++] = s; if (idsN >= idsBuf.length) { idsAt(interRate).push(idsBuf, idsN); idsN = 0; } }
+        // weather alerts and radio IDs ride on the plain receiver only, never under an app of its own
+        if (sameOn && !p && mode === 'NFM') { if (sameRate !== interRate) { same.reset(interRate); sameRate = interRate; } sameBuf[sameN++] = s; if (sameN >= sameBuf.length) { same.onFm(sameBuf, sameN, interRate); sameN = 0; } }
+        if (idsOn && !p && mode === 'NFM') { idsBuf[idsN++] = s; if (idsN >= idsBuf.length) { idsAt(interRate).push(idsBuf, idsN); idsN = 0; } }
         if (fmTap) {
           fmTapRate = interRate;
           if (!fmBurst) { if (fmTapN < fmTap.length) fmTap[fmTapN++] = s; else { const t = fmTap; fmTap = null; post({ type: 'fmTap', rate: fmTapRate, samples: t }, [t.buffer]); } }

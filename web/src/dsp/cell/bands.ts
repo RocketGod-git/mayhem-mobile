@@ -1,10 +1,13 @@
 /**
- * US LTE downlink presets, low to high (36.101 Table 5.5-1 operating bands, Table 5.7.3-1 EARFCN; B29 is downlink
- * only, B48 is the CBRS TDD band) and carrier finding from a stitched power profile: a downlink carrier is a flat
- * block of 1.08, 2.7, 4.5, 9, 13.5 or 18 MHz occupied (N_RB x 180 kHz) whose center sits on the 100 kHz raster.
+ * LTE downlink presets, low to high, for two regions (36.101 Table 5.5-1 operating bands, Table 5.7.3-1 EARFCN), and
+ * carrier finding from a stitched power profile: a downlink carrier is a flat block of 1.08, 2.7, 4.5, 9, 13.5 or
+ * 18 MHz occupied (N_RB x 180 kHz) whose center sits on the 100 kHz raster.
+ * AMERICAS: the US bands (B29 is downlink only, B48 is the CBRS TDD band). INTL: Europe, Africa, the Middle East and
+ * most of Asia and Oceania (B28 as Europe uses it, 758 to 788 MHz; B32 is downlink only; B38 and B40 are TDD).
  */
 export interface BandPreset { id: string; label: string; bands: number[]; lo: number; hi: number; tdd: boolean }
-export const CELL_BANDS: BandPreset[] = [
+export type CellRegion = 'AMERICAS' | 'INTL';
+const AMERICAS: BandPreset[] = [
   { id: 'B71', label: 'B71', bands: [71], lo: 617e6, hi: 652e6, tdd: false },
   { id: 'B29', label: 'B29', bands: [29], lo: 717e6, hi: 728e6, tdd: false },
   { id: 'B12', label: 'B12/17', bands: [12, 17], lo: 729e6, hi: 746e6, tdd: false },
@@ -17,6 +20,28 @@ export const CELL_BANDS: BandPreset[] = [
   { id: 'B41', label: 'B41 TDD', bands: [41], lo: 2496e6, hi: 2690e6, tdd: true },
   { id: 'B48', label: 'B48 CBRS', bands: [48], lo: 3550e6, hi: 3700e6, tdd: true },
 ];
+const INTL: BandPreset[] = [
+  { id: 'B28', label: 'B28', bands: [28], lo: 758e6, hi: 788e6, tdd: false },
+  { id: 'B20', label: 'B20', bands: [20], lo: 791e6, hi: 821e6, tdd: false },
+  { id: 'B5', label: 'B5', bands: [5], lo: 869e6, hi: 894e6, tdd: false },
+  { id: 'B8', label: 'B8', bands: [8], lo: 925e6, hi: 960e6, tdd: false },
+  { id: 'B32', label: 'B32', bands: [32], lo: 1452e6, hi: 1496e6, tdd: false },
+  { id: 'B3', label: 'B3', bands: [3], lo: 1805e6, hi: 1880e6, tdd: false },
+  { id: 'B1', label: 'B1', bands: [1], lo: 2110e6, hi: 2170e6, tdd: false },
+  { id: 'B40', label: 'B40 TDD', bands: [40], lo: 2300e6, hi: 2400e6, tdd: true },
+  { id: 'B38', label: 'B38 TDD', bands: [38], lo: 2570e6, hi: 2620e6, tdd: true },
+  { id: 'B7', label: 'B7', bands: [7], lo: 2620e6, hi: 2690e6, tdd: false },
+];
+export const CELL_REGIONS: Record<CellRegion, BandPreset[]> = { AMERICAS, INTL };
+/** The bands of the region in use (the page and the worker each set it). */
+export let CELL_BANDS: BandPreset[] = AMERICAS;
+let region: CellRegion = 'AMERICAS';
+export const cellRegion = (): CellRegion => region;
+export function setCellRegion(r: CellRegion): void { region = r === 'INTL' ? 'INTL' : 'AMERICAS'; CELL_BANDS = CELL_REGIONS[region]; }
+/** A first guess from the clock's time zone: an America/ zone is AMERICAS, any other INTL. */
+export function guessCellRegion(): CellRegion {
+  try { return /^America\//.test(Intl.DateTimeFormat().resolvedOptions().timeZone) ? 'AMERICAS' : 'INTL'; } catch { return 'AMERICAS'; }
+}
 export const OCCUPIED_MHZ: [number, number][] = [[6, 1.08], [15, 2.7], [25, 4.5], [50, 9], [75, 13.5], [100, 18]];
 /** Sample rate that holds a whole carrier of n RBs (a power-of-two FFT at 15 kHz). */
 export const rateForRb = (nrb: number) => nrb <= 6 ? 1_920_000 : nrb <= 15 ? 3_840_000 : nrb <= 25 ? 7_680_000 : nrb <= 75 ? 15_360_000 : 30_720_000;

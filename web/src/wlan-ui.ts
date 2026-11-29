@@ -1,6 +1,7 @@
 /**
  * The Wi-Fi app on the page: network, client and 802.15.4 cards, their detail panels, and the vendor table (an OUI
- * list fetched the first time the app opens). No state of its own beyond what the page passes in.
+ * list fetched the first time the app opens), and the sort and filter. The only state kept here is the order SIGNAL
+ * and BUSIEST hold between resorts.
  */
 import type { WifiClient, WifiNet, WlanSnap, ZbNode, ZbPan } from './dsp/wlan/model.js';
 import { wifiCenter, zbCenter } from './dsp/wlan/model.js';
@@ -146,3 +147,54 @@ function nodeRow(n: ZbNode, now: number): string {
   const kind = n.addr.length === 16 ? 'long' : 'short';
   return `<div><span>${esc(n.addr.length === 16 ? n.addr.replace(/(..)(?=.)/g, '$1:') : `0x${n.addr.toUpperCase()}`)}</span><span>${kind}${n.coordinator ? ' · coordinator' : ''}</span><span>${esc(sent || 'addressed only')}${n.secured ? ` · ${n.secured} encrypted` : ''}</span><span>${Number.isFinite(n.snr) ? `${Math.round(n.snr)} dB` : ''} ${esc(wlAgo(now - n.last))}</span></div>`;
 }
+
+// ---- sort and filter: the cards hold still unless asked to move ------------------------------------------------
+export type WlSort = 'new' | 'az' | 'sig' | 'busy';
+export type WlList = 'nets' | 'clients' | 'zb';
+export const WL_SORTS: [WlSort, string][] = [['new', 'NEWEST'], ['az', 'A-Z'], ['sig', 'SIGNAL'], ['busy', 'BUSIEST']];
+export const WL_FILTERS: Record<WlList, [string, string][]> = {
+  nets: [['all', 'ALL'], ['named', 'NAMED'], ['hidden', 'HIDDEN'], ['open', 'OPEN'], ['wps', 'WPS']],
+  clients: [['all', 'ALL'], ['on', 'CONNECTED'], ['probe', 'PROBING'], ['rand', 'RANDOM MAC']],
+  zb: [['all', 'ALL'], ['zigbee', 'ZIGBEE'], ['thread', 'THREAD'], ['other', 'OTHER']],
+};
+/** SIGNAL and BUSIEST change with every frame, so their order is redone this often, not on every redraw. */
+export const WL_RESORT_MS = 5_000;
+interface WlRow { key: string; name: string; first: number; snr: number; busy: number; tags: string[] }
+const netRow = (n: WifiNet): WlRow => ({ key: n.bssid, name: n.ssid ? n.ssid.toLowerCase() : `\uffff${n.bssid}`, first: n.first, snr: n.snr, busy: n.beacons + n.probeResps + n.data,
+  tags: [n.ssid ? 'named' : 'hidden', n.security === 'Open' ? 'open' : '', n.wps && (n.wps.manufacturer || n.wps.model || n.wps.serial) ? 'wps' : ''] });
+const cliRow = (c: WifiClient): WlRow => ({ key: c.mac, name: (c.random ? `\uffff${c.mac}` : `${vendorOf(c.mac) || '\ufffe'} ${c.mac}`).toLowerCase(), first: c.first, snr: c.snr,
+  busy: Object.values(c.frames).reduce((a, b) => a + b, 0), tags: [c.bssid ? 'on' : '', c.probes.length ? 'probe' : '', c.random ? 'rand' : ''] });
+const panRow = (p: ZbPan): WlRow => ({ key: p.key, name: p.pan >= 0 ? hex4(p.pan) : `\uffff${p.key}`, first: p.first, snr: p.snr, busy: p.frames, tags: [stackTag(p).toLowerCase()] });
+const num = (v: number) => Number.isFinite(v) ? v : -1e9;
+const cmp: Record<WlSort, (a: WlRow, b: WlRow) => number> = {
+  new: (a, b) => b.first - a.first || (a.key < b.key ? -1 : 1),
+  az: (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : a.key < b.key ? -1 : 1,
+  sig: (a, b) => num(b.snr) - num(a.snr) || b.first - a.first,
+  busy: (a, b) => b.busy - a.busy || b.first - a.first,
+};
+const ranks: Record<WlList, { sort: WlSort | ''; at: number; rank: Map<string, number> }> = {
+  nets: { sort: '', at: 0, rank: new Map() }, clients: { sort: '', at: 0, rank: new Map() }, zb: { sort: '', at: 0, rank: new Map() },
+};
+/**
+ * The cards to show, filtered and in order, with how many each filter holds. NEWEST and A-Z never reorder what is
+ * already there; SIGNAL and BUSIEST hold their order for WL_RESORT_MS, newcomers after the rest.
+ */
+export function wlArrange<T>(list: WlList, items: T[], sort: WlSort, filter: string, now: number): { shown: T[]; counts: Record<string, number> } {
+  const rowOf = (list === 'nets' ? netRow : list === 'clients' ? cliRow : panRow) as (x: T) => WlRow;
+  const rows = items.map(x => ({ x, r: rowOf(x) }));
+  const counts: Record<string, number> = { all: rows.length };
+  for (const { r } of rows) for (const t of r.tags) if (t) counts[t] = (counts[t] ?? 0) + 1;
+  const kept = filter === 'all' ? rows : rows.filter(({ r }) => r.tags.includes(filter));
+  const c = cmp[sort], held = ranks[list];
+  if (sort === 'sig' || sort === 'busy') {
+    if (held.sort !== sort || now - held.at >= WL_RESORT_MS) {
+      held.sort = sort; held.at = now;
+      held.rank = new Map([...rows].sort((a, b) => c(a.r, b.r)).map(({ r }, i) => [r.key, i]));
+    }
+    const rk = (k: string) => held.rank.get(k) ?? Infinity;
+    kept.sort((a, b) => rk(a.r.key) - rk(b.r.key) || cmp.new(a.r, b.r));
+  } else { held.sort = sort; kept.sort((a, b) => c(a.r, b.r)); }
+  return { shown: kept.map(({ x }) => x), counts };
+}
+/** Forget a held order (after CLEAR). */
+export function wlForget(): void { for (const k of Object.keys(ranks) as WlList[]) ranks[k] = { sort: '', at: 0, rank: new Map() }; }

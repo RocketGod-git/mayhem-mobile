@@ -13,7 +13,8 @@ import { glyph } from './glyphs.js';
 import { Scope, WF_ICON, centredLabels, rangeLabels, rowToSpec, setWaterfallLut } from './scope.js';
 import { btleChannelFreq } from './dsp/btle.js';
 import type { WlanSnap } from './dsp/wlan/model.js';
-import { WLAN_STOPS, WLAN_DWELL_MS, loadOui, netCard, netDetail, clientCard, clientDetail, panCard, panDetail } from './wlan-ui.js';
+import { WLAN_STOPS, WLAN_DWELL_MS, loadOui, netCard, netDetail, clientCard, clientDetail, panCard, panDetail, WL_SORTS, WL_FILTERS, wlArrange, wlForget } from './wlan-ui.js';
+import type { WlSort, WlList } from './wlan-ui.js';
 import { BleTracker, KIND_LABEL, parseAdv, type BleDevice } from './ble.js';
 import { AcarsPlanes, labelMeaning, normReg, parseAcarsLine, type AcarsMsg } from './acars-planes.js';
 import { AcarsStats, Vdl2Tracker, VDL2_CHANNELS, distKm, acarsFor, airlineOf, kindLabelOf, msgInsight, numChips, planeInsight, xidSummary, type Airport, type AvlcFrame, type MsgInsight, type PlaneInsight, type VdlAircraft, type VdlStation } from './acars-insight.js';
@@ -93,7 +94,7 @@ import { loadBar, saveBar, barList, toggleBar, moveBar, startApp, type BarState 
 import { WF_PALETTES, isWfPalette, wfLut, type WfPalette } from './wf-palette.js';
 import { HOW, TIPS, NEEDS_HACKRF } from './how.js';
 import { parseWarningArea, parseGeoTrigger, areaRelation, type WarningArea } from './dsp/cell/area.js';
-import { CELL_BANDS, findCarriers, newProfile, scanCandidates, stitch, type CarrierGuess, type Profile } from './dsp/cell/bands.js';
+import { CELL_BANDS, findCarriers, newProfile, scanCandidates, stitch, cellRegion, setCellRegion, guessCellRegion, type CarrierGuess, type Profile, type CellRegion } from './dsp/cell/bands.js';
 import { EOT_CENTER as TR_EOT_CENTER, EOT_RATE as TR_EOT_RATE, EOT_NARROW as TR_EOT_NARROW, PTC_CENTER as TR_PTC_CENTER, PTC_RATE as TR_PTC_RATE, PTC_NARROW as TR_PTC_NARROW, PTC_KIND_LABEL, stationPeriod, stationVaries, symHex, type EotUnit, type HotHeard, type PtcStation } from './dsp/trains.js';
 /** The land mobile bands for where the device is (dsp/fleet/bands.ts): 380 to 420 MHz is federal in North America, TETRA elsewhere. */
 const FLEET_BANDS = (() => { let z = ''; try { z = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* no time zone */ } return fleetBandsFor(z); })();
@@ -386,6 +387,8 @@ function tune(hz: number, hold = false): void {
   if (state.app === 'ham') { hamTune(hz); return; }
   if (state.app === 'js8') { js8Tune(hz); return; }
   if (state.app === 'hd') { if (hdUi.auto) hdSetAuto(false); hdTune(hz); return; }
+  // a frequency picked by hand in Cell (keypad, dial, waterfall) stays there: AUTO or a band chip scans again
+  if (state.app === 'cell' && !cellUi.tuning) { cellManual(Math.round(hz)); return; }
   state.freq = Math.min(6_000_000_000, Math.max(tunesInSpan() ? listenFloor(VIEW_GUARD) : LO_FLOOR_HZ, Math.round(hz)));
   // HAM+ measures every channel against the radio's center: it moves with it
   if (state.app === 'hamplus') { hpSend({ cmd: 'spurs', step: hpOwnSpurStep() }); hpSend({ cmd: 'center', hz: state.freq }); }
@@ -4280,7 +4283,7 @@ function refreshBle(force = false): void {
 
 // ---- Wi-Fi: every network, client and 802.15.4 network heard at 2.4 GHz, receive only ------------------------------
 type WlanView = 'nets' | 'clients' | 'zb' | 'log';
-const wlanUi = { snap: null as (WlanSnap & { centerHz: number }) | null, view: 'nets' as WlanView, sel: '', sweep: true, stop: 0, timer: 0, sweepTimer: 0, drawn: 0, pending: 0 };
+const wlanUi = { snap: null as (WlanSnap & { centerHz: number }) | null, view: 'nets' as WlanView, sel: '', sort: 'new' as WlSort, filter: { nets: 'all', clients: 'all', zb: 'all' } as Record<WlList, string>, sweep: true, stop: 0, timer: 0, sweepTimer: 0, drawn: 0, pending: 0 };
 const WLAN_RATE = 20e6;
 function wlanOpen(): void {
   void loadOui().then(() => refreshWlan(true));
@@ -4308,6 +4311,7 @@ function renderWlan(view: HTMLElement): void {
     <section class="controls">${why ? `<div class="note warn">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz at 20 Msps.</div>` : ''}
       <div class="row wl-chs">${WLAN_STOPS.map((st, i) => `<button class="chip" data-wlch="${i}" title="${(st.hz / 1e6).toFixed(0)} MHz">${st.label}</button>`).join('')}<button class="chip" data-wlch="sweep" title="step through every stop, ${WLAN_DWELL_MS / 1000} s on each">SWEEP</button></div>
       <div class="ctlrow">${segHtml((['nets', 'clients', 'zb', 'log'] as WlanView[]).map(v => `<button data-wlview="${v}">${v}</button>`))}${pauseClearHtml('wlan')}</div>
+      <div id="wl-sort" class="row wl-sort"></div>
       <div id="wl-stage" class="mt-stage"><div id="wl-cards" class="mt-cards"></div><div id="wl-detail" class="mt-detail" hidden></div></div>
       <div id="wl-log" class="wl-log" hidden></div>
       <div id="wl-stats" class="health"></div>
@@ -4325,6 +4329,12 @@ function renderWlan(view: HTMLElement): void {
     refreshWlan(true);
   };
   $('wl-cards').onclick = pick;
+  $('wl-sort').onclick = (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-wlsort],[data-wlfilter]');
+    if (!b || wlanUi.view === 'log') return;
+    if (b.dataset.wlsort) wlanUi.sort = b.dataset.wlsort as WlSort; else wlanUi.filter[wlanUi.view] = b.dataset.wlfilter!;
+    refreshWlan(true);
+  };
   $('wl-detail').onclick = (e) => { if ((e.target as HTMLElement).closest('[data-wdo="close"]')) { wlanUi.sel = ''; refreshWlan(true); return; } pick(e); };
   clearInterval(wlanUi.timer);
   wlanUi.timer = window.setInterval(() => { if (state.app !== 'wlan') { clearInterval(wlanUi.timer); clearInterval(wlanUi.sweepTimer); return; } refreshWlan(); }, 1000);
@@ -4342,6 +4352,8 @@ function refreshWlan(force = false): void {
   const stage = q('#wl-stage'), cards = q('#wl-cards'), det = q('#wl-detail'), logEl = q('#wl-log'), stats = q('#wl-stats');
   if (!stage || !cards || !det || !logEl || !stats) return;
   stage.hidden = wlanUi.view === 'log'; logEl.hidden = wlanUi.view !== 'log';
+  const sortEl = q('#wl-sort');
+  if (sortEl) sortEl.hidden = wlanUi.view === 'log';
   if (s) {
     const st = s.stats;
     const zbWhere = st.zbWorker > 0 ? ' on its own core' : st.zbWorker < 0 ? ' inline (its worker did not start)' : '';
@@ -4351,10 +4363,15 @@ function refreshWlan(force = false): void {
   if (wlanUi.view === 'log') logEl.innerHTML = s?.log.length ? s.log.map(l => `<div>${esc(l)}</div>`).join('') : emptyState('wlan');
   else {
     const top = cards.scrollTop;
-    const html = !s ? '' : wlanUi.view === 'nets' ? s.nets.map(x => netCard(x, now, wlanUi.sel === `net:${x.bssid}`)).join('')
-      : wlanUi.view === 'clients' ? s.clients.map(x => clientCard(x, s, now, wlanUi.sel === `cli:${x.mac}`)).join('')
-        : s.pans.map(x => panCard(x, now, wlanUi.sel === `pan:${x.key}`)).join('');
-    cards.innerHTML = html || emptyState('wlan');
+    const v = wlanUi.view, f = wlanUi.filter[v];
+    let html = '', counts: Record<string, number> = {};
+    if (s && v === 'nets') { const a = wlArrange(v, s.nets, wlanUi.sort, f, now); counts = a.counts; html = a.shown.map(x => netCard(x, now, wlanUi.sel === `net:${x.bssid}`)).join(''); }
+    else if (s && v === 'clients') { const a = wlArrange(v, s.clients, wlanUi.sort, f, now); counts = a.counts; html = a.shown.map(x => clientCard(x, s, now, wlanUi.sel === `cli:${x.mac}`)).join(''); }
+    else if (s) { const a = wlArrange(v, s.pans, wlanUi.sort, f, now); counts = a.counts; html = a.shown.map(x => panCard(x, now, wlanUi.sel === `pan:${x.key}`)).join(''); }
+    if (sortEl) sortEl.innerHTML = WL_SORTS.map(([k, l]) => `<button class="chip${wlanUi.sort === k ? ' on' : ''}" data-wlsort="${k}">${l}</button>`).join('')
+      + '<span class="wl-sep"></span>'
+      + WL_FILTERS[v].map(([k, l]) => `<button class="chip${f === k ? ' on' : ''}" data-wlfilter="${k}">${l} ${counts[k] ?? 0}</button>`).join('');
+    cards.innerHTML = html || (s && (s.nets.length || s.clients.length || s.pans.length) && f !== 'all' ? '<div class="note">Nothing here under this filter.</div>' : emptyState('wlan'));
     cards.scrollTop = top;
   }
   const kind = wlanUi.sel.slice(0, 3), key = wlanUi.sel.slice(4);
@@ -7422,6 +7439,22 @@ function hdExport(): void {
 }
 // ---- Cell: LTE cells and emergency alerts (WEA/CMAS, ETWS) from the broadcast channels, receive only ----------------
 const CELL_KEY = 'mm.cell.v1';
+const CELL_REGION_KEY = 'mm.cell.region';
+/** The band plan AUTO sweeps: the one picked before, else a guess from the time zone. */
+function cellLoadRegion(): void {
+  let r: string | null = null;
+  try { r = localStorage.getItem(CELL_REGION_KEY); } catch { /* storage blocked */ }
+  setCellRegion(r === 'AMERICAS' || r === 'INTL' ? r : guessCellRegion());
+  worker?.postMessage({ type: 'cell', cmd: 'region', region: cellRegion() });
+}
+function cellSetRegion(r: CellRegion): void {
+  if (r === cellRegion()) return;
+  try { localStorage.setItem(CELL_REGION_KEY, r); } catch { /* storage blocked */ }
+  setCellRegion(r);
+  worker?.postMessage({ type: 'cell', cmd: 'region', region: r });
+  cellUi.band = 'AUTO'; cellUi.scan.bandIdx = 0; cellUi.scan.stayHz = 0;
+  render('cell'); cellSurvey(); cellTick();
+}
 const CELL_HACKRF_RATE = 15_360_000, CELL_WIDE_RATE = 20_000_000, CELL_RTL_RATE = 1_920_000;
 const CELL_WIDE = window.matchMedia('(min-width: 1000px)');
 CELL_WIDE.addEventListener('change', () => { if (state.app === 'cell') { const v = q<HTMLElement>('main#view'); if (v) renderCell(v); } });
@@ -7429,7 +7462,7 @@ type CellView = 'alerts' | 'cells' | 'neighbors' | 'paging' | 'log';
 interface CellDetail { key: string; mib: CellMib | null; sib1: Record<string, unknown> | null; sib1Hex: string; sibs: CellSibRec[] }
 const cellUi = {
   snap: null as CellSnap | null, view: 'alerts' as CellView, band: 'AUTO', sel: '', detail: null as CellDetail | null, detailAsked: 0,
-  hold: false, wired: false, timer: 0, scanTimer: 0, drawn: 0, pending: 0, restored: false, clearArm: 0, seenAlerts: new Set<string>(), banner: '', alertSel: '', mapSig: '', feedFilter: 'all' as 'all' | 'alerts' | 'changes', openSib: '',
+  hold: false, wired: false, tuning: false, timer: 0, scanTimer: 0, drawn: 0, pending: 0, restored: false, clearArm: 0, seenAlerts: new Set<string>(), banner: '', alertSel: '', mapSig: '', feedFilter: 'all' as 'all' | 'alerts' | 'changes', openSib: '',
   html: new Map<string, string>(),
   scan: { phase: 'survey' as 'survey' | 'visit' | 'dwell' | 'stay', bandIdx: 0, windows: [] as number[], wi: 0, cands: [] as CarrierGuess[], ci: 0,
     until: 0, tunedMs: 0, profile: null as Profile | null, stayHz: 0 },
@@ -7459,6 +7492,7 @@ function cellCapability(): [string, 'ok' | 'amber' | ''] {
 }
 
 function cellOpen(): void {
+  cellLoadRegion();
   const sc = cellUi.scan;
   if (sc.phase === 'stay' && sc.stayHz) configure('NONE', sc.stayHz, cellRateFor(sc.stayHz), 32, 40, true, 'cell');
   else { cellSurvey(true); configure('NONE', sc.windows[0], cellRate(), 32, 40, true, 'cell'); }
@@ -7479,7 +7513,17 @@ function cellSurvey(first = false): void {
   sc.wi = 0; sc.phase = 'survey'; sc.profile = newProfile(b.lo, b.hi); sc.cands = []; sc.ci = 0;
   if (!first) cellGo(sc.windows[0], 700);
 }
-function cellGo(hz: number, ms: number): void { const sc = cellUi.scan; sc.until = Date.now() + ms; sc.tunedMs = Date.now(); const r = cellRateFor(hz); if (state.rate !== r) setRate(r); tune(hz); refreshCell(true); }
+function cellGo(hz: number, ms: number): void {
+  const sc = cellUi.scan; sc.until = Date.now() + ms; sc.tunedMs = Date.now(); const r = cellRateFor(hz);
+  cellUi.tuning = true;
+  try { if (state.rate !== r) setRate(r); tune(hz); } finally { cellUi.tuning = false; }
+  refreshCell(true);
+}
+/** Tuned by hand: stay on that frequency. */
+function cellManual(hz: number): void {
+  const sc = cellUi.scan;
+  sc.phase = 'stay'; sc.stayHz = hz; clearTimeout(cellUi.scanTimer); cellGo(hz, 0);
+}
 function cellNextBand(): void { const sc = cellUi.scan; sc.bandIdx = (sc.bandIdx + 1) % cellBands().length; cellSurvey(); }
 function cellNextCandidate(): void {
   const sc = cellUi.scan;
@@ -7543,15 +7587,17 @@ function renderCell(view: HTMLElement): void {
     <section class="${visCls('cell')}">${readoutHtml()}${wide ? '<div id="cl-alertbox" class="cl-alertbox"><div class="cl-boxh"><b>MESSAGES</b><small id="cl-alertcount"></small></div><div id="cl-amapbox" class="cl-amapbox"><div id="cl-amap" class="panel map"></div><div id="cl-amapcap" class="cl-amapcap"></div></div><div id="cl-alerts" class="cl-alerts"></div></div>' : ''}<div id="scope" class="panel short"></div></section>
     <section class="controls">
       <div id="cl-head" class="cl-head"></div>
+      <div class="ctlrow">${segHtml([['AMERICAS', 'AMERICAS'], ['INTL', 'EUROPE · ASIA · AFRICA']].map(([k, l]) => `<button data-clregion="${k}" class="${cellRegion() === k ? 'on' : ''}">${l}</button>`))}</div>
       <div class="ctlrow">${segHtml([['AUTO', 'AUTO'], ...CELL_BANDS.map(b => [b.id, b.label])].map(([k, l]) => `<button data-clband="${k}">${l}</button>`))}</div>
       <div class="ctlrow">${segHtml(tabs.map(v => `<button data-clview="${v}">${v.toUpperCase()}</button>`))}<button id="cl-export" class="ib" title="export the log (CSV) and every decoded field (JSON)" aria-label="export"><svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zm7-18-5.5 5.5 1.4 1.4L11 5.8V16h2V5.8l3.1 3.1 1.4-1.4L12 2z"/></svg></button></div>
       ${wide ? '<div id="cl-detail" class="mt-detail cl-detail cl-dock" hidden></div>' : ''}
       <div id="cl-stage" class="mt-stage cl-stage">${wide ? '' : '<div id="cl-awrap" class="cl-awrap"><div id="cl-amapbox" class="cl-amapbox"><div id="cl-amap" class="panel map"></div><div id="cl-amapcap" class="cl-amapcap"></div></div><div id="cl-alerts" class="cl-alerts"></div></div>'}<div id="cl-cards" class="cl-cards"></div><div id="cl-nbrs" class="cl-nbrs"></div><div id="cl-paging" class="cl-nbrs"></div>${wide ? '' : '<div id="cl-detail" class="mt-detail cl-detail" hidden></div>'}</div>
       <div id="cl-log">${logHtml('cell', 'watching for LTE cells…')}</div>
-      <div class="note about">LTE cells and their emergency alerts, receive only. Cell reads what every LTE cell broadcasts to all phones: the MIB, SIB1 (operator, cell and tracking area IDs, band, SI schedule) and the other SIBs (access, reselection, intra and inter-frequency neighbors, NR neighbors from SIB24, CDMA2000 time from SIB8), and the warning messages: CMAS / Wireless Emergency Alerts in SIB12 and ETWS in SIB10/11, in every language sent. Paging is decoded too: every paging occasion SIB2 sets is read on P-RNTI, and each page is listed with the identity it calls (S-TMSI or IMSI, in full), its domain and how often that identity was paged, with the system information change, ETWS and CMAS flags. Phone traffic is left alone. SIBs and alerts need the whole carrier in the span (15.36 MS/s for a 10 or 15 MHz carrier, 20 MS/s for a 20 MHz one, which the app resamples to the LTE rate), which only a HackRF samples; an RTL-SDR covers about 2.4 MHz, enough for cell search and the MIB from the center 1.08 MHz. Carriers send SIB12 only while an alert is active. A WEA alert area is drawn on the map with your position and whether you are inside it; the area and geo-fencing trigger formats are derived from our own recordings (their defining document is outside the specs this app is built from). Cell positions are not on the air, so cells are not mapped. AUTO sweeps the US LTE downlink bands (B71, B29, B12/17, B13, B14, B5/26, B2/25, B4/66, B30, B41, B48 CBRS) your radio can tune; B29 is a downlink-only band used alongside another carrier, so its cells may send no SIB1, visits each carrier and stays for its whole SI cycle. MESSAGES lists every MIB and SIB as one plain line, newest first: a repeat only counts up, a changed value gets its own row, and warnings (SIB10/11/12) are red and stay pinned on top with their full text until you clear them. Tap a row or a cell for every decoded field: SIB2 (power, paging, access barring, random access, timers) and SIB3 (reselection) as labeled fields, and every reselection priority and threshold the cell sends.</div>
+      <div class="note about">LTE cells and their emergency alerts, receive only. Cell reads what every LTE cell broadcasts to all phones: the MIB, SIB1 (operator, cell and tracking area IDs, band, SI schedule) and the other SIBs (access, reselection, intra and inter-frequency neighbors, NR neighbors from SIB24, CDMA2000 time from SIB8), and the warning messages: CMAS / Wireless Emergency Alerts in SIB12 and ETWS in SIB10/11, in every language sent. Paging is decoded too: every paging occasion SIB2 sets is read on P-RNTI, and each page is listed with the identity it calls (S-TMSI or IMSI, in full), its domain and how often that identity was paged, with the system information change, ETWS and CMAS flags. Phone traffic is left alone. SIBs and alerts need the whole carrier in the span (15.36 MS/s for a 10 or 15 MHz carrier, 20 MS/s for a 20 MHz one, which the app resamples to the LTE rate), which only a HackRF samples; an RTL-SDR covers about 2.4 MHz, enough for cell search and the MIB from the center 1.08 MHz. Carriers send SIB12 only while an alert is active. A WEA alert area is drawn on the map with your position and whether you are inside it; the area and geo-fencing trigger formats are derived from our own recordings (their defining document is outside the specs this app is built from). Cell positions are not on the air, so cells are not mapped. AUTO sweeps the LTE downlink bands of the region picked above that your radio can tune, visits each carrier and stays for its whole SI cycle. AMERICAS: B71, B29, B12/17, B13, B14, B5/26, B2/25, B4/66, B30, B41 and B48 CBRS (B29 is a downlink-only band used alongside another carrier, so its cells may send no SIB1). EUROPE · ASIA · AFRICA: B28, B20, B5, B8, B32, B3, B1, B40, B38 and B7. The region starts from your time zone. Tuning by hand (the keypad, the dial or the waterfall) stays on that frequency; AUTO or a band scans again. MESSAGES lists every MIB and SIB as one plain line, newest first: a repeat only counts up, a changed value gets its own row, and warnings (SIB10/11/12) are red and stay pinned on top with their full text until you clear them. Tap a row or a cell for every decoded field: SIB2 (power, paging, access barring, random access, timers) and SIB3 (reselection) as labeled fields, and every reselection priority and threshold the cell sends.</div>
     </section>`;
   scope = attach(tunableScope('scope', 80, 70));
   qa<HTMLButtonElement>('[data-clband]', view).forEach(b => b.onclick = () => cellSetBand(b.dataset.clband!));
+  qa<HTMLButtonElement>('[data-clregion]', view).forEach(b => b.onclick = () => cellSetRegion(b.dataset.clregion as CellRegion));
   qa<HTMLButtonElement>('[data-clview]', view).forEach(b => b.onclick = () => { cellUi.view = b.dataset.clview as CellView; refreshCell(true); });
   $('cl-export').onclick = () => worker?.postMessage({ type: 'cell', cmd: 'export' });
   const pick = (e: Event) => {
@@ -7692,9 +7738,9 @@ function cellCard(c: CellRow, now: number): string {
   const got = new Set(c.sibs.map(x => x.name.replace(/-v\d+$/, '').replace(/-r\d+$/, '')));
   const chips = sm ? ['sib1', ...[...want].map(x => x.replace(/-v\d+$/, '').replace(/-r\d+$/, ''))].map(n => `<span class="${n === 'sib1' || got.has(n) ? 'on' : ''} ${/^sib1[012]$/.test(n) ? 'warn' : ''}">${n.toUpperCase()}</span>`).join('') : '';
   const flags = [sm?.warning.sib12 ? clPill('WEA SCHEDULED', 'red') : '', sm?.warning.sib10 || sm?.warning.sib11 ? clPill('ETWS SCHEDULED', 'red') : '', c.alerts ? clPill(`${c.alerts} ALERT${c.alerts === 1 ? '' : 'S'}`, 'red') : '',
-    sm?.barred === 'barred' ? clPill('BARRED') : '', !c.fullBand && !sm && c.mib ? clPill(c.nrb > (cellUi.snap?.maxRb ?? 0) ? 'MIB ONLY · CARRIER WIDER THAN THE SPAN' : 'MIB ONLY') : ''].join('');
+    sm?.barred === 'barred' ? clPill('BARRED') : '', !c.fullBand && !sm && c.mib ? clPill(c.nrb > (cellUi.snap?.maxRb ?? 0) && cellRtl() ? 'MIB ONLY · CARRIER WIDER THAN THE SPAN' : 'MIB ONLY') : ''].join('');
   return `<div class="cl-card ${sel ? 'sel' : ''} ${live ? '' : 'dim'}" data-clsel="${esc(c.key)}">`
-    + `<div class="cl-ch"><span class="cl-band">${esc(band || 'LTE')}</span><span class="cl-ct"><b>${esc(ops || (!c.fullBand && c.mib && c.nrb > (cellUi.snap?.maxRb ?? 0) ? 'operator needs a HackRF' : 'operator not read yet'))}</b><small>${cellMhz(c.hz)} MHz${c.earfcn !== null ? ` · EARFCN ${c.earfcn}` : ''} · ${bw}</small></span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : esc(cellAgo(now - c.lastMs))}</span></div>`
+    + `<div class="cl-ch"><span class="cl-band">${esc(band || 'LTE')}</span><span class="cl-ct"><b>${esc(ops || (!c.fullBand && c.mib && c.nrb > (cellUi.snap?.maxRb ?? 0) && cellRtl() ? 'operator needs a HackRF' : 'operator not read yet'))}</b><small>${cellMhz(c.hz)} MHz${c.earfcn !== null ? ` · EARFCN ${c.earfcn}` : ''} · ${bw}</small></span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : esc(cellAgo(now - c.lastMs))}</span></div>`
     + `<div class="cl-kv">${kv('PCI', c.pci)}${sm ? kv('CELL', `${sm.enbId}/${sm.cellId}`) + kv('TAC', sm.tac) : ''}${kv('SNR', `${c.snrDb.toFixed(0)} dB`)}${kv('PORTS', c.ports || '-')}${kv('SFN', c.sfn >= 0 ? c.sfn : '-')}</div>`
     + (chips ? `<div class="cl-sibs">${chips}</div>` : '')
     + (flags ? `<div class="cl-flags">${flags}</div>` : '') + '</div>';
@@ -7742,7 +7788,7 @@ function cellDetailHtml(s: CellSnap, now: number): string {
     ['FIRST HEARD', cellTime(c.firstMs)], ['LAST HEARD', `${cellTime(c.lastMs)} · ${cellAgo(now - c.lastMs)}`]]));
   if (m) html += sect('MIB', fields([['BANDWIDTH', `n${m.bandwidth} (${m.bandwidth} RBs)`], ['PHICH', `${m.phichDuration} · Ng ${m.phichResource}`], ['CRS PORTS', `${m.ports} (from the CRC mask)`], ['SFN', `${m.sfn}`],
     ['SIB1-BR (LTE-M)', m.sib1BR ? `scheduled, index ${m.sib1BR}` : 'not scheduled'], ['RAW', m.bits]]));
-  if (!c.fullBand && !sm) html += `<div class="cl-dim">${c.nrb > (s.maxRb || 0) ? `this carrier (${c.nrb} RBs) is wider than the span this radio samples (${s.maxRb} RBs): cell search and MIB only` : 'SIB1 and the SI messages come next'}</div>`;
+  if (!c.fullBand && !sm) html += `<div class="cl-dim">${c.nrb > (s.maxRb || 0) && cellRtl() ? `this carrier (${c.nrb} RBs) is wider than the span this radio samples (${s.maxRb} RBs): cell search and MIB only` : 'SIB1 and the SI messages come next; a weak cell may take several SI cycles'}</div>`;
   if (sm) {
     html += sect('SIB1', fields([['OPERATOR', sm.plmns.map(p => `${p.id}${p.name ? ` ${p.name}` : ''}`).join(' · ')], ['TRACKING AREA', `${sm.tac} (0x${sm.tac.toString(16).toUpperCase()})`],
       ['CELL IDENTITY', `0x${sm.cellIdentity.toString(16).toUpperCase().padStart(7, '0')} · eNB ${sm.enbId} · cell ${sm.cellId}`], ['ACCESS', `${sm.barred} · intra-frequency reselection ${sm.intraFreqReselection}`],
@@ -10759,7 +10805,7 @@ function clearApp(id: string): void {
     case 'adsb': state.aircraft = []; state.frames = 0; state.adsbSel = ''; break;
     case 'devices': state.r433.heard = []; break;
     case 'btle': bleUi.tracker.clear(); bleUi.sel = ''; break;
-    case 'wlan': wlanUi.snap = null; wlanUi.sel = ''; worker?.postMessage({ type: 'wlan', cmd: 'clear' }); break;
+    case 'wlan': wlanUi.snap = null; wlanUi.sel = ''; wlForget(); worker?.postMessage({ type: 'wlan', cmd: 'clear' }); break;
     case 'vdl2': case 'acars': acarsUis[id].planes.clear(); acarsUis[id].stats.clear(); acarsUis[id].vdl.clear(); acarsUis[id].sel = ''; break;
     case 'psat': state.psat.frames = []; state.psat.heard = 0; state.psat.bad = 0; break;
     case 'ert': meters.snap = null; meters.sel = ''; break;
