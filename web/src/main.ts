@@ -126,7 +126,7 @@ const APPS: AppDef[] = [
   { id: 'cb', title: 'CB Radio', blurb: 'all 40 channels at once', cat: 'Receive' },
   { id: 'gmrs', title: 'GMRS', blurb: 'all 30 channels and MURS at once', cat: 'Receive' },
   { id: 'aprs', title: 'Ham Map', blurb: 'APRS · FT8 · JS8', cat: 'Receive' },
-  { id: 'ert', title: 'Utility Meters', blurb: 'ERT · Gridstream · 802.15.4g', cat: 'Receive' },
+  { id: 'ert', title: 'Utility Meters', blurb: 'ERT · R900 · ORION · M-Bus · Gridstream', cat: 'Receive' },
   { id: 'btle', title: 'Bluetooth', blurb: 'BLE advertising · 2.4 GHz', cat: 'Receive' },
   { id: 'sat', title: 'Satellites', blurb: 'track and decode', cat: 'Receive' },
   { id: 'satcom', title: 'Satcom', blurb: 'Inmarsat · EGC · Aero ACARS', cat: 'Receive' },
@@ -1879,7 +1879,7 @@ const EMPTY: Record<string, [string, string, string[]]> = {
   gmrs: ['gmrs', 'Nothing on the air yet', ['All 30 FRS and GMRS channels are heard at once: 1 to 22 and the eight repeater inputs, 467.550 to 467.725', 'Each keyup is played, logged and kept with its tone; one through a repeater shows the repeater and both tones', 'Morse IDs are read and their callsigns listed; MDC-1200, FleetSync and other data bursts are flagged', 'A HackRF at 8 MS/s hears all 30; an RTL-SDR hears the 15 channels at 462 MHz (1 to 7 and 15 to 22)']],
   murs: ['gmrs', 'Nothing on the air yet', ['All five MURS channels are heard at once: 151.820, 151.880, 151.940, 154.570 and 154.600', 'Each keyup is played, logged and kept with its tone, its Morse ID and any data burst', 'A HackRF at 4 MS/s hears all five; an RTL-SDR hears the three at 151 MHz']],
   fleet: ['fleet', 'No trunked systems yet', ['Control channels send all the time: a system shows up within seconds of its band being in the span', 'Every call granted jumps to the top while it is on the air', 'AUTO steps through VHF, TETRA 380 to 430, UHF, T-band, 700, 800 and 900 MHz and stays on the band where clear voice is heard; pick a band to stay on it', 'A HackRF at 8 or 20 MHz hears a whole site at once']],
-  ert: ['ert', 'No meters yet', ['Meters report every 30 s to a few minutes: give it a minute', 'Most meters sit at 908–924 MHz: the 19.2 MHz span covers them']],
+  ert: ['ert', 'No meters yet', ['Meters report every 30 s to a few minutes: give it a minute', 'Most meters sit at 908–924 MHz: the 19.2 MHz span covers them', 'In Europe, wireless M-Bus meters sit at 868 MHz: try 868.6 EU']],
   uat: ['uat', 'Listening on 978 MHz', ['FAA ground towers broadcast weather here several times a second: radar, airport weather, notices', 'Small planes, and the traffic the towers rebroadcast, show up on the map', 'A 978 MHz antenna (a 915 MHz one works) with a view of the sky helps']],
   adsb: ['adsb', 'No aircraft yet', ['Aircraft send on 1090 MHz several times a second: a window with a view of the sky helps', 'A 1090 MHz antenna (about 6.9 cm) reaches 100+ miles']],
   ais: ['ais', 'No vessels yet', ['Ships under way report every 2–10 s, at anchor every 3 minutes', 'AIS is VHF: you need a line of sight to the water']],
@@ -4442,8 +4442,9 @@ interface MeshDev {
   hops: { hz: number; ms: number }[]; snr: number[]; clock: number; clockMs: number; clockRate: number; lastHex: string;
   address: number; uptimeS: number; uptimeMs: number; ertKind: string; commodity: string; consFirst: number; cons: number;
   consHistory: number[]; lat: number | null; lon: number | null; wanVotes: Record<string, number>; fields: { name: string; value: string }[];
+  maker: string; unit: string; intervals: number[] | null; intervalNote: string; utility: string;
 }
-interface MeshNetRow { sync: number; frames: number; channels: number[]; loHz: number; hiHz: number }
+interface MeshNetRow { sync: number; frames: number; channels: number[]; loHz: number; hiHz: number; utilities?: string[] }
 interface MetersSnap { nets: MeshNetRow[]; devices: MeshDev[]; links: { a: number; b: number }[]; bursts: number }
 /** The Meters screen: CARDS shows every device live; MAP puts the ones that broadcast a position where they say they
  *  are (only positions decoded off the air), with the mesh links between them. A tap on a card or a pin opens
@@ -4471,9 +4472,9 @@ function renderMeters(view: HTMLElement): void {
       <div class="ctlrow">${segHtml(['cards', 'map', 'log'].map(v => `<button data-mtview="${v}">${v.toUpperCase()}</button>`))}<button id="mt-full" class="ib" title="full screen" aria-label="full screen">${meters.full ? EXIT_SVG : FULL_SVG}</button>${pauseClearHtml('ert')}</div>
       <div id="mt-stage" class="mt-stage"><div id="mt-cards" class="mt-cards"></div><div id="mt-map" class="panel map"></div><div id="mt-nopos" class="mt-nopos">no positions yet</div><div id="mt-detail" class="mt-detail" hidden></div></div>
       <div id="mt-log">${logHtml('ert', 'watching the band for meters…')}</div>
-      ${presetHtml('CENTER', [['904.0', 904_000_000], ['911.6', 911_600_000], ['916.0', 916_000_000], ['920.0', 920_000_000], ['925.0', 925_000_000]])}
+      ${presetHtml('CENTER', [['904.0', 904_000_000], ['911.6', 911_600_000], ['916.0', 916_000_000], ['920.0', 920_000_000], ['925.0', 925_000_000], ['868.6 EU', 868_600_000]])}
       <div class="ctlrow"><span class="rl">SPAN</span>${segHtml(([[2_000_000, '2 MHz'], [METERS_RATE, '4.2 MHz'], [METERS_WIDE, '19.2 MHz']] as [number, string][]).map(([r, l]) => `<button data-rate="${r}" class="${off(r)}">${l}</button>`))}</div>
-      <div class="note about">Utility meters, three ways at once: Itron ERT meters (SCM, SCM+, IDM) and Neptune R900 water meters with their readings, the hopping smart-meter mesh networks (each learned by its sync word, every transmitter on its own live card with its hop clock), Landis+Gyr Gridstream meters with their IDs, uptime and position, and IEEE 802.15.4g SUN-FSK nodes with their device and network IDs. 902–928 MHz. A HackRF watches 19.2 MHz at once; an RTL-SDR 2 MHz, and the presets move it across the band.</div>
+      <div class="note about">Every utility meter in range, all at once. Each burst in the span is tuned to on its own and read by every meter decoder: Itron ERT (SCM, SCM+, and IDM with its interval history, tamper counters and outage flags; net-metering IDM too), Neptune R900 water meters (leak, backflow and no-use bands), Badger ORION and ORION endpoints, Master Meter Dialog3G, and European wireless M-Bus meters with their readings decoded (volume, energy, dates; encrypted ones are named, not read). Landis+Gyr Gridstream meters show their utility, uptime and position; the hopping smart-meter mesh networks get a live card per transmitter with its hop clock; IEEE 802.15.4g SUN-FSK nodes show their device and network IDs. Only Gridstream meters broadcast where they are, so only they go on the map. 902–928 MHz (868.6 EU for M-Bus). A HackRF watches 19.2 MHz at once; an RTL-SDR 2 MHz, and the presets move it across the band.</div>
       </section>`;
   scope = attach(tunableScope('scope', 80, 70));
   qa<HTMLButtonElement>('[data-mtview]', view).forEach(b => b.onclick = () => { meters.view = b.dataset.mtview as typeof meters.view; refreshMeters(true); });
@@ -4509,7 +4510,8 @@ function setMetersFull(on: boolean): void {
 }
 function metersNetLine(n: MeshNetRow): string {
   const span = n.hiHz > n.loHz ? `${(n.loHz / 1e6).toFixed(2)}–${(n.hiHz / 1e6).toFixed(2)} MHz` : `${(n.loHz / 1e6).toFixed(3)} MHz`;
-  return `<div>${n.sync === MESH_GRIDSTREAM ? 'GRIDSTREAM' : n.sync === MESH_SUN ? '802.15.4g SUN' : `NETWORK ${meshSync(n.sync)}`} · ${n.frames} frames · ${n.channels.length} channels · ${span}</div>`;
+  const who = n.utilities?.length ? ` · ${esc(n.utilities.join(', '))}` : '';
+  return `<div>${n.sync === MESH_GRIDSTREAM ? 'GRIDSTREAM' : n.sync === MESH_SUN ? '802.15.4g SUN' : `NETWORK ${meshSync(n.sync)}`}${who} · ${n.frames} frames · ${n.channels.length} channels · ${span}</div>`;
 }
 /** Each recent hop at its frequency across the span; time runs down the strip, joined by a faint path. */
 function meshHopTrail(d: MeshDev, now: number): string {
@@ -4529,6 +4531,17 @@ function meshSpark(v: number[], fill: boolean, label: string): string {
   const pts = v.map((x, i) => `${(W * i / (v.length - 1)).toFixed(1)},${(H - H * (x - lo) / sp).toFixed(1)}`);
   return `<div class="mt-spark ${fill ? '' : 'cons'}"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${fill ? `<polygon points="${pts.join(' ')} ${W},${H} 0,${H}" class="f"/>` : ''}<polyline points="${pts.join(' ')}" class="p"/></svg>${label ? `<b>${label}</b>` : ''}</div>`;
 }
+/** What a meter card says it is: ELECTRIC METER, WATER METER, ... */
+function meterKind(commodity: string): string {
+  const c = (commodity || '').toLowerCase();
+  return c === 'electric' || c === 'gas' || c === 'water' || c === 'heat' ? `${c.toUpperCase()} METER` : c && c !== 'unknown' ? `METER · ${c.toUpperCase()}` : 'UTILITY METER';
+}
+/** An interval history as bars, newest at the left as the meter sends it. */
+function meterBars(v: number[], h: number): string {
+  const W = 300, n = v.length, top = Math.max(1, ...v), bw = W / Math.max(n, 1);
+  const r = v.map((x, i) => `<rect x="${(i * bw + 0.5).toFixed(1)}" y="${(h - h * x / top).toFixed(1)}" width="${Math.max(0.5, bw - 1).toFixed(1)}" height="${(h * x / top).toFixed(1)}"/>`).join('');
+  return `<svg class="mt-bars" viewBox="0 0 ${W} ${h}" preserveAspectRatio="none" style="height:${h}px">${r}</svg>`;
+}
 /** One transmitter, live: its id, its hop clock running on between frames, a trail of where its last hops landed
  *  across the span (newest at the bottom, brightest), its signal over the recent frames, and the last frame. The
  *  card lights up as each frame arrives. */
@@ -4537,12 +4550,16 @@ function meshCard(d: MeshDev, now: number): string {
   // bursty senders go quiet for a while between bursts: a device stays lit for a minute, and once found it stays on
   // the board, dimmed only a little
   const live = age < 60, ertM = d.net === MESH_ERT, gs = d.net === MESH_GRIDSTREAM, sun = d.net === MESH_SUN;
-  const kind = ertM ? 'ERT METER' : gs ? 'GRIDSTREAM METER' : sun ? '802.15.4g NODE' : 'TRANSMITTER';
+  const kind = ertM ? meterKind(d.commodity) : gs ? 'GRIDSTREAM METER' : sun ? '802.15.4g NODE' : 'TRANSMITTER';
   const sunNet = sun ? (d.fields.find(f => f.name === 'NETWORK ID')?.value ?? '').replace(/ /g, '') : '';
-  const sub = ertM ? `${d.ertKind} · ${d.commodity}` : gs ? (d.lat !== null ? 'POSITION ON AIR' : 'LANDIS+GYR') : sun ? `NET ${sunNet}` : `NET ${meshSync(d.net)}`;
+  const sub = ertM ? d.ertKind : gs ? (d.utility ? d.utility.replace(/ \(.*\)$/, '') : d.lat !== null ? 'POSITION ON AIR' : 'LANDIS+GYR') : sun ? `NET ${sunNet}` : `NET ${meshSync(d.net)}`;
   const status = live ? 'LIVE' : d.lastMs === 0 ? 'ADDRESSED' : age < 120 ? `${Math.floor(age)} s ago` : `${Math.floor(age / 60)} min ago`;
   let clock: string;
-  if (ertM) clock = `<b>${d.cons}</b><small>${d.cons > d.consFirst ? `+${d.cons - d.consFirst} SINCE HEARD` : 'CONSUMPTION'}</small><em>${d.frames} readings</em>`;
+  if (ertM) {
+    const u = d.unit ? ` ${esc(d.unit)}` : '', up = Math.round((d.cons - d.consFirst) * 1000) / 1000;
+    clock = d.cons < 0 ? `<b>--</b><small>NO REGISTER IN ITS FRAMES</small><em>${d.frames} readings</em>`
+      : `<b>${d.cons}<i>${u}</i></b><small>${up > 0 ? `+${up}${u} SINCE HEARD` : d.unit ? 'READING' : 'REGISTER COUNT'}</small><em>${d.frames} readings</em>`;
+  }
   else {
     const c = meshClockAt(d, now);
     if (gs) {
@@ -4556,16 +4573,23 @@ function meshCard(d: MeshDev, now: number): string {
   return `<div class="mt-card ${meters.sel === d.key ? 'sel' : ''} ${live ? '' : 'dim'}" data-mdev="${esc(d.key)}" style="--flash:${flash.toFixed(2)}">`
     + `<div class="mt-h"><span class="mt-id ${d.label.length > 2 ? '' : 'big'}">${esc(d.label)}</span><span class="mt-k"><b>${kind}</b><small class="${d.lat !== null ? 'pos' : ''}">${esc(sub)}</small>${d.address >= 0 ? `<i>NODE ID ${hx(d.address, 6)} · ${d.address}</i>` : ''}</span><span class="mt-live ${live ? 'on' : ''}"><i></i>${status}</span></div>`
     + `<div class="mt-clk">${clock}</div>`
-    + (ertM ? meshSpark(d.consHistory, false, '') : meshHopTrail(d, now) + meshSpark(d.snr, true, d.snr.length ? `+${d.snr[d.snr.length - 1]} dB` : ''))
+    + (ertM ? (d.intervals ? meterBars(d.intervals, 34) : meshSpark(d.consHistory, false, '')) : meshHopTrail(d, now) + meshSpark(d.snr, true, d.snr.length ? `+${d.snr[d.snr.length - 1]} dB` : ''))
     + `<div class="mt-hex">${esc(d.lastHex)}</div></div>`;
 }
 /** Everything decoded from one device, field by field, with MAP when it has a position. */
 function meshDetail(d: MeshDev, onMap: boolean): string {
-  const kind = d.net === MESH_ERT ? 'ERT METER' : d.net === MESH_GRIDSTREAM ? 'GRIDSTREAM METER' : d.net === MESH_SUN ? '802.15.4g NODE' : `MESH NODE · ${meshSync(d.net)}`;
+  const kind = d.net === MESH_ERT ? meterKind(d.commodity) : d.net === MESH_GRIDSTREAM ? 'GRIDSTREAM METER' : d.net === MESH_SUN ? '802.15.4g NODE' : `MESH NODE · ${meshSync(d.net)}`;
   const votes = Object.values(d.wanVotes);
+  const bars = d.intervals ? `<div class="mt-iv"><b>INTERVAL HISTORY</b><span>${esc(d.intervalNote)}</span>${meterBars(d.intervals, 70)}</div>` : '';
   return `<div class="mt-dh"><b>${esc(d.label)}</b><span>${kind}</span>${onMap ? '<button class="chip" data-mdo="map">MAP</button>' : ''}${meters.view === 'map' ? '<button class="chip" data-mdo="cards">CARDS</button>' : ''}<button class="chip" data-mdo="close">✕</button></div>`
-    + `<div class="mt-fields">${d.fields.map(f => `<div><b>${esc(f.name)}</b><span>${esc(U.fmtText(f.value))}</span></div>`).join('')}`
+    + bars + `<div class="mt-fields">${d.fields.map(f => `<div><b>${esc(f.name)}</b><span>${esc(U.fmtText(f.value))}</span></div>`).join('')}`
     + (d.net === MESH_GRIDSTREAM && votes.length > 1 ? `<p>position heard ${Math.max(...votes)}× of ${votes.reduce((a, b) => a + b, 0)} beacons (the most-heard one is shown)</p>` : '') + '</div>';
+}
+/** The meters heard, by what they measure: 3 electric · 2 water. */
+function meterCounts(devs: MeshDev[]): string {
+  const c = new Map<string, number>();
+  for (const d of devs) if (d.net === MESH_ERT) { const k = (d.commodity || 'unknown').toLowerCase(); c.set(k, (c.get(k) ?? 0) + 1); }
+  return [...c.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(' · ');
 }
 function refreshMeters(force = false): void {
   if (state.app !== 'ert') return;
@@ -4578,7 +4602,7 @@ function refreshMeters(force = false): void {
   if (meters.full && meters.view === 'log') meters.view = 'cards';
   const sum = q('#mt-sum');
   if (sum) sum.innerHTML = (nets.length === 0 && ertN === 0 ? `<div class="muted">${snap && snap.bursts > 0 ? `${snap.bursts} bursts heard, no network locked yet` : 'watching the band for meters'}</div>` : '')
-    + nets.slice(0, 3).map(metersNetLine).join('') + (ertN ? `<div>ERT · ${ertN} meters</div>` : '');
+    + nets.slice(0, 3).map(metersNetLine).join('') + (ertN ? `<div>METERS · ${meterCounts(devs)}</div>` : '');
   qa<HTMLButtonElement>('[data-mtview]').forEach(b => { const v = b.dataset.mtview; b.classList.toggle('on', v === meters.view); b.textContent = v === 'cards' ? `DEVICES ${devs.length}` : v === 'map' ? `MAP ${pins.length}` : 'LOG'; b.hidden = v === 'log' && meters.full; });
   const cards = q('#mt-cards'), mapEl = q('#mt-map'), logEl = q('#mt-log'), nopos = q('#mt-nopos'), det = q('#mt-detail'), stage = q('#mt-stage');
   if (!cards || !mapEl || !logEl || !nopos || !det || !stage) return;
@@ -11685,7 +11709,7 @@ const APP_TECH: Partial<Record<AppId, string>> = {
   ais: 'AIS · 161.975 / 162.025 MHZ', satcom: 'INMARSAT · STD-C EGC · AERO · L-BAND', cell: 'LTE · SIB · WEA · ETWS', devices: 'OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ',
   js8: 'JS8 · 8-FSK · HF USB', ham: 'SSB · CW · FM · FT8 · SSTV',
   hamplus: 'FM · DMR · D-STAR · FUSION · P25 · NXDN · M17', cb: 'CB · 26.965–27.405 MHZ · AM · FM · SSB', gmrs: 'GMRS · FRS · MURS · NFM · CTCSS · DCS', aprs: 'APRS · AX.25 · 144.390 MHZ',
-  ert: 'ERT · GRIDSTREAM · 802.15.4G', btle: 'BLE · ADVERTISING · 2.4 GHZ', sat: 'SGP4 · DOPPLER · APT · LRPT · AX.25',
+  ert: 'ERT · R900 · ORION · M-BUS · GRIDSTREAM', btle: 'BLE · ADVERTISING · 2.4 GHZ', sat: 'SGP4 · DOPPLER · APT · LRPT · AX.25',
   sondes: 'RS41 · DFM · M10 · 400–406 MHZ', atsc: 'ATSC 1.0 · 8VSB · PSIP', prowl: 'NFM · VOICE ACTIVITY HUNT',
   spectrum: 'FFT ANALYZER · ZERO SPAN', analyzer: 'OOK · FSK · BURST DEMOD', lookingglass: 'WIDEBAND FFT SWEEP',
   search: 'SQUELCH SCAN · ACTIVITY SEARCH', capture: 'RAW IQ · SIGNED 8-BIT .C8', transmit: 'OOK · CW · POCSAG · APRS · RTTY · ADS-B',

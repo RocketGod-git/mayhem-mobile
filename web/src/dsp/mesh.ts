@@ -20,12 +20,18 @@
  *    and its CRC-16 (x^16+x^12+x^5+1 over the de-whitened bits in air order) starts from 0x1877, not 0: all 27 clean
  *    frames of that recording pass. Each 7-byte device ID gets a card with its frame counter and network ID.
  *
+ * 6. Every burst none of those claim goes to the rtl_433 meter decoders (MeterBursts), in the channel step 2 made:
+ *    Itron ERT, Badger ORION, Master Meter Dialog3G, wireless M-Bus, Apator and RADIAN, each a card with its fields.
+ *
  * MetersProcessor runs it beside ErtDecoder on the same samples: the Meters app.
  */
 import { popcount32, type Emit, type IqProcessor } from './core.js';
 import { fft } from '../fft.js';
 import { ChannelDecimator, ComplexFirDecimator, lowpassTaps } from './ham/filters.js';
 import { ErtDecoder } from './ert.js';
+import { MeterBursts, type MeterHit } from './meter-bursts.js';
+import { meterReading } from './meter-data.js';
+import { GRIDSTREAM_CRC_INIT } from './r433/devices/meters2.js';
 
 /** One frame pulled out of a burst. */
 export interface MeshFrame {
@@ -40,7 +46,7 @@ export interface MeshFrame {
   crcOk: boolean;
   /** Gridstream only: the length field matches the bytes received (the CRC seed differs by utility). */
   lenOk: boolean;
-  /** 802.15.4g only: the CRC-16 start the frame passed with. */
+  /** 802.15.4g: the CRC-16 start the frame passed with. Gridstream: the utility seed that checked it. */
   crcInit?: number;
   /** The 9C··15 network only: the channel byte its sync word carries. */
   tag?: number;
@@ -56,6 +62,8 @@ export interface MeshNet {
   lastHex: string; lastMs: number; bestSnr: number;
   /** Gridstream LAN addresses with a good CRC. */
   meters: number[];
+  /** Gridstream: the utilities whose CRC seeds checked its frames. */
+  utilities?: string[];
 }
 
 export interface MeshHop { hz: number; ms: number }
@@ -89,9 +97,15 @@ export interface MeshDevice {
   uptimeS: number; uptimeMs: number;
   /** Times the hop clock jumped to a new count (a resync). */
   resyncs: number;
-  /** ERT only: the packet kind, commodity, and consumption (first and latest). */
+  /** Meters: the protocol, commodity, and consumption (first and latest). */
   ertKind: string; commodity: string;
   consFirst: number; cons: number; consHistory: number[];
+  /** Meters: maker, what the register counts in ('' for a bare count), the interval history (Itron IDM) and its note. */
+  maker: string; unit: string; intervals: number[] | null; intervalNote: string;
+  /** Meters: interval counter readings (count, ms), to work out the interval length. */
+  ivMarks: [number, number][];
+  /** Gridstream: the utility whose CRC seed checks this meter's frames. */
+  utility: string;
   /** Gridstream: position from the WAN address (the most-heard one wins), its node color. */
   lat: number | null; lon: number | null; posColor: number;
   /** WAN address -> beacons that carried it. */
@@ -128,6 +142,7 @@ function newDevice(net: number, id: number, firstMs: number): MeshDevice {
     key: `${net}/${id}`, net, id, frames: 0, firstMs, lastMs: 0, hops: [], snr: [], clock: -1, clockMs: 0, clockRate: 0,
     ckMs: [], ckV: [], pendMs: null, pendV: 0, pendRun: 0, lastHex: '', lengths: [], address: -1, addressSeen: 0,
     uptimeS: -1, uptimeMs: 0, resyncs: 0, ertKind: '', commodity: '', consFirst: -1, cons: -1, consHistory: [],
+    maker: '', unit: '', intervals: null, intervalNote: '', ivMarks: [], utility: '',
     lat: null, lon: null, posColor: 0, wanVotes: {}, fields: [], fieldsBy: {}, fieldOrder: [], talksTo: [], addressed: 0,
     label: net === ERT ? String(id) : net === GRIDSTREAM ? h8(id) : net === SUN ? '' : h2(id),
   };
@@ -187,8 +202,10 @@ export class MeshDecoder implements IqProcessor {
   static readonly FAST_BAUD = 106_400;
   static readonly FAST_SYNC = 0x39717DF1;
   static readonly HOP9C = HOP9C;
-  /** Utility seeds for Gridstream's CRC (CoServ, Oncor), from the RECESSIM wiki. */
-  static readonly GS_SEEDS = [0x45F8, 0x5FD6];
+  /** Utility seeds for Gridstream's CRC: each utility has its own (CoServ and Oncor from the RECESSIM wiki, the rest from rtl_433's table). */
+  static readonly GS_SEEDS = GRIDSTREAM_CRC_INIT.map(x => x[0]);
+  /** The utility a Gridstream seed belongs to. */
+  static gsUtility(seed: number | undefined): string { const u = GRIDSTREAM_CRC_INIT.find(x => x[0] === seed); return u ? `${u[2]} (${u[1]})` : ''; }
   static readonly R900_SYNC = 0b00000000000000001110010101100100;
   /** Networks shown once they have this many frames; fewer is most likely a burst with bit errors. */
   static readonly MIN_FRAMES = 3;
@@ -360,15 +377,19 @@ export class MeshDecoder implements IqProcessor {
   /** True when an 802.15.4g frame was found. `tail`: only that is looked for, in the last 40 ms. */
   private demod(b: { start: number; last: number; peak: number; bin: number }, tail = false): boolean {
     const rate = this.rate, dur = (b.last - b.start) / rate;
-    if (dur < 0.002) return false;
+    // under 2 ms is too short for the mesh networks, but a 100 kb/s ORION frame is about 1.5 ms: those go to the meter decoders alone
+    const short = dur < 0.002;
+    if (short && (tail || dur < 0.0008)) return false;
     if (!tail) this.count++;
     const n = this.N;
     const offHz = (b.bin - n / 2) * rate / n;
+    // the finder looks every HOP samples: a burst's start is the first look that saw it (a look earlier is margin
+    // enough), but it can still be on for up to a look after the last one that did, so its end gets two
     const edge = Math.max(this.HOP, Math.floor(rate / 2000));
     // a long burst is a wake-up preamble with its frame at the end: only the last 40 ms are demodulated
     const long = tail || dur > 0.06;
     const from = Math.max(b.start - edge, this.written - this.ringMask + 1, long ? b.last + edge - Math.floor(rate * 0.04) : -Infinity);
-    const to = Math.min(this.written, b.last + edge);
+    const to = Math.min(this.written, b.last + 2 * edge);
     const len = to - from;
     if (len < 256) return false;
     // mix the burst to DC
@@ -385,6 +406,9 @@ export class MeshDecoder implements IqProcessor {
     const chan = new ChannelDecimator(Math.max(1, Math.floor(rate / 262_144)));
     const { out: z0, n: m0 } = chan.process(mixed, len);
     const fs = rate / chan.total;
+    // the meter decoders read this same channel (a copy: they move it onto the burst's carrier)
+    const meterRx = () => this.meterChannel(z0.slice(0, 2 * m0), m0, fs, offHz, Math.round(10 * Math.log10(b.peak)));
+    if (short) { meterRx(); return false; }
     if (this.sun(mixed, len, rate, offHz, Math.round(10 * Math.log10(b.peak)), dur)) return true;
     if (long) return false;
     if (dur <= 0.009 && this.fast(mixed, len, rate, offHz, Math.round(10 * Math.log10(b.peak)), dur)) return true;
@@ -416,7 +440,7 @@ export class MeshDecoder implements IqProcessor {
       if (f) { this.publish(f); for (const x of this.extraFrames) this.publish(x); this.extraFrames = []; return false; }
     }
     // not FSK: try it as on-off keying at 32768 chips a second (Neptune R900 water meters)
-    this.ook(z, a, e, fs, this.centerHz + Math.trunc(offHz), snr);
+    if (!this.ook(z, a, e, fs, this.centerHz + Math.trunc(offHz), snr)) meterRx();
     return false;
   }
 
@@ -612,13 +636,13 @@ export class MeshDecoder implements IqProcessor {
 
   /** An on-off burst in its own channel: the envelope, chips at 32768 a second at the phase with the widest swing, the
    *  R900 preamble looked for in them (a chip or two wrong allowed), and the 168 chips after it decoded. */
-  private ook(z: Float32Array, a: number, e: number, fs: number, hz: number, snr: number): void {
+  private ook(z: Float32Array, a: number, e: number, fs: number, hz: number, snr: number): boolean {
     const spc = fs / 32768;
-    if (spc < 3) return;
+    if (spc < 3) return false;
     const env = new Float32Array(e - a + 1);
     for (let k = a; k <= e; k++) env[k - a] = Math.sqrt(z[2 * k] * z[2 * k] + z[2 * k + 1] * z[2 * k + 1]);
     const n = Math.floor(env.length / spc) - 1;
-    if (n < 200) return;
+    if (n < 200) return false;
     const sorted = Float32Array.from(env).sort(), thr = (sorted[Math.floor(sorted.length / 20)] + sorted[Math.floor(sorted.length * 19 / 20)]) / 2;
     let bestPh = 0, bestSwing = -1;
     for (let p = 0; p < 8; p++) {
@@ -637,10 +661,24 @@ export class MeshDecoder implements IqProcessor {
         const r = ErtDecoder.decodeR900(p);
         if (r) {
           this.emit({ type: 'packet', line: `${(hz / 1e6).toFixed(3)} +${snr} dB ${r.line}` });
-          this.ertReading('R900', r.id, 'water', r.cons, [...r.fields, ['FREQUENCY', `${(hz / 1e6).toFixed(4)} MHz`], ['SIGNAL', `+${snr} dB`]]);
-          return;
+          this.meterHit({ data: r.data, alt: r.bcd }, hz, snr);
+          return true;
         }
       }
+    }
+    return false;
+  }
+
+  /** The rtl_433 meter decoders, on one burst the finder isolated. */
+  readonly meterRx = new MeterBursts();
+  /** The rtl_433 meter decoders on a burst's channel (`z` at `fs`). */
+  private meterChannel(z: Float32Array, n: number, fs: number, offHz: number, snr: number): void {
+    const hits = this.meterRx.channel(z, n, fs);
+    const hz = this.centerHz + Math.trunc(offHz + this.meterRx.carrierHz);
+    for (const h of hits) {
+      const r = meterReading(h.data);
+      if (r) this.emit({ type: 'packet', line: `${(hz / 1e6).toFixed(3)} +${snr} dB ${r.protocol.toUpperCase()} ID ${r.id} ${r.commodity}${r.cons !== null ? ` · ${r.cons}${r.unit ? ' ' + r.unit : ''}` : ''}` });
+      this.meterHit(h, hz, snr);
     }
   }
 
@@ -711,15 +749,18 @@ export class MeshDecoder implements IqProcessor {
       if (bytes.length < 6 && MeshDecoder.trace) MeshDecoder.trace(`GS short baud ${baud} inv ${inv} ${bytes.length}B bits ${bits.slice(p, Math.min(bits.length, p + 90)).join('')}`);
       // the 24-bit start turns up by chance in a busy band: a real frame carries at least its 6-byte header
       if (bytes.length < 6) continue;
-      let ok = false, lenOk = false;
+      let ok = false, lenOk = false, seed: number | undefined;
       if (bytes.length >= 8) {
         const ln = (bytes[4] << 8) | bytes[5];
         if (ln >= 4 && bytes.length >= 6 + ln) {
-          ok = MeshDecoder.GS_SEEDS.some(s => MeshDecoder.crcCcitt(bytes, 2, 6 + ln, s) === 0 || MeshDecoder.crcCcitt(bytes, 6, 6 + ln, s) === 0);
+          seed = MeshDecoder.GS_SEEDS.find(s => MeshDecoder.crcCcitt(bytes, 2, 6 + ln, s) === 0 || MeshDecoder.crcCcitt(bytes, 6, 6 + ln, s) === 0);
+          ok = seed !== undefined;
           bytes = bytes.slice(0, 6 + ln); lenOk = true;
         }
       }
-      return frame(GRIDSTREAM, bytes, ok, lenOk);
+      const fr = frame(GRIDSTREAM, bytes, ok, lenOk);
+      if (seed !== undefined) fr.crcInit = seed;
+      return fr;
     }
     // any other network: an alternating preamble of 16+ bits, then its sync word
     // the first alternating run of 16+ bits (noise ahead of the burst makes short ones)
@@ -932,6 +973,7 @@ export class MeshDecoder implements IqProcessor {
     net.loHz = Math.min(net.loHz, f.hz); net.hiHz = Math.max(net.hiHz, f.hz);
     net.lastHex = hxs(f.bytes.slice(0, 24));
     net.lastMs = f.ms; net.bestSnr = Math.max(net.bestSnr, f.snrDb);
+    if (f.sync === GRIDSTREAM && f.crcOk) { const u = MeshDecoder.gsUtility(f.crcInit); if (u) { net.utilities ??= []; if (!net.utilities.includes(u)) net.utilities.push(u); } }
     if (f.sync === GRIDSTREAM && f.crcOk && f.bytes.length >= 30 && f.bytes[2] === 0x2A && f.bytes[3] === 0x55) {
       const id = u32(f.bytes, 26); if (!net.meters.includes(id)) net.meters.push(id);
     }
@@ -996,6 +1038,7 @@ export class MeshDecoder implements IqProcessor {
     const put = (d: MeshDevice) => { this.devMap.set(this.gsKey(d.id), d); };
     const heard = (d: MeshDevice) => {
       d.frames++; d.lastMs = f.ms;
+      if (f.crcOk) { const u = MeshDecoder.gsUtility(f.crcInit); if (u) d.utility = u; }
       d.hops.push({ hz: f.hz, ms: f.ms }); if (d.hops.length > 48) d.hops.splice(0, d.hops.length - 48);
       d.snr.push(f.snrDb); if (d.snr.length > 60) d.snr.splice(0, d.snr.length - 60);
       if (!d.lengths.includes(b.length)) d.lengths.push(b.length);
@@ -1014,7 +1057,9 @@ export class MeshDecoder implements IqProcessor {
       const votes = Object.entries(d.wanVotes);
       let best: [string, number] | null = null;
       for (const v of votes) if (!best || v[1] > best[1]) best = v;
-      const p = best && best[1] >= 2 ? GridstreamWan.decode(Number(best[0])) : null;
+      // a frame whose CRC checked with its utility's seed has its WAN address right the first time
+      if (f.crcOk) d.wanVotes[wan] = Math.max(d.wanVotes[wan], 2);
+      const p = best && (best[1] >= 2 || d.wanVotes[best[0]] >= 2) ? GridstreamWan.decode(Number(best[0])) : null;
       if (p) { d.lat = p.lat; d.lon = p.lon; d.posColor = p.color; } else { d.lat = null; d.lon = null; }
     };
     const posText = (d: MeshDevice) => d.lat !== null && d.lon !== null ? `${d.lat.toFixed(5)}, ${d.lon.toFixed(5)} (node color ${d.posColor})`
@@ -1047,7 +1092,8 @@ export class MeshDecoder implements IqProcessor {
         { name: 'HOP CLOCK', value: `${(d.clock / 100).toFixed(2)} s into the 168 s cycle · channel slot ${Math.floor(d.clock / 70) % 240} of 240` },
         { name: 'TX FLAGS', value: b.length >= 39 ? `${hex(b.slice(37, 39))} (transmit status ${(b[38] & 0x0F).toString(16).toUpperCase()})` : '-' },
         { name: 'TRAILER', value: b.length > 41 ? hex(b.slice(39, b.length - 2)) : '-' },
-        { name: 'CRC', value: hex(b.slice(b.length - 2)) + (f.crcOk ? ' · ok (known seed)' : ' · length ok, utility seed unknown') },
+        { name: 'CRC', value: hex(b.slice(b.length - 2)) + (f.crcOk ? ` · ok (${MeshDecoder.gsUtility(f.crcInit) || 'known seed'})` : ' · length ok, utility seed unknown') },
+        { name: 'UTILITY', value: f.crcOk ? MeshDecoder.gsUtility(f.crcInit) || '-' : 'not known (its CRC seed is not in the table yet)' },
       ]);
       put(d);
     } else if (b[3] === 0xD5 && b.length >= 15) {
@@ -1190,25 +1236,75 @@ export class MeshDecoder implements IqProcessor {
     this.devMap.set(key, d);
   }
 
-  /** An ERT reading from ErtDecoder: the meter joins the device list with its consumption. */
-  ertReading(kind: string, id: number, commodity: string, cons: number, extra: [string, string][] = []): void {
-    const ms = this.now();
-    const uid = id >>> 0, key = `${ERT}/${uid}`;
-    const d = this.devMap.get(key) ?? newDevice(ERT, uid, ms);
-    d.frames++; d.lastMs = ms;
-    d.ertKind = kind; d.commodity = commodity;
-    if (d.consFirst < 0) d.consFirst = cons;
-    d.cons = cons;
-    if (d.consHistory[d.consHistory.length - 1] !== cons) { d.consHistory.push(cons); if (d.consHistory.length > 60) d.consHistory.shift(); }
-    d.fields = [
-      { name: 'PROTOCOL', value: kind === 'R900' ? 'Neptune R900' : `Itron ERT ${kind}` }, { name: 'METER ID', value: `${id}` },
-      { name: 'COMMODITY', value: commodity }, { name: 'CONSUMPTION', value: `${cons}` },
-      { name: 'SINCE FIRST HEARD', value: `+${cons - d.consFirst}` }, { name: 'READINGS', value: `${d.frames}` },
-      ...extra.map(([name, value]) => ({ name, value })),
+  /**
+   * A meter frame, from any of the meter receivers: the meter joins the device list with its register, every field,
+   * its interval history and where it was heard. The same transmission heard twice (the chip-level ERT receiver and
+   * the burst decoders both run at the narrower spans) counts once.
+   */
+  meterHit(h: MeterHit, hz: number | null, snr: number | null): void {
+    const r = meterReading(h.data);
+    if (!r) return;
+    const alt = h.alt ? meterReading(h.alt) : null;
+    const ms = this.now(), key = `${ERT}/${r.key}`;
+    const d = this.devMap.get(key) ?? newDevice(ERT, r.num, ms);
+    d.key = key; d.label = r.id;
+    const repeat = d.lastMs > 0 && ms - d.lastMs < 2000 && d.cons === (r.cons ?? -1);
+    if (!repeat) d.frames++;
+    d.lastMs = ms;
+    d.ertKind = r.protocol; d.commodity = r.commodity; d.maker = r.maker; d.unit = r.unit;
+    if (r.cons !== null) {
+      if (d.consFirst < 0) d.consFirst = r.cons;
+      d.cons = r.cons;
+      if (d.consHistory[d.consHistory.length - 1] !== r.cons) { d.consHistory.push(r.cons); if (d.consHistory.length > 60) d.consHistory.shift(); }
+    }
+    if (r.intervals) { d.intervals = r.intervals; d.intervalNote = r.intervalNote; }
+    if (r.intervalCount !== null && !repeat) { d.ivMarks.push([r.intervalCount, ms]); if (d.ivMarks.length > 8) d.ivMarks.shift(); }
+    if (hz !== null) { d.hops.push({ hz, ms }); if (d.hops.length > 48) d.hops.shift(); }
+    if (snr !== null && !repeat) { d.snr.push(snr); if (d.snr.length > 60) d.snr.shift(); }
+    if (r.raw) d.lastHex = r.raw.replace(/^\{\d+\}/, '').toUpperCase();
+    const head: MeshField[] = [
+      { name: 'PROTOCOL', value: r.protocol }, { name: 'MAKER', value: r.maker || '-' }, { name: 'METER ID', value: r.id },
+      { name: 'COMMODITY', value: r.commodity },
     ];
-    d.hops.push({ hz: 0, ms }); if (d.hops.length > 48) d.hops.shift();
+    if (r.cons !== null) {
+      const u = r.unit ? ` ${r.unit}` : '';
+      head.push({ name: 'READING', value: `${r.cons}${u}` }, { name: 'SINCE FIRST HEARD', value: `+${Math.round((r.cons - d.consFirst) * 1000) / 1000}${u}` });
+      const rate = MeshDecoder.useRate(d);
+      if (rate) head.push({ name: 'USE RATE', value: rate });
+    }
+    const iv = MeshDecoder.intervalLength(d.ivMarks);
+    if (iv) head.push({ name: 'INTERVAL LENGTH', value: iv });
+    head.push({ name: 'READINGS', value: `${d.frames}` });
+    if (hz !== null) head.push({ name: 'FREQUENCY', value: `${(hz / 1e6).toFixed(4)} MHz` });
+    if (snr !== null) head.push({ name: 'SIGNAL', value: `+${snr} dB` });
+    const body = r.fields.map(([name, value]) => ({ name, value }));
+    const more = alt ? [{ name: '──', value: alt.protocol === r.protocol ? 'READ AS PACKED DECIMAL' : `READ AS ${alt.protocol.toUpperCase()}` },
+      ...(alt.cons !== null ? [{ name: 'READING', value: `${alt.cons}${alt.unit ? ' ' + alt.unit : ''}` }] : []),
+      ...alt.fields.filter(([n]) => !r.fields.some(([m, v]) => m === n && v === alt.fields.find(x => x[0] === n)?.[1])).map(([name, value]) => ({ name, value })),
+      { name: 'NOTE', value: 'the frame does not say which reading is meant; both are shown' }] : [];
+    d.fields = [...head, ...body, ...more, ...(r.raw ? [{ name: 'RAW FRAME', value: r.raw }] : [])];
     this.devMap.set(key, d);
     this.flush();
+  }
+
+  /** Use per hour from the register's first and latest readings, once they differ. */
+  static useRate(d: MeshDevice): string {
+    const h = d.consHistory;
+    if (h.length < 2 || d.lastMs <= d.firstMs) return '';
+    const hours = (d.lastMs - d.firstMs) / 3_600_000, dv = d.cons - d.consFirst;
+    if (hours < 1 / 60 || dv <= 0) return '';
+    return `${(dv / hours).toFixed(dv / hours < 10 ? 2 : 0)}${d.unit ? ' ' + d.unit : ' counts'} an hour (over ${hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`})`;
+  }
+  /** The IDM interval length, from two readings whose interval counter has moved (it wraps at 256). */
+  static intervalLength(marks: [number, number][]): string {
+    if (marks.length < 2) return '';
+    const [c0, t0] = marks[0], [c1, t1] = marks[marks.length - 1];
+    const steps = (c1 - c0 + 256) % 256;
+    if (steps === 0 || t1 <= t0) return '';
+    const min = (t1 - t0) / 60_000 / steps;
+    // the counter can move by one just after the first reading: only a round answer is shown
+    const known = [1, 5, 15, 30, 60].find(m => Math.abs(min - m) / m < 0.3);
+    return known ? `${known} min (counter moved ${steps} in ${Math.round((t1 - t0) / 60_000)} min)` : '';
   }
 
   /** Distance between two 16-bit clock values, either way round. */
@@ -1250,12 +1346,13 @@ export class MeshDecoder implements IqProcessor {
     this.nets = [...this.netMap.values()].filter(n => n.sync < 0 || n.frames >= 20 || (n.frames >= MeshDecoder.MIN_FRAMES && n.frames * 50 >= top)).sort((a, b) => b.frames - a.frames);
     this.bursts = this.count;
     this.links = [...this.linkSet.values()];
-    // a card for: every ERT meter; a Gridstream meter heard twice, or addressed by others three times (one reference
-    // alone is as likely a bit error in an id); a device of a network that is really there
+    // a card for: every meter; a Gridstream meter heard twice, or addressed by others three times (one reference
+    // alone is as likely a bit error in an id), or once with its utility's CRC; a device of a network that is really there
     const shown = new Set(this.nets.map(n => n.sync));
     this.devices = [...this.devMap.values()].filter(d => {
       if (d.net === ERT) return true;
-      if (d.net === GRIDSTREAM) return d.frames >= 2 || d.addressed >= 3;
+      // (a frame whose CRC checked with its utility's seed has its id right the first time)
+      if (d.net === GRIDSTREAM) return d.frames >= 2 || d.addressed >= 3 || d.utility !== '';
       if (d.net === SUN || d.net === FAST) return true;
       return d.frames >= 5 && shown.has(d.net);
     }).sort((a, b) => b.lastMs - a.lastMs || a.id - b.id);
@@ -1312,14 +1409,19 @@ function chipEnergy(env: Float32Array, start: number, spc: number): number {
 
 /**
  * The Meters app's processor: ErtDecoder (Itron SCM / SCM+ / IDM and Neptune R900, OOK) and MeshDecoder (the hopping
- * FSK mesh networks, Gridstream) on every buffer. Both live in 902-928 MHz and both want the same wide span, so one
- * app hears all of them.
+ * FSK mesh networks, Gridstream, and the rtl_433 meter decoders on every other burst) on every buffer. They all live
+ * in 902-928 MHz and want the same wide span, so one app hears all of them; a meter both hear counts once.
  */
 export class MetersProcessor implements IqProcessor {
   constructor(readonly ert: ErtDecoder, readonly mesh: MeshDecoder) {
-    ert.onReading = (k, id, c, v, extra) => mesh.ertReading(k, id, c, v, extra);
+    ert.onReading = h => mesh.meterHit(h, null, null);
   }
   reset(rate: number): void { this.ert.reset(rate); this.mesh.reset(rate); }
-  onIq(iq: Int8Array, rate: number): void { this.ert.onIq(iq); this.mesh.onIq(iq, rate); }
+  /**
+   * The chip-level ERT receiver listens across the whole span at once, so above Mayhem's 4.19 Msps it hears a meter
+   * through several megahertz of noise; there the burst decoders, which give each burst its own channel, read ERT
+   * instead (and the chip receiver's per-sample work at 19.2 Msps is saved).
+   */
+  onIq(iq: Int8Array, rate: number): void { if (rate <= MeshDecoder.RATE * 1.01) this.ert.onIq(iq); this.mesh.onIq(iq, rate); }
   clear(): void { this.mesh.clear(); }
 }

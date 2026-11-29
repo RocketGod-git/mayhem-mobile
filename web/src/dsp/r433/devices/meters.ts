@@ -49,8 +49,15 @@ export const ertScm: RDevice = register({
   resetLimit: 64,
   bands: [912600000, 915000000],
   decode(_dev, bits: BitBuffer, ctx: DecodeCtx): number {
-    if (bits.bitsPerRow[0] !== 96) return DECODE_ABORT_LENGTH;
-    const b = bits.bb[0];
+    // The Manchester slicer opens every row with a zero (it takes the first rising edge for a mid-bit one), but this
+    // preamble starts with a one, so a clean frame comes out as that zero and 96 bits. Upstream only takes 96; the
+    // 97-bit form is read here too, without the leading zero.
+    let b = bits.bb[0];
+    if (bits.bitsPerRow[0] === 97 && !(b[0] & 0x80)) {
+      const s = new Uint8Array(13);
+      for (let i = 0; i < 12; i++) s[i] = ((b[i] << 1) | (b[i + 1] >> 7)) & 0xff;
+      b = s;
+    } else if (bits.bitsPerRow[0] !== 96) return DECODE_ABORT_LENGTH;
     if (!b[0] && !b[1] && !b[2] && !b[3]) return DECODE_FAIL_SANITY;
     if (crc16(b, 10, 0x6f63, 0, 2)) return DECODE_FAIL_MIC;
 

@@ -8,9 +8,35 @@
  * same chip clock.
  */
 import { popcount32, type Emit, type IqProcessor } from './core.js';
+import { BitBuffer } from './r433/bitbuffer.js';
+import type { R433Data, RDevice } from './r433/device.js';
+import { ertScm, scmPlus, ertIdm, ertNetIdm } from './r433/devices/meters.js';
+import { r900Data } from './r433/devices/meters2.js';
+import type { MeterHit } from './meter-bursts.js';
 
-/** A reading that passed its check: kind (SCM, SCM+, IDM, R900), meter id, commodity, consumption, other fields. */
-export type ErtReading = (kind: string, id: number, commodity: string, consumption: number, fields: [string, string][]) => void;
+/**
+ * A packet that passed its check, read by the same rtl_433 decoder the Utility Meters app runs on every burst (so
+ * both receivers report the same fields); `alt` is the same bits read another way (IDM as NetIDM, R900 as packed
+ * decimal).
+ */
+export type ErtReading = (hit: MeterHit) => void;
+
+/** Bits as a one-row BitBuffer: `pre` (its top `preBits` bits first), then `bits`. */
+function rowOf(pre: number, preBits: number, bits: ArrayLike<number>, n: number): BitBuffer {
+  const bb = new BitBuffer();
+  for (let k = preBits - 1; k >= 0; k--) bb.addBit((pre >> k) & 1);
+  for (let k = 0; k < n; k++) bb.addBit(bits[k]);
+  return bb;
+}
+/** Run one rtl_433 decoder on a row; its reading with the raw frame, or null. */
+function readWith(dev: RDevice, bb: BitBuffer): R433Data | null {
+  let out: R433Data | null = null;
+  const n = bb.bitsPerRow[0];
+  let hex = '';
+  for (let i = 0; i < (n + 7) >> 3; i++) hex += bb.bb[0][i].toString(16).padStart(2, '0');
+  try { dev.decode(dev, bb, { emit: d => { out ??= { ...d, raw: `{${n}}${hex}`, protocol: dev.num }; } }); } catch { /* not this one */ }
+  return out;
+}
 
 /** Bits as Manchester chips (1 -> 10, 0 -> 01), oldest first in the high bits; returned as [high 32, low 32]. */
 function manchester(v: number, nBits: number): [number, number] {
@@ -149,14 +175,17 @@ export class ErtDecoder implements IqProcessor {
     if (ErtDecoder.crc16(b, 75, 0x6F63, 0) !== 0) return;
     const id = rd(b, 0, 2) * 16777216 + rd(b, 35, 24), type = rd(b, 5, 4), cons = rd(b, 11, 24), tp = rd(b, 3, 2), te = rd(b, 9, 2);
     this.line(`SCM  ID ${String(id).padEnd(10)} ${commodity(type).padEnd(8)} cons ${cons} tamper p${tp}/e${te}`);
-    this.onReading?.('SCM', id, commodity(type), cons, [['TAMPER', `physical ${tp} · encoder ${te}`], ['ERT TYPE', `${type}`]]);
+    // the 21-bit preamble and the 75 bits: the 96-bit row rtl_433's SCM decoder reads
+    const data = readWith(ertScm, rowOf(0x1F2A60, 21, b, 75));
+    if (data) this.onReading?.({ data, alt: null });
   }
   private checkScmPlus(): boolean {
     const b = this.plus, rd = ErtDecoder.rd;
     if (ErtDecoder.crc16(b, 112, 0x1021, 0xFFFF) !== 0x1D0F) return false;
     const type = rd(b, 12, 4), id = rd(b, 16, 32), cons = rd(b, 48, 32), tamper = rd(b, 80, 16);
     this.line(`SCM+ ID ${String(id).padEnd(10)} ${commodity(type).padEnd(8)} cons ${cons} tamper 0x${tamper.toString(16).padStart(4, '0')}`);
-    this.onReading?.('SCM+', id, commodity(type), cons, [['TAMPER', tamper.toString(16).toUpperCase().padStart(4, '0')], ['ERT TYPE', `${type}`]]);
+    const data = readWith(scmPlus, rowOf(0x16A3, 16, b, 112));
+    if (data) this.onReading?.({ data, alt: null });
     return true;
   }
   private checkIdm(): void {
@@ -164,7 +193,10 @@ export class ErtDecoder implements IqProcessor {
     if (ErtDecoder.crc16(b, 704, 0x1021, 0xFFFF) !== 0x1D0F) return;
     const type = rd(b, 36, 4), id = rd(b, 40, 32), cons = rd(b, 200, 32);
     this.line(`IDM  ID ${String(id).padEnd(10)} ${commodity(type).padEnd(8)} cons ${cons}`);
-    this.onReading?.('IDM', id, commodity(type), cons, [['ERT TYPE', `${type}`]]);
+    // the packet does not say whether it is a plain or a net meter's: both readings, the plain one first
+    const row = rowOf(0x16A3, 16, b, 704);
+    const data = readWith(ertIdm, row), alt = readWith(ertNetIdm, row);
+    if (data) this.onReading?.({ data, alt });
   }
 
   /** The 31-symbol codeword (16 data, 10 zeros, 5 parity) has a zero syndrome at a^29..a^33, read either way round. */
@@ -197,17 +229,22 @@ export class ErtDecoder implements IqProcessor {
     for (let i = 0; i < 21; i++) { const v = digits[2 * i] * 6 + digits[2 * i + 1]; if (v > 31) return null; sym.push(v); }
     return sym;
   }
-  /** A decoded R900 packet: meter id, consumption, the other fields and the log line, or null if the chips do not check out. */
-  static decodeR900(e: ArrayLike<number>): { id: number; cons: number; fields: [string, string][]; line: string } | null {
+  /**
+   * A decoded R900 packet: meter id, consumption, the other fields and the log line, or null if the chips do not check
+   * out. `data` is rtl_433's reading of the same symbols (what the app shows), `bcd` the packed-decimal reading where
+   * every digit is 0-9.
+   */
+  static decodeR900(e: ArrayLike<number>): { id: number; cons: number; fields: [string, string][]; line: string; data: R433Data; bcd: R433Data | null } | null {
     const sym = ErtDecoder.r900Symbols(e);
     if (!sym || !ErtDecoder.r900Valid(sym)) return null;
+    const data = r900Data(sym, false)!, bcd = r900Data(sym, true);
     const bits: number[] = [];
     for (const s of sym.slice(0, 16)) for (let b = 4; b >= 0; b--) bits.push((s >> b) & 1);
     const f = (a: number, n: number) => { let v = 0; for (let i = a; i < a + n; i++) v = v * 2 + bits[i]; return v; };
     const id = f(0, 32), unkn1 = f(32, 8), noUse = f(40, 6), backflow = f(46, 2), cons = f(48, 24);
     const unkn3 = f(72, 2), leak = f(74, 4), leakNow = f(78, 2);
     const line = `R900 ID ${String(id).padEnd(10)} water    cons ${cons} leak ${leak} now ${leakNow} backflow ${backflow} no-use ${noUse}`;
-    return { id, cons, line, fields: [
+    return { id, cons, line, data, bcd, fields: [
       ['LEAK', `${ErtDecoder.r900Leak(leak)} (code ${leak})`],
       ['LEAKING NOW', leakNow === 0 ? 'no' : `yes (${leakNow})`],
       ['BACKFLOW', backflow === 0 ? 'none' : backflow === 1 ? 'low' : `high (${backflow})`],
@@ -219,7 +256,7 @@ export class ErtDecoder implements IqProcessor {
   static r900Leak(v: number): string { return v === 0 ? 'none' : `continuous flow, level ${v} of 15`; }
   private checkR900(): void {
     const r = ErtDecoder.decodeR900(this.r9E);
-    if (r) { this.line(r.line); this.onReading?.('R900', r.id, 'water', r.cons, r.fields); }
+    if (r) { this.line(r.line); this.onReading?.({ data: r.data, alt: r.bcd }); }
   }
 }
 

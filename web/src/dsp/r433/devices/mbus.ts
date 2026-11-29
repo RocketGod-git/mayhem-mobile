@@ -178,6 +178,8 @@ interface MBusBlock1 {
   aId: number; aVersion: number; aDevType: number;
   knxMode: boolean; knxSn: Uint8Array;
   block2: MBusBlock2;
+  /** Format B keeps its last CRC on the end of the telegram. */
+  fmtB: boolean;
 }
 const newBlock2 = (): MBusBlock2 => ({
   CI: 0, AC: 0, ST: 0, CW: 0, plOffset: 0,
@@ -187,7 +189,7 @@ const newBlock2 = (): MBusBlock2 => ({
 const newBlock1 = (): MBusBlock1 => ({
   L: 0, C: 0, mStr: '', aId: 0, aVersion: 0, aDevType: 0,
   knxMode: false, knxSn: new Uint8Array(6),
-  block2: newBlock2(),
+  block2: newBlock2(), fmtB: false,
 });
 
 /** How long the extended link layer's sub-header is, by its control byte. Negative means this is not one. */
@@ -330,6 +332,7 @@ function decodeFormatB(inp: MBusData, out: MBusData, b1: MBusBlock1): boolean {
   const d = inp.data;
   b1.L = d[0];
   b1.C = d[1];
+  b1.fmtB = true;
   b1.mStr = manufDecode(((d[3] << 8) | d[2]) & 0xffff);
   b1.aId = bcd2int(d[7]) * 1000000 + bcd2int(d[6]) * 10000 + bcd2int(d[5]) * 100 + bcd2int(d[4]);
   b1.aVersion = d[8];
@@ -355,6 +358,166 @@ function decodeFormatB(inp: MBusData, out: MBusData, b1: MBusBlock1): boolean {
   parseBlock2(inp, b1, BLOCK1B_SIZE, BLOCK1B_SIZE);
   return true;
 }
+
+/** One data record of a wireless M-Bus telegram: what it measures, its value and unit. */
+export interface MBusRecord { name: string; value: string; unit: string }
+
+const FUNC = ['', 'maximum ', 'minimum ', 'error-state '];
+/** A number scaled by a power of ten, without float noise (12.300000000000001). */
+function scaled(v: number, e: number): string {
+  if (e >= 0) return String(v * 10 ** e);
+  const s = (v / 10 ** -e).toFixed(-e);
+  return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
+}
+const TIME_UNITS = ['s', 'min', 'h', 'days'];
+/** Date type G (16 bits), as EN 13757-3 lays it out. */
+function dateG(v: number): string {
+  const day = v & 0x1f, month = (v >> 8) & 0x0f, year = ((v >> 5) & 0x07) | ((v >> 9) & 0x78);
+  return `${2000 + year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+/** Date and time type F (32 bits). */
+function dateF(v: number): string {
+  const min = v & 0x3f, hour = (v >> 8) & 0x1f, d = (v >>> 16) & 0xffff;
+  return `${dateG(d)} ${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+type Quantity = { name: string; unit: string; exp: number; kind?: 'date' | 'datetime' | 'id' };
+
+/** What a primary VIF names: the quantity, its unit and the power of ten on the value. Null when reserved. */
+function primaryVif(v: number): Quantity | null {
+  const n = v & 0x07, m = v & 0x03;
+  switch (v & 0x78) {
+    case 0x00: return { name: 'Energy', unit: 'Wh', exp: n - 3 };
+    case 0x08: return { name: 'Energy', unit: 'J', exp: n };
+    case 0x10: return { name: 'Volume', unit: 'm³', exp: n - 6 };
+    case 0x18: return { name: 'Mass', unit: 'kg', exp: n - 3 };
+    case 0x28: return { name: 'Power', unit: 'W', exp: n - 3 };
+    case 0x30: return { name: 'Power', unit: 'J/h', exp: n };
+    case 0x38: return { name: 'Volume flow', unit: 'm³/h', exp: n - 6 };
+    case 0x40: return { name: 'Volume flow', unit: 'm³/min', exp: n - 7 };
+    case 0x48: return { name: 'Volume flow', unit: 'm³/s', exp: n - 9 };
+    case 0x50: return { name: 'Mass flow', unit: 'kg/h', exp: n - 3 };
+  }
+  switch (v & 0x7c) {
+    case 0x20: return { name: 'On time', unit: TIME_UNITS[m], exp: 0 };
+    case 0x24: return { name: 'Operating time', unit: TIME_UNITS[m], exp: 0 };
+    case 0x58: return { name: 'Flow temperature', unit: '°C', exp: m - 3 };
+    case 0x5c: return { name: 'Return temperature', unit: '°C', exp: m - 3 };
+    case 0x60: return { name: 'Temperature difference', unit: 'K', exp: m - 3 };
+    case 0x64: return { name: 'External temperature', unit: '°C', exp: m - 3 };
+    case 0x68: return { name: 'Pressure', unit: 'bar', exp: m - 3 };
+    case 0x70: return { name: 'Averaging duration', unit: TIME_UNITS[m], exp: 0 };
+    case 0x74: return { name: 'Actuality duration', unit: TIME_UNITS[m], exp: 0 };
+  }
+  switch (v & 0x7f) {
+    case 0x6c: return { name: 'Date', unit: '', exp: 0, kind: 'date' };
+    case 0x6d: return { name: 'Date and time', unit: '', exp: 0, kind: 'datetime' };
+    case 0x6e: return { name: 'Heat cost allocator units', unit: '', exp: 0 };
+    case 0x78: return { name: 'Fabrication number', unit: '', exp: 0, kind: 'id' };
+    case 0x79: return { name: 'Identification', unit: '', exp: 0, kind: 'id' };
+    case 0x7a: return { name: 'Bus address', unit: '', exp: 0, kind: 'id' };
+  }
+  return null;
+}
+/** The commonly sent codes of the 0xFD extension table. */
+function extFd(v: number): Quantity | null {
+  const c = v & 0x7f;
+  if (c >= 0x40 && c <= 0x4f) return { name: 'Voltage', unit: 'V', exp: (c & 0x0f) - 9 };
+  if (c >= 0x50 && c <= 0x5f) return { name: 'Current', unit: 'A', exp: (c & 0x0f) - 12 };
+  const t: Record<number, string> = {
+    0x08: 'Access number', 0x09: 'Medium', 0x0a: 'Manufacturer', 0x0b: 'Parameter set', 0x0c: 'Model / version',
+    0x0d: 'Hardware version', 0x0e: 'Firmware version', 0x0f: 'Software version', 0x10: 'Customer location',
+    0x11: 'Customer', 0x16: 'Password', 0x17: 'Error flags', 0x1a: 'Digital output', 0x1b: 'Digital input',
+    0x1c: 'Baud rate', 0x3a: 'Dimensionless count', 0x60: 'Reset counter', 0x61: 'Cumulation counter',
+    0x74: 'Battery life remaining (days)',
+  };
+  if (!t[c]) return null;
+  return { name: t[c], unit: '', exp: 0, kind: c === 0x17 || c === 0x1a || c === 0x1b ? 'id' : undefined };
+}
+
+/**
+ * The data records of an unencrypted wireless M-Bus telegram (EN 13757-3): DIF and its extensions (function,
+ * storage number, tariff, sub-unit), VIF and its extensions, then the value in the coding the DIF names. Stops at
+ * the first record it cannot size; manufacturer data (DIF 0x0F / 0x1F) runs to the end and is shown as hex.
+ */
+export function mbusRecords(b: Uint8Array, from: number, to: number): MBusRecord[] {
+  const out: MBusRecord[] = [];
+  let i = from;
+  while (i < to && out.length < 64) {
+    const dif = b[i++];
+    if (dif === 0x2f) continue;                                   // idle filler
+    if (dif === 0x0f || dif === 0x1f) {
+      if (i < to) out.push({ name: 'Manufacturer data', value: hexBytes(b.subarray(i, to), to - i), unit: '' });
+      break;
+    }
+    let storage = (dif >> 6) & 1, tariff = 0, subunit = 0, shift = 1, shiftT = 0, shiftS = 0, more = dif & 0x80;
+    while (more && i < to) {
+      const dife = b[i++];
+      storage |= (dife & 0x0f) << shift; shift += 4;
+      tariff |= ((dife >> 4) & 3) << shiftT; shiftT += 2;
+      subunit |= ((dife >> 6) & 1) << shiftS; shiftS += 1;
+      more = dife & 0x80;
+    }
+    if (i >= to) break;
+    let vif = b[i++];
+    let q: Quantity;
+    if (vif === 0xfd || vif === 0xfb) {
+      const tbl = vif;
+      if (i >= to) break;
+      vif = b[i++];
+      q = (tbl === 0xfd ? extFd(vif) : null) ?? { name: `Extended quantity ${hex2(tbl)} ${hex2(vif & 0x7f)}`, unit: '', exp: 0 };
+    } else if ((vif & 0x7f) === 0x7c) {
+      const len = b[i++] ?? 0;                                    // a unit spelled out, sent backwards
+      let plain = '';
+      for (let k = len - 1; k >= 0; k--) plain += String.fromCharCode(b[i + k] ?? 32);
+      i += len;
+      q = { name: 'Value', unit: plain, exp: 0 };
+    } else if ((vif & 0x7f) === 0x7f) {
+      q = { name: 'Manufacturer-specific value', unit: '', exp: 0 };
+    } else {
+      q = primaryVif(vif) ?? { name: `Quantity ${hex2(vif & 0x7f)}`, unit: '', exp: 0 };
+    }
+    // VIF extensions (per time unit, corrections, error codes): kept as codes beside the name
+    const vifes: number[] = [];
+    while ((vif & 0x80) && i < to) { vif = b[i++]; vifes.push(vif & 0x7f); }
+    const code = dif & 0x0f;
+    let len = [0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, 0, 6, 0][code];
+    if (code === 0x0d) { len = b[i] ?? 0; i++; if (len >= 0xc0) len = 0; }
+    if (code === 0x08 || i + len > to) break;
+    const le = (n: number) => { let v = 0; for (let k = n - 1; k >= 0; k--) v = v * 256 + (b[i + k] ?? 0); return v; };
+    let value: string;
+    if (code === 0) value = '(no data)';
+    else if (code === 0x0d) {
+      let s = '';
+      for (let k = len - 1; k >= 0; k--) s += String.fromCharCode(b[i + k]);
+      value = /^[\x20-\x7e]*$/.test(s) ? s : hexBytes(b.subarray(i, i + len), len);
+    } else if (code === 5) {
+      value = scaled(new DataView(b.buffer, b.byteOffset + i, 4).getFloat32(0, true), 0);
+    } else if (code >= 9) {
+      let s = '';
+      for (let k = len - 1; k >= 0; k--) { const x = b[i + k] ?? 0; s += (x >> 4).toString(16) + (x & 0x0f).toString(16); }
+      const neg = /^f/i.test(s), digits = neg ? s.slice(1) : s;
+      value = !/^[0-9]+$/.test(digits) ? hexBytes(b.subarray(i, i + len), len)
+        : q.kind ? digits : scaled((neg ? -1 : 1) * Number(digits), q.exp);
+    } else {
+      const raw = le(len), v = raw >= 2 ** (8 * len - 1) ? raw - 2 ** (8 * len) : raw;
+      if (q.kind === 'date' && len === 2) value = dateG(raw);
+      else if (q.kind === 'datetime' && len === 4) value = dateF(raw);
+      else if (q.kind === 'id') value = raw.toString(16).toUpperCase().padStart(len * 2, '0');
+      else value = scaled(v, q.exp);
+    }
+    i += len;
+    const tags: string[] = [];
+    if (storage) tags.push(`stored #${storage}`);
+    if (tariff) tags.push(`tariff ${tariff}`);
+    if (subunit) tags.push(`sub-unit ${subunit}`);
+    if (vifes.length) tags.push(`ext ${vifes.map(hex2).join(' ')}`);
+    const name = `${FUNC[(dif >> 4) & 3]}${q.name}`.replace(/^./, c => c.toUpperCase()) + (tags.length ? ` (${tags.join(', ')})` : '');
+    out.push({ name, value, unit: q.kind ? '' : q.unit });
+  }
+  return out;
+}
+
 
 /** Report the meter's identity, the header fields, and the payload as hex. */
 function emitMBus(ctx: DecodeCtx, out: MBusData, b1: MBusBlock1, mode: string): number {
@@ -412,6 +575,11 @@ function emitMBus(ctx: DecodeCtx, out: MBusData, b1: MBusBlock1, mode: string): 
     if (b2.ellCi && b2.ellSecMode) data.payload_encrypted = 1;
   } else if (b2.CW & 0x0500) {
     data.payload_encrypted = 1;
+  } else if (b2.plOffset && !b1.knxMode) {
+    // In the clear: the records themselves (EN 13757-3), each with its quantity, value and unit.
+    const end = Math.min(out.length - (b1.fmtB ? 2 : 0), BUF_SIZE);
+    const recs = mbusRecords(out.data, b2.plOffset, end);
+    if (recs.length) data.records = recs.map(r => `${r.name}: ${r.value}${r.unit ? ' ' + r.unit : ''}`);
   }
 
   data.mic = 'CRC';

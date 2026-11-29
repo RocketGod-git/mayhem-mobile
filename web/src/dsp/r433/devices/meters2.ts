@@ -151,6 +151,51 @@ export const badgerOrion: RDevice = register({
 const MAP16TO6 = [-1, -1, -1, 0, -1, 1, 2, -1, -1, 5, 4, -1, 3, -1, -1, -1];
 
 /**
+ * The R900's fields from its twenty-one base-6 values (each 0-35). Shared with the Utility Meters app, whose own
+ * chip-level receiver checks the Reed-Solomon parity first and then reads the fields the same way. Null for the
+ * packed-decimal reading when a nibble is above nine.
+ */
+export function r900Data(base6: ArrayLike<number>, isBcd: boolean): R433Data | null {
+  // Five bits out of each base-6 value, which turns 168 bits on the air into 105 of message.
+  const packed = new BitBuffer();
+  for (let i = 0; i < 21; i++) {
+    const v = base6[i];
+    for (let s = 4; s >= 0; s--) packed.addBit((v >> s) & 1);
+  }
+  const b = packed.bytes(0, 0, 13 * 8);
+
+  let consumption = ((((b[9] >> 5) << 24) | (b[6] << 16) | (b[7] << 8) | b[8]) >>> 0);
+  if (isBcd) {
+    // The same twenty-four bits hold six decimal digits, and the three Wrap bits go unused. A nibble above
+    // nine proves this is not one of those meters.
+    let bcd = 0;
+    for (let i = 5; i >= 0; i--) {
+      const digit = (consumption >>> (4 * i)) & 0x0f;
+      if (digit > 9) return null;
+      bcd = bcd * 10 + digit;
+    }
+    consumption = bcd;
+  }
+
+  return {
+    model: isBcd ? 'Neptune-R900BCD' : 'Neptune-R900',
+    type: 'Meter',
+    id: (((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0),
+    unkn1: b[4] >> 4,
+    metertype: b[4] & 0x0f,
+    unkn2: b[5] >> 5,
+    // Days without use, as a band rather than a count: 0 none, 1 is 1–2 days, rising to 6 for 35 and over.
+    nouse: (b[5] >> 2) & 0x07,
+    backflow: b[5] & 0x03,                         // over the last 35 days: 0 none, 1 low, 2 high
+    consumption,
+    leak: (b[9] >> 2) & 0x07,                      // days of leak, banded the same way as nouse
+    // Over the last 24 hours: 1 is intermittent, 2 is water used in every fifteen-minute interval.
+    leaknow: b[9] & 0x03,
+    extra: hexOf(b, 3, 10),                        // twenty-four trailing bits nobody has identified
+  };
+}
+
+/**
  * Neptune's R900, whose payload is base six.
  *
  * The frame is not a run of bits with fields in it. Every nibble on the air is one of six legal patterns, each
@@ -193,43 +238,9 @@ function neptuneDecode(bits: BitBuffer, ctx: DecodeCtx, isBcd: boolean): number 
     base6[count++] = 6 * hi + lo;
   }
 
-  // Five bits out of each base-6 value, which turns 168 bits on the air into 105 of message.
-  const packed = new BitBuffer();
-  for (let i = 0; i < 21; i++) {
-    const v = base6[i];
-    for (let s = 4; s >= 0; s--) packed.addBit((v >> s) & 1);
-  }
-  const b = packed.bytes(0, 0, 13 * 8);
-
-  let consumption = ((((b[9] >> 5) << 24) | (b[6] << 16) | (b[7] << 8) | b[8]) >>> 0);
-  if (isBcd) {
-    // The same twenty-four bits hold six decimal digits, and the three Wrap bits go unused. A nibble above
-    // nine proves this is not one of those meters.
-    let bcd = 0;
-    for (let i = 5; i >= 0; i--) {
-      const digit = (consumption >>> (4 * i)) & 0x0f;
-      if (digit > 9) return DECODE_ABORT_EARLY;
-      bcd = bcd * 10 + digit;
-    }
-    consumption = bcd;
-  }
-
-  ctx.emit({
-    model: isBcd ? 'Neptune-R900BCD' : 'Neptune-R900',
-    type: 'Meter',
-    id: (((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0),
-    unkn1: b[4] >> 4,
-    metertype: b[4] & 0x0f,
-    unkn2: b[5] >> 5,
-    // Days without use, as a band rather than a count: 0 none, 1 is 1–2 days, rising to 6 for 35 and over.
-    nouse: (b[5] >> 2) & 0x07,
-    backflow: b[5] & 0x03,                         // over the last 35 days: 0 none, 1 low, 2 high
-    consumption,
-    leak: (b[9] >> 2) & 0x07,                      // days of leak, banded the same way as nouse
-    // Over the last 24 hours: 1 is intermittent, 2 is water used in every fifteen-minute interval.
-    leaknow: b[9] & 0x03,
-    extra: hexOf(b, 3, 10),                        // twenty-four trailing bits nobody has identified
-  });
+  const data = r900Data(base6, isBcd);
+  if (!data) return DECODE_ABORT_EARLY;
+  ctx.emit(data);
   return 1;
 }
 
@@ -443,7 +454,7 @@ export const aradMsMeter: RDevice = register({
  * discovered and tries each in turn, so a frame that checks out has also named the utility that sent it. A
  * deployment whose value is not yet in this list simply fails the check.
  */
-const GRIDSTREAM_CRC_INIT: Array<[number, string, string]> = [
+export const GRIDSTREAM_CRC_INIT: Array<[number, string, string]> = [
   [0xe623, 'Kansas City MO', 'Evergy-Missouri West'],
   [0x5fd6, 'Dallas TX', 'Oncor'],
   [0xd553, 'Austin TX', 'Austin Energy'],
