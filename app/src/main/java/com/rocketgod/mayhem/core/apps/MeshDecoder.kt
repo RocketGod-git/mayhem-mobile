@@ -1296,11 +1296,13 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
         // a card for: every meter; a Gridstream meter heard twice, or addressed by others three times (one reference
         // alone is as likely a bit error in an id), or once with its utility's CRC; a device of a network that is really there
         val shown = nets.map { it.sync }.toSet()
+        val gsVerified = (netMap[GRIDSTREAM]?.utilities?.size ?: 0) > 0
         _devices.value = devMap.values.filter { d ->
             when (d.net) {
                 ERT -> true
-                // (a frame whose CRC checked with its utility's seed has its id right the first time)
-                GRIDSTREAM -> d.frames >= 2 || d.addressed >= 3 || d.utility.isNotEmpty()
+                // (a frame whose CRC checked with its utility's seed has its id right the first time; and once the
+                // network has been verified with a utility's seed, every meter heard sending on it is shown)
+                GRIDSTREAM -> d.frames >= 2 || d.addressed >= 3 || d.utility.isNotEmpty() || (gsVerified && d.frames >= 1)
                 SUN, FAST, FLEXNET -> true
                 else -> d.frames >= 5 && shown.contains(d.net)
             }

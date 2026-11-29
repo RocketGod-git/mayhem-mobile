@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -40,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -87,6 +90,10 @@ fun MetersScreen(accent: Color) {
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
     var focusKey by remember { mutableIntStateOf(0) }
     var full by remember { mutableStateOf(false) }
+    // the network the cards are narrowed to ("" for all), and each network's color, given in the order first heard
+    var netFilter by rememberSaveable { mutableStateOf("") }
+    val colors = remember { HashMap<String, Color>() }
+    fun netColor(key: String): Color = colors.getOrPut(key) { NET_PALETTE[colors.size % NET_PALETTE.size] }
     // the cards run their clocks on between frames and flash as each one arrives
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(100); value = System.currentTimeMillis() } }.value
 
@@ -116,6 +123,20 @@ fun MetersScreen(accent: Color) {
         }
     }
 
+    // one tab per network, in its color, with how many devices it has; known owners first
+    val groups = LinkedHashMap<String, Triple<String, Int, Boolean>>()
+    for (dv in devices) { val w = meterWho(dv, nets); val g = groups[w.netKey]; groups[w.netKey] = Triple(w.netLabel, (g?.second ?: 0) + 1, w.known) }
+    if (netFilter.isNotEmpty() && !groups.containsKey(netFilter)) netFilter = ""
+    @Composable
+    fun netTabs() {
+        if (groups.size < 2) return
+        val order = groups.entries.sortedWith(compareByDescending<Map.Entry<String, Triple<String, Int, Boolean>>> { it.value.third }.thenByDescending { it.value.second })
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            NetTab("ALL ${devices.size}", accent, netFilter.isEmpty(), dot = false) { netFilter = "" }
+            for ((k, g) in order) NetTab("${g.first} ${g.second}", netColor(k), netFilter == k, dot = true) { netFilter = if (netFilter == k) "" else k }
+        }
+    }
+
     /** The device cards or the map, with the selected device's details over them. */
     @Composable
     fun stage(modifier: Modifier) {
@@ -125,11 +146,14 @@ fun MetersScreen(accent: Color) {
             } else if (view == 0 && devices.isEmpty()) {
                 EmptyState("ert", Modifier.fillMaxSize().panel(), accent)
             } else if (view == 0) {
-                val sorted = devices.sortedWith(compareBy<MeshDevice> { it.firstMs }.thenBy { it.key })
+                // meters whose owner the frames name come first, then the rest; each group in the order first heard
+                val sorted = devices.filter { netFilter.isEmpty() || meterWho(it, nets).netKey == netFilter }
+                    .sortedWith(compareByDescending<MeshDevice> { meterWho(it, nets).known }.thenBy { it.firstMs }.thenBy { it.key })
                 LazyVerticalGrid(GridCells.Adaptive(d.dp(if (full) 300f else 250f)), Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                     items(sorted, key = { it.key }) { dv ->
-                        MeshDeviceCard(dv, accent, freq, rate, now, selected = sel == dv.key) { sel = if (sel == dv.key) null else dv.key }
+                        val who = meterWho(dv, nets)
+                        MeshDeviceCard(dv, who, netColor(who.netKey), freq, rate, now, selected = sel == dv.key) { sel = if (sel == dv.key) null else dv.key }
                     }
                 }
             } else {
@@ -144,7 +168,8 @@ fun MetersScreen(accent: Color) {
                 }
             }
             if (picked != null) {
-                MeshDetail(picked, accent, Modifier.align(Alignment.BottomCenter).padding(d.dp(6f)),
+                val pw = meterWho(picked, nets)
+                MeshDetail(picked, pw, netColor(pw.netKey), Modifier.align(Alignment.BottomCenter).padding(d.dp(6f)),
                     onMap = if (mapItems.any { it.id == picked.key }) ({ view = 1; focusKey++ }) else null,
                     onCards = if (view != 0) ({ view = 0 }) else null) { sel = null }
             }
@@ -181,20 +206,60 @@ fun MetersScreen(accent: Color) {
                 if (fnCount > 0) Text("FLEXNET · $fnCount base station${if (fnCount == 1) "" else "s"}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
             }
             switcher(true, Modifier.fillMaxWidth())
+            if (view == 0) netTabs()
             stage(Modifier.fillMaxWidth().weight(1f))
         }
     })
     // full screen: the title and its exit on top (the switcher crowded the exit off a phone's edge), the tabs below
     if (full) FullscreenPanel(listOf("METERS · ${devices.size} DEVICES", "METERS · MAP", "METERS · LOG")[view], accent, onClose = { full = false }) {
         switcher(false, Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
+        if (view == 0) Box(Modifier.padding(bottom = d.dp(8f))) { netTabs() }
         stage(Modifier.fillMaxWidth().weight(1f))
     }
 }
 
-/** What a meter card says it is: ELECTRIC METER, WATER METER, ... */
-private fun meterKind(commodity: String): String {
+/** One color per network, distinct in light and dark themes. */
+private val NET_PALETTE = listOf(0xFF4F9DFF, 0xFFFFB547, 0xFF3DDC84, 0xFFFF6B8A, 0xFFB388FF, 0xFF2ED3C6, 0xFFFF8A3D, 0xFFC6E04A, 0xFFF06BD6, 0xFF8FB4FF, 0xFFFFD166, 0xFF7AE0A8).map { Color(it) }
+
+/** What a meter is, in words: "Electric meter", "Water meter", ... */
+private fun meterNoun(commodity: String): String {
     val c = commodity.lowercase()
-    return if (c == "electric" || c == "gas" || c == "water" || c == "heat") "${c.uppercase()} METER" else if (c.isNotEmpty() && c != "unknown") "METER · ${c.uppercase()}" else "UTILITY METER"
+    return if (c == "electric" || c == "gas" || c == "water" || c == "heat") "${c.replaceFirstChar { it.uppercase() }} meter" else if (c.isNotEmpty() && c != "unknown") "Meter ($c)" else "Meter"
+}
+
+/** Who and what a device is: its owner, what it is, and the network it belongs to (its tag, color and filter tab). */
+private data class MeterWho(val owner: String, val what: String, val netKey: String, val netLabel: String, val known: Boolean)
+
+/**
+ * The words a person wants first: the owner (the utility when the frames name it, else the maker), what it is, and its
+ * network. Gridstream meters with no utility of their own take the one their network's CRC seed names.
+ */
+private fun meterWho(dv: MeshDevice, nets: List<MeshNet>): MeterWho = when (dv.net) {
+    MeshDecoder.GRIDSTREAM -> {
+        val netU = nets.firstOrNull { it.sync == MeshDecoder.GRIDSTREAM }?.utilities ?: emptyList()
+        val u = (dv.utility.ifEmpty { if (netU.size == 1) netU.first() else "" }).replace(UTILITY_PLACE, "")
+        MeterWho(u.ifEmpty { "Landis+Gyr Gridstream" }, "Electric meter", "gs:$u", if (u.isNotEmpty()) "$u · Gridstream" else "Gridstream", u.isNotEmpty())
+    }
+    MeshDecoder.ERT -> { val maker = dv.maker.ifEmpty { "Meter" }; MeterWho(maker, meterNoun(dv.commodity), "ert:${dv.ertKind}", dv.ertKind.ifEmpty { maker }, true) }
+    MeshDecoder.FLEXNET -> MeterWho("Sensus FlexNet", "Meter network tower", "flexnet", "FlexNet 940 MHz", true)
+    MeshDecoder.SUN -> {
+        val id = (dv.fields.firstOrNull { it.name == "NETWORK ID" }?.value ?: "").replace(" ", "")
+        MeterWho("Unidentified mesh radio", "Type and owner not on the air", "sun:$id", "802.15.4g mesh ${id.take(4)}", false)
+    }
+    else -> MeterWho("Unidentified mesh radio", "Type and owner not on the air", "net:${dv.net}", "${MeshDecoder.syncName(dv.net)} mesh", false)
+}
+
+/** A network filter tab: its color dot, name and count. */
+@Composable
+private fun NetTab(label: String, color: Color, on: Boolean, dot: Boolean, onClick: () -> Unit) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(50)
+    Row(Modifier.clip(shape).background(if (on) color.copy(alpha = 0.26f) else Palette.panel).border(1.dp, if (on) color else Palette.line, shape)
+        .clickable { onClick() }.padding(horizontal = d.dp(10f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        if (dot) Box(Modifier.size(d.dp(7f)).background(color, CircleShape))
+        Text(label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 0.5.sp, maxLines = 1)
+    }
 }
 
 /** The meters heard, by what they measure: 3 electric · 2 water. */
@@ -216,17 +281,11 @@ private fun NetLine(n: MeshNet, accent: Color) {
 
 /** Everything decoded from one device, field by field, with MAP when it has a position. */
 @Composable
-private fun MeshDetail(dev: MeshDevice, accent: Color, modifier: Modifier, onMap: (() -> Unit)?, onCards: (() -> Unit)?, onClose: () -> Unit) {
+private fun MeshDetail(dev: MeshDevice, who: MeterWho, accent: Color, modifier: Modifier, onMap: (() -> Unit)?, onCards: (() -> Unit)?, onClose: () -> Unit) {
     val d = rememberDims()
     val shape = RoundedCornerShape(d.dp(14f))
     val scroll = rememberScrollState()
-    val kind = when (dev.net) {
-        MeshDecoder.ERT -> meterKind(dev.commodity)
-        MeshDecoder.GRIDSTREAM -> "GRIDSTREAM METER"
-        MeshDecoder.SUN -> "802.15.4g NODE"
-        MeshDecoder.FLEXNET -> "FLEXNET BASE STATION"
-        else -> "MESH NODE · ${MeshDecoder.syncName(dev.net)}"
-    }
+    val kind = "${who.owner.uppercase()} · ${who.what.uppercase()}"
     Column(modifier.fillMaxWidth().clip(shape).background(Palette.panel.copy(alpha = 0.94f))
         .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.16f), Palette.panel)))
         .border(1.5.dp, accent.copy(alpha = 0.8f), shape).scrollGlow(scroll).verticalScroll(scroll).padding(d.dp(11f)),
@@ -258,12 +317,12 @@ private fun MeshDetail(dev: MeshDevice, accent: Color, modifier: Modifier, onMap
 }
 
 /**
- * One transmitter, live: its id, its hop clock running on between frames, a trail of where its last hops landed
- * across the span (newest at the bottom, brightest), its signal over the recent frames, and the last frame. The
- * card lights up as each frame arrives.
+ * One device, live, in its network's color: who owns it and what it is first, then its reading (or the most useful
+ * thing it does send), where its last hops landed across the span or its interval history, its signal, and a tag
+ * naming its network. The card lights up as each frame arrives.
  */
 @Composable
-private fun MeshDeviceCard(dev: MeshDevice, accent: Color, centerHz: Long, rate: Int, now: Long, selected: Boolean, onClick: () -> Unit) {
+private fun MeshDeviceCard(dev: MeshDevice, who: MeterWho, accent: Color, centerHz: Long, rate: Int, now: Long, selected: Boolean, onClick: () -> Unit) {
     val d = rememberDims()
     val age = if (dev.lastMs > 0) (now - dev.lastMs) / 1000.0 else 1e9
     val flash = max(0.0, 1 - age / 0.7).toFloat()
@@ -273,75 +332,68 @@ private fun MeshDeviceCard(dev: MeshDevice, accent: Color, centerHz: Long, rate:
     val shape = RoundedCornerShape(d.dp(14f))
     val ert = dev.net == MeshDecoder.ERT
     val gs = dev.net == MeshDecoder.GRIDSTREAM
-    val sun = dev.net == MeshDecoder.SUN
     val fn = dev.net == MeshDecoder.FLEXNET
+    // the big number: the reading where the meter sends one, else the most useful thing it does send
+    val big: String; val unit: String; val small: String
+    if (ert) {
+        val u = dev.unit; val up = jsRound((dev.cons - dev.consFirst) * 1000) / 1000
+        if (dev.cons < 0) { big = "--"; unit = ""; small = "NO READING IN ITS FRAMES" }
+        else { big = jsStr(dev.cons); unit = u; small = if (up > 0) "+${jsStr(up)}${if (u.isNotEmpty()) " $u" else ""} SINCE FIRST HEARD" else if (u.isNotEmpty()) "READING" else "ON THE DIAL" }
+    } else if (gs) {
+        val up = dev.uptimeAt(now)
+        if (up >= 0) {
+            val days = up / 86400
+            val since = java.util.Date(now - up * 1000L)
+            val day = java.text.SimpleDateFormat("MMM d", java.util.Locale.US).format(since).uppercase()
+            val time = if (days < 1) " " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(since) else ""
+            if (days >= 1) { big = "$days"; unit = if (days == 1) "day" else "days" } else { big = "${up / 3600}"; unit = "h" }
+            small = "WITH POWER · SINCE $day$time"
+        } else { big = "${dev.frames}"; unit = if (dev.frames == 1) "frame" else "frames"; small = "ON THE MESH · USAGE IS SENT ENCRYPTED" }
+    } else if (fn) {
+        big = "${dev.fnMessages}"; unit = "messages"; small = "${dev.frames} FRAMES · ${dev.fnHeaders} HEADERS"
+    } else {
+        big = "${dev.frames}"; unit = if (dev.frames == 1) "frame" else "frames"; small = "%.1f A SECOND · READINGS NOT IN THE CLEAR".format(dev.perSecond())
+    }
     Column(Modifier.fillMaxWidth().alpha(if (live) 1f else 0.8f).clip(shape)
         .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.10f + 0.14f * flash), Palette.panel)))
+        .drawBehind { drawRect(accent, size = Size(4.dp.toPx(), size.height)) }
         .border(if (selected) 2.5.dp else (1 + 1.4f * flash).dp, accent.copy(alpha = if (selected) 1f else 0.22f + 0.7f * flash), shape)
-        .clickable { onClick() }.padding(d.dp(11f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-        // header
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(dev.label, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(if (dev.label.length > 2) 18f else 30f))
+        .clickable { onClick() }.padding(start = d.dp(15f), end = d.dp(11f), top = d.dp(11f), bottom = d.dp(11f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        // who and what
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(if (ert) meterKind(dev.commodity) else if (gs) "GRIDSTREAM METER" else if (sun) "802.15.4g NODE" else if (fn) "FLEXNET BASE STATION" else "TRANSMITTER", color = Palette.ink, fontFamily = Mono,
-                    fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1)
-                Text(if (ert) dev.ertKind else if (gs) (if (dev.utility.isNotEmpty()) dev.utility.replace(UTILITY_PLACE, "") else if (dev.lat != null) "POSITION ON AIR" else "LANDIS+GYR") else if (sun) "NET " + (dev.fields.firstOrNull { it.name == "NETWORK ID" }?.value ?: "").replace(" ", "") else if (fn) "SENSUS · 940 MHz" else "NET ${MeshDecoder.syncName(dev.net)}",
-                    color = if (dev.lat != null) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
-                if (dev.address >= 0) Text("NODE ID %06X · %d".format(dev.address, dev.address), color = accent, fontFamily = Mono,
-                    fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1)
+                Text(who.owner, color = Palette.ink, fontWeight = FontWeight.Bold, fontFamily = Mono, fontSize = d.sp(15f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row {
+                    Text("${who.what} · ", color = Palette.ink.copy(alpha = 0.8f), fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+                    Text(dev.label, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            Box(Modifier.size(d.dp(9f) * (1 + 0.5f * flash)).background(if (live) Palette.ok else Palette.muted, CircleShape))
-            Text(when { live -> "LIVE"; dev.lastMs == 0L -> "ADDRESSED"; age < 120 -> "${age.toInt()} s ago"; else -> "${(age / 60).toInt()} min ago" },
-                color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
+            Row(Modifier.padding(top = d.dp(3f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
+                Box(Modifier.size(d.dp(8f) * (1 + 0.5f * flash)).background(if (live) Palette.ok else Palette.muted, CircleShape))
+                Text(when { live -> "LIVE"; dev.lastMs == 0L -> "HEARD OF"; age < 120 -> "${age.toInt()} s ago"; else -> "${(age / 60).toInt()} min ago" },
+                    color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
+            }
         }
-        // clock row (consumption for an ERT meter)
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            if (ert) {
-                val u = if (dev.unit.isNotEmpty()) " ${dev.unit}" else ""
-                val up = jsRound((dev.cons - dev.consFirst) * 1000) / 1000
-                if (dev.cons < 0) {
-                    Text("--", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-                    Text("NO REGISTER IN ITS FRAMES", color = Palette.muted, fontFamily = Mono,
-                        fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
-                } else {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(jsStr(dev.cons), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-                        if (u.isNotEmpty()) Text(u, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f),
-                            modifier = Modifier.padding(start = d.dp(3f), bottom = d.dp(3f)))
-                    }
-                    Text(if (up > 0) "+${jsStr(up)}$u SINCE HEARD" else if (dev.unit.isNotEmpty()) "READING" else "REGISTER COUNT", color = Palette.muted, fontFamily = Mono,
-                        fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
-                }
-                Text("${dev.frames} readings", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(3f)))
-            } else {
-                val c = dev.clockAt(now)
-                if (gs) {
-                    val up = dev.uptimeAt(now)
-                    Text(if (c >= 0) "%06.2f".format(c / 100.0) else "---.--", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-                    Text(if (up >= 0) "HOP s · UP %dd %02dh %02dm %02ds".format(up / 86400, up / 3600 % 24, up / 60 % 60, up % 60) else "HOP s",
-                        color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
-                } else if (sun) {
-                    Text(if (dev.clock >= 0) "%02X".format(dev.clock) else "--", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-                    Text("FRAME COUNTER", color = Palette.muted, fontFamily = Mono,
-                        fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
-                } else if (fn) {
-                    Text("F%03d".format(dev.clock), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-                    Text("${dev.fnMessages} MESSAGES · ${dev.fnHeaders} HEADERS", color = Palette.muted, fontFamily = Mono,
-                        fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
-                } else {
-                    Text(if (c >= 0) "%04X".format(c) else "----", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-                    Text(if (dev.clockRate != 0.0) "HOP CLOCK %+.0f/s".format(dev.clockRate) else "HOP CLOCK", color = Palette.muted, fontFamily = Mono,
-                        fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)), maxLines = 1)
-                }
-                Text(if (fn) "${dev.frames} frames" else "%d · %.1f/s".format(dev.frames, dev.perSecond()), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold,
-                    fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(3f)))
-            }
+        // the big number
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            Text(big, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
+            if (unit.isNotEmpty()) Text(unit, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.padding(bottom = d.dp(3f)))
+            Text(small, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 2,
+                modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
         }
         if (!ert) HopTrail(dev, accent, centerHz, rate, now, Modifier.fillMaxWidth().height(d.dp(46f)))
         val iv = dev.intervals
         if (ert && iv != null) MeterBars(iv, accent, Modifier.fillMaxWidth().height(d.dp(34f)))
-        else if (ert) ConsSpark(dev, accent, Modifier.fillMaxWidth().height(d.dp(34f))) else SnrSpark(dev, accent, Modifier.fillMaxWidth().height(d.dp(24f)))
-        Text(dev.lastHex, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        else if (ert) ConsSpark(dev, accent, Modifier.fillMaxWidth().height(d.dp(34f))) else if (dev.snr.size >= 2) SnrSpark(dev, accent, Modifier.fillMaxWidth().height(d.dp(24f)))
+        // the network tag
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+            Row(Modifier.weight(1f, fill = false).clip(RoundedCornerShape(50)).background(accent.copy(alpha = 0.14f)).padding(horizontal = d.dp(8f), vertical = d.dp(3f)),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
+                Box(Modifier.size(d.dp(6f)).background(accent, CircleShape))
+                Text(who.netLabel.uppercase(), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (dev.lat != null) Text("ON THE MAP", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
+        }
     }
 }
 
