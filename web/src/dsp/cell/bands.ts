@@ -38,9 +38,11 @@ export let CELL_BANDS: BandPreset[] = AMERICAS;
 let region: CellRegion = 'AMERICAS';
 export const cellRegion = (): CellRegion => region;
 export function setCellRegion(r: CellRegion): void { region = r === 'INTL' ? 'INTL' : 'AMERICAS'; CELL_BANDS = CELL_REGIONS[region]; }
-/** A first guess from the clock's time zone: an America/ zone is AMERICAS, any other INTL. */
+/** The region at a position: west of 25 degrees W (Alaska and Hawaii to Brazil) is AMERICAS, the rest INTL. */
+export const cellRegionAt = (lat: number, lon: number): CellRegion => Number.isFinite(lat) && lon < -25 && lon >= -180 ? 'AMERICAS' : 'INTL';
+/** Without a position: the clock's time zone (an America/ zone or Hawaii is AMERICAS, any other INTL). */
 export function guessCellRegion(): CellRegion {
-  try { return /^America\//.test(Intl.DateTimeFormat().resolvedOptions().timeZone) ? 'AMERICAS' : 'INTL'; } catch { return 'AMERICAS'; }
+  try { return /^(America\/|Pacific\/Honolulu$)/.test(Intl.DateTimeFormat().resolvedOptions().timeZone) ? 'AMERICAS' : 'INTL'; } catch { return 'AMERICAS'; }
 }
 export const OCCUPIED_MHZ: [number, number][] = [[6, 1.08], [15, 2.7], [25, 4.5], [50, 9], [75, 13.5], [100, 18]];
 /** Sample rate that holds a whole carrier of n RBs (a power-of-two FFT at 15 kHz). */
