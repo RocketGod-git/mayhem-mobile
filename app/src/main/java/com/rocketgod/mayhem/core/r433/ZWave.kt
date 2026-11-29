@@ -16,7 +16,8 @@ import kotlin.math.sin
 
 /**
  * Z-Wave (ITU-T G.9959) for Devices and the Analyzer. R1 9.6 kb/s Manchester and R2 40 kb/s NRZ on 908.42 MHz,
- * R3 100 kb/s on 916.00 MHz (US). FSK is read off the discriminator, sliced at each rate in both polarities, found by
+ * R3 100 kb/s on 916.00 MHz in North America;
+ * Europe (868.42 and 869.85) and Australia and New Zealand (921.42 and 919.80) are heard the same way. FSK is read off the discriminator, sliced at each rate in both polarities, found by
  * its 0x55 preamble and 0xF0 start of frame, and kept only when its frame check passes: the 8-bit XOR checksum
  * seeded 0xFF for R1/R2, CRC-16-CCITT seeded 0x1D0F for R3. Twin of web/src/dsp/r433/zwave.ts.
  */
@@ -24,7 +25,13 @@ val ZW_BAUD = mapOf("R1" to 9600, "R2" to 40000, "R3" to 100000)
 
 /** A US channel and the rates it carries. */
 class ZwChannelDef(val hz: Long, val rates: List<String>)
-val ZW_CHANNELS = listOf(ZwChannelDef(908_420_000L, listOf("R1", "R2")), ZwChannelDef(916_000_000L, listOf("R3")))
+/** North America, Europe, and Australia and New Zealand: each region's R1/R2 channel and its R3 channel. */
+val ZW_CHANNELS = listOf(ZwChannelDef(908_420_000L, listOf("R1", "R2")), ZwChannelDef(916_000_000L, listOf("R3")),
+    ZwChannelDef(868_420_000L, listOf("R1", "R2")), ZwChannelDef(869_850_000L, listOf("R3")),
+    ZwChannelDef(921_420_000L, listOf("R1", "R2")), ZwChannelDef(919_800_000L, listOf("R3")))
+/** The channel a rate was heard on, in MHz, among the channels a network was heard on (the US one when unknown). */
+fun zwRateMhz(rate: String, heard: List<Double>): Double =
+    (ZW_CHANNELS.firstOrNull { z -> rate in z.rates && heard.any { kotlin.math.abs(it - z.hz / 1e6) < 0.01 } } ?: ZW_CHANNELS.first { rate in it.rates }).hz / 1e6
 
 fun zwChecksum(b: IntArray, n: Int = b.size): Int {
     var c = 0xFF

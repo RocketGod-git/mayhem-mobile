@@ -2,6 +2,7 @@ package com.rocketgod.mayhem.core.r433
 
 import com.rocketgod.mayhem.Diag
 import com.rocketgod.mayhem.core.IqProcessor
+import com.rocketgod.mayhem.core.apps.MeterBursts
 import com.rocketgod.mayhem.core.apps.ism.CarFields
 import com.rocketgod.mayhem.core.apps.ism.Fam
 import com.rocketgod.mayhem.core.apps.ism.IsmProtos
@@ -88,7 +89,7 @@ private fun keyWhat(kind: String) = when (kind) { "key" -> "car key fob"; "remot
 /** Everything that runs on each burst: the rtl_433 protocols and Z-Wave, then the car key, remote and weather decoders,
  *  grouped with tire sensors first and in protocol order within a group. */
 fun protocolList(): List<R433Protocol> = (listOf(R433Protocol(0, "Z-Wave", "home automation network (ITU-T G.9959): switches, locks, sensors and their controller",
-    "frequency shift, R1 9.6k Manchester, R2 40k and R3 100k NRZ", listOf(908.42, 916.0), false)) + R433Registry.all.map { d ->
+    "frequency shift, R1 9.6k Manchester, R2 40k and R3 100k NRZ", listOf(868.42, 869.85, 908.42, 916.0, 919.8, 921.42), false)) + R433Registry.all.map { d ->
     R433Protocol(d.num, d.name, d.what ?: "", CODING[d.modulation] ?: d.modulation.toString(), d.bands.map { it / 1e6 }, d.disabled, groupOf(d.name, d.what ?: ""))
 } + keyProtocols()).sortedWith(compareBy<R433Protocol>({ GROUP_ORDER.indexOf(it.group) }, { if (it.num != 0) it.num else Int.MAX_VALUE }, { it.name }))
 
@@ -124,7 +125,16 @@ class R433Processor : IqProcessor {
         /** The DMR reader on this channel, and the bursts it named. */
         val dmr = DmrSpot()
         val dmrSeen = ArrayList<DmrSeen>()
+        /** The burst's own samples, kept for the meter reader when it closes (a wireless M-Bus frame lasts a few ms). */
+        val iq = FloatArray(2 * METER_IQ_MAX)
+        var iqN = 0
     }
+    /**
+     * The Utility Meters app's meter reader, on each burst's own samples when it closes: wireless M-Bus modes T and C
+     * chip at 100 kHz, too fast for the detector at this channel's rate, and this reader runs its detector at four
+     * times the rate. Only what the detector here cannot read is taken from it. Used on the worker only.
+     */
+    private val meters = MeterBursts()
     private val channels: BurstChannels
     private val slots = ArrayList<Slot>()
     /** Which slot is being read right now. */
@@ -204,8 +214,10 @@ class R433Processor : IqProcessor {
         // the channel's own samples, unrounded, for the DMR reader
         channels.onIqF = { ch, iqf, m ->
             val s = slots[ch.slot]
-            if (ch.fresh) { s.dmr.reset(ch.rate); s.dmrSeen.clear() }
+            if (ch.fresh) { s.dmr.reset(ch.rate); s.dmrSeen.clear(); s.iqN = 0 }
             s.dmr.push(iqf, m, s.dmrSeen)
+            val room = minOf(m, METER_IQ_MAX - s.iqN)
+            if (room > 0) { System.arraycopy(iqf, 0, s.iq, 2 * s.iqN, 2 * room); s.iqN += room }
         }
         for (i in 0 until MAX_CHANNELS) {
             val slot = Slot(PulseDetect(250_000.0))
@@ -269,7 +281,16 @@ class R433Processor : IqProcessor {
         s.dmr.end(s.dmrSeen)
         val dmr = ArrayList(s.dmrSeen); s.dmrSeen.clear()
         val gen = s.gen; val air = airMs; val chHz = ch.hz
+        val burst = if (s.iqN >= 256) s.iq.copyOf(2 * s.iqN) else null
+        val burstN = s.iqN; val fs = ch.rate
+        s.iqN = 0
         worker.execute {
+            // wireless M-Bus modes T and C: read by the meter reader, which can (see [meters])
+            val tc = WMBUS_TC
+            if (burst != null && tc != null) for (h in meters.channel(burst, burstN, fs)) {
+                val mode = h.data["mode"]?.toString() ?: ""
+                if (h.data["model"] == "Wireless-MBus" && (mode == "T" || mode == "C")) report(tc, h.data, true, chHz)
+            }
             for (d in dmr) reportDmr(d, chHz, air)
             // a DMR burst is not a key: what the key decoders made of it is noise
             if (!verified.remove(gen) && dmr.isEmpty()) for ((r, hz) in keys) reportKey(r, hz, air)
@@ -493,6 +514,11 @@ private fun allZero(d: R433Data): Boolean = d.entries.all { (k, v) -> k in ZERO_
 
 /** Car-key decoders whose frames carry too little checking to trust a single one. */
 private val WEAK_KEYS = setOf("Honda Static")
+/** The most of a burst kept for the meter reader, in samples at the channel rate (about 0.2 s: a frame is a few ms,
+ *  and a channel held open longer by a neighbor still has the frame near its start). */
+private const val METER_IQ_MAX = 50_000
+/** rtl_433's wireless M-Bus modes C and T (protocol 104), the one the meter reader's frames are reported as. */
+private val WMBUS_TC: RDevice? by lazy { R433Registry.all.firstOrNull { it.num == 104 } }
 
 /** Readings no real device gives: a tire or sensor outside -40..125 °C, or a tire above 100 psi. */
 private fun plausible(d: R433Data): Boolean {

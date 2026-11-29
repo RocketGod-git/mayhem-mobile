@@ -284,7 +284,7 @@ private fun ProtocolList(protocols: List<R433Protocol>, modifier: Modifier) {
             item {
                 Text("Every burst in the span is tuned to on its own, wherever it lands, and offered to every decoder at once: car keys " +
                     "gate and garage remotes, tire sensors, weather stations, alarms and hundreds more (listed here). " +
-                    "Z-Wave networks are read on 908.42 and 916 (the two Z-WAVE bands, or any span that holds them): each card is one network, its controller and nodes. " +
+                    "Z-Wave networks are read on 908.42 and 916 (the two Z-WAVE bands), 868.42 and 869.85 in Europe, and 919.80 and 921.42 in Australia and New Zealand, in any span that holds them: each card is one network, its controller and nodes. " +
                     "A key that hops between two frequencies is followed on both. 315 and 433.92 are 119 MHz apart, further than any radio " +
                     "here spans, so HOP takes turns. Tire sensors (Schrader, Ford, GM, Toyota and dozens more) repeat about once a minute " +
                     "and wake up when a car moves: 315 in the US, 433.92 in Europe. Tap a card for everything it sent.",

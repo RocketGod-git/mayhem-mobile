@@ -215,7 +215,7 @@ fun AtscScreen(accent: Color) {
         }
     }
 
-    PacketFrame(accent, AtscApp.log, tag = "TV", title = "DIGITAL TV", tunable = false, roomy = true, waterfall = wf,
+    PacketFrame(accent, AtscApp.log, tag = "TV", title = "DIGITAL TV", roomy = true, waterfall = wf,
         widePane = { m -> wall(m) },
         onWaterfall = { Apps.setWaterfall(MayhemApp.ATSC, !wf) },
         lamp = {

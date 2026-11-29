@@ -46,8 +46,12 @@ typealias ChannelEnd = (ch: BurstChannel) -> Unit
 const val MAX_CHANNELS = 8
 /** The rate each channel runs at, roughly: wide enough for a ±60 kHz shift, narrow enough to shed the noise. */
 private const val CHANNEL_RATE = 250_000
-/** How far apart two lit frequencies must be to be followed separately. */
-private const val SAME_BURST_HZ = 100_000
+/**
+ * How far apart two lit frequencies must be to be followed separately: wider than the two tones of a 100 kchip/s,
+ * ±50 kHz FSK burst as the finder places them (wireless M-Bus mode T reads up to about 140 kHz apart), so one burst
+ * is not split into a channel for each tone.
+ */
+private const val SAME_BURST_HZ = 160_000
 /** How long a channel stays open after its burst last lit the spectrum. */
 private const val HOLD_MS = 60
 /** How far back a new channel starts, so the burst's opening is not lost to the time it took to notice it. */

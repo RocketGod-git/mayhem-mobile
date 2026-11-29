@@ -170,7 +170,7 @@ object Devices {
         val f = ArrayList<Triple<String, String, String>>()
         f.add(Triple("HOME ID", "${v["id"]}", "the network ID every node in it shares"))
         for (n in nodes) {
-            val parts = arrayListOf((n.rates.ifEmpty { listOf(n.rate) }).joinToString(", ") { r -> "${ZW_RATE[r] ?: r} · ${if (r == "R3") "916.00" else "908.42"} MHz" },
+            val parts = arrayListOf((n.rates.ifEmpty { listOf(n.rate) }).joinToString(", ") { r -> "${ZW_RATE[r] ?: r} · ${"%.2f".format(java.util.Locale.US, zwRateMhz(r, (v["channels"] as? List<*>).orEmpty().filterIsInstance<Double>()))} MHz" },
                 n.snr?.let { "SNR %.1f dB".format(java.util.Locale.US, it) } ?: "only heard being polled", "last ${clock(n.lastSeen)}")
             n.poll?.let { parts.add("polled every ${zwEvery(it)}") }
             if (n.last.isNotEmpty()) parts.add(n.last)
