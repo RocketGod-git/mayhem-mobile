@@ -154,4 +154,7 @@ jobs:
           publish_dir: ./site
           publish_branch: gh-pages
           force_orphan: true
+          # the site is committed under the owner's GitHub identity, the same as every other commit in the repo
+          user_name: RocketGod
+          user_email: 57732082+RocketGod-git@users.noreply.github.com
           commit_message: "web ${{ needs.android.outputs.version }} from ${{ github.sha }}"
