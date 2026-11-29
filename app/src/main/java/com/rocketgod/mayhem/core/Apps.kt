@@ -45,6 +45,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     APRS("Ham Map", "APRS · FT8 · JS8", "Receive"),
     ERT("Utility Meters", "ERT · R900 · ORION · M-Bus · Gridstream", "Receive"),
     BTLE("Bluetooth", "BLE advertising · 2.4 GHz", "Receive"),
+    WLAN("Wi-Fi", "networks · clients · Zigbee", "Receive"),
     SAT("Satellites", "track and decode", "Receive"),
     SATCOM("Satcom", "Inmarsat · EGC · Aero ACARS", "Receive"),
     SONDES("Weather Balloons", "radiosondes · 400–⁠406 MHz", "Receive"),
@@ -92,6 +93,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         APRS -> "APRS · AX.25 · 144.390 MHZ"
         ERT -> "ERT · R900 · ORION · M-BUS · GRIDSTREAM"
         BTLE -> "BLE · ADVERTISING · 2.4 GHZ"
+        WLAN -> "802.11B/G · 802.15.4 · 2.4 GHZ"
         SAT -> "SGP4 · DOPPLER · APT · LRPT · AX.25"
         SATCOM -> "INMARSAT · STD-C EGC · AERO · L-BAND"
         SONDES -> "RS41 · DFM · M10 · 400–406 MHZ"
@@ -456,6 +458,7 @@ object Apps {
         com.rocketgod.mayhem.core.spectrum.Spectrum.load(ctx)
         com.rocketgod.mayhem.core.hd.HdApp.init(ctx)
         com.rocketgod.mayhem.core.atsc.AtscApp.init(ctx)
+        com.rocketgod.mayhem.core.wlan.Wlan.init(ctx)
     }
 
     /** The fastest LoRa rate this radio delivered every sample at, this run (0: not limited), and when it last stepped. */
@@ -659,6 +662,7 @@ object Apps {
                 }
             }
             MayhemApp.BTLE -> SdrEngine.configure(SdrEngine.Mode.NONE, BtleDecoder.channelFreq(btle.channel), r, 32, 40, true, btle)
+            MayhemApp.WLAN -> com.rocketgod.mayhem.core.wlan.Wlan.open()
             // the radio sits LO_SHIFT from the channel (130.8 MHz for 131.550), so every US channel is in the span and
             // decoded at once; the AM audio plays the tuned one through the offset
             // the radio sits at 136.55 MHz: 2 MHz holds every VDL2 channel (136.10 to 136.975), all decoded at once

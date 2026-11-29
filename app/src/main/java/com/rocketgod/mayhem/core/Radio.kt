@@ -101,11 +101,13 @@ object Radio {
     }
 
     /** The one thing about an app a radio has to be able to do: the band it exists for, or transmitting at all. */
-    data class Needs(val freqHz: Long? = null, val tx: Boolean = false)
+    data class Needs(val freqHz: Long? = null, val tx: Boolean = false, val rateHz: Int? = null)
     val NEEDS = mapOf(
         // HAM is not here: HF sits below where a dongle's tuner starts, but two meters and 70 cm do not, so on a
         // dongle HAM opens on 146.520 instead of being dimmed (Ham.open).
         MayhemApp.BTLE to Needs(freqHz = 2_402_000_000L),
+        // Wi-Fi: a whole 20 MHz channel at 2.4 GHz
+        MayhemApp.WLAN to Needs(freqHz = 2_412_000_000L, rateHz = 20_000_000),
         MayhemApp.TRANSMIT to Needs(tx = true),
         MayhemApp.TROLL to Needs(tx = true),
     )
@@ -127,6 +129,8 @@ object Radio {
         if (n.tx && !l.canTransmit) return "this radio receives only"
         val f = n.freqHz
         if (f != null && !canTune(l, f)) return "%.3f MHz is outside its %d–%d MHz".format(f / 1e6, l.minHz / 1_000_000, l.maxHz / 1_000_000)
+        val r = n.rateHz
+        if (r != null && !canSample(l, r)) return "it needs %.1f Msps, above its %.1f".format(r / 1e6, l.rates.maxOf { it.last } / 1e6)
         return ""
     }
 }

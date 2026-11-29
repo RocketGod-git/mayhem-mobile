@@ -232,6 +232,14 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 // three up-chirps, each sweeping the band and wrapping
                 path.m(0.1f, 0.8f); path.l(0.37f, 0.2f); path.l(0.37f, 0.8f); path.l(0.63f, 0.2f); path.l(0.63f, 0.8f); path.l(0.9f, 0.2f)
             }
+            MayhemApp.WLAN -> {
+                // the Wi-Fi fan: three arcs over a dot
+                for ((r, st) in listOf(0.20 to 15.0, 0.40 to 9.0, 0.60 to 6.0)) {
+                    var a = 225.0; var first = true
+                    while (a <= 315.0 + 1e-6) { val x = 0.5f + r.toFloat() * cos(Math.toRadians(a)).toFloat(); val y = 0.8f + r.toFloat() * sin(Math.toRadians(a)).toFloat(); if (first) { path.m(x, y); first = false } else path.l(x, y); a += st }
+                }
+                dot = Triple(0.5f, 0.8f, 0.06f)
+            }
             MayhemApp.BTLE -> {
                 path.m(0.32f, 0.3f); path.l(0.68f, 0.68f); path.l(0.5f, 0.88f); path.l(0.5f, 0.12f); path.l(0.68f, 0.32f); path.l(0.32f, 0.7f)
             }

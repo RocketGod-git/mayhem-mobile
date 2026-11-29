@@ -1,0 +1,95 @@
+package com.rocketgod.mayhem.core.wlan
+
+import android.content.Context
+import com.rocketgod.mayhem.core.SdrEngine
+import java.io.BufferedInputStream
+import java.io.InputStream
+import java.util.zip.GZIPInputStream
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * The Wi-Fi app: the census on the radio at 20 Msps, the sweep through Wi-Fi channels 1 to 13 and 2480 MHz (802.15.4
+ * channels 25 and 26), and the vendor table the cards name makers from (web: wlan-ui.ts and the main.ts screen glue).
+ */
+object Wlan {
+    /** One sweep stop: its chip label and the center it tunes. */
+    class Stop(val label: String, val hz: Long)
+    /** The sweep: Wi-Fi channels 1 to 13, then 2480 MHz for 802.15.4 channels 25 and 26. */
+    val STOPS: List<Stop> = (1..13).map { Stop("$it", wifiCenter(it).toLong()) } + Stop("2480", 2_480_000_000L)
+    const val DWELL_MS = 400L
+    const val RATE = 20_000_000
+
+    val census = WlanCensus()
+    /** The census log, newest first, for the LOG view and the picture-in-picture line. */
+    val log = com.rocketgod.mayhem.core.PacketLog().also { l -> census.model.onLine = { l.add(it) } }
+
+    private val _stop = MutableStateFlow(0)
+    /** The stop tuned now. */
+    val stop: StateFlow<Int> = _stop.asStateFlow()
+    private val _sweep = MutableStateFlow(true)
+    /** SWEEP: step through every stop, [DWELL_MS] on each (the screen runs the clock). */
+    val sweep: StateFlow<Boolean> = _sweep.asStateFlow()
+
+    private var ctx: Context? = null
+    fun init(c: Context) { ctx = c.applicationContext }
+
+    fun open() {
+        census.centerOf = { SdrEngine.freqHz.value.toDouble() }
+        SdrEngine.configure(SdrEngine.Mode.NONE, STOPS[_stop.value].hz, RATE, 32, 32, false, census)
+        loadOui()
+    }
+
+    fun go(i: Int) { val k = ((i % STOPS.size) + STOPS.size) % STOPS.size; _stop.value = k; SdrEngine.tune(STOPS[k].hz) }
+    fun setSweep(on: Boolean) { _sweep.value = on }
+    fun clear() { census.clear(); log.clear() }
+
+    // ---- vendors ------------------------------------------------------------------------------------------------
+    private val oui = HashMap<String, String>()
+    @Volatile private var ouiLoaded = false
+    private val _ouiReady = MutableStateFlow(false)
+    /** True once the vendor table is in (the cards redraw with makers). */
+    val ouiReady: StateFlow<Boolean> = _ouiReady.asStateFlow()
+
+    /** Reads assets/oui.txt ("name<TAB>OUI,OUI,..." lines, gzipped in the source tree) once, off the caller's thread. */
+    fun loadOui() {
+        if (ouiLoaded) return
+        ouiLoaded = true
+        val c = ctx ?: return
+        kotlin.concurrent.thread(isDaemon = true, name = "wlan-oui") {
+            for (name in listOf("oui.txt", "oui.txt.gz")) {
+                val raw = runCatching { BufferedInputStream(c.assets.open(name), 1 shl 16) }.getOrNull() ?: continue
+                runCatching { parseOui(raw) }
+                break
+            }
+            _ouiReady.value = true
+        }
+    }
+
+    /** Parses the table from a stream, gzipped or not. */
+    fun parseOui(raw: InputStream) {
+        val b = if (raw.markSupported()) raw else BufferedInputStream(raw)
+        b.mark(2)
+        val gz = b.read() == 0x1f && b.read() == 0x8b
+        b.reset()
+        val m = HashMap<String, String>(60_000)
+        (if (gz) GZIPInputStream(b, 1 shl 16) else b).bufferedReader(Charsets.UTF_8).useLines { lines ->
+            for (line in lines) {
+                if (line.isEmpty() || line[0] == '#') continue
+                val tab = line.indexOf('\t')
+                if (tab < 0) continue
+                val name = line.substring(0, tab)
+                for (o in line.substring(tab + 1).split(',')) if (o.isNotEmpty()) m[o.trim().uppercase()] = name
+            }
+        }
+        synchronized(oui) { oui.putAll(m) }
+    }
+
+    /** The company behind a MAC address, "" when it is randomized or unknown. */
+    fun vendorOf(mac: String): String {
+        if (mac.length < 8 || (mac.substring(0, 2).toInt(16) and 2) != 0) return ""
+        val k = mac.replace(":", "").substring(0, 6).uppercase()
+        return synchronized(oui) { oui[k] } ?: ""
+    }
+}
