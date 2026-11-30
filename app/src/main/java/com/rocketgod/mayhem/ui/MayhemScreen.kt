@@ -320,9 +320,11 @@ private fun Modifier.barHint(scroll: androidx.compose.foundation.ScrollState): M
     val wantEnd = if (!touched) fwd else !moving && fwd && !back
     val aStart by androidx.compose.animation.core.animateFloatAsState(if (wantStart) 1f else 0f, tween(350), label = "hintL")
     val aEnd by androidx.compose.animation.core.animateFloatAsState(if (wantEnd) 1f else 0f, tween(350), label = "hintR")
-    val drift by androidx.compose.animation.core.rememberInfiniteTransition(label = "hint").animateFloat(0f, 1f,
+    // the drift runs only while a hint shows: an endless transition asks for a frame on every refresh, seen or not
+    val still = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val drift by (if (wantStart || wantEnd || aStart > 0.01f || aEnd > 0.01f) androidx.compose.animation.core.rememberInfiniteTransition(label = "hint").animateFloat(0f, 1f,
         androidx.compose.animation.core.infiniteRepeatable(tween(800, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            androidx.compose.animation.core.RepeatMode.Reverse), label = "drift")
+            androidx.compose.animation.core.RepeatMode.Reverse), label = "drift") else still)
     drawWithContent {
         drawContent()
         val paper = Palette.paper; val a = Palette.accent
