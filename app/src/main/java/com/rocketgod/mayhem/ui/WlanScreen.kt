@@ -130,7 +130,7 @@ private fun wlArrange(rows: List<WlRow>, sort: Int, filter: String, held: WlHeld
     return out.map { it.key } to counts
 }
 
-private const val WL_NOTE = "Wi-Fi at 2.4 GHz and 802.15.4 (Zigbee, Thread, Matter) from one HackRF at 20 Msps, receive only. A channel is 20 MHz wide, so only the frames centered on the tuned channel decode: SWEEP steps through channels 1 to 13 and a stop at 2480 MHz for 802.15.4 channels 25 and 26; tap a channel to stay on it. Read here: 802.11b (1 and 2 Mbps) and 802.11g (6 to 54 Mbps) frames, which carry every beacon and probe; 802.11n frames are counted. Every 802.15.4 channel inside the 20 MHz is read at once. Networks show their name, maker, channel, security, standard, rates, country, vendor elements, and the WPS manufacturer, model and serial when the router sends them. Clients show the networks they probe for; a randomized MAC is marked, and one phone can show up under several. Encrypted payloads are counted and named, never read."
+private const val WL_NOTE = "Wi-Fi at 2.4 GHz and 802.15.4 (Zigbee, Thread, Matter) from one HackRF at 20 Msps, receive only. A channel is 20 MHz wide, so only the frames centered on the tuned channel decode: SWEEP steps through channels 1 to 13 and a stop at 2480 MHz for 802.15.4 channels 25 and 26; tap a channel to stay on it. Read here: 802.11b (1 and 2 Mbps) and 802.11g (6 to 54 Mbps) frames, which carry every beacon and probe; 802.11n frames are counted. Every 802.15.4 channel inside the 20 MHz is read at once, while the ZIGBEE tab is open. Networks show their name, maker, channel, security, standard, rates, country, vendor elements, and the WPS manufacturer, model and serial when the router sends them. Clients show the networks they probe for; a randomized MAC is marked, and one phone can show up under several. Encrypted payloads are counted and named, never read."
 
 /**
  * The Wi-Fi screen: channel tiles 1 to 13 and 2480 plus SWEEP, then NETWORKS / CLIENTS / ZIGBEE / LOG. A card per
@@ -148,6 +148,8 @@ fun WlanScreen(accent: Color) {
     var sel by rememberSaveable { mutableStateOf("") }
     var held by remember { mutableStateOf<WlanSnap?>(null) }
     var sort by rememberSaveable { mutableIntStateOf(0) }
+    // 802.15.4 is read only while the ZIGBEE tab is open: it costs about a third of a core on its own
+    LaunchedEffect(view) { Wlan.census.zbOn = view == 2 }
     var filters by rememberSaveable { mutableStateOf(listOf("all", "all", "all")) }
     val holds = remember { List(3) { WlHeld() } }
     var heldLog by remember { mutableStateOf<List<String>?>(null) }
