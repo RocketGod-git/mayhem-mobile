@@ -1,18 +1,28 @@
-# mayhem-mobile — Mayhem on Android
+# Mayhem Mobile
 
-A native Android app (Kotlin + Jetpack Compose) that drives a **HackRF directly over USB-OTG** and does the
-SDR work on the phone: raw 8-bit IQ in, FFT waterfall, WFM / NFM / AM demod to the speaker, Mode-S/ADS-B decode,
-and — over time — ports of the other [PortaPack Mayhem](https://github.com/portapack-mayhem/mayhem-firmware)
-receivers. The phone is the UI: no PortaPack screen needed.
+A software defined radio that runs on the device in your hand. Mayhem Mobile drives a **HackRF** or an
+**RTL-SDR** straight over USB, does all of the signal work locally, and turns the raw radio into more than
+thirty apps: live aircraft, trunked dispatch, pagers, utility meters, weather balloons, satellites, mesh
+networks, and much more. One shared codebase ships three ways: a **web app** (WebUSB), an **Android app**
+(Kotlin + Jetpack Compose), and an **Apple app** for iPhone, iPad and Mac.
 
-Two paths exist for the same physical device — this project is the first one:
+The web app is the reference build and where most of the testing happens:
+**https://rocketgod-git.github.io/mayhem-mobile/**
+
+Most of these apps were built here from the ground up, by reverse engineering the signals off the air nearby
+or from recorded samples collected around the world, writing each decoder from the waveform up. Some receivers
+began as ports of [PortaPack Mayhem](https://github.com/portapack-mayhem/mayhem-firmware) (credited below), but
+many have no counterpart there at all. The device is the whole UI, with no PortaPack screen needed.
+
+Two paths exist for the same HackRF, and this project is the direct one:
 
 | Path | USB id | Who does the DSP | Driver |
 |---|---|---|---|
-| **HackRF-direct (this project)** | `1d50:6089` (One / One r9 / **Pro**), `604b` Jawbreaker, `cc15` rad1o | the phone, in Kotlin | `usb/HackRfOne.kt` |
+| **HackRF-direct (this project)** | `1d50:6089` (One / One r9 / **Pro**), `604b` Jawbreaker, `cc15` rad1o | the device, in Kotlin / TypeScript / Swift | `usb/HackRfOne.kt` |
 | PortaPack / Mayhem serial (not this project) | `1d50:6018` | Mayhem firmware on the device | — |
 
-A PortaPack running Mayhem must be put in its on-screen **HackRF** mode to be used by this app.
+An RTL-SDR (RTL2832U with an R820T or R828D tuner) is driven the same way, directly over USB. A PortaPack
+running Mayhem must be put in its on-screen **HackRF** mode to be used here.
 
 ## The drivers
 
@@ -38,48 +48,71 @@ build. Both speak the libhackrf vendor protocol directly:
 
 The board is identified by `BOARD_ID_READ` (14), not by PID: 1 Jawbreaker, 2 HackRF One, 3 rad1o,
 4 HackRF One r9, 5 HackRF Pro — the Pro shares the One's `0x6089`. USB ids are VID `0x1d50` with PIDs
-`0x6089`, `0x604b` and `0xcc15`; a PortaPack left in Mayhem serial mode (`0x6018`) is recognised and
+`0x6089`, `0x604b` and `0xcc15`; a PortaPack left in Mayhem serial mode (`0x6018`) is recognized and
 reported as needing its on-screen HackRF mode.
 
 `usb/HackRfOne.kt` is the driver and `usb/HackRfUsb.kt` handles enumeration and permissions. The
 browser twin is `web/src/hackrf.ts`, which also has an RTL-SDR driver beside it in `web/src/rtlsdr.ts`.
 
-## Status
+## Apps
 
-The app is a Mayhem-style launcher of HackRF-DSP apps. Everything below runs from raw IQ on the phone; nothing
-needs a PortaPack. Games and PortaPack-hardware apps (battery, touch calibration, SD card, external modules,
-flashing) are deliberately out of scope. TX apps are not ported yet (see below).
+Every app runs from raw IQ on the device, on all three platforms, with nothing but the dongle. Games and
+PortaPack-hardware screens (battery, touch calibration, SD card, external modules, flashing) are out of scope.
 
-Rows marked *(web app only)* are in the browser build but not yet in the APK; the web app also has
-Devices, Satellites, Prowl and Troll.
+**Receive**
 
-| Mayhem app | This app | Notes |
-|---|---|---|
-| Audio (WFM / NFM / AM / SSB) | **Audio** | waterfall with slide-to-tune, log-scale band slider, squelch, bookmarks + scan, amp/LNA/VGA |
-| ADS-B RX (adsbrx) | **ADS-B** | dump1090-style Mode-S decode, live aircraft map (OpenStreetMap, follows the traffic) + list, phone GPS as the CPR reference |
-| AIS RX | **AIS** | GMSK 9600 via NFM discriminator, HDLC, types 1/2/3/4/5/18/21/24, vessel table |
-| APRS RX | **APRS** | Bell 202 AFSK, AX.25, uncompressed positions |
-| FLEX RX + POCSAG RX | **FLEX** | FLEX 1600/3200 bps 2-/4-level by default (proc_flex port: FIW, BIW, alpha / numeric / tone / hex / instruction pages); a decoder chip switches to POCSAG 512/1200/2400 auto-baud with BCH(31,21), or runs both on one channel like PDW |
-| ERT | **ERT** | Itron SCM / SCM+ / IDM, OOK Manchester 32.768 kbaud |
-| BLE RX (btle_rx) | **BLE RX** | channels 37/38/39, de-whitening + CRC-24, AD structures |
-| TPMS RX | **TPMS** | Schrader-family tyre sensors on 315 / 433.92 MHz: FSK 19.2k (FLM 64/72/80), OOK 8.192k, OOK 8.4k (GMC); Manchester, CRC-8 / checksums, kPa + psi, °C + °F |
-| ACARS RX | **ACARS** | AM + 2400 bps MSK, per-bit differential decision (acarsdec style), SYN/SOH framing, odd parity, CRC-16, registration / label / block / message number / flight / text |
-| Weather Station, SubGhzD, SubCar (fprotos/) | **Sub-GHz** | rtl_433-style: 26 weather sensors, 47 remotes and gate openers (Princeton, CAME, Nice, KeeLoq, Somfy, Security+ …), 11 car key fobs, all running at once on one OOK pulse detector, with the field decoders from Mayhem's apps |
-| Looking Glass | **Looking Glass** | stepped sweep across any range, stitched waterfall, slide + release to listen |
-| Search | **Search** | same sweep; lists bins above the noise floor, tap to listen |
-| Capture | **Capture** | raw IQ to `.c8` + Mayhem-style `.txt` sidecar |
-| Level / Detector / Tone search | (Audio readout) | the RX-health line shows peak-vs-floor dB |
-| Frequency manager / Scanner | **Bookmarks + SCAN** (Audio) | saved frequencies with mode; scan hops through them and holds while the squelch is open |
-| (none — Mayhem has no ham-radio receiver) | **HAM Radio** *(web app only)* | RECEIVE: USB / LSB / CW / AM / NFM channel receiver anywhere in the span (phasing SSB, AGC, noise reduction, auto-notch, CTCSS / DCS, S-meter, band plan with repeater offsets). MONITOR: every channel in the span at once. DIGITAL: CW, RTTY, PSK31, FT8 (full ft8_lib LDPC decode), SSTV (Martin / Scottie / Robot / PD incl. the ISS's PD120) and DMR (both time slots, talkgroups / IDs / talker alias, AMBE+2 voice via a port of mbelib) with an AUTO mode that picks the decoder that is making sense; P25 / D-STAR / NXDN / YSF are identified by sync word. SATELLITE: SGP4 tracking from the phone's GPS, passes, Doppler-tracked listening, APRS from the ISS, SSTV, NOAA APT and Meteor-M LRPT pictures (72 kbaud QPSK, Viterbi, Reed-Solomon, the MSU-MR JPEG strips, live colour composite), and push-to-talk on the uplink with Doppler and the bird's tone. TRANSMIT: FM voice from the microphone with CTCSS on the repeater input. LOGBOOK: contacts with callsign details (prefix → entity offline; HamQTH / hamdb / callook online for name, QTH, grid, zones), worked-before, distance and bearing from your grid, ADIF export / import, CSV; FT8 decodes and satellite packets log with a tap. |
-| Sonde (M10 + RS41) | **Sondes** | weather radiosondes, every type found and decoded on its own: Vaisala RS41 (Reed-Solomon, the calibration table for temperature, humidity and pressure, burst timer) and RS92, Graw DFM-06/09/17, Meteomodem M10/M20, MTS01, InterMet iMet-1/iMet-4 (Bell 202 AFSK) and iMet-54, Lockheed Martin LMS6-403, LMSX and LMS6-1680 (Viterbi + CCSDS Reed-Solomon), Meisei iMS-100/RS-11G (BCH) and MRZ. A HackRF watches all of 400–406 MHz (8 Msps) and runs every decoder on every carrier; an RTL-SDR steps across the band and stays on a sonde. Cards, a map with each flight's track, burst point and predicted landing (balloon burst near 30 km, parachute drift on the winds the sonde measured), detail cards and a log |
-| Weather, SubGHz, AFSK, NRF, EPIRB, VOR, WEFAX, FM RDS, Recon | planned | pure-DSP ports, same IqProcessor pattern |
-| Signal Gen, Tones/DTMF, POCSAG TX, RTTY TX, APRS TX, Morse, OOK TX, Replay | **Transmit** | on by default, with a one-off "do you have an antenna or a dummy load?" prompt on the first send each session (can be switched back off in Settings): CW / FM / AM / sweep generator; 1 kHz / two-tone / DTMF; POCSAG pager (512/1200/2400, alpha + numeric, round-trip-verified against the Pager RX decoder); RTTY (ITA2 Baudot 45 bd); APRS (Bell 202 AX.25, round-trip-verified against the APRS decoder); a Morse keyer (CW or FM tone); fixed-code Princeton/PT2262 OOK; and `.c8` replay (Android). All on a 100 kHz digital offset off the LO. TX VGA 0–47 dB + amp. |
-| MDC-1200 TX, Quick-Call II two-tone, SubGHz .sub replay, KeeLoq HCS301, OOK noise, OOK brute, frequency hopper, ADS-B TX | **Transmit** | ports of upstream Mayhem's `ui_mdc_tx`, `ui_test` (QC-II), `ui_flippertx`, `ui_keyfob`, `ui_jammer`, `ookbrute`, `ui_lge` and `ui_adsb_tx`. MDC-1200 is 1200 bps AFSK ±2.5 kHz FM with CRC-16-CCITT + K=7 conv + 16-way interleaver, faithful to `ui_mdc_tx`. KeeLoq encrypts a 32-bit hop code with the standard 528-round cipher (NLF 0x3A5C742E) and emits the HCS301 wake-up + 66-bit PWM payload. ADS-B is a 112-bit DF17 Extended Squitter with CRC-24 (poly 0xFFF409), PPM at 8 Msps. Same "have you got an antenna?" prompt gates them all — for authorised use on your own equipment or a dummy load. |
+- **Audio**: WFM, NFM, AM and SSB, with a slide-to-tune waterfall, squelch, and bookmarks that scan.
+- **HD Radio**: the digital HD subchannels, station data, album art and traffic.
+- **Dispatch**: trunked voice (P25, DMR, NXDN, TETRA and Motorola Smartnet), followed across a whole band at once.
+- **Pagers**: FLEX and POCSAG (alpha, numeric and tone).
+- **Mesh**: Meshtastic, MeshCore and LoRaWAN.
+- **Flights**: ADS-B on 1090 MHz, with a live map and table.
+- **Flight UAT**: UAT on 978 MHz, with aircraft, weather and NEXRAD.
+- **Flight Msgs**: ACARS and VDL Mode 2.
+- **Trains**: end-of-train (EOT) and Positive Train Control (PTC).
+- **Ships**: AIS on the marine band.
+- **Cell**: LTE and 5G NR cell info and emergency alerts.
+- **Devices**: car keys, remotes, gate openers and TPMS tire sensors (the full rtl_433 protocol set).
+- **JS8**: HF JS8Call, with groups.
+- **Ham Radio**: SSB, CW and repeaters, plus RTTY, PSK31, FT8, SSTV and DMR decode, satellite tracking and a logbook.
+- **Repeaters**: every repeater and simplex channel in the span at once.
+- **CB Radio**: all 40 channels at once.
+- **GMRS**: all 30 GMRS channels and MURS at once.
+- **Ham Map**: APRS, FT8 and JS8 positions on a map.
+- **Utility Meters**: ERT, Neptune R900, ORION, wireless M-Bus and Landis+Gyr Gridstream.
+- **Bluetooth**: BLE advertising on 2.4 GHz.
+- **Wi-Fi**: networks, clients and Zigbee.
+- **Satellites**: track and decode, including NOAA APT and Meteor LRPT weather pictures.
+- **Satcom**: Inmarsat STD-C EGC and Aero ACARS.
+- **Weather Balloons**: radiosondes across 400 to 406 MHz, every type decoded, with flight tracks and a predicted landing.
+- **TV**: ATSC, the guide and still pictures.
+- **Prowl**: hunts live voice across the band.
+
+**Analyze**
+
+- **Spectrum**: a full analyzer, down to zero span.
+- **Analyzer**: turns an unknown burst into its bits.
+- **Looking Glass**: a wideband stitched sweep.
+- **Search**: finds the active channels across a range.
+
+**Transmit** (off until you confirm an antenna or a dummy load, for use on your own equipment)
+
+- **Transmit**: OOK, Morse, tone and pager generators, and raw IQ replay.
+- **Troll**: novelty transmitters.
+
+**Tools**
+
+- **Capture**: records raw IQ to a file.
+- **Settings**: theme, about and the rolling credits.
+
+Many of these were written here from the signal up, by reverse engineering live or recorded transmissions. The
+receivers that began as ports of PortaPack Mayhem (ADS-B, AIS, APRS, FLEX, POCSAG, ERT, BLE, Looking Glass and
+Search) are credited below.
 
 **Waterfall (web):** rendered at device resolution — one column per device pixel (up to 4096), the FFT sized to
 match (2048–16384 points), every sample between 30 Hz frames power-averaged into the row, a median noise floor with
-a 40 dB display range, inferno colour map, a glowing spectrum trace with a dB grid, the demodulated channel shaded,
-the strongest carriers labelled with frequency and level, and a seconds ruler down the left edge. On desktop the
+a 40 dB display range, inferno color map, a glowing spectrum trace with a dB grid, the demodulated channel shaded,
+the strongest carriers labeled with frequency and level, and a seconds ruler down the left edge. On desktop the
 launcher and every receiver put the waterfall in a full-height left pane with the apps / controls in a side column;
 ultra-wide screens are not capped.
 
@@ -88,18 +121,18 @@ holds the ADC level between 7 and 22 counts RMS, where the 8-bit converter has b
 per-app presets are written for a HackRF One; a Pro needs roughly 28 dB more VGA for the same level (One presets
 leave it under one count), so the app rescales them after bring-up (LNA 40, VGA + 28) and the AGC trims from there.
 
-The spectrum's signal labels come from a smoothed peak-hold trace, so a wide FM station gets one label on its centre
-rather than on this frame's tallest modulation spike; anything 6 dB over the median floor is labelled. The APK card
+The spectrum's signal labels come from a smoothed peak-hold trace, so a wide FM station gets one label on its center
+rather than on this frame's tallest modulation spike; anything 6 dB over the median floor is labeled. The APK card
 is shown only to Android browsers, in Settings.
 
 **HAM Radio (web):** the digital decoders run on the receiver's own audio or discriminator, so anything the
 channel receiver can hear can be decoded: FT8 is a TypeScript port of ft8_lib (Costas sync, LDPC belief
 propagation, full message unpacking, plus an encoder for the Transmit app); DMR is a complete ETSI TS 102 361
 receiver (4FSK timing from the sync words with automatic polarity, Golay / BPTC / RS / CRC / QR checked
-headers, CSBKs and embedded link control, colour-code voting, both slots followed, AMBE+2 voice through a port of
+headers, CSBKs and embedded link control, color-code voting, both slots followed, AMBE+2 voice through a port of
 mbelib's 3600×2450 vocoder — the same ISC-licensed code DSD uses); SSTV times each line from its sync pulse and
 paints rows as they arrive; APT envelope-detects the 2400 Hz subcarrier and finds the 1040 Hz sync burst. The
-SATELLITE tab carries a curated catalogue with each bird's services (FM repeater, linear transponder, APRS
+SATELLITE tab carries a curated catalog with each bird's services (FM repeater, linear transponder, APRS
 digipeater, SSTV, APT, LRPT) and sets the receiver up per service; LISTEN follows the Doppler, PTT transmits on
 the Doppler-corrected uplink with the satellite's CTCSS. Meteor LRPT runs a QPSK demodulator on the 240 kHz
 baseband (fourth-power acquisition, Costas loop, Gardner timing), finds frames under every constellation
@@ -109,8 +142,8 @@ the M-PDU image packets into 1568-pixel lines as they arrive; the packet and MCU
 channel when zoomed, and the channel's edges drag to set the filter. Zooming out past 1x widens the span itself
 by raising the HackRF sample rate (1.92 -> 3.84 -> 7.68 -> 15.36 -> 19.2 Msps on a desktop, 3.84 on a phone), a
 span bar under the axis slides the view along the band like a scrollbar (48 MHz of reach at 1.92 Msps) while the dial
-stays put, and a wheel notch over the waterfall moves one filter width on the band's channel raster. Tapping a labelled signal on the waterfall snaps the dial to its
-measured centre (pulled onto the channel raster when it is close) and picks the mode and filter width from its shape.
+stays put, and a wheel notch over the waterfall moves one filter width on the band's channel raster. Tapping a labeled signal on the waterfall snaps the dial to its
+measured center (pulled onto the channel raster when it is close) and picks the mode and filter width from its shape.
 
 **Frequency readout (web):** ten digits from 1 GHz to 1 Hz, each its own control — wheel over a digit, click or
 tap its top half for +1 and its bottom half for −1, or focus one and use ↑ ↓ / type a number (the cursor moves to
@@ -121,8 +154,9 @@ is one click on the GHz digit.
 readout follow your finger; the radio retunes once, when you lift it (or release the mouse button). A plain tap
 does the same. Mouse wheel and ← → still step on desktop.
 
-Still to verify in the field: this build compiles in CI but the packet decoders have not yet been exercised
-against a live HackRF (the FLEX and POCSAG decoders are exercised against synthetic frames). The on-screen LOG panel and the once/sec `iqRMS` line are the first thing to check.
+The decoders are exercised both against live signals off the air and against recorded samples from around the
+world, and the encoders are round-tripped against their own receivers. The on-screen LOG panel and the once/sec
+`iqRMS` line are the first thing to check when a signal is not coming through.
 
 ## Web app (WebUSB) — same build as the APK
 
@@ -193,7 +227,9 @@ CI: `android-build.yml` is the compile check for branches and PRs (debug APK as 
 `release.yml` runs on every push to `main`: it builds the APK + AAB, publishes the rolling `latest` GitHub
 release (release-signed when the `ANDROID_KEYSTORE_B64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_PASSWORD`
 secrets exist, debug-signed otherwise), then deploys the web app to GitHub Pages from the same commit. A `v*`
-tag makes a full release instead of `latest`. Play upload is intentionally not wired yet.
+tag makes a full release instead of `latest`. Google Play upload is handled by `android-play.yml`: a push to
+`main` goes to the **internal** track automatically (the commit subject becomes the release notes), and the
+alpha, beta and production tracks are promoted by hand with Run workflow, reusing the same bundle.
 
 ## Field notes
 
