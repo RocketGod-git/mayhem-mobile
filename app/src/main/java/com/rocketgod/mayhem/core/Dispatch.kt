@@ -302,10 +302,10 @@ object Dispatch {
             _lock.value != null -> "LOCKED"
             sc.windows.size > 1 && sc.paused -> "PAUSED · ${sc.idx + 1}/${sc.windows.size}"
             sc.windows.size > 1 -> when (a?.mode) {
-                "hold" -> "${if (autoBand) "AUTO" else "SCAN"} · HOLDING WHERE THE VOICE IS"
-                "survey" -> "AUTO · FIRST PASS · ${sc.idx + 1}/${sc.windows.size} · NEXT ${left(sc.dwellEnd)} s"
+                "hold" -> "${if (autoBand) "ALL BANDS" else "PICKED BANDS"} · HOLDING WHERE THE VOICE IS"
+                "survey" -> "${if (autoBand) "ALL BANDS" else "PICKED BANDS"} · FIRST PASS · ${sc.idx + 1}/${sc.windows.size} · NEXT ${left(sc.dwellEnd)} s"
                 "look" -> "LOOKING AROUND · BACK IN ${left(sc.dwellEnd)} s"
-                else -> "${if (autoBand) "AUTO SCAN" else "SCAN"} · ${sc.idx + 1}/${sc.windows.size} · ${if (sc.found) "STAYING" else "NEXT"} ${left(sc.dwellEnd)} s"
+                else -> "${if (autoBand) "ALL BANDS" else "PICKED BANDS"} · ${sc.idx + 1}/${sc.windows.size} · ${if (sc.found) "STAYING" else "NEXT"} ${left(sc.dwellEnd)} s"
             }
             else -> "HOLDING"
         }

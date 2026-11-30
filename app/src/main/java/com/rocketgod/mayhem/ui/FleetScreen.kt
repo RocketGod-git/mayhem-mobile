@@ -350,7 +350,7 @@ fun FleetScreen(accent: Color) {
         controls = {
             // AUTO scans every band; a tap on a band picks it or drops it, and only the picked ones are scanned
             val picked = if (band == "AUTO") emptyList() else band.split(',')
-            FlSeg(listOf("AUTO") + FleetProcessor.BANDS.map { it.label }, -1, accent, Modifier.fillMaxWidth(),
+            FlSeg(listOf("ALL BANDS") + FleetProcessor.BANDS.map { it.label }, -1, accent, Modifier.fillMaxWidth(),
                 isOn = { i -> if (i == 0) band == "AUTO" else FleetProcessor.BANDS[i - 1].id in picked }) {
                 Apps.setFleetBand(if (it == 0) "AUTO" else FleetProcessor.BANDS[it - 1].id)
             }
