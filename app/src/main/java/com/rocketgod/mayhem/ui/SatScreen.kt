@@ -133,7 +133,7 @@ private fun SatTrack(accent: Color) {
                     .pointerInput(Unit) {
                         detectTapGestures(onPress = {
                             if (Tx.needsPrompt.value) { asking = true; return@detectTapGestures }
-                            if (!Mic.granted(ctx)) { askMic.launch(Manifest.permission.RECORD_AUDIO); return@detectTapGestures }
+                            if (!Mic.granted(ctx)) { if (Mic.firstAsk(ctx)) askMic.launch(Manifest.permission.RECORD_AUDIO) else note = Mic.DENIED; return@detectTapGestures }
                             val up = Sats.uplink()
                             if (up != null) Ham.startPtt(ctx, up.first, up.second)?.let { note = it }
                             tryAwaitRelease()

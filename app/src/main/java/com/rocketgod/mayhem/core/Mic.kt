@@ -21,6 +21,13 @@ object Mic {
     private var thread: Thread? = null
 
     fun granted(ctx: Context) = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    /** True the first time only: the microphone is asked for once, ever, and a no is remembered (Settings can still allow it). */
+    fun firstAsk(ctx: Context): Boolean {
+        val p = ctx.applicationContext.getSharedPreferences("mic", Context.MODE_PRIVATE)
+        if (p.getBoolean("asked", false)) return false
+        p.edit().putBoolean("asked", true).apply(); return true
+    }
+    const val DENIED = "the microphone is not allowed: turn it on in Settings, Apps, Mayhem, Permissions"
 
     @SuppressLint("MissingPermission")
     fun start(ctx: Context): Boolean {

@@ -360,7 +360,7 @@ internal fun HamTransmit(accent: Color) {
                 .then(Modifier.panel(if (p.on) Palette.danger else accent))
                 .pointerInput(Unit) {
                     detectTapGestures(onPress = {
-                        if (!com.rocketgod.mayhem.core.Mic.granted(ctx)) { askMic.launch(Manifest.permission.RECORD_AUDIO); return@detectTapGestures }
+                        if (!com.rocketgod.mayhem.core.Mic.granted(ctx)) { if (com.rocketgod.mayhem.core.Mic.firstAsk(ctx)) askMic.launch(Manifest.permission.RECORD_AUDIO) else note = com.rocketgod.mayhem.core.Mic.DENIED; return@detectTapGestures }
                         Ham.startPtt(ctx)?.let { note = it }
                         tryAwaitRelease()
                         Ham.stopPtt()

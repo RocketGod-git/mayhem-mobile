@@ -104,9 +104,12 @@ object Geo {
         if (c is Activity) request(c) else start(ctx)
     }
 
-    /** Ask once (the result comes back through [start] again from the activity). */
+    /** Ask once, ever: a no is remembered and never asked again (Settings can still allow it). The result comes back through [start] from the activity. */
     fun request(activity: Activity) {
         if (granted(activity)) { start(activity); return }
+        val p = activity.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (p.getBoolean("asked", false)) return
+        p.edit().putBoolean("asked", true).apply()
         ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 7)
     }
 
