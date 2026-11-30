@@ -1809,7 +1809,13 @@ function nudgeDigit(el: HTMLElement, dir: 1 | -1): void {
  *  it in that unit, Enter in MHz (or Hz when it was typed out in full). A digit typed on a keyboard opens it with that
  *  digit already in. */
 function freqEntry(seed = ''): void {
-  openKeypad({ label: 'FREQUENCY', units: FREQ_UNITS, auto: freqAuto, seed, hint: `${+(tunedHz() / 1e6).toFixed(6)} MHz`, onEnter: hz => tune(Math.round(hz)) });
+  openKeypad({ label: 'FREQUENCY', units: FREQ_UNITS, auto: freqAuto, seed, hint: `${+(tunedHz() / 1e6).toFixed(6)} MHz`, onEnter: hz => { tune(Math.round(hz)); manualTuneHold(); } });
+}
+/** A frequency keyed in by hand should stay put. Dispatch (fleet) scans its bands on its own, so a hand-entered
+ *  frequency would be scanned away in half a second (issue #2: 422.100 snapped back to 380); pause the scan so the
+ *  receiver holds where it was put, and the ‹ ❚❚ › control resumes it. Other apps already hold a hand-typed frequency. */
+function manualTuneHold(): void {
+  if (state.app === 'fleet' && !fleetUi.paused) { fleetUi.paused = true; refreshFleet(true); }
 }
 const isAndroid = () => /android/i.test(navigator.userAgent);
 /**
