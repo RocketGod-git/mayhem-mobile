@@ -63,7 +63,9 @@ class FlexnetDecoder(fs: Double) : FmSink {
      * IDs (21-bit words, 18xxxx-1Axxxx in the traffic heard), then a control word whose top byte counts those IDs
      * (0x0B less 4 for each: 0B with none, 07 with one, 03 with two, 1F with three, 1B with four) and whose low byte
      * varies, then data bytes one to a word (00F5xx, 08F4xx, 0806xx), any other words, and a last word that is the same
-     * for every message of the same shape (1DB82B after every three-word message heard, 19B929 after five-word ones).
+     * for every message of the same shape (1DB82B after every three-word message heard, 19B929 after five-word ones) and never turns up
+     * anywhere else in a message (shown as the route word). Over three hours of traffic the first data byte came from about
+     * ten values (shown as the type) and the second never changed for a given ID (shown as the device byte).
      * A message from a short frame (lead word ending 1E) has no control word.
      */
     data class Message(val words: List<Int?>, val ids: List<Int>, val control: Control?, val bytes: List<Int>, val extra: List<Int?>, val last: Int?)
@@ -369,9 +371,11 @@ class FlexnetDecoder(fs: Double) : FmSink {
             if (m != null) {
                 if (m.ids.isNotEmpty()) out += MeshField("IDS", m.ids.joinToString(" ") { hex6(it) })
                 m.control?.let { c -> out += MeshField("CONTROL", "${hex2(c.code)}:${hex2(c.value)} (code, value)" + if (c.idsMatch) "" else " · its ID count does not match") }
-                if (m.bytes.isNotEmpty()) out += MeshField("DATA BYTES", m.bytes.joinToString(" ") { hex2(it) })
+                if (m.bytes.isNotEmpty()) out += MeshField("TYPE", hex2(m.bytes[0]))
+                if (m.bytes.size > 1) out += MeshField("DEVICE BYTE", hex2(m.bytes[1]))
+                if (m.bytes.size > 2) out += MeshField("DATA", m.bytes.drop(2).joinToString(" ") { hex2(it) })
                 if (m.extra.isNotEmpty()) out += MeshField("OTHER WORDS", m.extra.joinToString(" ") { hex6(it) })
-                if (m.last != null) out += MeshField("LAST WORD", hex6(m.last))
+                if (m.last != null) out += MeshField("ROUTE WORD", hex6(m.last))
             }
             out += MeshField("WORDS", b.slots.joinToString(" ") { slotText(it) })
             return out
@@ -381,9 +385,11 @@ class FlexnetDecoder(fs: Double) : FmSink {
             val parts = ArrayList<String>()
             if (m.ids.isNotEmpty()) parts += "IDs " + m.ids.joinToString(" ") { hex6(it) }
             m.control?.let { c -> parts += "control ${hex2(c.code)}:${hex2(c.value)}" + if (c.idsMatch) "" else " (ID count does not match)" }
-            if (m.bytes.isNotEmpty()) parts += "bytes " + m.bytes.joinToString(" ") { hex2(it) }
+            if (m.bytes.isNotEmpty()) parts += "type " + hex2(m.bytes[0])
+            if (m.bytes.size > 1) parts += "device " + hex2(m.bytes[1])
+            if (m.bytes.size > 2) parts += "data " + m.bytes.drop(2).joinToString(" ") { hex2(it) }
             if (m.extra.isNotEmpty()) parts += "then " + m.extra.joinToString(" ") { hex6(it) }
-            if (m.last != null) parts += "last " + hex6(m.last)
+            if (m.last != null) parts += "route " + hex6(m.last)
             return parts.joinToString(" · ")
         }
 
