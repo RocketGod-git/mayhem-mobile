@@ -10883,11 +10883,13 @@ function scheduleList(id: string): void {
   listDue.add(id);
   setTimeout(() => { listDue.delete(id); refreshList(id); }, 150);
 }
+/** Apps whose own refresh writes the lamp (devices, aircraft, cells...); a decoded line must not swap it for its count. */
+const OWN_LAMP = new Set(['btle', 'wlan', 'acars', 'vdl2', 'ert', 'satcom', 'trains', 'hamplus', 'cb', 'gmrs', 'fleet', 'cell', 'atsc', 'lora', 'sondes', 'uat']);
 function refreshList(id: string): void {
   const c = q(`#count-${id}`); if (c) c.textContent = `${counts[id] ?? 0} DECODED`;
   if (id === state.app) {
     const n = counts[id] ?? 0;
-    if (n > 0) setLamp(`${n} DECODED`, 'ok'); else setLamp(state.connected ? 'LISTENING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected);
+    if (!OWN_LAMP.has(id)) { if (n > 0) setLamp(`${n} DECODED`, 'ok'); else setLamp(state.connected ? 'LISTENING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected); }
     // (Repeaters and CB Radio count transmissions, which their own refresh writes here)
     const r = q('#capr'); if (r && id !== 'hamplus' && id !== 'cb' && id !== 'gmrs') r.textContent = n > 0 ? `${n} decoded` : 'nothing decoded yet';
   }
