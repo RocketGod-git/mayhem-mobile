@@ -33,7 +33,10 @@ object CrashReport {
         val app = ctx.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            runCatching { file(app).writeText(report(thread, error)) }
+            // Android itself restarting (its system server died) throws DeadSystemException at whatever app called it
+            // then: not a Mayhem crash, so no report to show on the next launch
+            val systemDied = generateSequence(error) { it.cause?.takeIf { c -> c !== it } }.any { it is android.os.DeadSystemException }
+            if (!systemDied) runCatching { file(app).writeText(report(thread, error)) }
             previous?.uncaughtException(thread, error)
         }
     }
