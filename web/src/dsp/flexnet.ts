@@ -78,7 +78,9 @@ export interface FlexnetBlock {
  * IDs (21-bit words, 18xxxx-1Axxxx in the traffic heard), then a control word whose top byte counts those IDs
  * (0x0B less 4 for each: 0B with none, 07 with one, 03 with two, 1F with three, 1B with four) and whose low byte
  * varies, then data bytes one to a word (00F5xx, 08F4xx, 0806xx), any other words, and a last word that is the same
- * for every message of the same shape (1DB82B after every three-word message heard, 19B929 after five-word ones).
+ * for every message of the same shape (1DB82B after every three-word message heard, 19B929 after five-word ones) and never turns up
+ * anywhere else in a message (shown as the route word). Over three hours of traffic the first data byte came from about
+ * ten values (shown as the type) and the second never changed for a given ID (shown as the device byte).
  * A message from a short frame (lead word ending 1E) has no control word.
  */
 export interface FlexnetMessage {
@@ -380,9 +382,11 @@ export class FlexnetDecoder {
     if (m) {
       if (m.ids.length) out.push({ name: 'IDS', value: m.ids.map(hex6).join(' ') });
       if (m.control) out.push({ name: 'CONTROL', value: `${hex2(m.control.code)}:${hex2(m.control.value)} (code, value)${m.control.idsMatch ? '' : ' · its ID count does not match'}` });
-      if (m.bytes.length) out.push({ name: 'DATA BYTES', value: m.bytes.map(hex2).join(' ') });
+      if (m.bytes.length) out.push({ name: 'TYPE', value: hex2(m.bytes[0]!) });
+      if (m.bytes.length > 1) out.push({ name: 'DEVICE BYTE', value: hex2(m.bytes[1]!) });
+      if (m.bytes.length > 2) out.push({ name: 'DATA', value: m.bytes.slice(2).map(hex2).join(' ') });
       if (m.extra.length) out.push({ name: 'OTHER WORDS', value: m.extra.map(hex6).join(' ') });
-      if (m.last !== null) out.push({ name: 'LAST WORD', value: hex6(m.last) });
+      if (m.last !== null) out.push({ name: 'ROUTE WORD', value: hex6(m.last) });
     }
     out.push({ name: 'WORDS', value: b.slots.map(FlexnetDecoder.slotText).join(' ') });
     return out;
@@ -392,9 +396,11 @@ export class FlexnetDecoder {
     const parts: string[] = [];
     if (m.ids.length) parts.push(`IDs ${m.ids.map(hex6).join(' ')}`);
     if (m.control) parts.push(`control ${hex2(m.control.code)}:${hex2(m.control.value)}${m.control.idsMatch ? '' : ' (ID count does not match)'}`);
-    if (m.bytes.length) parts.push(`bytes ${m.bytes.map(hex2).join(' ')}`);
+    if (m.bytes.length) parts.push(`type ${hex2(m.bytes[0]!)}`);
+    if (m.bytes.length > 1) parts.push(`device ${hex2(m.bytes[1]!)}`);
+    if (m.bytes.length > 2) parts.push(`data ${m.bytes.slice(2).map(hex2).join(' ')}`);
     if (m.extra.length) parts.push(`then ${m.extra.map(hex6).join(' ')}`);
-    if (m.last !== null) parts.push(`last ${hex6(m.last)}`);
+    if (m.last !== null) parts.push(`route ${hex6(m.last)}`);
     return parts.join(' · ');
   }
 
