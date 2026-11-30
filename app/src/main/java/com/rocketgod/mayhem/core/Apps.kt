@@ -368,7 +368,9 @@ object Apps {
         return all.filter { it.lo >= Radio.limits.minHz && it.hi <= Radio.limits.maxHz }.ifEmpty { all }
     }
     private fun cellSurvey(first: Boolean = false, bandIdx: Int = _cellScan.value.bandIdx) {
-        val bands = cellBands(); val b = bands[bandIdx % bands.size]; val use = 0.8 * cellRate()
+        val bands = cellBands(); val b = bands[bandIdx % bands.size]; val rate = cellRate()
+        // with a HackRF the windows overlap enough for the 5G search to see every sync raster point (an SSB is 3.6 or 7.2 MHz wide)
+        val use = if (rate >= 3_840_000) minOf(0.8 * rate, 0.94 * rate - (if (b.hi > 2_300_000_000L) 7.2e6 else 3.6e6)) else 0.8 * rate
         val n = maxOf(1, Math.ceil((b.hi - b.lo) / use).toInt())
         val w = (0 until n).map { i -> Math.round(if (n == 1) (b.lo + b.hi) / 2.0 else b.lo + use / 2 + i * ((b.hi - b.lo - use) / (n - 1))) }
         cellProfile = com.rocketgod.mayhem.core.cell.newProfile(b.lo, b.hi)

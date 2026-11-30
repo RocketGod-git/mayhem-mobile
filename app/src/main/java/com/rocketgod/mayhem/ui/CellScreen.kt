@@ -74,6 +74,7 @@ import com.rocketgod.mayhem.core.cell.parseWarningArea
 import com.rocketgod.mayhem.core.cell.CELL_BANDS
 import com.rocketgod.mayhem.core.cell.CellDetail
 import com.rocketgod.mayhem.core.cell.CellRow
+import com.rocketgod.mayhem.core.cell.NrRow
 import com.rocketgod.mayhem.core.cell.FeedRow
 import com.rocketgod.mayhem.core.cell.CellSnap
 import com.rocketgod.mayhem.core.cell.FieldGroup
@@ -86,6 +87,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 
 private val CL_VIEWS = listOf("MESSAGES", "CELLS", "NEIGHBORS", "PAGING", "LOG")
@@ -228,7 +230,7 @@ fun CellScreen(accent: Color) {
 
     @Composable
     fun switcher(withFull: Boolean, modifier: Modifier = Modifier) {
-        val counts = listOf(if (groups.isNotEmpty()) "· ${groups.size} ALERT${if (groups.size == 1) "" else "S"}" else "${s?.feed?.size ?: 0}", "${s?.cells?.size ?: 0}", "$nbCount", "${s?.paging?.total ?: 0}", "")
+        val counts = listOf(if (groups.isNotEmpty()) "· ${groups.size} ALERT${if (groups.size == 1) "" else "S"}" else "${s?.feed?.size ?: 0}", "${(s?.cells?.size ?: 0) + (s?.nr?.size ?: 0)}", "$nbCount", "${s?.paging?.total ?: 0}", "")
         Row(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.Top) {
             ClSeg(tabs.map { "${CL_VIEWS[it]} ${counts[it]}".trim() }, tabs.indexOf(view), accent, Modifier.weight(1f)) { view = tabs[it] }
             ToggleBox("EXPORT", false, accent) { export() }
@@ -301,8 +303,11 @@ fun CellScreen(accent: Color) {
             val gap = Arrangement.spacedBy(d.dp(9f))
             when (view) {
                 0 -> alertList(Modifier.fillMaxSize(), true)
-                1 -> if (s == null || s!!.cells.isEmpty()) EmptyState("cellcards", Modifier.fillMaxSize().panel(), accent)
-                    else LazyColumn(Modifier.fillMaxSize(), verticalArrangement = gap) { items(s!!.cells, key = { it.key }) { c -> CellCard(c, s!!, now, sel == c.key, accent, ::pick) } }
+                1 -> if (s == null || (s!!.cells.isEmpty() && s!!.nr.isEmpty())) EmptyState("cellcards", Modifier.fillMaxSize().panel(), accent)
+                    else LazyColumn(Modifier.fillMaxSize(), verticalArrangement = gap) {
+                        items(s!!.cells, key = { it.key }) { c -> CellCard(c, s!!, now, sel == c.key, accent, ::pick) }
+                        items(s!!.nr, key = { "nr:" + it.key }) { c -> NrCard(c, now, accent) }
+                    }
                 2 -> NeighborList(s, now, accent, Modifier.fillMaxSize(), ::pick)
                 3 -> PagingList(s, now, accent, Modifier.fillMaxSize())
                 else -> LogList(if (paused) heldLog else logSnap.lines, Modifier.fillMaxSize(), empty = "watching for LTE cells…", total = if (paused) null else logSnap.total, accent = accent)
@@ -361,7 +366,7 @@ fun CellScreen(accent: Color) {
 private fun CellHead(s: CellSnap?, scan: Apps.CellScan, freq: Long, kind: Radio.Kind, alerts: Int, now: Long, accent: Color, banner: String, onBanner: () -> Unit) {
     val d = rememberDims()
     val (cap, tone) = capability(kind); val band = clBandAt(freq)
-    val cells = s?.cells.orEmpty(); val carriers = cells.map { Math.round(it.hz / 1e5) }.toSet().size
+    val cells = s?.cells.orEmpty(); val nr = s?.nr.orEmpty(); val carriers = cells.map { Math.round(it.hz / 1e5) }.toSet().size
     val sibs = cells.sumOf { it.sibs.size + (if (it.summary != null) 1 else 0) }
     val auto = if (Apps.cellBand.value == "AUTO") "AUTO · " else ""
     val status = when (scan.phase) {
@@ -371,12 +376,14 @@ private fun CellHead(s: CellSnap?, scan: Apps.CellScan, freq: Long, kind: Radio.
     }
     val on = scan.phase == "dwell" || scan.phase == "stay"
     val here = cells.filter { it.hz == freq && now - it.lastMs < 10_000 }
+    val nrHere = nr.filter { abs(it.hz - freq) < (s?.rate ?: 0) / 2.0 && now - it.lastMs < 10_000 }
     Column(verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         if (banner.isNotEmpty()) Text("$banner · VIEW", color = Color.White, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f), letterSpacing = 1.5.sp,
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(d.dp(10f))).background(Palette.danger).clickable { onBanner() }.padding(horizontal = d.dp(10f), vertical = d.dp(8f)))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("${if (band != null) "${band.label} · " else ""}${clMhz(freq)} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 2.sp, maxLines = 1)
             Text((if (here.isNotEmpty()) here.joinToString(" · ") { "PCI ${it.pci}" } else if (s?.lte == true) "LTE heard, reading the MIB" else "no LTE cell on this center") +
+                (if (nrHere.isNotEmpty()) " · 5G " + nrHere.joinToString(", ") { "n${it.band} PCI ${it.pci}" } else "") +
                 (if ((s?.cpuMs ?: 0) > 0) " · ${s!!.cpuMs} ms per block" else ""),
                 color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             val pc = if (on) Palette.ok else Palette.muted
@@ -387,7 +394,7 @@ private fun CellHead(s: CellSnap?, scan: Apps.CellScan, freq: Long, kind: Radio.
         Text(cap, color = tc, fontFamily = Mono, fontSize = d.sp(9.5f), lineHeight = d.sp(13f),
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(d.dp(8f))).border(1.dp, tc.copy(alpha = 0.45f), RoundedCornerShape(d.dp(8f))).padding(horizontal = d.dp(8f), vertical = d.dp(5f)))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            for ((n, l) in listOf("$alerts" to "ALERTS", "${cells.size}" to "CELLS", "$carriers" to "CARRIERS", "$sibs" to "SIBS", "${s?.tbOk ?: 0}" to "BLOCKS")) {
+            for ((n, l) in listOf("$alerts" to "ALERTS", "${cells.size}" to "CELLS", "${nr.size}" to "5G CELLS", "$carriers" to "CARRIERS", "$sibs" to "SIBS", "${s?.tbOk ?: 0}" to "BLOCKS")) {
                 val al = l == "ALERTS" && alerts > 0
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(d.dp(10f))).background(if (al) Palette.danger.copy(alpha = 0.12f) else Palette.surface)
                     .border(1.dp, if (al) Palette.danger else accent.copy(alpha = 0.25f), RoundedCornerShape(d.dp(10f))).padding(vertical = d.dp(5f)), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -581,6 +588,52 @@ private fun CellCard(c: CellRow, s: CellSnap, now: Long, selected: Boolean, acce
                 if (!c.fullBand && sm == null && c.mib != null) add((if (c.nrb > s.maxRb && Apps.cellRtl()) "MIB ONLY · CARRIER WIDER THAN THE SPAN" else "MIB ONLY") to Palette.muted)
             }
             if (flags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) { for ((t, col) in flags) ClPill(t, col) }
+        }
+    }
+}
+
+/** A 5G NR cell: what its SS/PBCH block and MIB say (web: nrCard). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NrCard(c: NrRow, now: Long, accent: Color) {
+    val d = rememberDims()
+    val live = now - c.lastMs < 10_000; val m = c.mib
+    val shape = RoundedCornerShape(d.dp(14f))
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).alpha(if (live) 1f else 0.72f).clip(shape).background(Brush.linearGradient(listOf(accent.copy(alpha = 0.10f), Palette.surface)))
+        .border(1.dp, accent.copy(alpha = 0.35f), shape)) {
+        Box(Modifier.width(d.dp(4f)).fillMaxHeight().background(accent))
+        Column(Modifier.weight(1f).padding(d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(7f))) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
+                Text("n${c.band} 5G", color = Color(0xFF05080A), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(10f), letterSpacing = 1.2.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(d.dp(6f))).background(accent).padding(horizontal = d.dp(7f), vertical = d.dp(4f)))
+                Column(Modifier.weight(1f)) {
+                    Text("5G NR · PCI ${c.pci}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 2)
+                    Text("%.2f MHz · GSCN %d · %d kHz SSB".format(Locale.US, c.hz / 1e6, c.gscn, c.scs / 1000), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
+                    Box(Modifier.size(d.dp(8f)).background(if (live) Palette.ok else Palette.muted, CircleShape))
+                    Text(if (live) "LIVE" else clAgo(now - c.lastMs), color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
+                }
+            }
+            val kv = buildList {
+                add("PCI" to "${c.pci}"); add("SSB" to c.ssbs.joinToString(", ")); add("SNR" to "%.0f dB".format(Locale.US, c.snrDb)); add("SFN" to (m?.sfn?.toString() ?: "-"))
+                if (m != null) {
+                    add("CORESET#0" to (if (m.sib1) "${m.coreset0} / SS ${m.searchSpace0}" else "-")); add("COMMON SCS" to "${m.scsCommon} kHz"); add("kSSB" to "${m.kSsb}")
+                    add("DMRS A" to "${m.dmrsTypeAPos}"); add("RESELECTION" to (if (m.intraFreqReselection) "allowed" else "not allowed"))
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(14f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+                for ((k, v) in kv) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalAlignment = Alignment.CenterVertically) {
+                    Text(k, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
+                    Text(v, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
+                }
+            }
+            val flags = buildList {
+                if (m?.barred == true) add("BARRED")
+                if (m != null && !m.sib1) add("NO SIB1 ON THIS BLOCK")
+                if (m == null) add("PCI ONLY · MIB NOT READ YET")
+            }
+            if (flags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) { for (t in flags) ClPill(t, Palette.muted) }
         }
     }
 }

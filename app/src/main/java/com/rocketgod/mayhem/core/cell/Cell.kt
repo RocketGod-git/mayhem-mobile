@@ -56,8 +56,19 @@ data class CellSnap(
     val feed: List<FeedRow> = emptyList(),
     /** Paging records heard, newest first, and the identities by how often they were paged. */
     val paging: PagingSnap = PagingSnap(0, emptyList(), emptyList(), PagingFlags(0, 0, 0, 0)),
+    /** 5G NR cells (SSB search on the sync raster), newest first. */
+    val nr: List<NrRow> = emptyList(),
 )
 data class OffCenter(val hz: Long, val pci: Int, val ms: Long)
+/** A 5G NR cell: an SS/PBCH block on the sync raster (GSCN) with its PCI, and the MIB when the PBCH decoded. */
+data class NrRow(
+    val key: String, val gscn: Int, val hz: Double, val band: Int, val scs: Int, val pci: Int, val ssbIndex: Int, val ssbs: List<Int>, val lmax: Int,
+    val snrDb: Double, val cfoHz: Int, val firstMs: Long, val lastMs: Long, val count: Int, val mibCount: Int, val mibMs: Long, val mib: NrMib?,
+)
+/** An NR MIB in one line, for the log. */
+fun nrMibText(band: Int, m: NrMib, ssb: Int): String = listOf("n$band", "SSB $ssb", "SFN ${m.sfn}", "${m.scsCommon} kHz common", if (m.barred) "BARRED" else "not barred",
+    if (m.sib1) "SIB1 at CORESET#0 ${m.coreset0}, search space ${m.searchSpace0}" else "no SIB1 here (kSSB ${m.kSsb})", "DMRS type A pos ${m.dmrsTypeAPos}",
+    if (m.intraFreqReselection) "intra-freq reselection allowed" else "intra-freq reselection not allowed").joinToString(" · ")
 data class CellDetail(val key: String, val mib: Mib?, val sib1: Obj?, val sib1Hex: String, val sibs: List<SibRec>)
 
 private class Timing(val abs: Double, val sfn: Int)
@@ -84,6 +95,19 @@ private val RASTER = intArrayOf(100_000, -100_000, 200_000, -200_000, 300_000, -
 private fun duplexPss(num: Numerology, tdd: Boolean): Int { if (!tdd) return num.pssOffset; val (o, cp) = num.symbol(2); return num.subframe + o + cp }
 private fun sssLag(num: Numerology, tdd: Boolean) = if (tdd) 3 * num.nfft + 2 * num.cpn + num.cp0 else num.nfft + num.cpn
 private fun round1(x: Double) = Math.round(x * 10) / 10.0
+private fun nrJson(r: NrRow): JSONObject = JSONObject().put("key", r.key).put("gscn", r.gscn).put("hz", r.hz).put("band", r.band).put("scs", r.scs).put("pci", r.pci)
+    .put("ssbIndex", r.ssbIndex).put("ssbs", JSONArray(r.ssbs)).put("lmax", r.lmax).put("snrDb", r.snrDb).put("cfoHz", r.cfoHz).put("firstMs", r.firstMs).put("lastMs", r.lastMs)
+    .put("count", r.count).put("mibCount", r.mibCount).put("mibMs", r.mibMs)
+    .put("mib", r.mib?.let { m -> JSONObject().put("sfn", m.sfn).put("halfFrame", m.halfFrame).put("scsCommon", m.scsCommon).put("kSsb", m.kSsb).put("dmrsTypeAPos", m.dmrsTypeAPos)
+        .put("coreset0", m.coreset0).put("searchSpace0", m.searchSpace0).put("barred", m.barred).put("intraFreqReselection", m.intraFreqReselection).put("sib1", m.sib1) } ?: JSONObject.NULL)
+private fun nrOf(o: JSONObject): NrRow {
+    val sb = o.optJSONArray("ssbs") ?: JSONArray()
+    val m = o.optJSONObject("mib")?.let { NrMib(it.optInt("sfn"), it.optInt("halfFrame"), it.optInt("scsCommon", 15), it.optInt("kSsb"), it.optInt("dmrsTypeAPos", 2),
+        it.optInt("coreset0"), it.optInt("searchSpace0"), it.optBoolean("barred"), it.optBoolean("intraFreqReselection"), it.optBoolean("sib1")) }
+    return NrRow(o.getString("key"), o.getInt("gscn"), o.getDouble("hz"), o.getInt("band"), o.optInt("scs", 15_000), o.getInt("pci"), o.optInt("ssbIndex"),
+        (0 until sb.length()).map { sb.getInt(it) }, o.optInt("lmax", 4), o.optDouble("snrDb", 0.0), o.optInt("cfoHz"), o.optLong("firstMs"), o.optLong("lastMs"),
+        o.optInt("count"), o.optInt("mibCount"), o.optLong("mibMs"), m)
+}
 private val FLAG_TEXT = mapOf("SI CHANGE" to "system information is changing (systemInfoModification)", "ETWS" to "ETWS notification on SIB10/11 (etws-Indication)",
     "CMAS" to "CMAS notification on SIB12 (cmas-Indication)", "EAB CHANGE" to "access barring parameters changing (eab-ParamModification)")
 
@@ -95,6 +119,10 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
     /** Live radio: skip input in proportion to the CPU a block took. Off for recordings, which wait for the decoder. */
     var realtime = true
     private val cells = LinkedHashMap<String, Cell>()
+    /** 5G NR cells by GSCN and PCI. */
+    private val nr = LinkedHashMap<String, NrRow>()
+    /** Frequency error of the radio in ppm, from the last cell locked (LTE or NR), used to place the NR search. */
+    private var ppm = 0.0; private var ppmKnown = false; private var nrCenter = Long.MIN_VALUE; private var nrMs = 0L
     val warnings = WarningAssembler()
     /** Every MIB and SIB as one readable row, repeats folded. */
     val feed = MessageFeed()
@@ -193,6 +221,8 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
         val now = now(); val fs = rate
         blocks++; lastBlockMs = now; dirty = true
         spectrum(xr, xi)
+        // 5G NR: once on each new center, then every 5 s while it stays
+        if (centerHz != nrCenter || now - nrMs > 5000) { nrCenter = centerHz; nrMs = now; nrBlock(xr, xi, now) }
         if (!integerD) { nextAbs = abs + fs; return }
         var (yr, yi) = toLow(xr, xi)
         if (yr === xr) { yr = xr.copyOf(); yi = xi.copyOf() }
@@ -217,7 +247,7 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
                         cell.mib = r.mib; cell.mibMs = now; cell.lastMs = now; cell.mibCount++; cell.snrDb = r.snr; cell.levelDb = r.level; cell.cfoHz = frac + h.cfo; cell.pssScore = h.score
                         mibRow(cell, now)
                         found.add(Found(cell, map, evenSf0, tdd, r.h))
-                        cfo = frac + h.cfo; cfoKnown = true
+                        cfo = frac + h.cfo; cfoKnown = true; ppm = cfo / centerHz * 1e6; ppmKnown = true
                     }
                     if (found.any { it.map === map }) break
                 }
@@ -342,7 +372,7 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
         val old = c.key; val key = "${Math.round(hz / 1e5)}:${c.pci}"
         cells.remove(old)
         c.key = key; c.hz = hz; c.timing = null; c.pending.clear()
-        bandOf(hz)?.let { c.band = it.bands[0] }
+        bandOf(hz)?.bands?.firstOrNull()?.let { c.band = it }
         c.earfcn = c.band?.let { dlEarfcnForMhz(it, hz / 1e6) }
         cells[key] = c
         feed.rekey(old, key, hz)
@@ -595,6 +625,32 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
         profile = CellProfile(centerHz - usable / 2, step, db)
     }
 
+    /** SSB search over the raster points of the NR bands in the span (a HackRF rate; 1.92 MS/s holds no SSB). */
+    private fun nrBlock(xr: FloatArray, xi: FloatArray, now: Long) {
+        if (rate < 3_840_000) return
+        val cands = nrCandidates(centerHz.toDouble(), rate.toDouble(), if (cellRegion == "INTL") NR_BANDS_INTL else NR_BANDS_AMERICAS)
+        if (cands.isEmpty()) return
+        // with no lock yet, a few ppm either way too (30 kHz blocks at 3.7 GHz are lost past about 3 ppm)
+        val tries = if (ppmKnown) doubleArrayOf(ppm) else if (centerHz > 2_300_000_000L) doubleArrayOf(0.0, -4.0, 4.0, -8.0, 8.0) else doubleArrayOf(0.0)
+        for (p in tries) {
+            val hits = nrSearch(xr, xi, rate.toDouble(), centerHz.toDouble(), cands, p)
+            for (h in hits) {
+                val key = "${h.gscn}:${h.pci}"
+                val old = nr[key]
+                if (old == null) version++
+                val ssbs = ((old?.ssbs ?: emptyList()) + h.ssbIndex).distinct().sorted()
+                val om = old?.mib
+                val mibChanged = h.mib != null && (om == null || om.barred != h.mib.barred || om.kSsb != h.mib.kSsb || om.coreset0 != h.mib.coreset0 || om.searchSpace0 != h.mib.searchSpace0)
+                nr[key] = NrRow(key, h.gscn, h.hz, h.band, h.scs, h.pci, h.ssbIndex, ssbs, h.lmax, round1(h.snrDb), Math.round(h.cfoHz).toInt(), old?.firstMs ?: now, now,
+                    (old?.count ?: 0) + 1, (old?.mibCount ?: 0) + (if (h.mib != null) 1 else 0), if (h.mib != null) now else (old?.mibMs ?: 0L), h.mib ?: om)
+                if (mibChanged) { version++; addLog(now, Math.round(h.hz), h.pci, "NR MIB", nrMibText(h.band, h.mib!!, h.ssbIndex), "") }
+                // the offset of a decoded block is a good ppm reading when no LTE cell has given one
+                if (h.mib != null && !cfoKnown) { ppm = p + h.cfoHz / h.hz * 1e6; ppmKnown = true }
+            }
+            if (hits.isNotEmpty()) break
+        }
+    }
+
     private fun addLog(ms: Long, hz: Long, pci: Int, kind: String, text: String, hex: String) {
         log.add(LogRow(ms, hz, pci, kind, text, hex))
         version++
@@ -631,6 +687,7 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
         profile, floorDb,
         cells.values.sortedByDescending { it.lastMs }.map { row(it) }, warnings.messages(), log.takeLast(300).toList(), dci, tbOkAll, pss, offCenter, feed.take(400),
         paging.snapshot(),
+        nr.values.sortedByDescending { it.lastMs },
     )
     /** Every decoded field of one cell, for its detail view. */
     @Synchronized
@@ -674,7 +731,8 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
             .put("sibs", JSONArray(c.sibs.values.map { JSONObject().put("name", it.name).put("si", it.si).put("ms", it.ms).put("count", it.count).put("hex", it.hex) }))
             .put("siGot", JSONArray(c.siGot.entries.map { JSONArray().put(it.key).put(JSONObject().put("ms", it.value.ms).put("count", it.value.count)) })))
         val logs = JSONArray(log.takeLast(500).map { JSONObject().put("ms", it.ms).put("hz", it.hz).put("pci", it.pci).put("kind", it.kind).put("text", it.text).put("hex", it.hex) })
-        return JSONObject().put("v", 1).put("cells", cs).put("alerts", JSONArray(warnings.messages().map { warningJson(it) })).put("log", logs).put("feed", JSONArray(feed.take(600).map { MessageFeed.json(it) })).toString()
+        return JSONObject().put("v", 1).put("cells", cs).put("alerts", JSONArray(warnings.messages().map { warningJson(it) })).put("log", logs).put("feed", JSONArray(feed.take(600).map { MessageFeed.json(it) }))
+            .put("nr", JSONArray(nr.values.map { nrJson(it) })).toString()
     }
     /** Brings back what an earlier session heard; decoded values are rebuilt from the kept transport blocks. */
     @Synchronized
@@ -709,6 +767,8 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
         warnings.restore((0 until al.length()).mapNotNull { runCatching { warningOf(al.getJSONObject(it)) }.getOrNull() })
         val fd = s.optJSONArray("feed") ?: JSONArray()
         feed.restore((0 until fd.length()).mapNotNull { runCatching { MessageFeed.of(fd.getJSONObject(it)) }.getOrNull() })
+        val nj = s.optJSONArray("nr") ?: JSONArray()
+        for (i in 0 until nj.length()) runCatching { val r = nrOf(nj.getJSONObject(i)); if (!nr.containsKey(r.key)) nr[r.key] = r }
         mergeDuplicates()
         val lg = s.optJSONArray("log") ?: JSONArray()
         if (log.isEmpty()) for (i in 0 until lg.length()) runCatching { val o = lg.getJSONObject(i); log.add(LogRow(o.getLong("ms"), o.getLong("hz"), o.getInt("pci"), o.getString("kind"), o.getString("text"), o.optString("hex"))) }
@@ -737,12 +797,12 @@ class CellProcessor(private val packets: PacketLog? = null) : IqProcessor {
         val pj = JSONObject().put("total", pg.total)
             .put("ids", JSONArray(pg.ids.map { JSONObject().put("type", it.type).put("id", it.id).put("domain", it.domain).put("count", it.count).put("firstMs", it.firstMs).put("lastMs", it.lastMs).put("cells", JSONArray(it.cells)) }))
             .put("rows", JSONArray(pg.rows.map { JSONObject().put("ms", it.ms).put("lastMs", it.lastMs).put("cell", it.cell).put("pci", it.pci).put("type", it.type).put("id", it.id).put("domain", it.domain).put("count", it.count) }))
-        val json = JSONObject().put("exported", isoUtc(now())).put("cells", cs).put("alerts", JSONArray(s.alerts.map { warningJson(it) })).put("paging", pj).toString(1)
+        val json = JSONObject().put("exported", isoUtc(now())).put("cells", cs).put("nr", JSONArray(s.nr.map { nrJson(it) })).put("alerts", JSONArray(s.alerts.map { warningJson(it) })).put("paging", pj).toString(1)
         return csv.toString() to json
     }
     /** Forgets the cells, the log and the paging; the alerts stay until clearAlerts(). */
     @Synchronized
-    fun clear() { cells.clear(); feed.clear(); paging.clear(); log.clear(); dci = 0; tbOkAll = 0; version++; packets?.clear(); post(true) }
+    fun clear() { cells.clear(); nr.clear(); feed.clear(); paging.clear(); log.clear(); dci = 0; tbOkAll = 0; version++; packets?.clear(); post(true) }
     @Synchronized
     fun clearAlerts() { warnings.clear(); version++; post(true) }
 

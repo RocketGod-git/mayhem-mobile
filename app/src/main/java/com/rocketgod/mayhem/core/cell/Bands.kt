@@ -7,7 +7,8 @@ import kotlin.math.roundToLong
  * LTE downlink presets, low to high, for two regions (36.101 Table 5.5-1 operating bands, Table 5.7.3-1 EARFCN), and
  * carrier finding from a stitched power profile: a downlink carrier is a flat block of 1.08, 2.7, 4.5, 9, 13.5 or
  * 18 MHz occupied (N_RB x 180 kHz) whose center sits on the 100 kHz raster.
- * AMERICAS: the US bands (B29 is downlink only, B48 is the CBRS TDD band). INTL: Europe, Africa, the Middle East and
+ * AMERICAS: the US bands (B29 is downlink only, B48 is the CBRS TDD band). n77 and n78 are 5G only (no LTE there):
+ * the sweep visits them for the 5G search. INTL: Europe, Africa, the Middle East and
  * most of Asia and Oceania (B28 as Europe uses it, 758 to 788 MHz; B32 is downlink only; B38 and B40 are TDD).
  * (web: dsp/cell/bands.ts)
  */
@@ -25,6 +26,7 @@ private val AMERICAS = listOf(
     BandPreset("B30", "B30", listOf(30), 2_350_000_000, 2_360_000_000, false),
     BandPreset("B41", "B41 TDD", listOf(41), 2_496_000_000, 2_690_000_000, true),
     BandPreset("B48", "B48 CBRS", listOf(48), 3_550_000_000, 3_700_000_000, true),
+    BandPreset("N77", "n77 5G", emptyList(), 3_450_000_000, 3_980_000_000, true),
 )
 private val INTL = listOf(
     BandPreset("B28", "B28", listOf(28), 758_000_000, 788_000_000, false),
@@ -37,6 +39,7 @@ private val INTL = listOf(
     BandPreset("B40", "B40 TDD", listOf(40), 2_300_000_000, 2_400_000_000, true),
     BandPreset("B38", "B38 TDD", listOf(38), 2_570_000_000, 2_620_000_000, true),
     BandPreset("B7", "B7", listOf(7), 2_620_000_000, 2_690_000_000, false),
+    BandPreset("N78", "n78 5G", emptyList(), 3_300_000_000, 3_800_000_000, true),
 )
 /** The band plan AUTO sweeps: "AMERICAS" or "INTL". */
 @Volatile var cellRegion = "AMERICAS"
