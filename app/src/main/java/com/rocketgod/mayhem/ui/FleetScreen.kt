@@ -348,7 +348,10 @@ fun FleetScreen(accent: Color) {
             else Lamp("LISTENING", Palette.accent2, blink = true)
         },
         controls = {
-            FlSeg(listOf("AUTO") + FleetProcessor.BANDS.map { it.label }, (listOf("AUTO") + FleetProcessor.BANDS.map { it.id }).indexOf(band), accent, Modifier.fillMaxWidth()) {
+            // AUTO scans every band; a tap on a band picks it or drops it, and only the picked ones are scanned
+            val picked = if (band == "AUTO") emptyList() else band.split(',')
+            FlSeg(listOf("AUTO") + FleetProcessor.BANDS.map { it.label }, -1, accent, Modifier.fillMaxWidth(),
+                isOn = { i -> if (i == 0) band == "AUTO" else FleetProcessor.BANDS[i - 1].id in picked }) {
                 Apps.setFleetBand(if (it == 0) "AUTO" else FleetProcessor.BANDS[it - 1].id)
             }
             if (kind != Radio.Kind.RTLSDR) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
@@ -1656,12 +1659,12 @@ private fun CardReports(reports: List<com.rocketgod.mayhem.core.fleet.UnitReport
 /** Choices sized to their labels that wrap onto another line rather than clip. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FlSeg(labels: List<String>, selected: Int, accent: Color, modifier: Modifier, onPick: (Int) -> Unit) {
+private fun FlSeg(labels: List<String>, selected: Int, accent: Color, modifier: Modifier, isOn: (Int) -> Boolean = { it == selected }, onPick: (Int) -> Unit) {
     val d = rememberDims()
     val shape = RoundedCornerShape(d.dp(9f))
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         labels.forEachIndexed { i, label ->
-            val on = i == selected
+            val on = isOn(i)
             Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
                 modifier = Modifier.clip(shape).background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape).clickable { onPick(i) }
                     .padding(horizontal = d.dp(10f), vertical = d.dp(7f)))

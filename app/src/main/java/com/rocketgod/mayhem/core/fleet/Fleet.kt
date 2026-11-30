@@ -2674,7 +2674,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         fun windows(band: String, rate: Int): List<Window> {
             val use = rate * 0.8; val out = ArrayList<Window>()
             for (b in BANDS) {
-                if (band != "AUTO" && band != b.id) continue
+                if (band != "AUTO" && b.id !in band.split(',')) continue
                 val n = max(1, ceil((b.hi - b.lo) / use).toInt())
                 for (i in 0 until n) out.add(Window(b.id, (if (n == 1) (b.lo + b.hi) / 2.0 else b.lo + use / 2 + i * ((b.hi - b.lo - use) / (n - 1))).roundToLong() + 3_125))
             }

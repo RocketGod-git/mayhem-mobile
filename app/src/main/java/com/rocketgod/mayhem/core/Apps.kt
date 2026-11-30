@@ -283,7 +283,7 @@ object Apps {
     }
     /** Dispatch: P25, DMR, TETRA and NXDN trunked systems and their calls, every carrier in the span at once. */
     val fleetLog = PacketLog(); val fleet = com.rocketgod.mayhem.core.fleet.FleetProcessor(fleetLog)
-    /** AUTO or one band id from [com.rocketgod.mayhem.core.fleet.FleetProcessor.BANDS]. */
+    /** AUTO, or the band ids picked from [com.rocketgod.mayhem.core.fleet.FleetProcessor.BANDS], comma-separated (web: loadFleetBands). */
     private val _fleetBand = MutableStateFlow("AUTO")
     val fleetBand: StateFlow<String> = _fleetBand.asStateFlow()
     private val _fleetSpan = MutableStateFlow(8_000_000)
@@ -297,7 +297,16 @@ object Apps {
         return if (Radio.canSample(Radio.limits, 2_400_000)) 2_400_000 else 2_000_000
     }
     private fun fleetWindows() = com.rocketgod.mayhem.core.fleet.FleetProcessor.windows(_fleetBand.value, fleetRate())
-    fun setFleetBand(b: String) { _fleetBand.value = b; if (playing() == MayhemApp.FLEET) Dispatch.restart(fleetWindows()) }
+    fun fleetPicked(): List<String> = _fleetBand.value.let { if (it == "AUTO") emptyList() else it.split(',') }
+    /** AUTO clears the picks; a band toggles in or out, in the bands' own order. Kept between visits. */
+    fun setFleetBand(b: String) {
+        val picked = fleetPicked().toMutableSet()
+        if (b == "AUTO") picked.clear() else if (!picked.remove(b)) picked.add(b)
+        val ids = com.rocketgod.mayhem.core.fleet.FleetProcessor.BANDS.map { it.id }.filter { it in picked }
+        _fleetBand.value = if (ids.isEmpty()) "AUTO" else ids.joinToString(",")
+        runCatching { cellPrefs?.edit()?.putString("fleetBands", if (ids.isEmpty()) "" else _fleetBand.value)?.apply() }
+        if (playing() == MayhemApp.FLEET) Dispatch.restart(fleetWindows())
+    }
     fun setFleetSpan(r: Int) {
         _fleetSpan.value = r
         if (playing() != MayhemApp.FLEET) return
@@ -484,6 +493,9 @@ object Apps {
         cellPrefs = ctx.getSharedPreferences("mayhem", Context.MODE_PRIVATE)
         val r = cellWantRegion()
         com.rocketgod.mayhem.core.cell.cellRegion = r; _cellRegion.value = r
+        val known = com.rocketgod.mayhem.core.fleet.FleetProcessor.BANDS.map { it.id }
+        val saved = cellPrefs?.getString("fleetBands", "").orEmpty().split(',').filter { it in known }
+        _fleetBand.value = if (saved.isEmpty()) "AUTO" else saved.joinToString(",")
     }
 
     /** The fastest LoRa rate this radio delivered every sample at, this run (0: not limited), and when it last stepped. */
