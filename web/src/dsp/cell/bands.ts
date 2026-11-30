@@ -2,7 +2,8 @@
  * LTE downlink presets, low to high, for two regions (36.101 Table 5.5-1 operating bands, Table 5.7.3-1 EARFCN), and
  * carrier finding from a stitched power profile: a downlink carrier is a flat block of 1.08, 2.7, 4.5, 9, 13.5 or
  * 18 MHz occupied (N_RB x 180 kHz) whose center sits on the 100 kHz raster.
- * AMERICAS: the US bands (B29 is downlink only, B48 is the CBRS TDD band). INTL: Europe, Africa, the Middle East and
+ * AMERICAS: the US bands (B29 is downlink only, B48 is the CBRS TDD band). n77 and n78 are 5G only (no LTE there):
+ * the sweep visits them for the 5G search. INTL: Europe, Africa, the Middle East and
  * most of Asia and Oceania (B28 as Europe uses it, 758 to 788 MHz; B32 is downlink only; B38 and B40 are TDD).
  */
 export interface BandPreset { id: string; label: string; bands: number[]; lo: number; hi: number; tdd: boolean }
@@ -19,6 +20,7 @@ const AMERICAS: BandPreset[] = [
   { id: 'B30', label: 'B30', bands: [30], lo: 2350e6, hi: 2360e6, tdd: false },
   { id: 'B41', label: 'B41 TDD', bands: [41], lo: 2496e6, hi: 2690e6, tdd: true },
   { id: 'B48', label: 'B48 CBRS', bands: [48], lo: 3550e6, hi: 3700e6, tdd: true },
+  { id: 'N77', label: 'n77 5G', bands: [], lo: 3450e6, hi: 3980e6, tdd: true },
 ];
 const INTL: BandPreset[] = [
   { id: 'B28', label: 'B28', bands: [28], lo: 758e6, hi: 788e6, tdd: false },
@@ -31,6 +33,7 @@ const INTL: BandPreset[] = [
   { id: 'B40', label: 'B40 TDD', bands: [40], lo: 2300e6, hi: 2400e6, tdd: true },
   { id: 'B38', label: 'B38 TDD', bands: [38], lo: 2570e6, hi: 2620e6, tdd: true },
   { id: 'B7', label: 'B7', bands: [7], lo: 2620e6, hi: 2690e6, tdd: false },
+  { id: 'N78', label: 'n78 5G', bands: [], lo: 3300e6, hi: 3800e6, tdd: true },
 ];
 export const CELL_REGIONS: Record<CellRegion, BandPreset[]> = { AMERICAS, INTL };
 /** The bands of the region in use (the page and the worker each set it). */

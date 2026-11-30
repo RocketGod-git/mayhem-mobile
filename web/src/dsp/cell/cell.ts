@@ -19,7 +19,8 @@ import { allocation, tbsSi, pdschLlr, TbDecoder } from './pdsch.js';
 import { decodeBcchDlSch, messageParts, hexToBytes } from './rrc.js';
 import { sib1Summary, neighbors, sib2Summary, sib3Summary, sib8Time, earfcnDl, dlEarfcnForMhz, type Sib1Summary, type Neighbors, type Sib2Summary, type Sib3Summary } from './sysinfo.js';
 import { WarningAssembler, type WarningMessage } from './cbs.js';
-import { bandOf } from './bands.js';
+import { bandOf, cellRegion } from './bands.js';
+import { nrSearch, nrCandidates, NR_BANDS_AMERICAS, NR_BANDS_INTL, type NrMib } from './nr.js';
 import { P_RNTI, PagingLog, decodePaging, pagingConfig, isPagingSf, type PagingConfig, type PagingSnap } from './paging.js';
 import { MessageFeed, mibLine, sib1Line, sibLine as feedLine, fingerprint, feedCtx, warningSlot, type FeedRow } from './feed.js';
 
@@ -39,6 +40,11 @@ export interface CellRow {
   fullBand: boolean; complete: boolean; alerts: number;
 }
 export interface Occupied { loHz: number; hiHz: number }
+/** A 5G NR cell: an SS/PBCH block on the sync raster (GSCN) with its PCI, and the MIB when the PBCH decoded. */
+export interface NrRow {
+  key: string; gscn: number; hz: number; band: number; scs: number; pci: number; ssbIndex: number; ssbs: number[]; lmax: number;
+  snrDb: number; cfoHz: number; firstMs: number; lastMs: number; count: number; mibCount: number; mibMs: number; mib: NrMib | null;
+}
 export interface CellSnap {
   type: 'cell'; centerHz: number; rate: number; full: boolean; maxRb: number;
   lte: boolean; cpStrength: number; blocks: number; searching: boolean; lastBlockMs: number; nextMs: number; cpuMs: number;
@@ -51,8 +57,10 @@ export interface CellSnap {
   feed: FeedRow[];
   /** Paging records heard, newest first, and the identities by how often they were paged. */
   paging: PagingSnap;
+  /** 5G NR cells (SSB search on the sync raster), newest first. */
+  nr: NrRow[];
 }
-export interface CellState { v: 1; cells: Obj[]; alerts: WarningMessage[]; log: LogRow[]; feed?: FeedRow[] }
+export interface CellState { v: 1; cells: Obj[]; alerts: WarningMessage[]; log: LogRow[]; feed?: FeedRow[]; nr?: NrRow[] }
 
 interface Cell {
   key: string; hz: number; pci: number; band: number | null; earfcn: number | null; tdd: boolean;
@@ -84,6 +92,10 @@ export class CellProcessor implements IqProcessor {
   readonly feed = new MessageFeed();
   /** Every paging record and flag heard on P-RNTI. */
   readonly paging = new PagingLog();
+  /** 5G NR cells by GSCN and PCI. */
+  readonly nr = new Map<string, NrRow>();
+  /** Frequency error of the radio in ppm, from the last cell locked (LTE or NR), used to place the NR search. */
+  private ppm = 0; private ppmKnown = false; private nrCenter = NaN; private nrMs = 0;
   /** Bumped whenever something worth keeping changes (the page saves the state when it moves). */
   version = 0;
   /** Called with every new or completed warning message. */
@@ -174,6 +186,8 @@ export class CellProcessor implements IqProcessor {
     const now = this.now(), fs = this.rate, xr = this.xr, xi = this.xi;
     this.blocks++; this.lastBlockMs = now; this.dirty = true;
     this.spectrum(xr, xi);
+    // 5G NR: once on each new center, then every 5 s while it stays
+    if (this.centerHz !== this.nrCenter || now - this.nrMs > 5000) { this.nrCenter = this.centerHz; this.nrMs = now; this.nrBlock(xr, xi, now); }
     if (!this.supported) { this.nextAbs = this.abs + fs; return; }
     let [yr, yi] = this.toLow(xr, xi);
     if (yr === xr) { yr = xr.slice(); yi = xi.slice(); }
@@ -202,7 +216,7 @@ export class CellProcessor implements IqProcessor {
             cell.mib = r.mib; cell.mibMs = now; cell.lastMs = now; cell.mibCount++; cell.snrDb = r.snr; cell.levelDb = r.level; cell.cfoHz = frac + h.cfo; cell.pssScore = h.score;
             this.mibRow(cell, now);
             found.push({ cell, map, evenSf0, tdd, mibH: r.h });
-            this.cfo = frac + h.cfo; this.cfoKnown = true;
+            this.cfo = frac + h.cfo; this.cfoKnown = true; this.ppm = this.cfo / this.centerHz * 1e6; this.ppmKnown = true;
           }
           if (found.some(f => f.map === map)) break;
         }
@@ -332,7 +346,7 @@ export class CellProcessor implements IqProcessor {
     const old = c.key, key = `${Math.round(hz / 1e5)}:${c.pci}`;
     this.cells.delete(old);
     c.key = key; c.hz = hz; c.timing = null; c.pending.clear();
-    const b = bandOf(hz); c.band = b ? b.bands[0] : c.band; c.earfcn = c.band ? dlEarfcnForMhz(c.band, hz / 1e6) : null;
+    const b = bandOf(hz); c.band = b ? b.bands[0] ?? c.band : c.band; c.earfcn = c.band ? dlEarfcnForMhz(c.band, hz / 1e6) : null;
     this.cells.set(key, c);
     for (const r of this.feed.rows) if (r.cell === old) { r.cell = key; r.hz = hz; }
     this.addLog(now, hz, c.pci, 'CELL', `PCI ${c.pci} heard better here: moved from ${(Number(old.split(':')[0]) / 10).toFixed(1)} MHz`, '');
@@ -357,7 +371,7 @@ export class CellProcessor implements IqProcessor {
       // the band a neighbor on this carrier read from its SIB1, else the region's band at this frequency
       const sib = [...this.cells.values()].find(o => o.summary && o.summary.band > 0 && Math.abs(o.hz - hz) < 50_000);
       const b = bandOf(hz);
-      c = { key, hz, pci, band: sib ? sib.summary!.band : b ? b.bands[0] : null, earfcn: null, tdd, firstMs: now, lastMs: now, mibMs: 0, sib1Ms: 0, mib: null, snrDb: 0, levelDb: 0, cfoHz: 0, pssScore: 0,
+      c = { key, hz, pci, band: sib ? sib.summary!.band : b?.bands[0] ?? null, earfcn: null, tdd, firstMs: now, lastMs: now, mibMs: 0, sib1Ms: 0, mib: null, snrDb: 0, levelDb: 0, cfoHz: 0, pssScore: 0,
         mibCount: 0, sib1Count: 0, dciCount: 0, tbOk: 0, tbFail: 0, sib1: null, sib1Hex: '', summary: null, sibs: new Map(), siGot: new Map(), timing: null, ctl: [], pending: new Map() };
       if (c.band) c.earfcn = dlEarfcnForMhz(c.band, hz / 1e6);
       this.cells.set(key, c);
@@ -579,6 +593,33 @@ export class CellProcessor implements IqProcessor {
   }
 
   // ---- outputs --------------------------------------------------------------------------------------------------
+  /** SSB search over the raster points of the NR bands in the span (a HackRF rate; 1.92 MS/s holds no SSB). */
+  private nrBlock(xr: Float32Array, xi: Float32Array, now: number): void {
+    if (this.rate < 3_840_000) return;
+    const cands = nrCandidates(this.centerHz, this.rate, cellRegion() === 'INTL' ? NR_BANDS_INTL : NR_BANDS_AMERICAS);
+    if (!cands.length) return;
+    // with no lock yet, a few ppm either way too (30 kHz blocks at 3.7 GHz are lost past about 3 ppm)
+    const tries = this.ppmKnown ? [this.ppm] : this.centerHz > 2.3e9 ? [0, -4, 4, -8, 8] : [0];
+    for (const ppm of tries) {
+      const hits = nrSearch(xr, xi, this.rate, this.centerHz, cands, { ppm });
+      for (const h of hits) {
+        const key = `${h.gscn}:${h.pci}`;
+        let r = this.nr.get(key);
+        if (!r) { r = { key, gscn: h.gscn, hz: h.hz, band: h.band, scs: h.scs, pci: h.pci, ssbIndex: h.ssbIndex, ssbs: [], lmax: h.lmax, snrDb: 0, cfoHz: 0, firstMs: now, lastMs: now, count: 0, mibCount: 0, mibMs: 0, mib: null }; this.nr.set(key, r); this.version++; }
+        r.lastMs = now; r.count++; r.snrDb = round1(h.snrDb); r.cfoHz = Math.round(h.cfoHz); r.ssbIndex = h.ssbIndex; r.lmax = h.lmax;
+        if (!r.ssbs.includes(h.ssbIndex)) { r.ssbs.push(h.ssbIndex); r.ssbs.sort((a, b) => a - b); }
+        if (h.mib) {
+          const changed = !r.mib || r.mib.barred !== h.mib.barred || r.mib.kSsb !== h.mib.kSsb || r.mib.coreset0 !== h.mib.coreset0 || r.mib.searchSpace0 !== h.mib.searchSpace0;
+          r.mib = h.mib; r.mibMs = now; r.mibCount++;
+          if (changed) { this.version++; this.addLog(now, h.hz, h.pci, 'NR MIB', nrMibText(h.band, h.mib, h.ssbIndex), ''); }
+          // the offset of a decoded block is a good ppm reading when no LTE cell has given one
+          if (!this.cfoKnown) { this.ppm = ppm + h.cfoHz / h.hz * 1e6; this.ppmKnown = true; }
+        }
+      }
+      if (hits.length) break;
+    }
+  }
+
   row(c: Cell): CellRow {
     const sibs = new Map<string, Obj>([...c.sibs.values()].map(s => [s.name, s.value]));
     let nb: Neighbors | null = null, s2: Sib2Summary | null = null, s3: Sib3Summary | null = null, time: CellRow['time'] = null;
@@ -609,6 +650,7 @@ export class CellProcessor implements IqProcessor {
       cells: [...this.cells.values()].sort((a, b) => b.lastMs - a.lastMs).map(c => this.row(c)),
       alerts: this.warnings.messages(), log: this.log.slice(-300), dci: this.dci, tbOk: this.tbOk, pss: this.pss, offCenter: this.offCenter, feed: this.feed.rows.slice(0, 400),
       paging: this.paging.snapshot(),
+      nr: [...this.nr.values()].sort((a, b) => b.lastMs - a.lastMs),
     };
   }
   /** Every decoded field of one cell, for its detail view. */
@@ -650,7 +692,7 @@ export class CellProcessor implements IqProcessor {
     const cells = [...this.cells.values()].map(c => ({ key: c.key, hz: c.hz, pci: c.pci, band: c.band, earfcn: c.earfcn, tdd: c.tdd, firstMs: c.firstMs, lastMs: c.lastMs, mibMs: c.mibMs, sib1Ms: c.sib1Ms,
       mib: c.mib, snrDb: c.snrDb, levelDb: c.levelDb, cfoHz: c.cfoHz, pssScore: c.pssScore, mibCount: c.mibCount, sib1Count: c.sib1Count, dciCount: c.dciCount, tbOk: c.tbOk, tbFail: c.tbFail,
       sib1Hex: c.sib1Hex, sibs: [...c.sibs.values()].map(s => ({ name: s.name, si: s.si, ms: s.ms, count: s.count, hex: s.hex })), siGot: [...c.siGot.entries()] }));
-    return { v: 1, cells, alerts: this.warnings.messages(), log: this.log.slice(-500), feed: this.feed.rows.slice(0, 600) };
+    return { v: 1, cells, alerts: this.warnings.messages(), log: this.log.slice(-500), feed: this.feed.rows.slice(0, 600), nr: [...this.nr.values()] };
   }
   /** Brings back what an earlier session heard; decoded values are rebuilt from the kept transport blocks. */
   restore(s: CellState | null): void {
@@ -676,6 +718,7 @@ export class CellProcessor implements IqProcessor {
     }
     this.warnings.restore(s.alerts ?? []);
     this.feed.restore(s.feed ?? []);
+    for (const r of Array.isArray(s.nr) ? s.nr : []) if (r && typeof r.key === 'string' && !this.nr.has(r.key)) this.nr.set(r.key, { ...r, ssbs: Array.isArray(r.ssbs) ? r.ssbs : [] });
     this.mergeDuplicates();
     if (Array.isArray(s.log) && !this.log.length) this.log.push(...s.log.slice(-500));
     this.post(true);
@@ -684,15 +727,20 @@ export class CellProcessor implements IqProcessor {
     const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
     const csv = 'utc,mhz,pci,kind,text,hex\n' + this.log.map(r => [new Date(r.ms).toISOString(), (r.hz / 1e6).toFixed(1), r.pci, r.kind, q(r.text), r.hex].join(',')).join('\n') + '\n';
     const s = this.snapshot();
-    const json = JSON.stringify({ exported: new Date(this.now()).toISOString(), cells: s.cells.map(c => ({ ...c, decoded: this.detail(c.key) })), alerts: s.alerts, paging: this.paging.snapshot(this.paging.max, this.paging.max) }, null, 1);
+    const json = JSON.stringify({ exported: new Date(this.now()).toISOString(), cells: s.cells.map(c => ({ ...c, decoded: this.detail(c.key) })), nr: s.nr, alerts: s.alerts, paging: this.paging.snapshot(this.paging.max, this.paging.max) }, null, 1);
     return { csv, json };
   }
   /** Forgets the cells, the log and the paging; the alerts stay until clearAlerts(). */
-  clear(): void { this.cells.clear(); this.feed.clear(); this.paging.clear(); this.log.length = 0; this.dci = 0; this.tbOk = 0; this.version++; this.post(true); }
+  clear(): void { this.cells.clear(); this.nr.clear(); this.feed.clear(); this.paging.clear(); this.log.length = 0; this.dci = 0; this.tbOk = 0; this.version++; this.post(true); }
   clearAlerts(): void { this.warnings.clear(); this.version++; this.post(true); }
 }
 
 const round1 = (x: number) => Math.round(x * 10) / 10;
+/** An NR MIB in one line, for the log. */
+export function nrMibText(band: number, m: NrMib, ssb: number): string {
+  return [`n${band}`, `SSB ${ssb}`, `SFN ${m.sfn}`, `${m.scsCommon} kHz common`, m.barred ? 'BARRED' : 'not barred', m.sib1 ? `SIB1 at CORESET#0 ${m.coreset0}, search space ${m.searchSpace0}` : 'no SIB1 here (kSSB ' + m.kSsb + ')',
+    `DMRS type A pos ${m.dmrsTypeAPos}`, m.intraFreqReselection ? 'intra-freq reselection allowed' : 'intra-freq reselection not allowed'].join(' · ');
+}
 const FLAG_TEXT: Record<string, string> = { 'SI CHANGE': 'system information is changing (systemInfoModification)', ETWS: 'ETWS notification on SIB10/11 (etws-Indication)', CMAS: 'CMAS notification on SIB12 (cmas-Indication)', 'EAB CHANGE': 'access barring parameters changing (eab-ParamModification)' };
 /** Whether a MIB heard at hz is cell c seen again: same PCI and duplex, within 10 MHz, same MIB content, SFN in step (when now is given). */
 function sameCell(c: { pci: number; tdd: boolean; hz: number; mib: Mib | null; mibMs: number }, pci: number, tdd: boolean, hz: number, mib: Mib, now: number): boolean {

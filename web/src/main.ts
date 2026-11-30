@@ -85,7 +85,7 @@ import { SONDE_BANDS, SONDE_WIDE, SONDE_NARROW, wideCenter as sondeWideCenter, n
 import type { SondeRow } from './dsp/sonde/track.js';
 import type { HamMode, AgcMode } from './dsp/ham/demod.js';
 import { SATS, Sgp4, look, doppler, passes, fetchTles, type Tle, type Pass, dopplerUp, type SatService } from './sat.js';
-import type { CellSnap, CellRow, SibRec as CellSibRec } from './dsp/cell/cell.js';
+import type { CellSnap, CellRow, NrRow, SibRec as CellSibRec } from './dsp/cell/cell.js';
 import type { FeedRow as CellFeedRow } from './dsp/cell/feed.js';
 import type { Mib as CellMib } from './dsp/cell/pbch.js';
 import { groupAlerts, type AlertGroup } from './dsp/cell/cbs.js';
@@ -7544,7 +7544,9 @@ function cellOpen(): void {
 }
 /** A band sweep for carriers: windows across the band, a power profile stitched from them. */
 function cellSurvey(first = false): void {
-  const sc = cellUi.scan, bands = cellBands(), b = bands[sc.bandIdx % bands.length], use = 0.8 * cellRate();
+  const sc = cellUi.scan, bands = cellBands(), b = bands[sc.bandIdx % bands.length], rate = cellRate();
+  // with a HackRF the windows overlap enough for the 5G search to see every sync raster point (an SSB is 3.6 or 7.2 MHz wide)
+  const use = rate >= 3_840_000 ? Math.min(0.8 * rate, 0.94 * rate - (b.hi > 2.3e9 ? 7.2e6 : 3.6e6)) : 0.8 * rate;
   const n = Math.max(1, Math.ceil((b.hi - b.lo) / use));
   sc.windows = Array.from({ length: n }, (_, i) => Math.round(n === 1 ? (b.lo + b.hi) / 2 : b.lo + use / 2 + i * ((b.hi - b.lo - use) / (n - 1))));
   sc.wi = 0; sc.phase = 'survey'; sc.profile = newProfile(b.lo, b.hi); sc.cands = []; sc.ci = 0;
@@ -7679,16 +7681,16 @@ function cellLabel(c: CellRow, pci = true): string {
 }
 function cellHead(s: CellSnap | null, now: number): string {
   const sc = cellUi.scan, [cap, tone] = cellCapability(), band = cellBandAt(state.freq);
-  const cells = s?.cells ?? [], carriers = new Set(cells.map(c => Math.round(c.hz / 1e5))).size, alerts = s ? groupAlerts(s.alerts).length : 0;
+  const cells = s?.cells ?? [], nr = s?.nr ?? [], carriers = new Set(cells.map(c => Math.round(c.hz / 1e5))).size, alerts = s ? groupAlerts(s.alerts).length : 0;
   const sibs = cells.reduce((n, c) => n + c.sibs.length + (c.summary ? 1 : 0), 0);
   const status = sc.phase === 'stay' ? `STAYING · ${cellMhz(sc.stayHz)} MHz` : sc.phase === 'survey' ? `${cellUi.band === 'AUTO' ? 'AUTO · ' : ''}SWEEP ${Math.min(sc.wi + 1, sc.windows.length)}/${sc.windows.length}`
     : `${cellUi.band === 'AUTO' ? 'AUTO · ' : ''}CARRIER ${sc.ci + 1}/${sc.cands.length} · ${sc.phase === 'dwell' ? 'READING' : 'LOOKING'} ${Math.max(0, Math.ceil((sc.until - now) / 1000))} s`;
-  const here = cells.filter(c => c.hz === state.freq && now - c.lastMs < 10_000);
+  const here = cells.filter(c => c.hz === state.freq && now - c.lastMs < 10_000), nrHere = nr.filter(c => Math.abs(c.hz - state.freq) < state.rate / 2 && now - c.lastMs < 10_000);
   const tile = (n: number | string, l: string, cls = '') => `<span class="${cls}"><b>${n}</b><small>${l}</small></span>`;
   const banner = cellUi.banner && cellUi.view !== 'alerts' && !CELL_WIDE.matches ? `<button class="cl-banner" data-cldo="alerts">${esc(cellUi.banner)} · VIEW</button>` : '';
-  return banner + `<div class="cl-watch"><b>${band ? esc(band.label) + ' · ' : ''}${cellMhz(state.freq)} MHz</b><small>${here.length ? here.map(c => `PCI ${c.pci}`).join(' · ') : s?.lte ? 'LTE heard, reading the MIB' : 'no LTE cell on this center'}${s?.cpuMs ? ` · ${s.cpuMs} ms per block` : ''}</small><em class="${sc.phase === 'dwell' || sc.phase === 'stay' ? 'on' : ''}">${status}</em></div>`
+  return banner + `<div class="cl-watch"><b>${band ? esc(band.label) + ' · ' : ''}${cellMhz(state.freq)} MHz</b><small>${here.length ? here.map(c => `PCI ${c.pci}`).join(' · ') : s?.lte ? 'LTE heard, reading the MIB' : 'no LTE cell on this center'}${nrHere.length ? ` · 5G ${nrHere.map(c => `n${c.band} PCI ${c.pci}`).join(', ')}` : ''}${s?.cpuMs ? ` · ${s.cpuMs} ms per block` : ''}</small><em class="${sc.phase === 'dwell' || sc.phase === 'stay' ? 'on' : ''}">${status}</em></div>`
     + `<div class="cl-cap ${tone}">${esc(cap)}</div>`
-    + `<div class="cl-count">${tile(alerts, 'ALERTS', alerts ? 'al' : '')}${tile(cells.length, 'CELLS')}${tile(carriers, 'CARRIERS')}${tile(sibs, 'SIBS')}${tile(s?.tbOk ?? 0, 'BLOCKS')}</div>`;
+    + `<div class="cl-count">${tile(alerts, 'ALERTS', alerts ? 'al' : '')}${tile(cells.length, 'CELLS')}${tile(nr.length, '5G CELLS')}${tile(carriers, 'CARRIERS')}${tile(sibs, 'SIBS')}${tile(s?.tbOk ?? 0, 'BLOCKS')}</div>`;
 }
 function cellAlertHtml(g: AlertGroup, s: CellSnap, now: number): string {
   const col = CELL_RANK_COLOR[Math.max(0, Math.min(5, g.rank))], fresh = now - g.lastMs < 600_000;
@@ -7782,6 +7784,17 @@ function cellCard(c: CellRow, now: number): string {
     + (chips ? `<div class="cl-sibs">${chips}</div>` : '')
     + (flags ? `<div class="cl-flags">${flags}</div>` : '') + '</div>';
 }
+/** A 5G NR cell: what its SS/PBCH block and MIB say. */
+function nrCard(c: NrRow, now: number): string {
+  const live = now - c.lastMs < 10_000, m = c.mib;
+  const kv = (k: string, v: string | number) => `<span>${k} <b>${esc(String(v))}</b></span>`;
+  const flags = [m?.barred ? clPill('BARRED') : '', m && !m.sib1 ? clPill('NO SIB1 ON THIS BLOCK') : '', !m ? clPill('PCI ONLY · MIB NOT READ YET') : ''].join('');
+  return `<div class="cl-card ${live ? '' : 'dim'}">`
+    + `<div class="cl-ch"><span class="cl-band">n${c.band} 5G</span><span class="cl-ct"><b>5G NR · PCI ${c.pci}</b><small>${(c.hz / 1e6).toFixed(2)} MHz · GSCN ${c.gscn} · ${c.scs / 1000} kHz SSB</small></span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : esc(cellAgo(now - c.lastMs))}</span></div>`
+    + `<div class="cl-kv">${kv('PCI', c.pci)}${kv('SSB', c.ssbs.join(', '))}${kv('SNR', `${c.snrDb.toFixed(0)} dB`)}${kv('SFN', m ? m.sfn : '-')}${m ? kv('CORESET#0', m.sib1 ? `${m.coreset0} / SS ${m.searchSpace0}` : '-') : ''}</div>`
+    + (m ? `<div class="cl-kv">${kv('COMMON SCS', `${m.scsCommon} kHz`)}${kv('kSSB', m.kSsb)}${kv('DMRS A', m.dmrsTypeAPos)}${kv('RESELECTION', m.intraFreqReselection ? 'allowed' : 'not allowed')}</div>` : '')
+    + (flags ? `<div class="cl-flags">${flags}</div>` : '') + '</div>';
+}
 function cellNbrsHtml(s: CellSnap, now: number): string {
   const rows = s.cells.filter(c => c.neighbors && (c.neighbors.intra.length || c.neighbors.inter.length || c.neighbors.nr.length || c.neighbors.utra.length || c.neighbors.geran.length || c.neighbors.cdma.length));
   if (!rows.length) return '<div class="empty">neighbor lists arrive in SIB4 (same frequency), SIB5 (other LTE carriers), SIB24 (5G NR) and SIB6/7/8 (older networks) · they need the whole carrier in the span</div>';
@@ -7871,7 +7884,7 @@ function refreshCell(force = false): void {
   const nAlerts = s ? groupAlerts(s.alerts).length : 0, nb = s ? s.cells.filter(c => c.neighbors && (c.neighbors.intra.length || c.neighbors.inter.length || c.neighbors.nr.length)).length : 0;
   qa<HTMLButtonElement>('[data-clview]').forEach(b => {
     const v = b.dataset.clview as CellView; b.classList.toggle('on', v === view);
-    b.textContent = v === 'alerts' ? `MESSAGES${nAlerts ? ` · ${nAlerts} ALERT${nAlerts === 1 ? '' : 'S'}` : ` ${s?.feed?.length ?? 0}`}` : v === 'cells' ? `CELLS ${s?.cells.length ?? 0}` : v === 'neighbors' ? `NEIGHBORS ${nb}` : v === 'paging' ? `PAGING ${s?.paging?.total ?? 0}` : 'LOG';
+    b.textContent = v === 'alerts' ? `MESSAGES${nAlerts ? ` · ${nAlerts} ALERT${nAlerts === 1 ? '' : 'S'}` : ` ${s?.feed?.length ?? 0}`}` : v === 'cells' ? `CELLS ${(s?.cells.length ?? 0) + (s?.nr?.length ?? 0)}` : v === 'neighbors' ? `NEIGHBORS ${nb}` : v === 'paging' ? `PAGING ${s?.paging?.total ?? 0}` : 'LOG';
   });
   const alerts = q('#cl-alerts'), cards = q('#cl-cards'), nbrs = q('#cl-nbrs'), pg = q('#cl-paging'), det = q('#cl-detail'), stage = q('#cl-stage'), logEl = q('#cl-log');
   if (!alerts || !cards || !nbrs || !pg || !det || !stage || !logEl) return;
@@ -7881,7 +7894,7 @@ function refreshCell(force = false): void {
   const ac = q('#cl-alertcount'); if (ac) ac.textContent = nAlerts ? `${nAlerts} kept until cleared` : '';
   if (!paused.has('cell')) {
     if (wide || view === 'alerts') { put(alerts, 'alerts', cellAlertsHtml(s, now)); cellAlertMap(s); }
-    if (view === 'cells') put(cards, 'cards', s && s.cells.length ? s.cells.map(c => cellCard(c, now)).join('') : `<div class="es"><span class="es-g">${glyph('cell', 'currentColor', 44)}</span><b>No cells yet</b><ul><li>AUTO sweeps the LTE downlink bands and stops on each carrier it finds</li><li>A cell appears within a second of its carrier being tuned; SIB1 and the other SIBs follow over a few seconds</li></ul></div>`);
+    if (view === 'cells') put(cards, 'cards', s && (s.cells.length || s.nr?.length) ? s.cells.map(c => cellCard(c, now)).join('') + (s.nr ?? []).map(c => nrCard(c, now)).join('') : `<div class="es"><span class="es-g">${glyph('cell', 'currentColor', 44)}</span><b>No cells yet</b><ul><li>AUTO sweeps the LTE downlink bands and stops on each carrier it finds</li><li>A cell appears within a second of its carrier being tuned; SIB1 and the other SIBs follow over a few seconds</li><li>5G NR cells show their PCI and MIB as the sweep passes their sync block (a HackRF)</li></ul></div>`);
     if (view === 'neighbors') put(nbrs, 'nbrs', s ? cellNbrsHtml(s, now) : '');
     if (view === 'paging') put(pg, 'paging', s ? cellPagingHtml(s, now) : '');
   }
