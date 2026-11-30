@@ -9350,7 +9350,7 @@ function sondeCard(s: SondeRow, now: number): string {
  * What SondeHub knows near you. The launch sites fill the LAUNCH SITES panel; the balloons others hear are never shown
  * (the cards and the map are only what our own radio decodes), they only tell a stepping radio which windows to visit.
  */
-const sondeNet = { sites: [] as HubSite[], air: [] as HubSonde[], airAt: 0, sitesAt: 0, busy: false, err: '' };
+const sondeNet = { sites: [] as HubSite[], air: [] as HubSonde[], airAt: 0, airWhere: '', sitesAt: 0, busy: false, err: '' };
 /** The frequencies a stepping radio should visit: every balloon SondeHub reports in the air near you in the last 10 min. */
 function sondeNetHints(): void {
   const hz = sondeNet.air.filter(h => h.mhz !== null && Date.now() - h.ms < 600_000).map(h => Math.round(h.mhz! * 1e6));
@@ -9363,10 +9363,15 @@ function sondeNetPoll(): void {
     sondeNet.sitesAt = now;
     hubSites().then(x => { sondeNet.sites = x; refreshSondes(true); }).catch(e => { sondeNet.err = String(e?.message ?? e); });
   }
-  if (now - sondeNet.airAt < 30_000) return;
+  // SondeHub asked us not to poll /sondes regularly (it adds to their costs): fetch the nearby-balloon hints ONCE per
+  // location, not on a timer. The hints only steer which windows a stepping radio visits, so one fetch per place is
+  // enough; it refetches only when you move far enough that the nearby set would differ (~1 km), never on a clock.
+  const where = `${me.lat.toFixed(2)},${me.lon.toFixed(2)}`;
+  if (where === sondeNet.airWhere) return;              // already have the hints for this place: done, no refetch
+  if (now - sondeNet.airAt < 60_000) return;            // a prior attempt is recent: back off (covers a failed fetch)
   sondeNet.airAt = now; sondeNet.busy = true;
   hubSondes(me.lat, me.lon).then(x => {
-    sondeNet.air = x; sondeNet.err = '';
+    sondeNet.air = x; sondeNet.err = ''; sondeNet.airWhere = where;   // mark this place done only once it succeeds
     // where they are heard is where a stepping radio should listen
     sondeNetHints();
   })
