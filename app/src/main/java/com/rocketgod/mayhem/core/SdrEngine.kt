@@ -1405,7 +1405,8 @@ object SdrEngine {
                                 }
                                 chPow += (ci * ci + cq * cq).toDouble(); chN++
                                 val s: Float = when (m) {
-                                    Mode.AM -> { val env = sqrt(ci * ci + cq * cq); amDc += 0.001f * (env - amDc); env - amDc }
+                                    // AM: the envelope over its own carrier level, so the audio follows the modulation depth, not the signal strength
+                                    Mode.AM -> { val env = sqrt(ci * ci + cq * cq); amDc += 0.001f * (env - amDc); if (amDc > 1e-3f) (env - amDc) / amDc else 0f }
                                     Mode.USB, Mode.LSB -> {
                                         // Weaver SSB: shift the wanted sideband's centre (±1.5 kHz) to DC, low-pass
                                         // ±1.5 kHz, shift back, take the real part.
@@ -1441,7 +1442,7 @@ object SdrEngine {
                                     when (m) {
                                         Mode.WFM -> { deemph += 0.28f * (v - deemph); v = deemph * 9000f }   // 75µs de-emphasis + gain
                                         Mode.NFM -> v *= 16000f
-                                        Mode.AM -> v *= 60f
+                                        Mode.AM -> v *= 10000f
                                         Mode.USB, Mode.LSB -> v *= 150f
                                         else -> {}
                                     }
