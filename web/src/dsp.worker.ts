@@ -768,7 +768,8 @@ function process(iq: Int8Array): void {
         }
         chPow += ci * ci + cq * cq; chN++;
         let s: number;
-        if (mode === 'AM') { const env = Math.sqrt(ci * ci + cq * cq); amDc += 0.001 * (env - amDc); s = env - amDc; }
+        // AM: the envelope over its own carrier level, so the audio follows the modulation depth, not the signal strength
+        if (mode === 'AM') { const env = Math.sqrt(ci * ci + cq * cq); amDc += 0.001 * (env - amDc); s = amDc > 1e-3 ? (env - amDc) / amDc : 0; }
         else if (mode === 'USB' || mode === 'LSB') {
           wph += mode === 'USB' ? -wInc : wInc;
           if (wph > 2 * Math.PI) wph -= 2 * Math.PI; else if (wph < 0) wph += 2 * Math.PI;
@@ -811,7 +812,7 @@ function process(iq: Int8Array): void {
           let v = decAcc / decCnt; decAcc = 0; decCnt = 0;
           if (mode === 'WFM') { deemph += 0.28 * (v - deemph); v = deemph * 9000; }
           else if (mode === 'NFM') v *= 16000;
-          else if (mode === 'AM') v *= 60;
+          else if (mode === 'AM') v *= 10000;
           else v *= 150;
           if (ars) { rsIn[rsN++] = v; if (rsN >= rsIn.length) audioRsFlush(ars); continue; }
           const clipped = Math.max(-32000, Math.min(32000, v));
