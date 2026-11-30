@@ -2016,6 +2016,18 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .wl-sort { flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
 .wl-sort[hidden] { display: none; }
 .wl-sort .chip { font-size: 9px; padding: 3px 7px; }
+/* Beside the waterfall (two columns) the Wi-Fi and Bluetooth columns are a stack: the channel, tab and sort rows keep
+   their height, the cards or the log take what is left and scroll, and Wi-Fi's HEARD line stays at the bottom (the
+   cards' 60vh cap cut the last ones off under the screen's edge) */
+@media (min-width: 1100px) {
+  .view.wlan > .controls, .view.btle > .controls { display: flex; flex-direction: column; overflow: hidden; }
+  .view.wlan > .controls > *, .view.btle > .controls > * { flex: none; }
+  .view.wlan > .controls > #wl-stage, .view.wlan > .controls > #wl-log, .view.btle > .controls > #ble-stage { flex: 1 1 0; min-height: 0; }
+  .view.wlan #wl-cards, .view.btle #ble-cards { max-height: none; height: 100%; align-content: start; }
+  .view.wlan #wl-log { max-height: none; overflow-y: auto; }
+  .view.btle > .controls > #ble-log:not([hidden]) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+  .view.btle #ble-log > .list { flex: 1 1 0; max-height: none; min-height: 0; }
+}
 .wl-sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
 .wl-chs .chip.here { border-color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
 .wl-rows { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; font-size: 9px; }
