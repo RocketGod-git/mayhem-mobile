@@ -25,7 +25,13 @@ object Radio {
     fun attached(k: Kind) { _kind.value = k }
 
     /** With nothing attached nothing is dimmed: a HackRF session looks exactly as it always did. */
-    val limits: Limits get() = if (_kind.value == Kind.RTLSDR) RTLSDR else HACKRF
+    val limits: Limits get() = when {
+        _kind.value != Kind.RTLSDR -> HACKRF
+        // An HF-capable stick reaches below 24 MHz — a Blog V4/V4L through its upconverter, an R820T/R820T2 by direct
+        // sampling — so its floor drops to 1 MHz. A plain R828D or an unknown stick keeps the tracking filter's 24 MHz.
+        rtlHfReady -> RTLSDR.copy(minHz = 1_000_000L)
+        else -> RTLSDR
+    }
     val canTransmit: Boolean get() = limits.canTransmit
     val name: String get() = if (_kind.value == Kind.RTLSDR) "RTL-SDR" else "HackRF"
 
