@@ -6,13 +6,92 @@ thirty apps: live aircraft, trunked dispatch, pagers, utility meters, weather ba
 networks, and much more. One shared codebase ships three ways: a **web app** (WebUSB), an **Android app**
 (Kotlin + Jetpack Compose), and an **Apple app** for iPhone, iPad and Mac.
 
-Run it now in Chrome or Edge, no install:
-**https://rocketgod.dev/mayhem-mobile/**
+<p align="center">
+  <a href="https://rocketgod.dev/mayhem-mobile/"><img src="docs/screenshots/buttons/web.png" alt="Web App, runs in Chrome or Edge" height="56"></a>
+  &nbsp;
+  <a href="https://play.google.com/store/apps/details?id=com.rocketgod.mayhem"><img src="docs/screenshots/buttons/android.png" alt="Android on Google Play" height="56"></a>
+  &nbsp;
+  <a href="https://apps.apple.com/us/app/mayhem-mobile-sdr/id6831759452"><img src="docs/screenshots/buttons/ios.png" alt="iPhone, iPad and Mac on the App Store" height="56"></a>
+</p>
+
+<p align="center"><sub>GPL-3.0&nbsp; &middot; &nbsp;34 apps&nbsp; &middot; &nbsp;379 rtl_433 device protocols&nbsp; &middot; &nbsp;HackRF + RTL-SDR&nbsp; &middot; &nbsp;no account, nothing leaves the device</sub></p>
 
 Most of these apps were built here from the ground up, by reverse engineering the signals off the air nearby
 or from recorded samples collected around the world, writing each decoder from the waveform up. Some receivers
 began as ports of [PortaPack Mayhem](https://github.com/portapack-mayhem/mayhem-firmware) (credited below), but
 many have no counterpart there at all. The device is the whole UI, with no PortaPack screen needed.
+
+## See it run
+
+The web app driving a HackRF on the desktop, every app cycling through in turn:
+
+<p align="center">
+  <img src="docs/screenshots/carousel-desktop.webp" alt="Mayhem Mobile apps cycling: Audio, Flights, Dispatch, Cell, Utility Meters, Trains, Satellites, Looking Glass and more" width="900">
+</p>
+
+The same native app on an Android phone:
+
+<p align="center">
+  <img src="docs/screenshots/carousel-phone.webp" alt="Mayhem Mobile on Android: Audio, Flights, Ham Map, Devices, Looking Glass and Satellites" width="320">
+</p>
+
+On Android it also runs straight from the web app in Chrome with a USB-OTG cable, or install it from Google Play.
+
+<details>
+<summary><b>See every app (still shots)</b></summary>
+<br>
+
+**Receive**
+
+<p align="center">
+  <img src="docs/screenshots/desktop/audio.webp" width="410" alt="Audio">
+  <img src="docs/screenshots/desktop/flights.webp" width="410" alt="Flights (ADS-B)">
+  <img src="docs/screenshots/desktop/flight-uat.webp" width="410" alt="Flight UAT">
+  <img src="docs/screenshots/desktop/dispatch.webp" width="410" alt="Dispatch">
+  <img src="docs/screenshots/desktop/cell.webp" width="410" alt="Cell">
+  <img src="docs/screenshots/desktop/meters.webp" width="410" alt="Utility Meters">
+  <img src="docs/screenshots/desktop/trains.webp" width="410" alt="Trains">
+  <img src="docs/screenshots/desktop/satellites.webp" width="410" alt="Satellites">
+  <img src="docs/screenshots/desktop/ham.webp" width="410" alt="Ham Radio">
+  <img src="docs/screenshots/desktop/gmrs.webp" width="410" alt="GMRS">
+  <img src="docs/screenshots/desktop/hd-radio.webp" width="410" alt="HD Radio">
+</p>
+
+**Analyze**
+
+<p align="center">
+  <img src="docs/screenshots/desktop/spectrum.webp" width="410" alt="Spectrum analyzer">
+  <img src="docs/screenshots/desktop/looking-glass.webp" width="410" alt="Looking Glass wideband sweep">
+  <img src="docs/screenshots/desktop/search.webp" width="410" alt="Search">
+</p>
+
+**On a phone**
+
+<p align="center">
+  <img src="docs/screenshots/phone/audio.webp" height="360" alt="Audio on Android">
+  <img src="docs/screenshots/phone/flights.webp" height="360" alt="Flights on Android">
+  <img src="docs/screenshots/phone/ham-map.webp" height="360" alt="Ham Map on Android">
+  <img src="docs/screenshots/phone/devices.webp" height="360" alt="Devices on Android">
+  <img src="docs/screenshots/phone/looking-glass.webp" height="360" alt="Looking Glass on Android">
+  <img src="docs/screenshots/phone/satellites.webp" height="360" alt="Satellites on Android">
+</p>
+</details>
+
+## What you need
+
+- **A radio.** An RTL-SDR dongle (about $30, for example the RTL-SDR Blog V4) receives from 24 MHz to 1.7 GHz. A
+  **HackRF One** or **HackRF Pro** receives and transmits from 1 MHz to 6 GHz, up to 20 MHz wide. A PortaPack
+  running Mayhem works too, once you put it in its on-screen HackRF mode.
+- **Nothing else.** Open the web app in Chrome or Edge and plug the radio in, or install the Android or Apple
+  app. No account, no driver, no setup. Without a radio attached the app still opens and shows every screen.
+
+## How it works
+
+There is no native code and no prebuilt libraries: the radio is driven from scratch, in Kotlin on Android,
+TypeScript in the browser, and Swift on Apple, each speaking the HackRF and RTL-SDR USB protocols directly. Raw
+8-bit IQ comes in off the USB endpoint and every stage after that, the FFT waterfall, the demodulators, and all
+the decoders, runs on the device. Retuning reprograms the radio between buffers, so the stream never drops. The
+HackRF One, One r9, Pro, Jawbreaker and rad1o are recognized by their board id, and an RTL-SDR works the same way.
 
 Two paths exist for the same HackRF, and this project is the direct one:
 
@@ -23,23 +102,6 @@ Two paths exist for the same HackRF, and this project is the direct one:
 
 An RTL-SDR (RTL2832U with an R820T or R828D tuner) is driven the same way, directly over USB. A PortaPack
 running Mayhem must be put in its on-screen **HackRF** mode to be used here.
-
-## Screenshots
-
-<p align="center">
-  <img src="play/en-US/phone/1-launcher.png" alt="App launcher" height="430">
-  <img src="play/en-US/phone/2-adsb.png" alt="Live aircraft on the map (ADS-B)" height="430">
-  <img src="play/en-US/phone/3-audio.png" alt="Audio with the live waterfall" height="430">
-  <img src="play/en-US/phone/4-lookingglass.png" alt="Looking Glass wideband sweep" height="430">
-</p>
-
-## How it works
-
-There is no native code and no prebuilt libraries: the radio is driven from scratch, in Kotlin on Android,
-TypeScript in the browser, and Swift on Apple, each speaking the HackRF and RTL-SDR USB protocols directly. Raw
-8-bit IQ comes in off the USB endpoint and every stage after that, the FFT waterfall, the demodulators, and all
-the decoders, runs on the device. Retuning reprograms the radio between buffers, so the stream never drops. The
-HackRF One, One r9, Pro, Jawbreaker and rad1o are recognized by their board id, and an RTL-SDR works the same way.
 
 ## Apps
 
@@ -109,23 +171,6 @@ Open **https://rocketgod.dev/mayhem-mobile/** in Chrome or Edge, plug in the rad
 asks. It is the full app over WebUSB, on Android, Windows, macOS, Linux and ChromeOS, and it installs as a PWA.
 Safari and Firefox do not support WebUSB. The Android app adds what a browser cannot: it launches on plug-in,
 keeps running in the background, and writes captures straight to storage.
-
-## Look and feel
-
-Flat, dark, monospace: solid fills, one-pixel edges, an accent stripe across the status bar, the PortaPack
-screen's language, scaled to a phone. **Settings → Theme** offers Mayhem's own firmware skins (Default,
-Yellow, Aqua, Green, Red, Dark, lifted from `firmware/application/theme.cpp`) next to the *Mayhem Mobile*
-default and Wardrive Go's *Cyan* palette; the choice persists. Layouts adapt to the window: phones stack
-the waterfall above the controls, anything from 720 dp wide (or landscape) goes two-pane with the waterfall
-left and controls right, and type/spacing scale up on tablets.
-
-## Building
-
-The web app: `cd web && npm ci && npm run build`. The Android app: `./gradlew assembleDebug` (JDK 17). Every
-push to `main` builds and ships automatically.
-
-**Power:** a HackRF, especially the Pro, can draw more than a phone's USB port supplies; use a powered OTG hub
-if the radio delivers all zeros or drops out.
 
 ## Made by
 
