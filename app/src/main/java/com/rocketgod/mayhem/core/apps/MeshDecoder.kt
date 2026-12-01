@@ -1221,7 +1221,7 @@ class MeshDecoder(private val log: PacketLog) : IqProcessor {
         d.lastHex = hx(0, 16)
         val chs = d.hops.map { Math.round(it.hz / 200_000.0) }.toSet().size
         d.fields = listOf(
-            MeshField("NETWORK", "106.4 kbaud 2-FSK · ±44 kHz · sync 39717DF1 · not identified"),
+            MeshField("NETWORK", "106.4 kbaud 2-FSK · ±44 kHz · sync 39717DF1 · Itron (Silver Spring Networks)"),
             MeshField("HEADERS", fastHeads.entries.sortedByDescending { it.value }.take(4).joinToString(" · ") { "${it.key} ×${it.value}" }),
             MeshField("FIELDS", "${hx(4, 6)} · ${hx(6, 8)} (change every second or so)"),
             MeshField("LAST FRAME", hx(0, 24) + if (b.size > 24) " …" else ""),

@@ -874,7 +874,7 @@ export class MeshDecoder implements IqProcessor {
     d.lastHex = hxs(b.slice(0, 16));
     const chs = new Set(d.hops.map(x => Math.round(x.hz / 200_000))).size;
     d.fields = [
-      { name: 'NETWORK', value: '106.4 kbaud 2-FSK · ±44 kHz · sync 39717DF1 · not identified' },
+      { name: 'NETWORK', value: '106.4 kbaud 2-FSK · ±44 kHz · sync 39717DF1 · Itron (Silver Spring Networks)' },
       { name: 'HEADERS', value: [...heads.entries()].sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, v]) => `${k} ×${v}`).join(' · ') },
       { name: 'FIELDS', value: `${hxs(b.slice(4, 6))} · ${hxs(b.slice(6, 8))} (change every second or so)` },
       { name: 'LAST FRAME', value: hxs(b.slice(0, 24)) + (b.length > 24 ? ' …' : '') },
