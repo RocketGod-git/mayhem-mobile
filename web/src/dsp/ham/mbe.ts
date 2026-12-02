@@ -37,6 +37,26 @@ export function golay2312(word: number): number {
   return e < 0 ? -1 : word ^ e;
 }
 export function popcount(x: number): number { let c = 0; while (x) { x &= x - 1; c++; } return c; }
+/**
+ * AMBE+2 FEC correction weight (C0 + C1 Golay) for the four de-interleaved 24-bit code-word rows, without
+ * synthesizing audio. Returns the number of bits the two protected code words needed corrected, or 99 when
+ * either is uncorrectable. 0 means a bit-perfect frame. This is the exact C0/C1 path of AmbeDecoder.decode
+ * (C0 read from fr[0][1..23], C1 PN-descrambled with a generator seeded from C0's data bits, then Golay 23,12),
+ * factored out so a candidate NXDN scrambler key can be scored without a full decode. Non-mutating.
+ */
+export function ambeFecErrs(fr: ArrayLike<number>[]): number {
+  let c0 = 0; for (let j = 23; j >= 1; j--) c0 = (c0 << 1) | (fr[0][j] & 1);
+  const c0fix = golay2312(c0);
+  if (c0fix < 0) return 99;
+  const e0 = popcount((c0fix ^ c0) >>> 11);
+  let pr = 16 * ((c0fix >>> 11) & 0xfff);
+  const b1 = new Uint8Array(23); for (let j = 0; j < 23; j++) b1[j] = fr[1][j] & 1;
+  for (let j = 22; j >= 0; j--) { pr = (173 * pr + 13849) % 65536; b1[j] ^= pr >>> 15; }
+  let c1 = 0; for (let j = 22; j >= 0; j--) c1 = (c1 << 1) | b1[j];
+  const c1fix = golay2312(c1);
+  if (c1fix < 0) return 99;
+  return e0 + popcount((c1fix ^ c1) >>> 11);
+}
 /** Golay (20,8) as used by the DMR slot type: the 19-bit word (8 data + 11 parity, the final parity bit dropped). Returns data | corrections << 8, or −1. */
 export function golay208(word19: number): number {
   const e = G19[golayParity(word19 >>> 11, 8) ^ (word19 & 0x7ff)];

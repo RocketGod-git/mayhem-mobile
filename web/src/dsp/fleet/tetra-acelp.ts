@@ -56,7 +56,7 @@ function speechViterbi(c1: Float32Array, c2: Float32Array, n1: number, n2: numbe
   for (let j = 1; j <= c2.length; j++) { const k = per2 * Math.floor((j - 1) / t) + p2[(j - 1) % t]; if (k <= 3 * n2) m[o + k - 1] = c2[j - 1]; }
   return tetraViterbi(m, n1 + n2, TETRA_G3);
 }
-export interface TetraSpeech { frames: Uint8Array[]; bfi: boolean; c2?: Uint8Array }
+export interface TetraSpeech { frames: Uint8Array[]; bfi: boolean }
 /**
  * A full slot of TCH/S: 432 type-4 soft bits (descrambled; +1 for 0) to two speech frames of 137 bits (B1 first).
  * [bfi] is set when the class 2 parity fails.
@@ -72,11 +72,10 @@ export function tetraTchFull(c4: ArrayLike<number>, ks?: Uint8Array): TetraSpeec
   let par = 0; for (const b of cls2) par ^= b; for (const b of f) par ^= b;
   let bfi = par !== c2[281];
   for (let i = 0; i < 7; i++) if (f[i] !== c2[274 + i]) bfi = true;
-  const raw = !ks ? c2.slice(0, 274) : undefined;
   if (ks) for (let i = 0; i < 274; i++) c2[i] ^= (ks[i >> 3] >> (7 - (i & 7))) & 1;
   const frames = [new Uint8Array(137), new Uint8Array(137)];
   for (let p = 0; p < 274; p++) frames[p & 1][TETRA_SPEECH_ORDER[p >> 1] - 1] = c2[p];
-  return { frames, bfi, c2: raw };
+  return { frames, bfi };
 }
 /** A half slot of TCH/S (the second half of a stolen slot): 216 type-4 soft bits to one speech frame. */
 export function tetraTchHalf(b4: ArrayLike<number>, ks?: Uint8Array): TetraSpeech {

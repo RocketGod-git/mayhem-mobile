@@ -213,7 +213,6 @@ export class CallTracker {
     else if (s.from === 'EMB') said.emb = s.enc ? 1 : (said.emb === 1 ? 1 : 0);
     else if (s.from === 'history') said.histEnc = true;
     else if (s.from === 'AIE') said.aie = true;
-    else if (s.from === 'TEA1') { said.aie = false; said.grant = 0; }
     else if (s.from === 'analog') said.lc = 0;
     // NXDN: the cipher type of a VCALL (SACCH or FACCH1, CRC checked) or of a Type-D INFO1 (SCCH, CRC checked)
     else if (s.from === 'VCALL' || s.from === 'SCCH') { said.lc = s.enc ? 1 : (said.lc === 1 ? 1 : 0); said.from = s.from; if (s.enc) { if (s.algId !== undefined) c.algId = s.algId; if (s.keyId !== undefined) c.keyId = s.keyId; } }

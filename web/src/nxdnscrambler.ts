@@ -20,6 +20,9 @@
  * because encryption and the brute-force both use this same generator; only the absolute key value is model-specific.
  */
 
+import { rW, rX, rY, rZ } from './dsp/ham/dmr.js';
+import { ambeFecErrs } from './dsp/ham/mbe.js';
+
 /** Default feedback tap mask: bits 14 and 13 set (x^15 + x^14 + 1), the GopherTrunk working model. */
 export const NXDN_SCRAMBLER_TAPS = (1 << 14) | (1 << 13);
 /** The 15-bit key space. */
@@ -68,38 +71,40 @@ export function nxdnScramblerXorBytes(data: ArrayLike<number>, key: number, taps
   return out;
 }
 
-// AMBE+2 de-interleave: 36 dibits (72 bits) to 4 code words (the same tables as dmr.ts, inlined here so this file
-// stays self-contained for the DSP worker bundle).
-const rW = [0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,2,0,2,0,2,0,2,0,2,0,2,0,2];
-const rX = [23,10,22,9,21,8,20,7,19,6,18,5,17,4,16,3,15,2,14,1,13,0,12,10,11,9,10,8,9,7,8,6,7,5,6,4];
-const rY = [0,2,0,2,0,2,0,2,0,3,0,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3];
-const rZ = [5,3,4,2,3,1,2,0,1,13,0,12,22,11,21,10,20,9,19,8,18,7,17,6,16,5,15,4,14,3,13,2,12,1,11,0];
-const GOLAY_GEN = [0x63a,0x31d,0x7b4,0x3da,0x1ed,0x6cc,0x366,0x1b3,0x6e3,0x54b,0x49f,0x475];
-function golaySyn(word: number): number {
-  let p = 0;
-  for (let j = 0; j < 12; j++) if (word & (1 << (j + 11))) p ^= GOLAY_GEN[11 - j];
-  return (p ^ (word & 0x7ff)) & 0x7ff;
-}
+/** The fewest AMBE voice frames the crack needs before it will commit to a key. The C0 Golay check is linear, so
+ *  a single frame leaves hundreds of keys with zero FEC errors; the count falls off fast (about 47 at two frames,
+ *  6 at three, under 2 at six) and is reliably unique by eight, which is four 144-bit EHR halves. */
+export const NXDN_CRACK_MIN_FRAMES = 8;
 
 /**
- * Brute-force the NXDN scrambler key from one 72-bit AMBE VCH (one element per bit, 0 or 1). The right key
- * makes the AMBE Golay(23,12) FEC on code words C0 and C1 pass with zero errors; a wrong key leaves them
- * random. 32768 candidates, runs in a few milliseconds. Returns the found key, or -1.
+ * Brute-force the NXDN scrambler key from the decoded voice channel halves (each a 144-bit EHR half carrying two
+ * 72-bit AMBE frames, or a single 72-bit frame; one array element per bit). Each candidate key descrambles every
+ * frame, which is de-interleaved into the four AMBE+2 code words and scored by the real C0/C1 Golay(23,12) FEC
+ * (ambeFecErrs: the exact path AmbeDecoder uses, including the C0-seeded PN descramble of C1). The right key leaves
+ * every frame bit-perfect (total weight 0); a wrong one scrambles C0/C1 into errors. With fewer than
+ * NXDN_CRACK_MIN_FRAMES frames, or when more than one key survives with zero errors, it declines (returns -1) so a
+ * false key is never committed; the caller accumulates more halves and tries again. 32768 candidates, a few ms.
  */
-export function nxdnCrackKey(vch: Uint8Array, taps = NXDN_SCRAMBLER_TAPS): number {
-  if (vch.length < 72) return -1;
+export function nxdnCrackKey(halves: Uint8Array | Uint8Array[], taps = NXDN_SCRAMBLER_TAPS): number {
+  const list = (Array.isArray(halves) ? halves : [halves]).filter(h => h.length >= 72);
+  // each 144-bit half carries two 72-bit AMBE frames, at keystream offsets 0 and 72
+  const frames: { h: Uint8Array; off: number }[] = [];
+  for (const h of list) { frames.push({ h, off: 0 }); if (h.length >= 144) frames.push({ h, off: 72 }); }
+  if (frames.length < NXDN_CRACK_MIN_FRAMES) return -1;
+  const fr: [Uint8Array, Uint8Array, Uint8Array, Uint8Array] = [new Uint8Array(24), new Uint8Array(24), new Uint8Array(24), new Uint8Array(24)];
+  let best = -1, bestErr = Infinity, zeros = 0;
   for (let key = 1; key < NXDN_SCRAMBLER_KEYS; key++) {
-    const ks = nxdnScramblerKeystream(key, 72, taps);
-    let c0 = 0, c1 = 0;
-    for (let i = 0; i < 36; i++) {
-      const b0 = (vch[2 * i] ^ ks[2 * i]) & 1;
-      const b1 = (vch[2 * i + 1] ^ ks[2 * i + 1]) & 1;
-      c0 |= (rW[i] === 0 ? b0 : 0) << rX[i];
-      c1 |= (rW[i] === 1 ? b0 : 0) << rX[i];
-      c0 |= (rY[i] === 0 ? b1 : 0) << rZ[i];
-      c1 |= (rY[i] === 1 ? b1 : 0) << rZ[i];
+    const ks = nxdnScramblerKeystream(key, 144, taps);
+    let tot = 0, broke = false;
+    for (const { h, off } of frames) {
+      for (const row of fr) row.fill(0);
+      for (let i = 0; i < 36; i++) { fr[rW[i]][rX[i]] = (h[off + 2 * i] ^ ks[off + 2 * i]) & 1; fr[rY[i]][rZ[i]] = (h[off + 2 * i + 1] ^ ks[off + 2 * i + 1]) & 1; }
+      tot += ambeFecErrs(fr);
+      if (tot > bestErr) { broke = true; break; }
     }
-    if (golaySyn(c0 & 0x7fffff) === 0 && golaySyn(c1 & 0x7fffff) === 0) return key;
+    if (broke) continue;
+    if (tot < bestErr) { bestErr = tot; best = key; zeros = tot === 0 ? 1 : 0; }
+    else if (tot === bestErr && tot === 0) zeros++;
   }
-  return -1;
+  return bestErr === 0 && zeros === 1 ? best : -1;
 }
