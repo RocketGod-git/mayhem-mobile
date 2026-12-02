@@ -6503,6 +6503,16 @@ function dispatchKeysDialog(): void {
   };
   ($('fl-key-tea1') as HTMLInputElement).focus();
 }
+function dispatchKeyCracked(proto: string, key: number): void {
+  if (proto === 'NXDN') fleetUi.nxdnKey = key;
+  else if (proto === 'TETRA') fleetUi.tea1Key = key >>> 0;
+  const btn = document.querySelector<HTMLButtonElement>('[data-flkeys]');
+  if (btn) btn.classList.toggle('on', fleetUi.tea1Key !== undefined || fleetUi.nxdnKey !== undefined || (fleetUi.adpKey ?? '') !== '');
+  refreshFleet(true);
+}
+function dispatchCrackProgress(_proto: string, _pct: number, _kps: number, _eta: number): void {
+  refreshFleet();
+}
 const SN_AWAY = 'outside what the radio can see from here; Dispatch tunes there when it is the call to hear';
 const SN_PLAN_ERR = 'Check the numbers: base and high from 25 to 1300 MHz with high at or above base, spacing from 1 to 100 kHz, and the first channel a whole number, with the last channel no higher than 1023.';
 /** A CW ID chip: the callsign, how long ago it was keyed, and on which channel. */
@@ -11591,6 +11601,8 @@ function ensureWorker(): Worker {
       case 'fleetExport': fleetExport(m.csv as string, m.json as string); break;
       case 'fleetVu': if (state.app === 'fleet') dispatchVu(m.key as string, Number(m.db)); break;
       case 'fleetKnown': dispatchSaveKnown(m.known); break;
+      case 'fleetKeyCracked': dispatchKeyCracked(m.proto as string, m.key as number); break;
+      case 'fleetCrackProgress': dispatchCrackProgress(m.proto as string, m.pct as number, m.keysPerSec as number, m.etaSec as number); break;
       case 'cell': cellUi.snap = m as unknown as CellSnap; refreshCell(); break;
       case 'cellDetail': cellUi.detail = m as unknown as CellDetail; refreshCell(true); break;
       case 'cellExport': cellExport(m.csv as string, m.json as string); break;

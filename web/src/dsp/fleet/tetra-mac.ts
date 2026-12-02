@@ -210,7 +210,7 @@ export type TetraEvent =
   /** A MAC-RESOURCE that allocates a channel or a usage marker and carries nothing else. */
   | { kind: 'alloc'; mac: TetraMacInfo }
   /** Speech frames of a traffic slot (137 bits each; an empty frame is a bad or stolen one). */
-  | { kind: 'voice'; tn: number; um: number; frames: Uint8Array[] }
+  | { kind: 'voice'; tn: number; um: number; frames: Uint8Array[]; c2?: Uint8Array; fn?: number; hn?: number; mn?: number }
   | { kind: 'aach'; tn: number; fn: number; usage: number };
 
 const LLC_FCS = new Set([4, 5, 6, 7]);
@@ -264,7 +264,7 @@ export class TetraMac {
     const meta = { tn, fn };
     if (b.kind === 'sync') { this.block(s.subarray(282, 498), 'hd', meta); return; }
     if (b.kind === 'n1') {
-      if (traffic) { this.voice(tn, um, tetraTchFull(tetraDescramble(Float32Array.from([...s.subarray(14, 230), ...s.subarray(282, 498)]), e), this.tea1Ks(tn, fn, 35))); return; }
+      if (traffic) { this.voice(tn, um, tetraTchFull(tetraDescramble(Float32Array.from([...s.subarray(14, 230), ...s.subarray(282, 498)]), e), this.tea1Ks(tn, fn, 35)), false, fn); return; }
       this.block(Float32Array.from([...s.subarray(14, 230), ...s.subarray(282, 498)]), 'f', meta);
       return;
     }
@@ -272,13 +272,13 @@ export class TetraMac {
     const stolen2 = this.block(s.subarray(14, 230), traffic ? 'stch' : 'hd', meta);
     if (traffic && !stolen2) {
       const h = tetraTchHalf(tetraDescramble(s.subarray(282, 498), e), this.tea1Ks(tn, fn, 18));
-      this.voice(tn, um, { frames: [new Uint8Array(0), h.frames[0]], bfi: h.bfi }, true);
+      this.voice(tn, um, { frames: [new Uint8Array(0), h.frames[0]], bfi: h.bfi }, true, fn);
     } else this.block(s.subarray(282, 498), traffic ? 'stch' : 'hd', meta);
   }
-  private voice(tn: number, um: number, sp: { frames: Uint8Array[]; bfi: boolean }, half = false): void {
+  private voice(tn: number, um: number, sp: { frames: Uint8Array[]; bfi: boolean; c2?: Uint8Array }, half = false, fn?: number): void {
     this.stats.voice++;
     const frames = sp.frames.map((f, i) => sp.bfi && (!half || i === 1) ? new Uint8Array(0) : f);
-    this.onEvent({ kind: 'voice', tn, um, frames });
+    this.onEvent({ kind: 'voice', tn, um, frames, c2: sp.c2, fn, hn: this.hn >= 0 ? this.hn : undefined, mn: this.mn });
   }
   /**
    * One MAC block: decoded, then every PDU in it. Returns whether an STCH block says the second half slot is stolen
