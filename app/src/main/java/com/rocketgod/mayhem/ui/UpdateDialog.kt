@@ -22,8 +22,8 @@ import com.rocketgod.mayhem.AppUpdates
 /**
  * Shown once per launch when something newer exists. Skip silences that exact build only.
  *
- * A Play install cannot be updated by the app itself, so UPDATE opens Play's own update flow; a sideload
- * opens the release page. The dialog is the same either way — only the button's destination differs.
+ * A Play install cannot be updated by the app itself, so UPDATE opens its Play listing; a sideload opens the
+ * release page. The dialog is the same either way — only the button's destination differs.
  */
 @Composable
 fun UpdateDialog() {
@@ -44,7 +44,7 @@ fun UpdateDialog() {
                 Line("installed", a.current)
                 Line("available", a.offered)
                 Text(
-                    if (a.fromPlay) "Google Play will handle the update."
+                    if (a.fromPlay) "Opens your Google Play listing to update."
                     else "Opens the release page to download the APK.",
                     color = Palette.muted, fontFamily = Mono, fontSize = 11.sp,
                     modifier = Modifier.padding(top = 10.dp),
