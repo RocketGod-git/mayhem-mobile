@@ -42,7 +42,7 @@ import type { AprsStation } from './dsp/aprs.js';
 import { aprsSymbolName } from './aprs-info.js';
 import { FleetAuto, type AutoSaved } from './dsp/fleet/auto.js';
 import { hpWindows } from './dsp/hamplus/plan.js';
-import { fleetBandsFor, fleetBandAt, inHamBand, FLEET_BANDS_NA } from './dsp/fleet/bands.js';
+import { fleetBandsFor, fleetBandAt, inHamBand, FLEET_BANDS_NA, type FleetBand } from './dsp/fleet/bands.js';
 import { HP_CAP_MS, HpScan } from './dsp/hamplus/scan.js';
 import type { HpSnap } from './dsp/hamplus/engine.js';
 import { hpPrefsRestored, hpPrefsSaved, type HpTxRow } from './dsp/hamplus/tracker.js';
@@ -5850,6 +5850,37 @@ HP_WIDE.addEventListener('change', () => { if (state.app === 'gmrs') { render('g
 
 // ---- Dispatch: trunked systems, sites, grants, units and calls (receive only) ---------------------------------
 const FLEET_SPANS: [number, string][] = [[2_400_000, '2.4 MHz'], [8_000_000, '8 MHz'], [20_000_000, '20 MHz']];
+/**
+ * Ranges the listener added by hand (id, name, low Hz, high Hz, chip label): scanned alongside the built-in bands,
+ * pickable and droppable the same way, and never kept out for being a ham band (the listener chose them). Kept on the
+ * device. Up to eight; a custom id is 'C' plus its creation time, so it survives one being dropped.
+ */
+let fleetCustom: FleetBand[] = loadFleetCustom();
+const fleetBandList = (): FleetBand[] => [...FLEET_BANDS, ...fleetCustom];
+const fleetIsCustom = (id: string): boolean => fleetCustom.some(b => b[0] === id);
+/** A range's chip label, in whole MHz where it is whole, three places where it is not. */
+function fleetRangeLabel(lo: number, hi: number): string {
+  const mhz = (hz: number) => (hz / 1e6).toFixed(hz % 1e6 === 0 ? 0 : 3);
+  return `${mhz(lo)}–${mhz(hi)}`;
+}
+function fleetCustomBand(id: string, lo: number, hi: number): FleetBand { const l = fleetRangeLabel(lo, hi); return [id, `CUSTOM ${l}`, lo, hi, l]; }
+function loadFleetCustom(): FleetBand[] {
+  try {
+    const v = JSON.parse(localStorage.getItem('mm.fleet.custom') ?? 'null');
+    if (Array.isArray(v)) return v.filter(r => r && typeof r.id === 'string' && Number(r.lo) > 0 && Number(r.hi) > Number(r.lo)).slice(0, 8).map(r => fleetCustomBand(r.id, Math.round(r.lo), Math.round(r.hi)));
+  } catch { /* storage blocked */ }
+  return [];
+}
+function saveFleetCustom(): void {
+  try { localStorage.setItem('mm.fleet.custom', JSON.stringify(fleetCustom.map(b => ({ id: b[0], lo: b[2], hi: b[3] })))); } catch { /* storage full or blocked */ }
+}
+/** The protocols a single frequency can be pinned to (internal class, chip label); '' is AUTO, back to the scan. */
+const FL_FORCE_PROTOS: [string, string][] = [['', 'AUTO'], ['P25', 'P25'], ['P25 PHASE 2 TDMA', 'P25 P2'], ['DMR', 'DMR'], ['NXDN', 'NXDN'], ['TETRA', 'TETRA']];
+const fleetForceLabel = (proto: string): string => FL_FORCE_PROTOS.find(p => p[0] === proto)?.[1] ?? proto;
+function loadFleetForce(): { hz: number; proto: string } | null {
+  try { const v = JSON.parse(localStorage.getItem('mm.fleet.force') ?? 'null'); if (v && Number(v.hz) > 0 && typeof v.proto === 'string' && v.proto) return { hz: Math.round(v.hz), proto: v.proto }; } catch { /* storage blocked */ }
+  return null;
+}
 /** One color per system, used on the cards, the map, the feed and the frequency list. */
 const FLEET_COLORS = ['#4c8dff', '#ffaf00', '#3ddc84', '#ff5bd2', '#00d5ff', '#ff7a45', '#b18cff', '#e8e14a', '#ff5b52', '#52ffb8'];
 type FleetView = 'tgs' | 'systems' | 'calls' | 'map' | 'grants' | 'freqs' | 'log';
@@ -5859,7 +5890,7 @@ const fleetUi = {
   unit: null as { key: string; reports: FleetUnitReport[]; trail: [number, number, number][]; offArea: number } | null,
   windows: [] as { band: string; hz: number }[], idx: 0, dwellEnd: 0, found: false, timer: 0, scanTimer: 0, drawn: 0, pending: 0, full: false, hold: false, wired: false,
   prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(), audioOn: true, gain: 0.8, following: null as { key: string; home: number; until: number } | null,
-  lock: loadDispatchLock(), vu: { key: '', db: -90 },
+  lock: loadDispatchLock(), force: loadFleetForce() as { hz: number; proto: string } | null, vu: { key: '', db: -90 },
   /** A short look at a band where a position-reporting system lives, and when the last one was. */
   visit: null as { home: number; until: number; sys: string } | null, lastVisit: Date.now() - 60_000, knownAt: 0,
   /** The scan is paused by hand (the ‹ ❚❚ › buttons): the receiver stays on the window you put it on. */
@@ -5878,13 +5909,22 @@ function loadDispatchLock(): DispatchLock | null {
   return null;
 }
 /** What the worker is told: the talkgroup preferences and the lock. */
-const dispatchPrefsMsg = (): TgPrefs => ({ ...fleetUi.prefs, lock: fleetUi.lock });
+const dispatchPrefsMsg = (): TgPrefs => ({ ...fleetUi.prefs, lock: fleetUi.lock, force: fleetUi.force });
 /** Lock on one system (or one of its sites), or back to ALL with null. Tunes to the locked system when it is out of the span. */
 function dispatchLock(l: DispatchLock | null): void {
   fleetUi.lock = l;
   try { if (l) localStorage.setItem('mm.fleet.lock', JSON.stringify(l)); else localStorage.removeItem('mm.fleet.lock'); } catch { /* storage blocked */ }
   worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
   if (l) dispatchTuneLock();
+  fleetDwell(); refreshFleet(true);
+}
+/** Pin one frequency to one protocol, or back to the scan with null. The one window holds the receiver there. */
+function dispatchForce(f: { hz: number; proto: string } | null): void {
+  fleetUi.force = f;
+  try { if (f) localStorage.setItem('mm.fleet.force', JSON.stringify(f)); else localStorage.removeItem('mm.fleet.force'); } catch { /* storage blocked */ }
+  worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
+  fleetUi.paused = false; fleetUi.windows = fleetWindows(); fleetUi.idx = 0;
+  if (fleetUi.windows[0]) tune(fleetUi.windows[0].hz);
   fleetDwell(); refreshFleet(true);
 }
 /**
@@ -5935,7 +5975,7 @@ const fleetSysTitle = (sys: FleetSystem) => sys.proto === 'MPT1327' ? `MPT SYS $
 function loadFleetBands(): string {
   let v = '';
   try { v = localStorage.getItem('mm.fleet.bands') ?? ''; } catch { /* storage blocked */ }
-  const ids = new Set(FLEET_BANDS.map(b => b[0]));
+  const ids = new Set(fleetBandList().map(b => b[0]));
   const picked = v.split(',').filter(id => ids.has(id));
   return picked.length ? picked.join(',') : 'AUTO';
 }
@@ -5993,14 +6033,16 @@ function fleetRate(): number {
 }
 /** The centers a band is heard from: one when the span covers it, else even steps across it. */
 function fleetWindows(): { band: string; hz: number }[] {
+  // one frequency pinned to one protocol: that is the only window, so the scan holds there
+  if (fleetUi.force) return [{ band: 'FORCE', hz: fleetUi.force.hz }];
   const rate = fleetRate(), use = rate * 0.8, out: { band: string; hz: number }[] = [];
-  for (const [id, , lo, hi] of FLEET_BANDS) {
+  for (const [id, , lo, hi] of fleetBandList()) {
     if (fleetUi.band !== 'AUTO' && !fleetPicked().includes(id)) continue;
     const n = Math.max(1, Math.ceil((hi - lo) / use));
     for (let i = 0; i < n; i++) out.push({ band: id, hz: Math.round(n === 1 ? (lo + hi) / 2 : lo + use / 2 + i * ((hi - lo - use) / (n - 1))) + 3_125 });
   }
-  // AUTO stays in its lane: no window in a ham band (the bands above hold none; this keeps it so)
-  return fleetUi.band === 'AUTO' ? out.filter(w => !fleetInHam(w.hz)) : out;
+  // AUTO stays in its lane: no window in a ham band, except a range the listener added there on purpose
+  return fleetUi.band === 'AUTO' ? out.filter(w => fleetIsCustom(w.band) || !fleetInHam(w.hz)) : out;
 }
 function fleetOpen(): void {
   fleetUi.windows = fleetWindows(); fleetUi.idx = 0;
@@ -6078,10 +6120,12 @@ function fleetStepWindow(dir: number): void {
   tune(fleetUi.windows[fleetUi.idx].hz); fleetAuto?.moved(fleetUi.idx, Date.now()); refreshFleet(true);
 }
 function fleetSetBand(b: string): void {
+  // tapping a band leaves the one-frequency pin and goes back to scanning
+  if (fleetUi.force) { fleetUi.force = null; try { localStorage.removeItem('mm.fleet.force'); } catch { /* storage blocked */ } worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() }); }
   // AUTO clears the picks; a band toggles in or out (in the bands' own order)
   const picked = new Set(fleetPicked());
   if (b === 'AUTO') picked.clear(); else if (picked.has(b)) picked.delete(b); else picked.add(b);
-  fleetUi.band = picked.size ? FLEET_BANDS.map(x => x[0]).filter(id => picked.has(id)).join(',') : 'AUTO';
+  fleetUi.band = picked.size ? fleetBandList().map(x => x[0]).filter(id => picked.has(id)).join(',') : 'AUTO';
   try { localStorage.setItem('mm.fleet.bands', fleetUi.band === 'AUTO' ? '' : fleetUi.band); } catch { /* storage blocked */ }
   fleetUi.windows = fleetWindows(); fleetUi.idx = 0; fleetUi.paused = false;
   tune(fleetUi.windows[0].hz); fleetDwell(); refreshFleet(true);
@@ -6132,7 +6176,7 @@ function renderFleet(view: HTMLElement): void {
     <section class="controls">
       <div id="fl-now" class="fl-now" hidden></div>
       <div id="fl-head" class="fl-head"></div>
-      <div class="ctlrow">${segHtml([['AUTO', 'ALL BANDS'], ...FLEET_BANDS.map(b => [b[0], b[4]])].map(([k, l]) => `<button data-flband="${k}">${l}</button>`))}</div>
+      <div class="ctlrow">${segHtml([['AUTO', 'ALL BANDS'], ...fleetBandList().map(b => [b[0], b[4]])].map(([k, l]) => `<button data-flband="${k}">${l}</button>`))}<button class="chip" data-flranges="1" title="add or remove your own scan ranges">± RANGES</button><button class="chip ${fleetUi.force ? 'on' : ''}" data-flforce="1" title="pin one frequency to one protocol">1 FREQ</button></div>
       ${hack ? `<div class="ctlrow"><span class="rl">SPAN</span>${segHtml(FLEET_SPANS.map(([r, l]) => `<button data-flspan="${r}" class="${radioCan(r) ? '' : 'off'}">${l}</button>`))}</div>` : ''}
       <div id="fl-mode" class="ctlrow fl-mode"></div>
       <div id="fl-audio" class="ctlrow fl-audio" hidden></div>
@@ -6140,12 +6184,14 @@ function renderFleet(view: HTMLElement): void {
       ${wide ? '' : `<nav class="fl-jump">${tabs.map(v => `<button data-flview="${v}"><span>${tabName(v)}</span><b></b></button>`).join('')}</nav>`}<div class="ctlrow fl-tabs">${wide ? segHtml(tabs.map(v => `<button data-flview="${v}">${tabName(v)}</button>`)) : ''}${wide ? '' : `<button id="fl-full" class="ib" title="full screen" aria-label="full screen">${fleetUi.full ? EXIT_SVG : FULL_SVG}</button>`}<button id="fl-export" class="ib" title="export the log (CSV) and the tables (JSON)" aria-label="export"><svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zm7-18-5.5 5.5 1.4 1.4L11 5.8V16h2V5.8l3.1 3.1 1.4-1.4L12 2z"/></svg></button>${pauseClearHtml('fleet')}</div>
       <div id="fl-stage" class="mt-stage fl-stage"><div id="fl-detail" class="mt-detail" hidden></div>${wide ? '' : `<div class="fl-sech" data-flsec="map">MAP</div><div class="fl-mapwrap">${mapHtml}</div>`}${wide ? '' : '<div class="fl-sech" data-flsec="tgs">TALKGROUPS</div>'}<div id="fl-tgs" class="fl-tgs"></div>${wide ? '' : '<div class="fl-sech" data-flsec="systems">SYSTEMS</div>'}<div id="fl-cards" class="fl-cards"></div>${wide ? '' : '<div class="fl-sech" data-flsec="calls">CALLS</div>'}<div id="fl-calls" class="fl-calls"></div>${wide ? '' : '<div class="fl-sech" data-flsec="grants">GRANTS</div>'}<div id="fl-grants" class="fl-grants"></div>${wide ? '' : '<div class="fl-sech" data-flsec="freqs">FREQUENCIES</div>'}<div id="fl-freqs" class="fl-freqs"></div></div>
       <div id="fl-log"><div class="countrow"><span id="count-fleet" class="count">0 DECODED</span></div>${listHtml('fleet', 'watching for control channels…')}</div>
-      <div class="note about">Trunked radio systems and their calls, receive only, for P25 Phase 1 (C4FM and CQPSK simulcast), P25 Phase 2, DMR, NXDN, TETRA and Motorola Type II (SmartNet, SmartZone). Every carrier in the span is found and the live ones decoded at once, and systems are named by what they send (WACN, system, RFSS, site, NAC; the DMR color code and network; the NXDN system and site; the TETRA network and cell; the CW ID callsign). Grants resolve to MHz through the channel tables on the air, and Phase 2 voice channels are marked TDMA. Each call granted jumps to the top while it is on the air, and its voice channel is followed when it is inside the span, with P25 voice frames and terminators and DMR voice bursts and their link control (talkgroup, unit, emergency, privacy). Encrypted means the call itself says so. Clear calls play through the app\'s own vocoders, and the last calls replay from memory; a receiver that cannot cover the call's channel goes to it and comes back. P25 Phase 2 TDMA calls play too, each timeslot its own call. The channel is descrambled with the system's WACN, system and NAC, and its MAC messages name the talkgroup, the unit and the encryption and end the call. The first call to bring audio is heard until it ends, and a priority talkgroup (then an emergency) takes over; calls fade in and out. ALL hears every system; LOCK stays on one system or site, from its card or a call, and keeps the band scan from moving on. Encryption is shown as the air states it, with the P25 algorithm and key from the encryption sync or the call header, the DMR privacy bit and header, the NXDN cipher type and the TETRA encryption flags; an encrypted call never plays. DMR logical channels are placed on their carriers by matching each grant to the voice that follows it. A call shows where its unit, or a unit in its talkgroup, last reported from, with the distance and direction from you; tap it to see it on the map. Mute, follow and priority are per talkgroup; a tap on a talkgroup tile follows it, so only it is heard, and ALL hears every talkgroup again. DMR unit positions are resolved against your own position (within about 300 km). ALL BANDS steps through the bands until it hears clear voice, then stays on that band and looks at the others only now and then, when nothing clear is playing. Tap bands to scan only those (tap again to drop one); ALL BANDS scans them all. Calls with no talkgroup and no audio fold into one line under the stack, like the encrypted ones. NXDN48 and NXDN96 are read on control, traffic and conventional channels. A Type-C control channel names its system and site, its grants are followed to their traffic channels, and each call's VCALL names the talkgroup or unit and says whether it is ciphered (scramble, DES or AES are encrypted and never play); conventional channels are their own systems by RAN, and Type-D repeaters by their site. A Motorola Type II control channel names its system and its own channel, each grant names the unit and talkgroup and is followed to its voice channel, and that voice is analog FM. NXDN carries no channel plan on the air, so channel numbers become frequencies as they are heard, from the control channel's own number and each grant matched to the voice that follows it. Clear NXDN voice plays through the same AMBE+2 vocoder as DMR, and the 9600 bps full-rate mode through the P25 one. TETRA (EN 300 392-2) is read from the cell's synchronization and broadcast bursts on, giving the network (MCC, MNC), the cell (location area, color code, main carrier) and what it offers, call set-up and transmission grants (group, unit, the carrier and timeslot of the call), releases, registrations and SDS text and status messages. TETRA speech is followed onto its timeslot and carrier and played through the app's own TETRA ACELP decoder, written from EN 300 395-2 and checked against the standard's test sequences. A TETRA call set up end-to-end encrypted is marked encrypted and never plays; a cell that encrypts its air interface (TEA) says so on its card, and its traffic is marked encrypted, not decoded. Tap anything for all it carried.</div>
+      <div class="note about">Trunked radio systems and their calls, receive only, for P25 Phase 1 (C4FM and CQPSK simulcast), P25 Phase 2, DMR, NXDN, TETRA and Motorola Type II (SmartNet, SmartZone). Every carrier in the span is found and the live ones decoded at once, and systems are named by what they send (WACN, system, RFSS, site, NAC; the DMR color code and network; the NXDN system and site; the TETRA network and cell; the CW ID callsign). Grants resolve to MHz through the channel tables on the air, and Phase 2 voice channels are marked TDMA. Each call granted jumps to the top while it is on the air, and its voice channel is followed when it is inside the span, with P25 voice frames and terminators and DMR voice bursts and their link control (talkgroup, unit, emergency, privacy). Encrypted means the call itself says so. Clear calls play through the app\'s own vocoders, and the last calls replay from memory; a receiver that cannot cover the call's channel goes to it and comes back. P25 Phase 2 TDMA calls play too, each timeslot its own call. The channel is descrambled with the system's WACN, system and NAC, and its MAC messages name the talkgroup, the unit and the encryption and end the call. The first call to bring audio is heard until it ends, and a priority talkgroup (then an emergency) takes over; calls fade in and out. ALL hears every system; LOCK stays on one system or site, from its card or a call, and keeps the band scan from moving on. Encryption is shown as the air states it, with the P25 algorithm and key from the encryption sync or the call header, the DMR privacy bit and header, the NXDN cipher type and the TETRA encryption flags; an encrypted call never plays. DMR logical channels are placed on their carriers by matching each grant to the voice that follows it. A call shows where its unit, or a unit in its talkgroup, last reported from, with the distance and direction from you; tap it to see it on the map. Mute, follow and priority are per talkgroup; a tap on a talkgroup tile follows it, so only it is heard, and ALL hears every talkgroup again. DMR unit positions are resolved against your own position (within about 300 km). ALL BANDS steps through the bands until it hears clear voice, then stays on that band and looks at the others only now and then, when nothing clear is playing. Tap bands to scan only those (tap again to drop one); ALL BANDS scans them all. ± RANGES adds your own low-to-high MHz ranges, scanned alongside the bands and pickable the same way, including inside the ham bands AUTO otherwise skips. 1 FREQ pins one frequency to one decoder (P25, P25 Phase 2, DMR, NXDN or TETRA) and holds there instead of scanning, for a channel that will not classify itself; AUTO goes back to the scan. Calls with no talkgroup and no audio fold into one line under the stack, like the encrypted ones. NXDN48 and NXDN96 are read on control, traffic and conventional channels. A Type-C control channel names its system and site, its grants are followed to their traffic channels, and each call's VCALL names the talkgroup or unit and says whether it is ciphered (scramble, DES or AES are encrypted and never play); conventional channels are their own systems by RAN, and Type-D repeaters by their site. A Motorola Type II control channel names its system and its own channel, each grant names the unit and talkgroup and is followed to its voice channel, and that voice is analog FM. NXDN carries no channel plan on the air, so channel numbers become frequencies as they are heard, from the control channel's own number and each grant matched to the voice that follows it. Clear NXDN voice plays through the same AMBE+2 vocoder as DMR, and the 9600 bps full-rate mode through the P25 one. TETRA (EN 300 392-2) is read from the cell's synchronization and broadcast bursts on, giving the network (MCC, MNC), the cell (location area, color code, main carrier) and what it offers, call set-up and transmission grants (group, unit, the carrier and timeslot of the call), releases, registrations and SDS text and status messages. TETRA speech is followed onto its timeslot and carrier and played through the app's own TETRA ACELP decoder, written from EN 300 395-2 and checked against the standard's test sequences. A TETRA call set up end-to-end encrypted is marked encrypted and never plays; a cell that encrypts its air interface (TEA) says so on its card, and its traffic is marked encrypted, not decoded. Tap anything for all it carried.</div>
     </section>`;
   if (wide) fleetWideGrid();
   scope = attach(tunableScope('scope', 80, 70));
   qa<HTMLButtonElement>('[data-flband]', view).forEach(b => b.onclick = () => fleetSetBand(b.dataset.flband!));
   qa<HTMLButtonElement>('[data-flspan]', view).forEach(b => b.onclick = () => fleetSetSpan(Number(b.dataset.flspan)));
+  qa<HTMLButtonElement>('[data-flranges]', view).forEach(b => b.onclick = () => dispatchRangeDialog());
+  qa<HTMLButtonElement>('[data-flforce]', view).forEach(b => b.onclick = () => dispatchForceDialog());
   qa<HTMLButtonElement>('[data-flview]', view).forEach(b => b.onclick = () => {
     // a tab is a new view: an open detail card closes, so what the tab shows is what is on screen
     fleetUi.view = b.dataset.flview as FleetView; if (FLEET_WIDE.matches) { fleetUi.sel = null; fleetUi.unit = null; } refreshFleet(true);
@@ -6256,8 +6302,8 @@ function fleetPick(sel: FleetSel): void {
 const flPill = (text: string, tone: '' | 'ok' | 'red' | 'acc' = '') => `<span class="tr-pill ${tone}">${esc(text)}</span>`;
 function fleetHead(s: FleetSnap | null, now: number): string {
   const sites = s ? s.systems.reduce((n, x) => n + x.sites.length, 0) : 0, units = s?.units.length ?? 0, live = s ? s.carriers.filter(c => c.hz > s.spanLo && c.hz < s.spanHi && now - c.lastMs < 4_000) : [];
-  const w = fleetUi.windows[fleetUi.idx], c = s?.centerHz ?? w?.hz ?? 0, band = fleetBandAt(FLEET_BANDS, c, w?.band);
-  const scan = fleetUi.visit ? `CHECKING POSITIONS · BACK IN ${Math.max(0, Math.ceil((fleetUi.visit.until - now) / 1000))} s` : fleetUi.lock ? 'LOCKED' : fleetUi.windows.length > 1 && fleetUi.paused ? `PAUSED · ${fleetUi.idx + 1}/${fleetUi.windows.length}` : fleetUi.windows.length > 1 ? (fleetAuto?.mode === 'hold' ? `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · HOLDING WHERE THE VOICE IS` : fleetAuto?.mode === 'survey' ? `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · FIRST PASS · ${fleetUi.idx + 1}/${fleetUi.windows.length} · NEXT ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : fleetAuto?.mode === 'look' ? `LOOKING AROUND · BACK IN ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · ${fleetUi.idx + 1}/${fleetUi.windows.length} · ${fleetUi.found ? 'STAYING' : 'NEXT'} ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s`) : 'HOLDING';
+  const w = fleetUi.windows[fleetUi.idx], c = s?.centerHz ?? w?.hz ?? 0, band = fleetBandAt(fleetBandList(), c, w?.band);
+  const scan = fleetUi.force ? `ONE FREQ · ${fleetForceLabel(fleetUi.force.proto)}` : fleetUi.visit ? `CHECKING POSITIONS · BACK IN ${Math.max(0, Math.ceil((fleetUi.visit.until - now) / 1000))} s` : fleetUi.lock ? 'LOCKED' : fleetUi.windows.length > 1 && fleetUi.paused ? `PAUSED · ${fleetUi.idx + 1}/${fleetUi.windows.length}` : fleetUi.windows.length > 1 ? (fleetAuto?.mode === 'hold' ? `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · HOLDING WHERE THE VOICE IS` : fleetAuto?.mode === 'survey' ? `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · FIRST PASS · ${fleetUi.idx + 1}/${fleetUi.windows.length} · NEXT ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : fleetAuto?.mode === 'look' ? `LOOKING AROUND · BACK IN ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · ${fleetUi.idx + 1}/${fleetUi.windows.length} · ${fleetUi.found ? 'STAYING' : 'NEXT'} ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s`) : 'HOLDING';
   const span = s ? `${fleetMhz(s.spanLo, 3)}–${fleetMhz(s.spanHi, 3)} MHz` : '';
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
   const onAir = s?.calls.filter(c => c.onAir && c.kind === 'call' && !c.outside).length ?? 0;
@@ -6336,6 +6382,75 @@ function dispatchPlanDialog(ccHz: number, kept: boolean): void {
     close(); worker?.postMessage({ type: 'fleet', cmd: 'plan', ccHz, plan });
   };
   ($('fl-plan-base') as HTMLInputElement).focus();
+}
+const FL_RANGE_ERR = 'Check the numbers: low and high from 25 to 1300 MHz with high above low, at least 25 kHz apart, and up to eight ranges.';
+/** Add, list or drop the listener's own scan ranges (low to high MHz). They scan with the bands and become pickable chips. */
+function dispatchRangeDialog(): void {
+  if (q('#fl-rangedlg')) return;
+  const el = document.createElement('div');
+  el.id = 'fl-rangedlg'; el.className = 'modal';
+  let changed = false;
+  const row = (id: string, label: string, ph: string) => `<div class="ctlrow"><span class="rl">${label}</span><input id="${id}" class="txin" inputmode="decimal" placeholder="${ph}"></div>`;
+  el.innerHTML = `<div class="modal-card"><h3>SCAN RANGES</h3><p>${esc('Ranges you add scan alongside the bands and appear as chips you can pick, including inside the ham bands AUTO otherwise skips. Low and high in MHz.')}</p>
+    <div id="fl-range-list"></div>
+    ${row('fl-range-lo', 'LOW MHz', '420')}${row('fl-range-hi', 'HIGH MHz', '430')}
+    <div id="fl-range-err" class="note" hidden>${esc(FL_RANGE_ERR)}</div>
+    <div class="modal-actions"><button id="fl-range-close" class="chip">CLOSE</button><button id="fl-range-add" class="chip primary">ADD RANGE</button></div></div>`;
+  document.body.appendChild(el);
+  const apply = () => {
+    changed = true; saveFleetCustom();
+    // a picked range that was dropped falls out of the selection
+    if (fleetUi.band !== 'AUTO') { const ids = new Set(fleetBandList().map(b => b[0])); const keep = fleetPicked().filter(id => ids.has(id)); fleetUi.band = keep.length ? keep.join(',') : 'AUTO'; try { localStorage.setItem('mm.fleet.bands', fleetUi.band === 'AUTO' ? '' : fleetUi.band); } catch { /* storage blocked */ } }
+    fleetUi.windows = fleetWindows(); if (fleetUi.idx >= fleetUi.windows.length) fleetUi.idx = 0;
+    if (fleetUi.windows[fleetUi.idx]) tune(fleetUi.windows[fleetUi.idx].hz);
+    fleetDwell();
+  };
+  const close = () => { el.remove(); if (changed && state.app === 'fleet') render('fleet'); };
+  el.onclick = e => { if (e.target === el) close(); };
+  $('fl-range-close').onclick = close;
+  const paint = () => {
+    const box = $('fl-range-list');
+    box.innerHTML = fleetCustom.length
+      ? fleetCustom.map(b => `<div class="ctlrow"><span class="rl">${esc(b[4])} MHz</span><button class="chip" data-flrangedel="${esc(b[0])}" title="remove this range">✕ REMOVE</button></div>`).join('')
+      : '<div class="fl-dim">no ranges yet</div>';
+    qa<HTMLButtonElement>('[data-flrangedel]', box).forEach(btn => btn.onclick = () => { fleetCustom = fleetCustom.filter(b => b[0] !== btn.dataset.flrangedel); apply(); paint(); });
+  };
+  paint();
+  const num = (id: string) => { const v = ($(id) as HTMLInputElement).value.trim().replace(',', '.'); return v ? Number(v) : NaN; };
+  $('fl-range-add').onclick = () => {
+    const lo = Math.round(num('fl-range-lo') * 1e6), hi = Math.round(num('fl-range-hi') * 1e6);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo < 25_000_000 || hi > 1_300_000_000 || hi - lo < 25_000 || fleetCustom.length >= 8) { $('fl-range-err').hidden = false; return; }
+    $('fl-range-err').hidden = true;
+    fleetCustom = [...fleetCustom, fleetCustomBand('C' + Date.now(), lo, hi)];
+    ($('fl-range-lo') as HTMLInputElement).value = ''; ($('fl-range-hi') as HTMLInputElement).value = '';
+    apply(); paint();
+  };
+  ($('fl-range-lo') as HTMLInputElement).focus();
+}
+/** Pin one frequency to one protocol (or AUTO to go back to scanning). The receiver holds there and reads only that. */
+function dispatchForceDialog(): void {
+  if (q('#fl-forcedlg')) return;
+  const el = document.createElement('div');
+  el.id = 'fl-forcedlg'; el.className = 'modal';
+  const cur = fleetUi.force, startHz = cur?.hz ?? fleetUi.snap?.centerHz ?? fleetUi.windows[fleetUi.idx]?.hz ?? 0;
+  const protos = FL_FORCE_PROTOS.map(([k, l]) => `<button class="chip ${(cur?.proto ?? '') === k ? 'on' : ''}" data-flfp="${esc(k)}">${l}</button>`).join('');
+  el.innerHTML = `<div class="modal-card"><h3>ONE FREQUENCY</h3><p>${esc('Pin a single frequency to one decoder and hold there instead of scanning, for a channel that will not classify itself. AUTO goes back to the band scan. Frequency in MHz.')}</p>
+    <div class="ctlrow"><span class="rl">MHz</span><input id="fl-force-hz" class="txin" inputmode="decimal" placeholder="422.100" value="${startHz ? (startHz / 1e6).toFixed(5) : ''}"></div>
+    <div class="ctlrow" style="flex-wrap:wrap">${protos}</div>
+    <div id="fl-force-err" class="note" hidden>${esc('Enter a frequency from 25 to 1300 MHz, then pick a protocol.')}</div>
+    <div class="modal-actions"><button id="fl-force-close" class="chip">CLOSE</button></div></div>`;
+  document.body.appendChild(el);
+  const close = () => el.remove();
+  el.onclick = e => { if (e.target === el) close(); };
+  $('fl-force-close').onclick = close;
+  qa<HTMLButtonElement>('[data-flfp]', el).forEach(b => b.onclick = () => {
+    const proto = b.dataset.flfp ?? '';
+    if (!proto) { dispatchForce(null); close(); return; }
+    const v = ($('fl-force-hz') as HTMLInputElement).value.trim().replace(',', '.'), hz = Math.round(Number(v) * 1e6);
+    if (!Number.isFinite(hz) || hz < 25_000_000 || hz > 1_300_000_000) { $('fl-force-err').hidden = false; return; }
+    dispatchForce({ hz, proto }); close();
+  });
+  ($('fl-force-hz') as HTMLInputElement).focus();
 }
 const SN_AWAY = 'outside what the radio can see from here; Dispatch tunes there when it is the call to hear';
 const SN_PLAN_ERR = 'Check the numbers: base and high from 25 to 1300 MHz with high at or above base, spacing from 1 to 100 kHz, and the first channel a whole number, with the last channel no higher than 1023.';

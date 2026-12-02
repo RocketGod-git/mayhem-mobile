@@ -55,7 +55,9 @@ interface Call extends CallRow { grantMs: number; voiceAt: number; audioAt: numb
 /** What each source on the air said: 1 encrypted, 0 clear, -1 nothing yet; [syncs] the last algorithm IDs read. */
 interface Said { grant: number; lc: number; syncs: number[]; from: string; pi: boolean; emb: number; history: boolean; histEnc: boolean; aie?: boolean }
 
-export interface TgPrefs { mute: string[]; hold: string; prio: string[]; lock?: Lock | null }
+/** A single frequency the listener pinned to one decoder: [hz] the carrier, [proto] the protocol forced there. */
+export interface ForceProto { hz: number; proto: string }
+export interface TgPrefs { mute: string[]; hold: string; prio: string[]; lock?: Lock | null; force?: ForceProto | null }
 export const AUDIO_CAP_S = 120;
 /** Frames held while a call's security is not yet known (360 ms); past that a call nothing marked encrypted plays. */
 export const HOLD_FRAMES = 18;
@@ -389,7 +391,7 @@ export class CallTracker {
     }
   }
   setPrefs(p: TgPrefs): void {
-    this.prefs = { mute: [...p.mute], hold: p.hold, prio: [...p.prio], lock: p.lock ? { ...p.lock } : null };
+    this.prefs = { mute: [...p.mute], hold: p.hold, prio: [...p.prio], lock: p.lock ? { ...p.lock } : null, force: p.force ? { ...p.force } : null };
     for (const c of this.calls) this.label(c);
     const cur = this.calls.find(x => x.key === this.playing);
     if (cur && (cur.muted || cur.outside)) { this.playing = ''; this.onEnd?.(cur); }

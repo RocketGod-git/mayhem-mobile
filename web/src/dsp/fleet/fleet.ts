@@ -1050,6 +1050,9 @@ export class FleetProcessor implements IqProcessor {
     this.pending = true;
   }
   private classify(c: Carrier, ch: Chan, now: number): void {
+    // the listener pinned one frequency to one protocol: the carrier there is read as that and never reclassed
+    const f = this.calls.prefs.force;
+    if (f && Math.abs(c.hz - f.hz) <= 12_500) { this.forceProto(c, ch, f.proto); return; }
     if (c.tdma && !ch.p2) this.p2On(c, ch);
     if (!c.tdma && !ch.tetra && c.cls !== 'TETRA' && now - ch.openedMs > 1_500 && !(c.lastDecodeMs > 0 && now - c.lastDecodeMs < 15_000) && tetraBand(c.hz)) this.tetraOn(c, ch);
     // a dPMR carrier is read from its first symbols on every turn
@@ -1062,6 +1065,17 @@ export class FleetProcessor implements IqProcessor {
     else if (ch.rx.envCv > 0.18) c.cls = 'UNKNOWN LINEAR';
     else c.cls = 'ANALOG FM';
     const nx = this.nxdnSeen.get(c.key); if (nx && now - nx.ms < 5_000) c.cls = nx.baud === 2400 ? 'NXDN48' : 'NXDN96';
+  }
+  /**
+   * The forced-frequency carrier: open the chosen decoder and let it set the class when it locks, rather than the
+   * auto-classifier guessing. P25 and DMR receivers are already open on every carrier, so forcing them only keeps the
+   * carrier from being relabelled analog or unknown; TETRA, NXDN and Phase 2 are opened here even off their usual gates.
+   */
+  private forceProto(c: Carrier, ch: Chan, proto: string): void {
+    c.heardMs += 500;
+    if (proto === 'TETRA') { if (!ch.tetra) this.tetraOn(c, ch); }
+    else if (proto === 'NXDN') { if (!ch.nxdn) this.nxdnOn(c, ch); }
+    else if (proto === 'P25 PHASE 2 TDMA') { if (!ch.p2) this.p2On(c, ch); }
   }
 
   // ------------------------------------------------------------------------------------------------ Motorola Type II
