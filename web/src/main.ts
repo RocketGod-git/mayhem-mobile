@@ -59,6 +59,7 @@ import { secText, SEC_FROM, posText, onAirOrder, nowPlaying, callWho, unnamedQui
 import { enteredPlan } from './dsp/fleet/smartnet.js';
 import { clampPpm, measurePlan, ppmAfter, PPM_MAX } from './dsp/ppm.js';
 import type { FleetSnap, CallRow as FleetCall, Lock as DispatchLock, TgPrefs, UnitReport as FleetUnitReport, SystemRow as FleetSystem, SiteRow as FleetSite, CarrierRow as FleetCarrier, GrantRow as FleetGrant } from './dsp/fleet/fleet.js';
+import { tea1InitKeyRegister } from './tea1.js';
 import type { Iden as FleetIden } from './dsp/fleet/tsbk.js';
 import { hamSpots, loadLayers, saveLayers, visibleSpots, gridRing, freqText, bandLabel, type HamSpot, type HamLayer } from './ham-spots.js';
 import { renderJs8, js8Dial, js8SetDial, js8Speeds, js8OnDecodes, js8OnWaterfall, refreshJs8, type Js8Host } from './js8-ui.js';
@@ -5891,6 +5892,7 @@ const fleetUi = {
   windows: [] as { band: string; hz: number }[], idx: 0, dwellEnd: 0, found: false, timer: 0, scanTimer: 0, drawn: 0, pending: 0, full: false, hold: false, wired: false,
   prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(), audioOn: true, gain: 0.8, following: null as { key: string; home: number; until: number } | null,
   lock: loadDispatchLock(), force: loadFleetForce() as { hz: number; proto: string } | null, vu: { key: '', db: -90 },
+  tea1Key: undefined as number | undefined, nxdnKey: undefined as number | undefined, adpKey: undefined as string | undefined,
   /** A short look at a band where a position-reporting system lives, and when the last one was. */
   visit: null as { home: number; until: number; sys: string } | null, lastVisit: Date.now() - 60_000, knownAt: 0,
   /** The scan is paused by hand (the ‹ ❚❚ › buttons): the receiver stays on the window you put it on. */
@@ -5909,7 +5911,7 @@ function loadDispatchLock(): DispatchLock | null {
   return null;
 }
 /** What the worker is told: the talkgroup preferences and the lock. */
-const dispatchPrefsMsg = (): TgPrefs => ({ ...fleetUi.prefs, lock: fleetUi.lock, force: fleetUi.force });
+const dispatchPrefsMsg = (): TgPrefs => ({ ...fleetUi.prefs, lock: fleetUi.lock, force: fleetUi.force, tea1Key: fleetUi.tea1Key, nxdnKey: fleetUi.nxdnKey, adpKey: fleetUi.adpKey });
 /** Lock on one system (or one of its sites), or back to ALL with null. Tunes to the locked system when it is out of the span. */
 function dispatchLock(l: DispatchLock | null): void {
   fleetUi.lock = l;
@@ -6176,7 +6178,7 @@ function renderFleet(view: HTMLElement): void {
     <section class="controls">
       <div id="fl-now" class="fl-now" hidden></div>
       <div id="fl-head" class="fl-head"></div>
-      <div class="ctlrow">${segHtml([['AUTO', 'ALL BANDS'], ...fleetBandList().map(b => [b[0], b[4]])].map(([k, l]) => `<button data-flband="${k}">${l}</button>`))}<button class="chip" data-flranges="1" title="add or remove your own scan ranges">± RANGES</button><button class="chip ${fleetUi.force ? 'on' : ''}" data-flforce="1" title="pin one frequency to one protocol">1 FREQ</button></div>
+      <div class="ctlrow">${segHtml([['AUTO', 'ALL BANDS'], ...fleetBandList().map(b => [b[0], b[4]])].map(([k, l]) => `<button data-flband="${k}">${l}</button>`))}<button class="chip" data-flranges="1" title="add or remove your own scan ranges">± RANGES</button><button class="chip ${fleetUi.force ? 'on' : ''}" data-flforce="1" title="pin one frequency to one protocol">1 FREQ</button><button class="chip ${fleetUi.tea1Key !== undefined || fleetUi.nxdnKey !== undefined || fleetUi.adpKey !== undefined ? 'on' : ''}" data-flkeys="1" title="decryption keys for TEA1, NXDN scrambler and P25 ADP">KEYS</button></div>
       ${hack ? `<div class="ctlrow"><span class="rl">SPAN</span>${segHtml(FLEET_SPANS.map(([r, l]) => `<button data-flspan="${r}" class="${radioCan(r) ? '' : 'off'}">${l}</button>`))}</div>` : ''}
       <div id="fl-mode" class="ctlrow fl-mode"></div>
       <div id="fl-audio" class="ctlrow fl-audio" hidden></div>
@@ -6192,6 +6194,7 @@ function renderFleet(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-flspan]', view).forEach(b => b.onclick = () => fleetSetSpan(Number(b.dataset.flspan)));
   qa<HTMLButtonElement>('[data-flranges]', view).forEach(b => b.onclick = () => dispatchRangeDialog());
   qa<HTMLButtonElement>('[data-flforce]', view).forEach(b => b.onclick = () => dispatchForceDialog());
+  qa<HTMLButtonElement>('[data-flkeys]', view).forEach(b => b.onclick = () => dispatchKeysDialog());
   qa<HTMLButtonElement>('[data-flview]', view).forEach(b => b.onclick = () => {
     // a tab is a new view: an open detail card closes, so what the tab shows is what is on screen
     fleetUi.view = b.dataset.flview as FleetView; if (FLEET_WIDE.matches) { fleetUi.sel = null; fleetUi.unit = null; } refreshFleet(true);
@@ -6451,6 +6454,54 @@ function dispatchForceDialog(): void {
     dispatchForce({ hz, proto }); close();
   });
   ($('fl-force-hz') as HTMLInputElement).focus();
+}
+function dispatchKeysDialog(): void {
+  if (q('#fl-keysdlg')) return;
+  const el = document.createElement('div');
+  el.id = 'fl-keysdlg'; el.className = 'modal';
+  el.innerHTML = `<div class="modal-card"><h3>DECRYPTION KEYS</h3><p>Enter keys to decrypt live calls. TEA1 is 80 bits (20 hex) or 32 bits (8 hex, the collapsed key register). NXDN scrambler is 0–32767. P25 ADP is 40 bits (10 hex). Leave a field empty to clear it.</p>
+    <div class="ctlrow"><span class="rl">TEA1</span><input id="fl-key-tea1" class="txin" placeholder="80-bit hex or 32-bit register" value="${fleetUi.tea1Key !== undefined ? fleetUi.tea1Key.toString(16).toUpperCase().padStart(8, '0') : ''}"></div>
+    <div class="ctlrow"><span class="rl">NXDN</span><input id="fl-key-nxdn" class="txin" inputmode="numeric" placeholder="0–32767" value="${fleetUi.nxdnKey !== undefined ? fleetUi.nxdnKey : ''}"></div>
+    <div class="ctlrow"><span class="rl">ADP</span><input id="fl-key-adp" class="txin" placeholder="40-bit hex (10 chars)" value="${fleetUi.adpKey ?? ''}"></div>
+    <div id="fl-keys-err" class="note" hidden></div>
+    <div class="modal-actions"><button id="fl-keys-apply" class="chip on">APPLY</button><button id="fl-keys-clear" class="chip">CLEAR ALL</button><button id="fl-keys-close" class="chip">CLOSE</button></div></div>`;
+  document.body.appendChild(el);
+  const close = () => el.remove();
+  el.onclick = e => { if (e.target === el) close(); };
+  $('fl-keys-close').onclick = close;
+  const apply = () => {
+    const errEl = $('fl-keys-err');
+    errEl.hidden = true;
+    const t1 = ($('fl-key-tea1') as HTMLInputElement).value.trim().replace(/\s/g, '');
+    const nk = ($('fl-key-nxdn') as HTMLInputElement).value.trim();
+    const ak = ($('fl-key-adp') as HTMLInputElement).value.trim().replace(/\s/g, '');
+    if (t1) {
+      if (!/^[0-9a-fA-F]+$/.test(t1) || (t1.length !== 8 && t1.length !== 20)) { errEl.textContent = 'TEA1 key: enter 20 hex digits (80-bit key) or 8 hex digits (32-bit key register).'; errEl.hidden = false; return; }
+      if (t1.length === 20) {
+        const bytes = new Uint8Array(10);
+        for (let i = 0; i < 10; i++) bytes[i] = parseInt(t1.slice(i * 2, i * 2 + 2), 16);
+        fleetUi.tea1Key = tea1InitKeyRegister(bytes);
+      } else fleetUi.tea1Key = parseInt(t1, 16) >>> 0;
+    } else fleetUi.tea1Key = undefined;
+    if (nk) {
+      const n = Number(nk);
+      if (!Number.isInteger(n) || n < 0 || n > 32767) { errEl.textContent = 'NXDN key: enter a number from 0 to 32767.'; errEl.hidden = false; return; }
+      fleetUi.nxdnKey = n;
+    } else fleetUi.nxdnKey = undefined;
+    if (ak) {
+      if (!/^[0-9a-fA-F]{10}$/.test(ak)) { errEl.textContent = 'ADP key: enter exactly 10 hex digits (40-bit key).'; errEl.hidden = false; return; }
+      fleetUi.adpKey = ak;
+    } else fleetUi.adpKey = undefined;
+    worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
+    refreshFleet(true); close();
+  };
+  $('fl-keys-apply').onclick = apply;
+  $('fl-keys-clear').onclick = () => {
+    fleetUi.tea1Key = undefined; fleetUi.nxdnKey = undefined; fleetUi.adpKey = undefined;
+    worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
+    refreshFleet(true); close();
+  };
+  ($('fl-key-tea1') as HTMLInputElement).focus();
 }
 const SN_AWAY = 'outside what the radio can see from here; Dispatch tunes there when it is the call to hear';
 const SN_PLAN_ERR = 'Check the numbers: base and high from 25 to 1300 MHz with high at or above base, spacing from 1 to 100 kHz, and the first channel a whole number, with the last channel no higher than 1023.';

@@ -61,7 +61,7 @@ export interface TetraSpeech { frames: Uint8Array[]; bfi: boolean }
  * A full slot of TCH/S: 432 type-4 soft bits (descrambled; +1 for 0) to two speech frames of 137 bits (B1 first).
  * [bfi] is set when the class 2 parity fails.
  */
-export function tetraTchFull(c4: ArrayLike<number>): TetraSpeech {
+export function tetraTchFull(c4: ArrayLike<number>, ks?: Uint8Array): TetraSpeech {
   const c3 = new Float32Array(432);
   for (let i = 0; i < 18; i++) for (let j = 0; j < 24; j++) c3[j * 18 + i] = c4[i * 24 + j];
   const dec = speechViterbi(c3.subarray(102, 270), c3.subarray(270, 432), 112, 72, P818, 12);
@@ -72,12 +72,13 @@ export function tetraTchFull(c4: ArrayLike<number>): TetraSpeech {
   let par = 0; for (const b of cls2) par ^= b; for (const b of f) par ^= b;
   let bfi = par !== c2[281];
   for (let i = 0; i < 7; i++) if (f[i] !== c2[274 + i]) bfi = true;
+  if (ks) for (let i = 0; i < 274; i++) c2[i] ^= (ks[i >> 3] >> (7 - (i & 7))) & 1;
   const frames = [new Uint8Array(137), new Uint8Array(137)];
   for (let p = 0; p < 274; p++) frames[p & 1][TETRA_SPEECH_ORDER[p >> 1] - 1] = c2[p];
   return { frames, bfi };
 }
 /** A half slot of TCH/S (the second half of a stolen slot): 216 type-4 soft bits to one speech frame. */
-export function tetraTchHalf(b4: ArrayLike<number>): TetraSpeech {
+export function tetraTchHalf(b4: ArrayLike<number>, ks?: Uint8Array): TetraSpeech {
   const c3 = tetraDeinterleave(b4, 101);
   const dec = speechViterbi(c3.subarray(51, 135), c3.subarray(135, 216), 56, 38, P817, 24);
   const c2 = new Uint8Array(145);
@@ -85,6 +86,7 @@ export function tetraTchHalf(b4: ArrayLike<number>): TetraSpeech {
   c2.set(dec, 51);
   const f = tetraSpeechCrc(c2.subarray(107, 137), 4, [0, 1]);
   let bfi = false; for (let i = 0; i < 4; i++) if (f[i] !== c2[137 + i]) bfi = true;
+  if (ks) for (let i = 0; i < 137; i++) c2[i] ^= (ks[i >> 3] >> (7 - (i & 7))) & 1;
   const frame = new Uint8Array(137);
   for (let p = 0; p < 137; p++) frame[TETRA_SPEECH_ORDER[p] - 1] = c2[p];
   return { frames: [frame], bfi };

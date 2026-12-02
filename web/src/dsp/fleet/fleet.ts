@@ -28,6 +28,8 @@ import { MptRx, mptParse, mptIdText, mptTg, type MptWord, type MptEvent } from '
 import { EdacsRx, edacsParse, edacsEaHint, edacsStdHint, edacsAfs, type EdacsFrame, type EdacsEvent } from './edacs.js';
 import { LtrRx, ltrTg, ltrTgText, passportKind, passportHz, type LtrWord, type PassportWord } from './ltr.js';
 import { SlcAssembler, type Slc } from './slc.js';
+import { nxdnScramblerXorBytes } from '../../nxdnscrambler.js';
+import { adpXor } from '../../p25adp.js';
 import { p25GpsLc } from './p25data.js';
 import { applyUnitData, type UnitData } from './unitdata.js';
 import { P2Rx, p2Messages, p2Ptt, p2EndPtt, MAC_OPS, type P2Mac, type P2Seed } from './p2.js';
@@ -607,7 +609,7 @@ export class FleetProcessor implements IqProcessor {
       const now = this.now(), call = this.calls.voice(c.sys, 'P25', c.hz, lch, 20, now, true); this.calls.frames(call, [fr]); this.pending = true;
     };
     ch.p2.onMac = m => this.p2Mac(c, m);
-    ch.p2.onEss = (lch, e) => { const call = this.calls.at(c.sys, c.hz, lch); if (call) this.calls.security(call, { enc: e.algId !== 0x80, from: 'ESS', algId: e.algId, keyId: e.keyId, mi: e.mi }); };
+    ch.p2.onEss = (lch, e) => { const call = this.calls.at(c.sys, c.hz, lch); if (call) { const adp = e.algId === 0xAA && !!this.calls.prefs.adpKey; this.calls.security(call, { enc: e.algId !== 0x80 && !adp, from: 'ESS', algId: e.algId, keyId: e.keyId, mi: e.mi }); } };
   }
   // ------------------------------------------------------------------------------------------------ NXDN
   /**
@@ -762,7 +764,8 @@ export class FleetProcessor implements IqProcessor {
         this.nxdnLearn(c, m.src ?? 0, m.dst, !!m.group, now);
         const call = this.calls.lc(c.sys, c.hz, 0, { group: !!m.group, dst: m.dst, src: m.src ?? 0, emergency: !!m.emergency, privacy: !!m.cipher }, now, 'NXDN');
         if (((m.voiceOpt ?? 0) & 7) === 3) this.calls.setCodec(call, 'imbe');
-        this.calls.security(call, { enc: !!m.cipher, from: 'VCALL', algId: m.cipher, keyId: m.keyId });
+        const nxEnc = !!m.cipher && !(m.cipher === 1 && (this.calls.prefs.nxdnKey ?? -1) >= 0);
+        this.calls.security(call, { enc: nxEnc, from: 'VCALL', algId: m.cipher, keyId: m.keyId });
         if (call.sys && !c.sys) c.sys = call.sys;
       } else if (m.type === 0x08 || m.type === 0x07 || m.type === 0x11) this.calls.terminate(c.sys, c.hz, 0, now);
       else if (m.type === 0x05 && m.ch && c.sys) { const s = this.systems.get(c.sys); if (s) this.nxdnControl(c, s, m, '', now); }
@@ -771,9 +774,10 @@ export class FleetProcessor implements IqProcessor {
     const halves = t.halves.filter((x): x is Uint8Array => !!x);
     if (!halves.length) { this.pending = true; return; }
     const call = this.calls.voice(c.sys, 'NXDN', c.hz, 0, 0, now);
+    const nk = this.calls.prefs.nxdnKey ?? -1;
     // EHR: two 72-bit VCHs a half; EFR (the IMBE frame): one 144-bit VCH a half
     const frames: Uint8Array[] = [];
-    for (const h of halves) { if (call.codec === 'imbe') frames.push(h); else frames.push(h.slice(0, 72), h.slice(72)); }
+    for (const h of halves) { const d = nk >= 0 && call.algId === 1 ? nxdnScramblerXorBytes(h, nk) : h; if (call.codec === 'imbe') frames.push(d); else frames.push(d.slice(0, 72), d.slice(72)); }
     call.voiceMs += 20 * frames.length;
     this.calls.frames(call, frames);
     this.pending = true;
@@ -832,7 +836,7 @@ export class FleetProcessor implements IqProcessor {
     let w = 0, sum = 0; for (const x of parts) { const p = 10 ** (x.levelDb / 10); w += p; sum += p * x.hz; }
     const rx = ch.tetraOn(w > 0 ? sum / w : c.hz); if (!rx) return;
     rx.onSync = s => this.tetraSync(c, s);
-    if (!ch.tetraMac) { ch.tetraMac = new TetraMac(rx); ch.tetraMac.onEvent = e => this.tetraEvent(c, e); }
+    if (!ch.tetraMac) { ch.tetraMac = new TetraMac(rx); ch.tetraMac.onEvent = e => this.tetraEvent(c, e); ch.tetraMac.tea1KeyReg = this.calls.prefs.tea1Key ?? -1; }
     // a carrier a grant sent us to: its scrambling is the cell's, known before its own synchronization bursts come
     const s = this.systems.get(c.sys);
     if (s?.proto === 'TETRA' && !ch.tetraMac.cellKnown) ch.tetraMac.setCell(s.wacn, s.sysId, s.cc);
@@ -980,7 +984,7 @@ export class FleetProcessor implements IqProcessor {
     // a cell encrypting on the air interface, and no grant for this call read in the clear: its speech is encrypted
     // too, so it is not played and AUTO does not hold the band for it
     const t = s.tetra;
-    if (t && t.aie && t.encSdus > 0 && !call.tg && call.sec !== 'enc') this.calls.security(call, { enc: true, from: 'AIE' });
+    if (t && t.aie && t.encSdus > 0 && !call.tg && call.sec !== 'enc' && (this.calls.prefs.tea1Key ?? -1) < 0) this.calls.security(call, { enc: true, from: 'AIE' });
     this.calls.frames(call, frames);
   }
   /** A TETRA unit heard: what it did, with the group when there is one. */
@@ -1648,9 +1652,31 @@ export class FleetProcessor implements IqProcessor {
    * One IMBE frame out of a P25 voice frame. Until a grant or the link control says what the call is, its frames wait
    * in the call (the LDU1 that names it arrives after its own nine frames, which used to be thrown away).
    */
+  private readonly adpKs = new Map<string, { ks: Uint8Array; idx: number }>();
   private p25Voice(c: Carrier, bits: Uint8Array, ch?: Chan): void {
     const call = this.calls.at(c.sys, c.hz, 0);
-    if (call) { this.calls.frames(call, [bits]); ch?.voiced(2); }
+    if (!call) return;
+    const ak = this.calls.prefs.adpKey;
+    if (ak && call.algId === 0xAA && call.mi) {
+      let st = this.adpKs.get(c.key);
+      if (!st || st.idx >= 162) {
+        const mi = new Uint8Array(call.mi.length / 2);
+        for (let i = 0; i < mi.length; i++) mi[i] = parseInt(call.mi.slice(i * 2, i * 2 + 2), 16);
+        const key5 = new Uint8Array(5);
+        for (let i = 0; i < 5; i++) key5[i] = parseInt(ak.slice(i * 2, i * 2 + 2), 16);
+        st = { ks: adpXor(new Uint8Array(162), key5, mi), idx: 0 };
+        this.adpKs.set(c.key, st);
+      }
+      const off = st.idx, fb = new Uint8Array(bits.length);
+      for (let i = 0; i < bits.length; i++) {
+        const kb = (st.ks[off + (i >> 3)] >> (7 - (i & 7))) & 1;
+        fb[i] = bits[i] ^ kb;
+      }
+      st.idx += 18;
+      this.calls.frames(call, [fb]); ch?.voiced(2);
+      return;
+    }
+    this.calls.frames(call, [bits]); ch?.voiced(2);
   }
   /** Erasures for voice that did not come when due ([Chan.onFill]): only for a call on the air, never making one. */
   private fill(c: Carrier, lane: number, n: number): void {
@@ -1668,7 +1694,9 @@ export class FleetProcessor implements IqProcessor {
   /** The encryption sync of an LDU2, or a call header: algorithm, key, message indicator. 0x80 is in the clear. */
   private p25Sec(c: Carrier, from: 'LDU2' | 'HDU', es: { algId: number; keyId: number; mi: string }): void {
     const now = this.now(), clear = es.algId === 0x80;
-    const call = this.calls.securityAt(c.sys, c.hz, 0, { enc: !clear, from, algId: es.algId, keyId: es.keyId, mi: es.mi });
+    const adpDecrypting = es.algId === 0xAA && !!this.calls.prefs.adpKey;
+    const call = this.calls.securityAt(c.sys, c.hz, 0, { enc: !clear && !adpDecrypting, from, algId: es.algId, keyId: es.keyId, mi: es.mi });
+    if (adpDecrypting) { const st = this.adpKs.get(c.key); if (st) st.idx = 162; }
     if (call) this.pending = true;
     const name = from === 'HDU' ? 'HEADER' : 'ENCRYPTION SYNC';
     this.addLog({ ms: now, hz: c.hz, proto: 'P25', name, text: `NAC ${h(Math.max(0, c.nac), 3)} · ${name} · ALGID ${h(es.algId, 2)} · KEY ${h(es.keyId, 4)} · MI ${es.mi.toUpperCase()}`, hex: '', ok: true });
@@ -2294,7 +2322,12 @@ export class FleetProcessor implements IqProcessor {
     for (const c of this.carriers.values()) if (c.sys === sys && c.callsignMs && (!best || c.callsignMs > best.callsignMs)) best = c;
     return best ? { cwId: best.callsign, cwIdMs: best.callsignMs, cwIdHz: best.hz } : { cwId: '', cwIdMs: 0, cwIdHz: 0 };
   }
-  setPrefs(p: TgPrefs): void { this.calls.setPrefs(p); this.post(true); }
+  setPrefs(p: TgPrefs): void {
+    this.calls.setPrefs(p);
+    const kr = p.tea1Key ?? -1;
+    for (const ch of this.chans.values()) if (ch.tetraMac) ch.tetraMac.tea1KeyReg = kr;
+    this.post(true);
+  }
   callAudio(key: string): Float32Array | null { return this.calls.audioOf(key); }
   /** A carrier at [hz] as if found in the span (recorded blocks are replayed through it). */
   carrierAt(hz: number): Carrier {
