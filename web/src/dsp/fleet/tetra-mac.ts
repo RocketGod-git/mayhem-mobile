@@ -209,8 +209,10 @@ export type TetraEvent =
   | { kind: 'encrypted'; mac: TetraMacInfo }
   /** A MAC-RESOURCE that allocates a channel or a usage marker and carries nothing else. */
   | { kind: 'alloc'; mac: TetraMacInfo }
-  /** Speech frames of a traffic slot (137 bits each; an empty frame is a bad or stolen one). */
-  | { kind: 'voice'; tn: number; um: number; frames: Uint8Array[] }
+  /** Speech frames of a traffic slot (137 bits each; an empty frame is a bad or stolen one). [c2] is the raw
+   *  encrypted type-2 bits of a full slot (present only when no key is set), with [bfi] and the frame numbers,
+   *  for the TEA1 key sieve. */
+  | { kind: 'voice'; tn: number; um: number; frames: Uint8Array[]; c2?: Uint8Array; bfi?: boolean; fn?: number; hn?: number; mn?: number }
   | { kind: 'aach'; tn: number; fn: number; usage: number };
 
 const LLC_FCS = new Set([4, 5, 6, 7]);
@@ -264,7 +266,7 @@ export class TetraMac {
     const meta = { tn, fn };
     if (b.kind === 'sync') { this.block(s.subarray(282, 498), 'hd', meta); return; }
     if (b.kind === 'n1') {
-      if (traffic) { this.voice(tn, um, tetraTchFull(tetraDescramble(Float32Array.from([...s.subarray(14, 230), ...s.subarray(282, 498)]), e), this.tea1Ks(tn, fn, 35))); return; }
+      if (traffic) { this.voice(tn, um, tetraTchFull(tetraDescramble(Float32Array.from([...s.subarray(14, 230), ...s.subarray(282, 498)]), e), this.tea1Ks(tn, fn, 35)), false, fn); return; }
       this.block(Float32Array.from([...s.subarray(14, 230), ...s.subarray(282, 498)]), 'f', meta);
       return;
     }
@@ -275,10 +277,11 @@ export class TetraMac {
       this.voice(tn, um, { frames: [new Uint8Array(0), h.frames[0]], bfi: h.bfi }, true);
     } else this.block(s.subarray(282, 498), traffic ? 'stch' : 'hd', meta);
   }
-  private voice(tn: number, um: number, sp: { frames: Uint8Array[]; bfi: boolean }, half = false): void {
+  private voice(tn: number, um: number, sp: { frames: Uint8Array[]; bfi: boolean; c2?: Uint8Array }, half = false, fn?: number): void {
     this.stats.voice++;
     const frames = sp.frames.map((f, i) => sp.bfi && (!half || i === 1) ? new Uint8Array(0) : f);
-    this.onEvent({ kind: 'voice', tn, um, frames });
+    // a full slot carries its raw type-2 bits (when no key is set) so the TEA1 sieve can gather encrypted slots
+    this.onEvent({ kind: 'voice', tn, um, frames, c2: sp.c2, bfi: sp.bfi, fn, hn: this.hn >= 0 ? this.hn : undefined, mn: this.mn });
   }
   /**
    * One MAC block: decoded, then every PDU in it. Returns whether an STCH block says the second half slot is stolen

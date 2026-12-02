@@ -29,6 +29,8 @@ import { EdacsRx, edacsParse, edacsEaHint, edacsStdHint, edacsAfs, type EdacsFra
 import { LtrRx, ltrTg, ltrTgText, passportKind, passportHz, type LtrWord, type PassportWord } from './ltr.js';
 import { SlcAssembler, type Slc } from './slc.js';
 import { nxdnScramblerXorBits, nxdnCrackKey } from '../../nxdnscrambler.js';
+import { tea1SlotIv } from '../../tea1crack.js';
+import type { TetraFrameNumbers } from '../../tea1.js';
 import { adpXor } from '../../p25adp.js';
 import { p25GpsLc } from './p25data.js';
 import { applyUnitData, type UnitData } from './unitdata.js';
@@ -401,6 +403,12 @@ export class FleetProcessor implements IqProcessor {
   private pendingGrants: { sys: string; tg: number; group: boolean; lpcn: number; slot: number; ms: number }[] = [];
   /** Encrypted NXDN AMBE halves gathered per system, until there are enough to pin the 15-bit scrambler key. */
   private readonly nxdnCrackBuf = new Map<string, Uint8Array[]>();
+  /** Encrypted TETRA full-slot type-2 bits (+ IV) gathered for the manual TEA1 key sieve, and the system they are from. */
+  private tea1Slots: { enc: Uint8Array; ivHi: number; ivLo: number }[] = [];
+  private tea1SlotsSys = '';
+  private tea1Announced = false;
+  /** How many good slots the TEA1 sieve wants before the user can start it. */
+  private static readonly TEA1_WANT = 24;
 
   constructor(private readonly emit: Emit | null) {}
 
@@ -908,7 +916,7 @@ export class FleetProcessor implements IqProcessor {
         break;
       case 'other': log(e.name, `TS${e.mac.tn} · ${e.name}${e.mac.ssi >= 0 ? ` · SSI ${e.mac.ssi}` : ''}`); break;
       case 'cmce': t.clearSdus++; c.blocks++; c.crcOk++; this.blocks++; this.tetraCmce(c, s, e.pdu, e.mac, now); break;
-      case 'voice': this.tetraVoice(c, s, e.tn, e.frames, now); break;
+      case 'voice': this.tetraVoice(c, s, e.tn, e.frames, now, e.c2, e.bfi, e.fn, e.hn, e.mn); break;
       case 'aach':
         // a traffic slot of a cell whose signalling is encrypted on the air interface, with no call read for it: an
         // encrypted call (the cell's broadcast and the MAC headers both say so)
@@ -1001,7 +1009,7 @@ export class FleetProcessor implements IqProcessor {
     this.addLog({ ms: now, hz: c.hz, proto: 'TETRA', name: p.name, text: `TETRA · ${text}`, hex: '', ok: true });
   }
   /** Speech of a traffic slot: the call on that carrier and slot takes it (one the air named, or a new one that waits). */
-  private tetraVoice(c: Carrier, s: Sys, tn: number, frames: Uint8Array[], now: number): void {
+  private tetraVoice(c: Carrier, s: Sys, tn: number, frames: Uint8Array[], now: number, c2?: Uint8Array, bfi?: boolean, fn?: number, hn?: number, mn?: number): void {
     c.lastDecodeMs = now; c.frames++; if (c.role !== 'control') c.role = 'voice';
     // the call on this signal and slot, where the grant put it (the receiver may sit on a piece of the same signal)
     const near = this.calls.calls.find(k => k.kind === 'call' && k.onAir && k.proto === 'TETRA' && k.sys === s.key && k.slot === tn - 1 && Math.abs(k.hz - c.hz) <= 13_000);
@@ -1010,7 +1018,20 @@ export class FleetProcessor implements IqProcessor {
     // too, so it is not played and AUTO does not hold the band for it
     const t = s.tetra;
     if (t && t.aie && t.encSdus > 0 && !call.tg && call.sec !== 'enc' && (this.calls.prefs.tea1Key ?? -1) < 0) this.calls.security(call, { enc: true, from: 'AIE' });
+    // gather good encrypted full slots for the manual TEA1 key sieve (same system, no key set yet)
+    if (c2 && !bfi && fn !== undefined && hn !== undefined && t && t.aie && (this.calls.prefs.tea1Key ?? -1) < 0) this.tea1Gather(s.key, c2, { hn, mn: mn ?? 0, fn, tn, dir: 0 });
     this.calls.frames(call, frames);
+  }
+  /** Keep the most recent good encrypted slots from one system, and tell the UI once there are enough to sieve. */
+  private tea1Gather(sys: string, c2: Uint8Array, fn: TetraFrameNumbers): void {
+    if (sys !== this.tea1SlotsSys) { this.tea1SlotsSys = sys; this.tea1Slots = []; this.tea1Announced = false; }
+    const { ivHi, ivLo } = tea1SlotIv(fn);
+    this.tea1Slots.push({ enc: c2.slice(0, 274), ivHi, ivLo });
+    if (this.tea1Slots.length > 40) this.tea1Slots.shift();
+    if (this.tea1Slots.length >= FleetProcessor.TEA1_WANT && !this.tea1Announced) {
+      this.tea1Announced = true;
+      this.emit?.({ type: 'fleetTea1Ready', sys, slots: this.tea1Slots.map(x => ({ enc: x.enc, ivHi: x.ivHi, ivLo: x.ivLo })) });
+    }
   }
   /** A TETRA unit heard: what it did, with the group when there is one. */
   private tetraUnit(sys: string, id: number, c: Carrier, now: number, kind: string, text: string, group?: number): void {
@@ -2442,6 +2463,7 @@ export class FleetProcessor implements IqProcessor {
     this.carriers.clear(); this.systems.clear(); this.sites.clear(); this.units.clear(); this.tgs.clear(); this.grants = []; this.log.length = 0; this.logSeen.clear();
     this.chans.clear(); this.blocks = 0; this.colorNext = 0; this.calls.clear(); this.pendingGrants = []; this.nxdnPending = []; this.oswParsers.clear(); this.oswLearners.clear(); this.pdus.clear(); this.chanPlans.clear(); this.edacsMode.clear(); this.edacsLast.clear(); this.ppBand.clear();
     this.nxdnCrackBuf.clear();
+    this.tea1Slots = []; this.tea1SlotsSys = ''; this.tea1Announced = false;
     this.post(true);
   }
 }

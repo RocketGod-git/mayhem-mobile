@@ -60,6 +60,7 @@ import { enteredPlan } from './dsp/fleet/smartnet.js';
 import { clampPpm, measurePlan, ppmAfter, PPM_MAX } from './dsp/ppm.js';
 import type { FleetSnap, CallRow as FleetCall, Lock as DispatchLock, TgPrefs, UnitReport as FleetUnitReport, SystemRow as FleetSystem, SiteRow as FleetSite, CarrierRow as FleetCarrier, GrantRow as FleetGrant } from './dsp/fleet/fleet.js';
 import { tea1InitKeyRegister } from './tea1.js';
+import { TEA1_SIEVE_NAME, tea1Best, type Tea1Found, type Tea1Slot } from './tea1crack.js';
 import type { Iden as FleetIden } from './dsp/fleet/tsbk.js';
 import { hamSpots, loadLayers, saveLayers, visibleSpots, gridRing, freqText, bandLabel, type HamSpot, type HamLayer } from './ham-spots.js';
 import { renderJs8, js8Dial, js8SetDial, js8Speeds, js8OnDecodes, js8OnWaterfall, refreshJs8, type Js8Host } from './js8-ui.js';
@@ -5893,6 +5894,9 @@ const fleetUi = {
   prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(), audioOn: true, gain: 0.8, following: null as { key: string; home: number; until: number } | null,
   lock: loadDispatchLock(), force: loadFleetForce() as { hz: number; proto: string } | null, vu: { key: '', db: -90 },
   tea1Key: undefined as number | undefined, nxdnKey: undefined as number | undefined, adpKey: undefined as string | undefined,
+  /** Captured encrypted TETRA slots ready for the manual TEA1 key sieve, and the live sieve run. */
+  tea1Ready: null as Tea1Slot[] | null,
+  tea1: null as { running: boolean; pct: number; etaSec: number; cores: number; found: number; failed: boolean } | null,
   /** A short look at a band where a position-reporting system lives, and when the last one was. */
   visit: null as { home: number; until: number; sys: string } | null, lastVisit: Date.now() - 60_000, knownAt: 0,
   /** The scan is paused by hand (the ‹ ❚❚ › buttons): the receiver stays on the window you put it on. */
@@ -6464,7 +6468,8 @@ function dispatchKeysDialog(): void {
     <div class="ctlrow"><span class="rl">NXDN</span><input id="fl-key-nxdn" class="txin" inputmode="numeric" placeholder="0–32767" value="${fleetUi.nxdnKey !== undefined ? fleetUi.nxdnKey : ''}"></div>
     <div class="ctlrow"><span class="rl">ADP</span><input id="fl-key-adp" class="txin" placeholder="40-bit hex (10 chars)" value="${fleetUi.adpKey ?? ''}"></div>
     <div id="fl-keys-err" class="note" hidden></div>
-    <div class="modal-actions"><button id="fl-keys-apply" class="chip on">APPLY</button><button id="fl-keys-clear" class="chip">CLEAR ALL</button><button id="fl-keys-close" class="chip">CLOSE</button></div></div>`;
+    <div class="modal-actions"><button id="fl-keys-apply" class="chip on">APPLY</button><button id="fl-keys-clear" class="chip">CLEAR ALL</button><button id="fl-keys-close" class="chip">CLOSE</button></div>
+    <hr style="border:none;border-top:1px solid var(--line,#333);margin:12px 0"><h4 style="margin:0 0 6px">TEA1 KEY SIEVE</h4><div id="fl-tea1" class="tea1sec"></div></div>`;
   document.body.appendChild(el);
   const close = () => el.remove();
   el.onclick = e => { if (e.target === el) close(); };
@@ -6501,6 +6506,7 @@ function dispatchKeysDialog(): void {
     worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
     refreshFleet(true); close();
   };
+  tea1RenderSection();
   ($('fl-key-tea1') as HTMLInputElement).focus();
 }
 function dispatchKeyCracked(proto: string, key: number): void {
@@ -6508,6 +6514,86 @@ function dispatchKeyCracked(proto: string, key: number): void {
   const btn = document.querySelector<HTMLButtonElement>('[data-flkeys]');
   if (btn) btn.classList.toggle('on', fleetUi.tea1Key !== undefined || fleetUi.nxdnKey !== undefined || (fleetUi.adpKey ?? '') !== '');
   refreshFleet(true);
+}
+// --- TEA1 key sieve: the DSP worker gathers encrypted TETRA voice slots; here a Web Worker pool brute-forces the
+// 32-bit key register across every core and the key that stays plausible on nearly all the slots is applied.
+let tea1Pool: Worker[] = [];
+function dispatchTea1Ready(slots: Tea1Slot[]): void {
+  fleetUi.tea1Ready = slots.map(s => ({ enc: s.enc instanceof Uint8Array ? s.enc : new Uint8Array(s.enc as unknown as ArrayBuffer), ivHi: s.ivHi, ivLo: s.ivLo }));
+  if (fleetUi.tea1Key === undefined && !fleetUi.tea1?.running) log(`TETRA: ${slots.length} encrypted voice slots captured — open KEYS to recover the TEA1 key`);
+  tea1RenderSection();
+}
+function dispatchTea1Start(): void {
+  const slots = fleetUi.tea1Ready;
+  if (!slots || slots.length < 4 || fleetUi.tea1?.running) return;
+  const cores = Math.max(2, Math.min(32, navigator.hardwareConcurrency || 4));
+  const KEYMAX = 2 ** 32, per = KEYMAX / cores, missBudget = Math.max(2, Math.floor(slots.length * 0.2));
+  const prog = new Array(cores).fill(0), keepers: Tea1Found[] = [];
+  const t0 = performance.now(); let done = 0;
+  const ui: NonNullable<typeof fleetUi.tea1> = { running: true, pct: 0, etaSec: Infinity, cores, found: -1, failed: false };
+  fleetUi.tea1 = ui;
+  tea1Pool.forEach(w => w.terminate()); tea1Pool = [];
+  for (let w = 0; w < cores; w++) {
+    const lo = Math.floor(per * w), hi = w === cores - 1 ? KEYMAX : Math.floor(per * (w + 1));
+    const wk = new Worker('./build/dsp-worker.js', { type: 'module', name: TEA1_SIEVE_NAME });
+    wk.onmessage = (e: MessageEvent) => {
+      const m = e.data;
+      if (m.type === 'tea1progress') {
+        prog[w] = m.done as number;
+        let tot = 0; for (const p of prog) tot += p;
+        ui.pct = tot / KEYMAX * 100;
+        const el = (performance.now() - t0) / 1000;
+        ui.etaSec = ui.pct > 0 ? el * (100 - ui.pct) / ui.pct : Infinity;
+        tea1RenderSection();
+      } else if (m.type === 'tea1done') {
+        keepers.push(...(m.found as Tea1Found[])); wk.terminate();
+        if (++done === cores) tea1Finish(keepers, ui);
+      }
+    };
+    wk.onerror = () => { ui.failed = true; tea1RenderSection(); };
+    wk.postMessage({ type: 'tea1sieve', slots, gate: [0, 1], lo, hi, missBudget });
+    tea1Pool.push(wk);
+  }
+  tea1RenderSection();
+}
+function tea1Finish(keepers: Tea1Found[], ui: NonNullable<typeof fleetUi.tea1>): void {
+  tea1Pool = [];
+  const key = tea1Best(keepers);
+  ui.running = false; ui.found = key;
+  if (key >= 0) {
+    fleetUi.tea1Key = key >>> 0;
+    worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
+    log(`TETRA: TEA1 key register 0x${(key >>> 0).toString(16).padStart(8, '0')} recovered`);
+    const btn = document.querySelector<HTMLButtonElement>('[data-flkeys]'); if (btn) btn.classList.add('on');
+    refreshFleet(true);
+  } else log('TETRA: TEA1 sieve finished with no key — capture more encrypted voice and retry');
+  tea1RenderSection();
+}
+function dispatchTea1Cancel(): void {
+  tea1Pool.forEach(w => w.terminate()); tea1Pool = [];
+  if (fleetUi.tea1) fleetUi.tea1.running = false;
+  tea1RenderSection();
+}
+function tea1Dur(s: number): string { if (!isFinite(s)) return '…'; const m = Math.floor(s / 60); return m >= 1 ? `${m}m ${Math.floor(s % 60)}s` : `${Math.floor(s)}s`; }
+function tea1SectionHtml(): string {
+  const t = fleetUi.tea1, ready = fleetUi.tea1Ready?.length ?? 0;
+  if (fleetUi.tea1Key !== undefined && !t?.running) return `<div class="note">TEA1 key is set. The sieve recovers the 32-bit key register from about 24 captured encrypted voice slots.</div>`;
+  if (t?.running) return `<div class="note">Recovering TEA1 key on ${t.cores} cores · ${t.pct.toFixed(2)}% · ~${tea1Dur(t.etaSec)} left</div>
+    <div class="ctlrow"><div style="flex:1;height:8px;background:var(--panel,#222);border-radius:4px;overflow:hidden"><div style="width:${Math.min(100, t.pct).toFixed(2)}%;height:100%;background:var(--accent,#3af)"></div></div><button class="chip" data-tea1cancel="1">CANCEL</button></div>`;
+  if (t && t.found < 0) return `<div class="note">Sieve finished without a key. Capture more encrypted voice and try again.</div>
+    ${ready >= 4 ? '<div class="ctlrow"><button class="chip on" data-tea1start="1">TRY AGAIN</button></div>' : ''}`;
+  if (ready >= 4) {
+    const cores = Math.max(2, Math.min(32, navigator.hardwareConcurrency || 4));
+    return `<div class="note">Recover the 32-bit TEA1 key register by exhaustive search over ${ready} captured encrypted voice slots. Runs on all ${cores} CPU cores; roughly ${Math.max(10, Math.round(340 / cores))}–${Math.round(680 / cores)} min depending on the machine.</div>
+    <div class="ctlrow"><button class="chip on" data-tea1start="1">RECOVER TEA1 KEY</button></div>`;
+  }
+  return `<div class="note">TEA1 key recovery: tune encrypted TETRA voice and wait for clean slots to be captured, then a RECOVER button appears here.</div>`;
+}
+function tea1RenderSection(): void {
+  const el = q('#fl-tea1'); if (!el) return;
+  el.innerHTML = tea1SectionHtml();
+  const s = el.querySelector<HTMLButtonElement>('[data-tea1start]'); if (s) s.onclick = () => dispatchTea1Start();
+  const c = el.querySelector<HTMLButtonElement>('[data-tea1cancel]'); if (c) c.onclick = () => dispatchTea1Cancel();
 }
 const SN_AWAY = 'outside what the radio can see from here; Dispatch tunes there when it is the call to hear';
 const SN_PLAN_ERR = 'Check the numbers: base and high from 25 to 1300 MHz with high at or above base, spacing from 1 to 100 kHz, and the first channel a whole number, with the last channel no higher than 1023.';
@@ -11598,6 +11684,7 @@ function ensureWorker(): Worker {
       case 'fleetVu': if (state.app === 'fleet') dispatchVu(m.key as string, Number(m.db)); break;
       case 'fleetKnown': dispatchSaveKnown(m.known); break;
       case 'fleetKeyCracked': dispatchKeyCracked(m.proto as string, m.key as number); break;
+      case 'fleetTea1Ready': dispatchTea1Ready(m.slots as Tea1Slot[]); break;
       case 'cell': cellUi.snap = m as unknown as CellSnap; refreshCell(); break;
       case 'cellDetail': cellUi.detail = m as unknown as CellDetail; refreshCell(true); break;
       case 'cellExport': cellExport(m.csv as string, m.json as string); break;

@@ -32,6 +32,7 @@ import { AtscProcessor } from './dsp/atsc/atsc.js';
 import { AtscPool, ATSC_POOL_NAME, startAtscPoolWorker } from './dsp/atsc/pool.js';
 import { WlanCensus } from './dsp/wlan/census.js';
 import { ZbRemote, ZB_WORKER_NAME, startZbWorker } from './dsp/wlan/zbworker.js';
+import { TEA1_SIEVE_NAME, startTea1SieveWorker } from './tea1crack.js';
 import { SondeProcessor } from './dsp/sonde/front.js';
 import { UatProcessor } from './dsp/uat/demod.js';
 import { IsmDecoder } from './dsp/ism/ism.js';
@@ -867,6 +868,7 @@ function flushAudio(): void {
 if ((self as unknown as { name?: string }).name === POOL_WORKER_NAME) startPoolWorker();
 if ((self as unknown as { name?: string }).name === ATSC_POOL_NAME) startAtscPoolWorker();
 if ((self as unknown as { name?: string }).name === ZB_WORKER_NAME) startZbWorker();
+if ((self as unknown as { name?: string }).name === TEA1_SIEVE_NAME) startTea1SieveWorker();
 
 /**
  * A file opened in the Analyzer: a recording (.cu8 .u8 .iq unsigned, .cs8 signed; the rate from its name, else 2 Msps)
