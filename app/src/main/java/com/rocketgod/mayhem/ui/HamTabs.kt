@@ -64,7 +64,9 @@ import com.rocketgod.mayhem.core.ham.HamDemod.Mode
 import com.rocketgod.mayhem.core.ham.HamDigital
 import com.rocketgod.mayhem.core.ham.Logbook
 import com.rocketgod.mayhem.core.ham.P25Status
+import com.rocketgod.mayhem.core.ham.FT8_DIALS
 import com.rocketgod.mayhem.core.ham.bandOfHz
+import com.rocketgod.mayhem.core.ham.ft8DialFor
 import com.rocketgod.mayhem.core.ham.distanceBearing
 import com.rocketgod.mayhem.core.ham.gridToLatLon
 import com.rocketgod.mayhem.core.ham.parseCall
@@ -203,7 +205,7 @@ internal fun HamDigitalTab(accent: Color) {
     }
     fun pick(m: HamDigital.Mode) {
         when (m) {
-            HamDigital.Mode.FT8 -> if (s.mode != Mode.USB) Ham.setMode(Mode.USB)
+            HamDigital.Mode.FT8 -> { if (s.mode != Mode.USB) Ham.setMode(Mode.USB); val f = ft8DialFor(s.channel); if (s.channel != f) Ham.tune(f) }
             HamDigital.Mode.CW -> if (s.mode != Mode.CW) Ham.setMode(Mode.CW)
             HamDigital.Mode.DMR, HamDigital.Mode.P25 -> if (s.mode != Mode.NFM) Ham.setMode(Mode.NFM)
             HamDigital.Mode.PSK31, HamDigital.Mode.RTTY -> if (s.mode != Mode.USB && s.mode != Mode.LSB) Ham.setMode(Mode.USB)
@@ -264,10 +266,9 @@ internal fun HamDigitalTab(accent: Color) {
                 }
             }
             SectionLabel("FT8 FREQUENCIES")
-            listOf("160m" to 1_840_000L, "80m" to 3_573_000L, "40m" to 7_074_000L, "30m" to 10_136_000L, "20m" to 14_074_000L,
-                "17m" to 18_100_000L, "15m" to 21_074_000L, "12m" to 24_915_000L, "10m" to 28_074_000L, "6m" to 50_313_000L, "2m" to 144_174_000L).let { ft8s ->
+            FT8_DIALS.entries.toList().let { ft8s ->
                 TileRow(ft8s.map { (l, f) -> Tile(l.replace("m", " m"), "%.3f".format(f / 1e6), s.channel == f) }, accent, width = 84.dp) { i ->
-                    val f = ft8s[i].second; if (s.mode != Mode.USB) Ham.setMode(Mode.USB); Ham.tune(f); HamDigital.update { it.copy(mode = HamDigital.Mode.FT8) }
+                    val f = ft8s[i].value; if (s.mode != Mode.USB) Ham.setMode(Mode.USB); Ham.tune(f); HamDigital.update { it.copy(mode = HamDigital.Mode.FT8) }
                 }
             }
         }

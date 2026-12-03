@@ -112,6 +112,14 @@ fun bandOf(hz: Long): Band? = BANDS.firstOrNull { hz in it.lo..it.hi }
     ?: NON_HAM.firstOrNull { b -> hz in b.lo..b.hi && b.segments.any { (lo, hi, _) -> hz in lo..hi } }
     ?: NON_HAM.firstOrNull { hz in it.lo..it.hi }
 
+/** The standard FT8 dial frequency (USB) for each band, by band id. */
+val FT8_DIALS = linkedMapOf(
+    "160m" to 1_840_000L, "80m" to 3_573_000L, "40m" to 7_074_000L, "30m" to 10_136_000L, "20m" to 14_074_000L,
+    "17m" to 18_100_000L, "15m" to 21_074_000L, "12m" to 24_915_000L, "10m" to 28_074_000L, "6m" to 50_313_000L, "2m" to 144_174_000L,
+)
+/** Where to land when FT8 is picked: the FT8 dial of the band we're on, else 20 m (14.074), the busiest FT8 band. */
+fun ft8DialFor(hz: Long): Long = bandOf(hz)?.let { FT8_DIALS[it.id] } ?: 14_074_000L
+
 fun segmentOf(hz: Long): String {
     val b = bandOf(hz) ?: return ""
     val s = b.segments.firstOrNull { (lo, hi, _) -> hz in lo..hi }
