@@ -194,8 +194,10 @@ sealed class TetraEvent {
     class Encrypted(val mac: TetraMacInfo) : TetraEvent()
     /** A MAC-RESOURCE that allocates a channel or a usage marker and carries nothing else. */
     class Alloc(val mac: TetraMacInfo) : TetraEvent()
-    /** Speech frames of a traffic slot (137 bits each; an empty frame is a bad or stolen one). */
-    class Voice(val tn: Int, val um: Int, val frames: List<IntArray>) : TetraEvent()
+    /** Speech frames of a traffic slot (137 bits each; an empty frame is a bad or stolen one). [c2] is the raw
+     *  encrypted type-2 bits of a full slot (present only when no key is set), with [bfi] and the frame numbers,
+     *  for the TEA1 key sieve. */
+    class Voice(val tn: Int, val um: Int, val frames: List<IntArray>, val c2: IntArray? = null, val bfi: Boolean = false, val fn: Int = -1, val hn: Int = -1, val mn: Int = 0) : TetraEvent()
     class Aach(val tn: Int, val fn: Int, val usage: Int) : TetraEvent()
 }
 
@@ -219,9 +221,21 @@ class TetraMac(rx: TetraRx?) {
     init { if (rx != null) rx.onBurst = { burst(it) } }
     fun setCell(mcc: Int, mnc: Int, cc: Int) { e = tetraColorBits(mcc, mnc, cc) }
     val cellKnown: Boolean get() = e != null
+    private var hn = -1
+    private var mn = 0
+    /** TEA1 key register (the 32-bit register as an unsigned Long; -1 = no key). */
+    var tea1KeyReg: Long = -1
+    private fun tea1Ks(tn: Int, fn: Int, n: Int): IntArray? {
+        if (tea1KeyReg < 0 || hn < 0) return null
+        val iv = tea1ExpandIv(tetraBuildIv(hn, mn, fn, tn, 0))
+        val out = IntArray(n)
+        tea1Inner(iv.hi, iv.lo, tea1KeyReg.toInt(), n, out)
+        return out
+    }
     fun burst(b: TetraBurst) {
         slots++
         b.sync?.let { setCell(it.mcc, it.mnc, it.colorCode) }
+        mn = b.mn
         val e = this.e ?: return
         val s = b.soft; val tn = b.tn; val fn = b.fn
         // the AACH: 30 bits of the broadcast block
@@ -240,21 +254,21 @@ class TetraMac(rx: TetraRx?) {
         if (b.kind == "sync") { block(s.copyOfRange(282, 498), "hd", tn, fn); return }
         if (b.kind == "n1") {
             val full = s.copyOfRange(14, 230) + s.copyOfRange(282, 498)
-            if (traffic) { voice(tn, um, TetraSpeech.full(tetraDescramble(full, e)), false); return }
+            if (traffic) { voice(tn, um, TetraSpeech.full(tetraDescramble(full, e), tea1Ks(tn, fn, 35)), false, fn); return }
             block(full, "f", tn, fn)
             return
         }
         // two half slots: on a traffic slot the first is stolen for signalling, and the second too when the first says so
         val stolen2 = block(s.copyOfRange(14, 230), if (traffic) "stch" else "hd", tn, fn)
         if (traffic && !stolen2) {
-            val h = TetraSpeech.half(tetraDescramble(s.copyOfRange(282, 498), e))
-            voice(tn, um, TetraSpeech.Result(listOf(IntArray(0), h.frames[0]), h.bfi), true)
+            val h = TetraSpeech.half(tetraDescramble(s.copyOfRange(282, 498), e), tea1Ks(tn, fn, 18))
+            voice(tn, um, TetraSpeech.Result(listOf(IntArray(0), h.frames[0]), h.bfi), true, fn)
         } else block(s.copyOfRange(282, 498), if (traffic) "stch" else "hd", tn, fn)
     }
-    private fun voice(tn: Int, um: Int, sp: TetraSpeech.Result, half: Boolean) {
+    private fun voice(tn: Int, um: Int, sp: TetraSpeech.Result, half: Boolean, fn: Int = -1) {
         stats.voice++
         val frames = sp.frames.mapIndexed { i, f -> if (sp.bfi && (!half || i == 1)) IntArray(0) else f }
-        onEvent(TetraEvent.Voice(tn, um, frames))
+        onEvent(TetraEvent.Voice(tn, um, frames, sp.c2, sp.bfi, fn, if (hn >= 0) hn else -1, mn))
     }
     /** One MAC block: decoded, then every PDU in it. Returns whether an STCH block says the second half slot is stolen too. */
     private fun block(soft: FloatArray, ch: String, tn: Int, fn: Int): Boolean {
@@ -306,7 +320,7 @@ class TetraMac(rx: TetraRx?) {
                     r.pos = end
                 } else if (type == 2) {
                     val bt = r.u(2)
-                    if (bt == 0) onEvent(TetraEvent.Sysinfo(sysinfo(r), tn))
+                    if (bt == 0) { val si = sysinfo(r); if (!si.cck) hn = si.hyperframe; onEvent(TetraEvent.Sysinfo(si, tn)) }
                     else if (bt == 1) {
                         val common = r.u(1); val code = r.u(2); val imm = r.u(4); val wt = r.u(4); val nu = r.u(4); val flf = r.u(1); val tsp = r.u(4); val pri = r.u(3)
                         onEvent(TetraEvent.Access("ACCESS-DEFINE · ${if (common != 0) "assigned" else "common"} control · access code ${"ABCD"[code]} · IMM $imm · WT $wt · Nu $nu · frame-length x${if (flf != 0) 4 else 1} · timeslots $tsp · minimum priority $pri"))

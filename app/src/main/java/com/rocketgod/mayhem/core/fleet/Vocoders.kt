@@ -36,6 +36,7 @@ object Vocoders {
                 override fun reset() = d.reset()
                 override fun decode(bits: IntArray): FloatArray = comfort(if (bits.isNotEmpty()) d.decodeVoice(bits).copyOf() else d.erase().copyOf())
                 override val bad: Boolean get() = d.status == "R" || d.status == "M"
+                override fun setDecrypt(fn: ((IntArray) -> Unit)?) { d.decrypt = fn }
             }
         }
         registerCodec(CodecIds.AMBE2) {

@@ -70,9 +70,11 @@ object TetraSpeech {
         for (j in 1..c2.size) { val k = per2 * ((j - 1) / t) + p2[(j - 1) % t]; if (k <= 3 * n2) m[o + k - 1] = c2[j - 1] }
         return tetraViterbi(m, n1 + n2, G3)
     }
-    class Result(val frames: List<IntArray>, val bfi: Boolean)
-    /** A full slot of TCH/S: 432 type-4 soft bits (descrambled; +1 for 0) to two speech frames of 137 bits (B1 first). */
-    fun full(c4: FloatArray): Result {
+    /** [c2] is the raw encrypted type-2 bits of a full slot (present only when no key is set), for the TEA1 key sieve. */
+    class Result(val frames: List<IntArray>, val bfi: Boolean, val c2: IntArray? = null)
+    /** A full slot of TCH/S: 432 type-4 soft bits (descrambled; +1 for 0) to two speech frames of 137 bits (B1 first).
+     *  [ks] is the TEA1 keystream to XOR onto the type-2 bits (null = none; the raw bits are returned in Result.c2). */
+    fun full(c4: FloatArray, ks: IntArray? = null): Result {
         val c3 = FloatArray(432)
         for (i in 0 until 18) for (j in 0 until 24) c3[j * 18 + i] = c4[i * 24 + j]
         val dec = viterbi(c3.copyOfRange(102, 270), c3.copyOfRange(270, 432), 112, 72, P818, 12)
@@ -83,12 +85,15 @@ object TetraSpeech {
         var par = 0; for (b in cls2) par = par xor b; for (b in f) par = par xor b
         var bfi = par != c2[281]
         for (i in 0 until 7) if (f[i] != c2[274 + i]) bfi = true
+        // the type-2 bits before the keystream is applied (the raw encrypted bits when no key is set): the sieve needs these
+        val raw = if (ks == null) c2.copyOfRange(0, 274) else null
+        if (ks != null) for (i in 0 until 274) c2[i] = c2[i] xor ((ks[i shr 3] ushr (7 - (i and 7))) and 1)
         val frames = listOf(IntArray(137), IntArray(137))
         for (p in 0 until 274) frames[p and 1][ORDER[p shr 1] - 1] = c2[p]
-        return Result(frames, bfi)
+        return Result(frames, bfi, raw)
     }
     /** A half slot of TCH/S (the second half of a stolen slot): 216 type-4 soft bits to one speech frame. */
-    fun half(b4: FloatArray): Result {
+    fun half(b4: FloatArray, ks: IntArray? = null): Result {
         val c3 = tetraDeinterleave(b4, 101)
         val dec = viterbi(c3.copyOfRange(51, 135), c3.copyOfRange(135, 216), 56, 38, P817, 24)
         val c2 = IntArray(145)
@@ -96,6 +101,7 @@ object TetraSpeech {
         dec.copyInto(c2, 51)
         val f = crc(c2.copyOfRange(107, 137), 4, intArrayOf(0, 1))
         var bfi = false; for (i in 0 until 4) if (f[i] != c2[137 + i]) bfi = true
+        if (ks != null) for (i in 0 until 137) c2[i] = c2[i] xor ((ks[i shr 3] ushr (7 - (i and 7))) and 1)
         val frame = IntArray(137)
         for (p in 0 until 137) frame[ORDER[p] - 1] = c2[p]
         return Result(listOf(frame), bfi)

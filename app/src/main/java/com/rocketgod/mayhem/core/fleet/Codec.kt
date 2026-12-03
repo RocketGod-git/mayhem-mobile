@@ -26,6 +26,8 @@ interface VoiceCodec {
     val bad: Boolean get() = false
     /** The last frame was the codec's own silence (a radio keyed with nobody talking): it neither takes nor keeps the audio. */
     val silent: Boolean get() = false
+    /** P25 DES-OFB: lift a per-frame keystream off the 88 IMBE parameter bits before synthesis (IMBE codec only; null clears it). */
+    fun setDecrypt(fn: ((IntArray) -> Unit)?) {}
     fun reset()
 }
 

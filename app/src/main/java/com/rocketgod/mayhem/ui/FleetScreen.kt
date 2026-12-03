@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rocketgod.mayhem.core.Apps
 import com.rocketgod.mayhem.core.Dispatch
+import com.rocketgod.mayhem.core.fleet.tea1InitKeyRegister
 import com.rocketgod.mayhem.core.Geo
 import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.Radio
@@ -191,6 +192,11 @@ fun FleetScreen(accent: Color) {
     /** Bumped when something asks for the map on a phone: the page scrolls to it. */
     var jumpMap by remember { mutableIntStateOf(0) }
     var focusAt by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var keysOpen by remember { mutableStateOf(false) }
+    // a key an auto-crack recovered: persist it and show it in the dialog
+    val recovered by Apps.fleet.recovered.collectAsState()
+    LaunchedEffect(recovered) { recovered?.let { Dispatch.onRecovered(it.first, it.second) } }
+    if (keysOpen) KeysDialog(accent) { keysOpen = false }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
     LaunchedEffect(Unit) { Geo.start(ctx) }
     LaunchedEffect(fix) { Apps.fleetRef(fix) }
@@ -359,6 +365,10 @@ fun FleetScreen(accent: Color) {
                 val whys = FleetProcessor.SPANS.map { Radio.rateWhy(it.first) }
                 SegBar(FleetProcessor.SPANS.map { it.second }, FleetProcessor.SPANS.indexOfFirst { it.first == rate }, accent, Modifier.weight(1f),
                     tints = whys.map { if (it.isNotEmpty()) Palette.muted.copy(alpha = 0.45f) else null }) { i -> gated(whys[i]) { Apps.setFleetSpan(FleetProcessor.SPANS[i].first) }() }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                val anyKey = prefs.tea1Key >= 0 || prefs.nxdnKey >= 0 || prefs.adp != null || prefs.des != null
+                Chip("KEYS", anyKey, accent) { keysOpen = true }
             }
         }, body = {
             @Composable
@@ -1084,6 +1094,77 @@ private fun PlanDialog(ccHz: Long, kept: Boolean, accent: Color, close: () -> Un
             if (kept) TextButton({ Dispatch.setPlan(ccHz, null); close() }) { Text("FORGET", color = Palette.muted, fontFamily = Mono) }
             TextButton(close) { Text("CANCEL", color = Palette.muted, fontFamily = Mono) }
         } })
+}
+
+/** Decryption keys: manual TEA1/NXDN/ADP entry, and the TEA1 sieve that brute-forces the key from captured voice. */
+@Composable
+private fun KeysDialog(accent: Color, close: () -> Unit) {
+    val d = rememberDims()
+    val prefs by Dispatch.prefs.collectAsState()
+    val progress by Dispatch.tea1Progress.collectAsState()
+    val ready by Apps.fleet.tea1Ready.collectAsState()
+    var tea1 by remember { mutableStateOf(if (prefs.tea1Key >= 0) prefs.tea1Key.toString(16).uppercase().padStart(8, '0') else "") }
+    var nxdn by remember { mutableStateOf(if (prefs.nxdnKey >= 0) prefs.nxdnKey.toString() else "") }
+    var adp by remember { mutableStateOf(prefs.adp?.joinToString("") { "%02x".format(it) }?.uppercase() ?: "") }
+    var des by remember { mutableStateOf(prefs.des?.let { java.lang.Long.toHexString(it).uppercase().padStart(16, '0') } ?: "") }
+    var deskid by remember { mutableStateOf(if (prefs.desKid >= 0) prefs.desKid.toString(16).uppercase().padStart(4, '0') else "") }
+    var err by remember { mutableStateOf("") }
+    LaunchedEffect(prefs.tea1Key) { if (prefs.tea1Key >= 0) tea1 = prefs.tea1Key.toString(16).uppercase().padStart(8, '0') }
+    LaunchedEffect(prefs.nxdnKey) { if (prefs.nxdnKey >= 0) nxdn = prefs.nxdnKey.toString() }
+    @Composable
+    fun field(label: String, hint: String, v: String, set: (String) -> Unit) {
+        OutlinedTextField(v, set, singleLine = true, label = { Text(label, fontFamily = Mono, fontSize = d.sp(10f)) },
+            placeholder = { Text(hint, fontFamily = Mono, color = Palette.muted) },
+            textStyle = TextStyle(fontFamily = Mono, color = Palette.ink, fontSize = d.sp(14f)),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Palette.line, cursorColor = accent))
+    }
+    fun apply(): Boolean {
+        val t = tea1.trim().replace(" ", "")
+        val tKey: Long = when {
+            t.isEmpty() -> -1
+            t.matches(Regex("[0-9a-fA-F]{8}")) -> t.toLong(16)
+            t.matches(Regex("[0-9a-fA-F]{20}")) -> tea1InitKeyRegister(IntArray(10) { t.substring(it * 2, it * 2 + 2).toInt(16) }).toLong() and 0xFFFFFFFFL
+            else -> { err = "TEA1: 20 hex (80-bit key) or 8 hex (32-bit register)"; return false }
+        }
+        val n = nxdn.trim()
+        val nKey: Int = if (n.isEmpty()) -1 else (n.toIntOrNull()?.takeIf { it in 0..32767 } ?: run { err = "NXDN: 0 to 32767"; return false })
+        val a = adp.trim().replace(" ", "")
+        val aKey: IntArray? = if (a.isEmpty()) null else if (a.matches(Regex("[0-9a-fA-F]{10}"))) IntArray(5) { a.substring(it * 2, it * 2 + 2).toInt(16) } else { err = "ADP: 10 hex digits"; return false }
+        val dRaw = des.trim().replace(" ", "")
+        val dKey: Long? = if (dRaw.isEmpty()) null else if (dRaw.matches(Regex("[0-9a-fA-F]{16}"))) java.lang.Long.parseUnsignedLong(dRaw, 16) else { err = "DES: 16 hex digits"; return false }
+        val dkRaw = deskid.trim().replace(" ", "")
+        val dKid: Int = if (dKey == null || dkRaw.isEmpty()) -1 else (dkRaw.toIntOrNull(16)?.takeIf { it in 0..0xffff } ?: run { err = "DES key ID: up to 4 hex (0-FFFF)"; return false })
+        Dispatch.setKeys(tKey, nKey, aKey, dKey, dKid)
+        return true
+    }
+    AlertDialog(onDismissRequest = close, containerColor = Palette.surface, titleContentColor = Palette.ink, textContentColor = Palette.ink,
+        title = { Text("DECRYPTION KEYS", fontFamily = Mono, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                Text("Keys to decrypt live calls. TEA1 is 80 bits (20 hex) or the 32-bit register (8 hex). NXDN scrambler is 0-32767. P25 ADP is 40 bits (10 hex). P25 DES is 64 bits (16 hex); set its key ID (from the call's ENCRYPTION SYNC) so it decrypts only matching calls and leaves the rest encrypted, or leave the key ID blank to try any DES call. Empty clears a key.",
+                    fontFamily = Mono, fontSize = d.sp(11f))
+                field("TEA1", "80-bit hex or 32-bit register", tea1) { tea1 = it.take(20) }
+                field("NXDN", "0-32767", nxdn) { nxdn = it.take(5) }
+                field("ADP", "40-bit hex (10 chars)", adp) { adp = it.take(10) }
+                field("DES", "64-bit hex (16 chars)", des) { des = it.take(16) }
+                field("DES KEY ID", "hex, blank = any", deskid) { deskid = it.take(4) }
+                if (err.isNotEmpty()) Text(err, color = Palette.danger, fontFamily = Mono, fontSize = d.sp(10f))
+                Text("TEA1 KEY SIEVE", fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), color = accent)
+                when {
+                    prefs.tea1Key >= 0 -> Text("TEA1 key is set. The sieve recovers the 32-bit register from about 24 captured encrypted voice slots.", fontFamily = Mono, fontSize = d.sp(10f), color = Palette.muted)
+                    progress >= 0 -> {
+                        Text("Recovering TEA1 key on all cores... ${"%.1f".format(progress * 100)}%", fontFamily = Mono, fontSize = d.sp(10f))
+                        Box(Modifier.fillMaxWidth().height(d.dp(6f)).background(Palette.line)) {
+                            Box(Modifier.fillMaxWidth(progress.toFloat().coerceIn(0f, 1f)).height(d.dp(6f)).background(accent))
+                        }
+                    }
+                    ready >= 4 -> TextButton({ Dispatch.tea1Crack() }) { Text("RECOVER TEA1 KEY ($ready SLOTS)", color = accent, fontFamily = Mono) }
+                    else -> Text("Tune encrypted TETRA voice and wait for clean slots to be captured, then a RECOVER button appears here.", fontFamily = Mono, fontSize = d.sp(10f), color = Palette.muted)
+                }
+            }
+        },
+        confirmButton = { TextButton({ err = ""; if (apply()) close() }) { Text("APPLY", color = accent, fontFamily = Mono) } },
+        dismissButton = { TextButton(close) { Text("CLOSE", color = Palette.muted, fontFamily = Mono) } })
 }
 
 @OptIn(ExperimentalLayoutApi::class)

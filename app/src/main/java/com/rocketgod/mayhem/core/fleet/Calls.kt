@@ -18,7 +18,14 @@ import kotlin.math.roundToLong
 data class CallPos(val lat: Double, val lon: Double, val unit: Int, val ms: Long, val via: String, val verified: Boolean)
 /** One system (or one site of it) the listener locked on. [hz] is its control channel, for tuning back to it. */
 data class Lock(val sys: String, val site: String, val label: String, val hz: Long)
-data class TgPrefs(val mute: List<String> = emptyList(), val hold: String = "", val prio: List<String> = emptyList(), val lock: Lock? = null)
+data class TgPrefs(val mute: List<String> = emptyList(), val hold: String = "", val prio: List<String> = emptyList(), val lock: Lock? = null,
+                   /** Decrypt keys: TEA1 32-bit register (-1 none, else 0..2^32-1), NXDN 15-bit scrambler (-1 none), P25 ADP 5 key bytes (null none). */
+                   val tea1Key: Long = -1, val nxdnKey: Int = -1, val adp: IntArray? = null,
+                   /** P25 DES-OFB (ALGID 0x81): the 64-bit key (null none) and the key ID it is bound to (-1 = any key ID). */
+                   val des: Long? = null, val desKid: Int = -1)
+
+/** The DES-OFB IV: the first 8 octets of the message indicator, read from its hex. */
+private fun ivOf(miHex: String): IntArray { val o = IntArray(8); for (i in 0 until 8) o[i] = miHex.substring(i * 2, i * 2 + 2).toInt(16); return o }
 
 /** A call as the screen sees it (a copy, safe to hand to another thread). */
 data class CallRow(
@@ -70,6 +77,8 @@ class Call(
     var held = ArrayList<IntArray>()
     val said = Said()
     var wait = ArrayList<FloatArray>()
+    /** P25 DES-OFB state: the message indicator the keystream is built for, the frame position in the superframe, and the keystream bytes. */
+    var desMi = ""; var desPos = 0; var desKs: IntArray? = null
     fun row() = CallRow(key, sys, proto, tg, group, src, srcs.toList(), hz, slot, tdma, encrypted, emergency, startMs, lastMs, endMs, onAir, voiceMs, frames, levelDb, peakDb,
         site, codec, end, muted, prio, audioMs, lcVerified, granted, kind, cwId, outside, pos, sec, secFrom, algId, keyId, mi, pi, audioDb, lpcn, chDerived, protectedHint, decoded, badFrames, alias)
 }
@@ -330,13 +339,34 @@ class CallTracker(private val now: () -> Long) {
         if (c.codecInst == null) c.codecInst = makeCodec(c.codec)
         val k = c.codecInst ?: return
         val now = now()
+        val des = desPrep(c)                          // P25 DES-OFB keystream ready for this call's current MI
         for (f in frames) {
+            val ks = c.desKs; val base = 19 + 11 * c.desPos    // validated layout: frame f uses keystream bytes [19+11f .. 30+11f)
+            if (des && ks != null && base + 11 <= ks.size) {
+                c.desPos++
+                k.setDecrypt { idv -> for (j in 0 until 88) idv[j] = idv[j] xor ((ks[base + (j shr 3)] ushr (7 - (j and 7))) and 1) }
+            } else k.setDecrypt(null)
             val pcm = k.decode(f) ?: continue
             if (k.bad) c.badFrames++
             // only a frame that came through its codes and carries speech counts as audio: a weak call's muted and repeated
             // frames, and a keyed radio's silence frames, neither take the audio nor keep it
             play(c, pcm, !k.bad && !k.silent, now)
         }
+    }
+    /** P25 DES-OFB (ALGID 0x81): whether the entered key is bound to this call's key ID (or to any key ID). */
+    private fun desApplies(c: Call): Boolean {
+        if (prefs.des == null || c.algId != 0x81) return false
+        return prefs.desKid < 0 || prefs.desKid == c.keyId
+    }
+    /** Build — or refresh on a new message indicator — the DES-OFB keystream for a call the key applies to. True when ready. */
+    private fun desPrep(c: Call): Boolean {
+        if (!desApplies(c)) { if (c.desKs != null) { c.desKs = null; c.desMi = "" }; return false }
+        if (c.desMi != c.mi || c.desKs == null) {
+            c.desMi = c.mi
+            c.desKs = if (c.mi.length >= 16) desOfbKeystream(prefs.des!!, ivOf(c.mi), 40) else null
+            c.desPos = 0
+        }
+        return c.desKs != null
     }
     /** 20 ms of decoded audio of a call: kept with it, and heard when the call is the one playing. */
     private fun play(c: Call, pcm: FloatArray, good: Boolean, now: Long) {
@@ -429,7 +459,7 @@ class CallTracker(private val now: () -> Long) {
         }
     }
     fun setPrefs(p: TgPrefs) {
-        prefs = TgPrefs(p.mute.toList(), p.hold, p.prio.toList(), p.lock?.copy())
+        prefs = TgPrefs(p.mute.toList(), p.hold, p.prio.toList(), p.lock?.copy(), p.tea1Key, p.nxdnKey, p.adp, p.des, p.desKid)
         for (c in calls) label(c)
         val cur = calls.firstOrNull { it.key == playing }
         if (cur != null && (cur.muted || cur.outside)) { playing = ""; onEnd?.invoke(cur) }

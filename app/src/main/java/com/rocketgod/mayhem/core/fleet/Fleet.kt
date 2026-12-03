@@ -866,6 +866,8 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
     private class NxdnPending(val sys: String, val ch: Int, val src: Int, val dst: Int, val group: Boolean, val ms: Long)
     /** Grants of the last moments, waiting for the voice that says which carrier their channel is (TS 1-A gives no plan). */
     private var nxdnPending = ArrayList<NxdnPending>()
+    /** Encrypted NXDN AMBE halves gathered per system, until there are enough to pin the 15-bit scrambler key. */
+    private val nxdnCrackBuf = HashMap<String, MutableList<IntArray>>()
     private fun nxdnLog(c: Carrier, name: String, text: String, hex: String) = addLog(LogRow(now(), c.hz, "NXDN", name, "${c.cls} · $text", hex, true))
     /** Where an NXDN channel is: heard, from the plan, or a guess used only where a carrier is live in the span. */
     private fun nxdnHz(s: Sys, ch: Int, now: Long): Pair<Long, Boolean> {
@@ -957,9 +959,31 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         val halves = t.halves.filterNotNull()
         if (halves.isEmpty()) { pending = true; return }
         val call = calls.voice(c.sys, "NXDN", c.hz, 0, 0, now)
+        var nk = calls.prefs.nxdnKey
+        // auto-crack: accumulate scrambler-encrypted AMBE halves per system, then brute-force the 15-bit key once
+        // there are enough to pin it uniquely (a single frame leaves hundreds of FEC-clean keys; see nxdnCrackKey)
+        if (nk < 0 && call.algId == 1 && call.codec != CodecIds.IMBE && halves.any { it.size >= 72 }) {
+            val buf = nxdnCrackBuf.getOrPut(c.sys) { ArrayList() }
+            for (h in halves) if (h.size >= 72) buf.add(h.copyOf())
+            while (buf.size > 12) buf.removeAt(0)
+            if (buf.size >= 4) {
+                val found = nxdnCrackKey(buf)
+                if (found >= 0) {
+                    nk = found
+                    calls.setPrefs(calls.prefs.copy(nxdnKey = found))
+                    nxdnCrackBuf.remove(c.sys)
+                    _recovered.value = "NXDN" to found.toLong()
+                    addLog(LogRow(now, c.hz, "NXDN", "KEY RECOVERED", "NXDN · scrambler key $found recovered by exhaustive search", "", true))
+                    calls.at(c.sys, c.hz, 0)?.let { calls.security(it, SecIn(false, "VCALL", 1, it.keyId)) }
+                }
+            }
+        }
         // EHR: two 72-bit VCHs a half; EFR (the IMBE frame): one 144-bit VCH a half
         val frames = ArrayList<IntArray>()
-        for (h in halves) { if (call.codec == CodecIds.IMBE) frames.add(h) else { frames.add(h.copyOfRange(0, 72)); frames.add(h.copyOfRange(72, 144)) } }
+        for (h in halves) {
+            val d: IntArray = if (nk >= 0 && call.algId == 1) h.copyOf().also { nxdnScramblerXorBits(it, 0, it.size, nk) } else h
+            if (call.codec == CodecIds.IMBE) frames.add(d) else { frames.add(d.copyOfRange(0, 72)); frames.add(d.copyOfRange(72, 144)) }
+        }
         call.voiceMs += 20L * frames.size
         calls.frames(call, frames)
         pending = true
@@ -1041,7 +1065,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         var w = 0.0; var sum = 0.0; for (x in parts) { val p = 10.0.pow(x.levelDb / 10); w += p; sum += p * x.hz }
         val rx = ch.tetraOn(if (w > 0) sum / w else c.hz.toDouble()) ?: return
         rx.onSync = { s -> tetraSync(c, s) }
-        val mac = ch.tetraMac ?: TetraMac(rx).also { m -> ch.tetraMac = m; m.onEvent = { tetraEvent(c, it) } }
+        val mac = ch.tetraMac ?: TetraMac(rx).also { m -> ch.tetraMac = m; m.onEvent = { tetraEvent(c, it) }; m.tea1KeyReg = calls.prefs.tea1Key }
         // a carrier a grant sent us to: its scrambling is the cell's, known before its own synchronization bursts come
         val s = systems[c.sys]
         if (s != null && s.proto == "TETRA" && !mac.cellKnown) mac.setCell(s.wacn, s.sysId, s.cc)
@@ -1091,7 +1115,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
             }
             is TetraEvent.Other -> log(e.name, "TS${e.mac.tn} · ${e.name}${if (e.mac.ssi >= 0) " · SSI ${e.mac.ssi}" else ""}")
             is TetraEvent.Cmce -> { t.clearSdus++; c.blocks++; c.crcOk++; blocks++; tetraCmce(c, s, e.pdu, e.mac, now) }
-            is TetraEvent.Voice -> tetraVoice(c, s, e.tn, e.frames, now)
+            is TetraEvent.Voice -> tetraVoice(c, s, e.tn, e.frames, now, e.c2, e.bfi, e.fn, e.hn, e.mn)
             is TetraEvent.Aach -> {
                 // a traffic slot of a cell whose signalling is encrypted on the air interface, with no call read for it: an
                 // encrypted call (the cell's broadcast and the MAC headers both say so)
@@ -1190,7 +1214,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         addLog(LogRow(now, c.hz, "TETRA", p.name, "TETRA · $text", "", true))
     }
     /** Speech of a traffic slot: the call on that carrier and slot takes it (one the air named, or a new one that waits). */
-    private fun tetraVoice(c: Carrier, s: Sys, tn: Int, frames: List<IntArray>, now: Long) {
+    private fun tetraVoice(c: Carrier, s: Sys, tn: Int, frames: List<IntArray>, now: Long, c2: IntArray? = null, bfi: Boolean = false, fn: Int = -1, hn: Int = -1, mn: Int = 0) {
         c.lastDecodeMs = now; c.frames++; if (c.role != "control") c.role = "voice"
         // the call on this signal and slot, where the grant put it (the receiver may sit on a piece of the same signal)
         val near = calls.calls.firstOrNull { it.kind == "call" && it.onAir && it.proto == "TETRA" && it.sys == s.key && it.slot == tn - 1 && abs(it.hz - c.hz) <= 13_000 }
@@ -1199,7 +1223,27 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         // too, so it is not played and AUTO does not hold the band for it
         val t = s.tetra
         if (t != null && t.aie && t.encSdus > 0 && call.tg == 0 && call.sec != "enc") calls.security(call, SecIn(true, "AIE"))
+        // gather good encrypted full slots for the manual TEA1 key sieve (same system, no key set yet)
+        if (c2 != null && !bfi && fn >= 0 && hn >= 0 && t != null && t.aie && calls.prefs.tea1Key < 0) tea1Gather(s.key, c2, hn, mn, fn, tn)
         calls.frames(call, frames)
+    }
+    /** Encrypted TETRA full-slot type-2 bits (+ IV) gathered for the manual TEA1 key sieve, and the system they are from. */
+    private var tea1Slots = ArrayList<Tea1Slot>()
+    private var tea1SlotsSys = ""
+    private val _tea1Ready = MutableStateFlow(0)
+    /** The number of encrypted TETRA voice slots captured and ready for the manual TEA1 key sieve (0 = not enough yet). */
+    val tea1Ready: StateFlow<Int> = _tea1Ready.asStateFlow()
+    private val _recovered = MutableStateFlow<Pair<String, Long>?>(null)
+    /** A key recovered by an auto-crack (proto to value), for the UI to persist and reflect. */
+    val recovered: StateFlow<Pair<String, Long>?> = _recovered.asStateFlow()
+    /** A snapshot of the captured encrypted slots for the sieve to run over. */
+    fun tea1SlotsSnapshot(): Array<Tea1Slot> = tea1Slots.toTypedArray()
+    private fun tea1Gather(sys: String, c2: IntArray, hn: Int, mn: Int, fn: Int, tn: Int) {
+        if (sys != tea1SlotsSys) { tea1SlotsSys = sys; tea1Slots = ArrayList() }
+        val iv = tea1SlotIv(hn, mn, fn, tn, 0)
+        tea1Slots.add(Tea1Slot(c2.copyOf(), iv.hi, iv.lo))
+        while (tea1Slots.size > 40) tea1Slots.removeAt(0)
+        if (tea1Slots.size != _tea1Ready.value && tea1Slots.size >= 24) _tea1Ready.value = tea1Slots.size
     }
     /** A TETRA unit heard: what it did, with the group when there is one. */
     private fun tetraUnit(sys: String, id: Int, c: Carrier, now: Long, kind: String, text: String, group: Int? = null) {
@@ -1865,8 +1909,24 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
      * One IMBE frame out of a P25 voice frame. Until a grant or the link control says what the call is, its frames wait
      * in the call (the LDU1 that names it arrives after its own nine frames).
      */
+    private class AdpState(val ks: IntArray, var idx: Int)
+    /** Per-carrier ADP RC4 keystream (162 bytes per superframe) and the byte offset reached, for manual P25 ADP decrypt. */
+    private val adpKs = HashMap<Long, AdpState>()
     private fun p25Voice(c: Carrier, bits: IntArray, ch: Chan?) {
         val call = calls.at(c.sys, c.hz, 0) ?: return
+        val ak = calls.prefs.adp
+        if (ak != null && call.algId == 0xAA && call.mi.isNotEmpty()) {
+            var st = adpKs[c.key]
+            if (st == null || st.idx >= 162) {
+                val mi = IntArray(call.mi.length / 2) { call.mi.substring(it * 2, it * 2 + 2).toInt(16) }
+                st = AdpState(adpKeystream(ak, mi, 162), 0); adpKs[c.key] = st
+            }
+            val off = st.idx
+            val fb = IntArray(bits.size) { i -> bits[i] xor ((st.ks[off + (i shr 3)] ushr (7 - (i and 7))) and 1) }
+            st.idx += 18
+            calls.frames(call, listOf(fb)); ch?.voiced(2)
+            return
+        }
         calls.frames(call, listOf(bits)); ch?.voiced(2)
     }
     /** Erasures for voice that did not come when due ([Chan.onFill]): only for a call on the air, never making one. */
@@ -1885,7 +1945,12 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
     /** The encryption sync of an LDU2, or a call header: algorithm, key, message indicator. 0x80 is in the clear. */
     private fun p25Sec(c: Carrier, from: String, algId: Int, keyId: Int, mi: String) {
         val now = now(); val clear = algId == 0x80
-        val call = calls.securityAt(c.sys, c.hz, 0, SecIn(!clear, from, algId, keyId, mi))
+        // ADP with a key set is decrypted inline, so it is not marked encrypted (it plays), and its keystream regenerates
+        val adpDecrypting = algId == 0xAA && calls.prefs.adp != null
+        // P25 DES-OFB: decrypt only when a key is set and bound to this call's key ID (or to any) — a non-matching call stays encrypted, not noise.
+        val desDecrypting = algId == 0x81 && calls.prefs.des != null && (calls.prefs.desKid < 0 || calls.prefs.desKid == keyId)
+        val call = calls.securityAt(c.sys, c.hz, 0, SecIn(!clear && !adpDecrypting && !desDecrypting, from, algId, keyId, mi))
+        if (adpDecrypting) adpKs[c.key]?.let { it.idx = 162 }
         if (call != null) pending = true
         val name = if (from == "HDU") "HEADER" else "ENCRYPTION SYNC"
         addLog(LogRow(now, c.hz, "P25", name, "NAC ${hx(max(0, c.nac), 3)} · $name · ALGID ${hx(algId, 2)} · KEY ${hx(keyId, 4)} · MI ${mi.uppercase()}", "", true))
@@ -2513,7 +2578,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         val c = calls.followTarget({ inSpan(it) }, { x -> (hasCodec(x.codec) || x.codec == CodecIds.FM) && !x.encrypted && !x.protectedHint && x.sec != "unknown" }) ?: return null
         return Follow(c.key, c.hz)
     }
-    @Synchronized fun setPrefs(p: TgPrefs) { calls.setPrefs(p); post(true) }
+    @Synchronized fun setPrefs(p: TgPrefs) { calls.setPrefs(p); for (ch in chans.values) ch.tetraMac?.tea1KeyReg = p.tea1Key; post(true) }
     @Synchronized fun callAudio(key: String): FloatArray? = calls.audioOf(key)
     /** A carrier at [hz] as if found in the span (recorded blocks are replayed through it). */
     private fun carrierAt(hz: Double): Carrier {
@@ -2656,7 +2721,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
     }
     @Synchronized fun clear() {
         carriers.clear(); systems.clear(); sites.clear(); units.clear(); anchorsDirty = true; embAsm.clear(); aliases.clear(); unitAlias.clear(); tgs.clear(); grants = ArrayList(); logRows.clear(); logSeen.clear()
-        chans.clear(); bbFir.clear(); blocks = 0; colorNext = 0; calls.clear(); pendingGrants = ArrayList(); nxdnPending = ArrayList(); oswParsers.clear(); oswLearners.clear(); pdus.clear()
+        chans.clear(); bbFir.clear(); blocks = 0; colorNext = 0; calls.clear(); pendingGrants = ArrayList(); nxdnPending = ArrayList(); nxdnCrackBuf.clear(); tea1Slots = ArrayList(); tea1SlotsSys = ""; _tea1Ready.value = 0; adpKs.clear(); oswParsers.clear(); oswLearners.clear(); pdus.clear()
         chanPlans.clear(); edacsMode.clear(); edacsLast.clear(); ppBand.clear()
         post(true)
     }

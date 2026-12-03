@@ -61,6 +61,27 @@ fun golay208(word19: Int): Int {
     return if (e < 0) -1 else ((word19 xor e) ushr 11) or (popcount(e) shl 8)
 }
 
+/**
+ * AMBE+2 FEC correction weight (C0 + C1 Golay) for the four de-interleaved 24-bit code-word rows, without
+ * synthesizing audio. The number of bits the two protected code words needed corrected, or 99 when either is
+ * uncorrectable; 0 is a bit-perfect frame. This is the exact C0/C1 path of AmbeDecoder.decode (C0 read from
+ * fr[0][1..23], C1 PN-descrambled with a generator seeded from C0's data bits, then Golay 23,12), factored out so a
+ * candidate NXDN scrambler key can be scored without a full decode. Non-mutating.
+ */
+fun ambeFecErrs(fr: Array<IntArray>): Int {
+    var c0 = 0; for (j in 23 downTo 1) c0 = (c0 shl 1) or (fr[0][j] and 1)
+    val c0fix = golay2312(c0)
+    if (c0fix < 0) return 99
+    val e0 = popcount((c0fix xor c0) ushr 11)
+    var pr = 16 * ((c0fix ushr 11) and 0xfff)
+    val b1 = IntArray(23) { fr[1][it] and 1 }
+    for (j in 22 downTo 0) { pr = (173 * pr + 13849) % 65536; b1[j] = b1[j] xor (pr ushr 15) }
+    var c1 = 0; for (j in 22 downTo 0) c1 = (c1 shl 1) or b1[j]
+    val c1fix = golay2312(c1)
+    if (c1fix < 0) return 99
+    return e0 + popcount((c1fix xor c1) ushr 11)
+}
+
 // --------------------------------------------------------------------------------------------- parameters
 class MbeParms {
     var w0 = 0.0; var L = 0; var gamma = 0.0; var repeat = 0
@@ -383,6 +404,8 @@ private val WORD_AT = intArrayOf(0, 23, 46, 69, 92, 107, 122, 137)
 private val WORD_LEN = intArrayOf(23, 23, 23, 23, 15, 15, 15, 7)
 
 class ImbeDecoder : AmbeDecoder() {
+    /** P25 DES-OFB: lift an encryption keystream off the 88 parameter bits, in place, before synthesis. */
+    var decrypt: ((IntArray) -> Unit)? = null
     private val id = IntArray(88)
     // twelve wide: every quantised value fits in ten bits, but the voicing word runs to twelve
     private val bb = Array(58) { IntArray(12) }
@@ -425,6 +448,7 @@ class ImbeDecoder : AmbeDecoder() {
         for (k in 4 until 7) for (b in 10 downTo 0) id[p++] = (words[k] ushr (b + 4)) and 1
         for (b in 6 downTo 0) id[p++] = (words[7] ushr b) and 1
         errs = e
+        decrypt?.invoke(id)          // lift an encryption keystream off the 88 parameter bits
         return process(e)
     }
 

@@ -6,6 +6,8 @@ import com.rocketgod.mayhem.core.fleet.AutoSaved
 import com.rocketgod.mayhem.core.fleet.AutoView
 import com.rocketgod.mayhem.core.fleet.FleetAuto
 import com.rocketgod.mayhem.core.fleet.FleetProcessor
+import com.rocketgod.mayhem.core.fleet.TEA1_NO_KEY
+import com.rocketgod.mayhem.core.fleet.tea1Sieve
 import com.rocketgod.mayhem.core.fleet.FleetSnap
 import com.rocketgod.mayhem.core.fleet.KnownState
 import com.rocketgod.mayhem.core.fleet.SmartNet
@@ -37,6 +39,7 @@ object Dispatch {
     /** A fresh key: audio is on by default, and a switch saved off under the old key does not carry over. */
     private const val K_AUDIO = "fleet.audio.v2"
     private const val K_AUTO = "fleet.auto"
+    private const val K_KEYS = "fleet.keys"
     private var ctx: Context? = null
     private var knownFile: File? = null
 
@@ -75,6 +78,14 @@ object Dispatch {
             _prefs.value = TgPrefs(strs(v.optJSONArray("mute")), v.optString("hold"), strs(v.optJSONArray("prio")))
         }
         runCatching {
+            val v = JSONObject(p.getString(K_KEYS, null) ?: "")
+            val adpHex = v.optString("adp")
+            val adp = if (adpHex.length == 10) IntArray(5) { adpHex.substring(it * 2, it * 2 + 2).toInt(16) } else null
+            val desHex = v.optString("des")
+            val des = if (desHex.length == 16) java.lang.Long.parseUnsignedLong(desHex, 16) else null
+            _prefs.value = _prefs.value.copy(tea1Key = v.optLong("tea1", -1), nxdnKey = v.optInt("nxdn", -1), adp = adp, des = des, desKid = v.optInt("deskid", -1))
+        }
+        runCatching {
             val v = JSONObject(p.getString(K_LOCK, null) ?: "")
             val sys = v.optString("sys")
             if (sys.isNotEmpty()) _lock.value = Lock(sys, v.optString("site"), v.optString("label", sys), v.optLong("hz"))
@@ -103,6 +114,42 @@ object Dispatch {
         put(K_PREFS, JSONObject().put("mute", JSONArray(next.mute)).put("hold", next.hold).put("prio", JSONArray(next.prio)).toString())
         pushPrefs(Apps.fleet)
     }
+    /** Running fraction of the TEA1 sieve (0..1), or -1 when idle. */
+    private val _tea1Progress = MutableStateFlow(-1.0)
+    val tea1Progress: StateFlow<Double> = _tea1Progress.asStateFlow()
+
+    /** Set the decrypt keys (manual entry or a recovered one): effective at once and persisted. */
+    fun setKeys(tea1: Long = _prefs.value.tea1Key, nxdn: Int = _prefs.value.nxdnKey, adp: IntArray? = _prefs.value.adp,
+                des: Long? = _prefs.value.des, desKid: Int = _prefs.value.desKid) {
+        _prefs.value = _prefs.value.copy(tea1Key = tea1, nxdnKey = nxdn, adp = adp, des = des, desKid = desKid)
+        put(K_KEYS, JSONObject().put("tea1", tea1).put("nxdn", nxdn).put("adp", adp?.joinToString("") { "%02x".format(it) } ?: "")
+            .put("des", des?.let { java.lang.Long.toHexString(it).padStart(16, '0') } ?: "").put("deskid", desKid).toString())
+        pushPrefs(Apps.fleet)
+    }
+
+    /** A key an auto-crack recovered: persist and reflect it in the UI. */
+    fun onRecovered(proto: String, value: Long) {
+        when (proto) {
+            "NXDN" -> if (_prefs.value.nxdnKey != value.toInt()) setKeys(nxdn = value.toInt())
+            "TETRA" -> if (_prefs.value.tea1Key != value) setKeys(tea1 = value)
+        }
+    }
+
+    /** Run the TEA1 sieve over the captured encrypted slots on a background thread; applies the key if found. */
+    fun tea1Crack() {
+        if (_tea1Progress.value >= 0) return
+        val slots = Apps.fleet.tea1SlotsSnapshot()
+        if (slots.size < 4) return
+        _tea1Progress.value = 0.0
+        Thread {
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 32)
+            val missBudget = maxOf(2, slots.size / 5)
+            val key = tea1Sieve(slots, missBudget, threads) { f -> _tea1Progress.value = f }
+            if (key != TEA1_NO_KEY) setKeys(tea1 = key)
+            _tea1Progress.value = -1.0
+        }.start()
+    }
+
     /** A tap on the talkgroup grid: follow that talkgroup (only it is heard), or back to ALL with "". The follow is the hold. */
     fun followTalkgroup(key: String) {
         val next = com.rocketgod.mayhem.core.fleet.DispatchView.followTap(_prefs.value.hold, key)
