@@ -37,6 +37,8 @@ function hamming1511(block: number): { word: number; errs: number } {
 }
 
 export class ImbeDecoder extends AmbeDecoder {
+  /** Optional: lift an encryption keystream off the 88 parameter bits, in place, before synthesis. */
+  decrypt: ((id88: Uint8Array) => void) | null = null;
   /** The 88 parameter bits, most significant of each value first. */
   private readonly id = new Uint8Array(88);
   /** Each parameter's bits, as bb[vector][bit]; vector 0 is the pitch, 1 the voicing, 2 the gain. */
@@ -86,6 +88,7 @@ export class ImbeDecoder extends AmbeDecoder {
     for (let k = 4; k < 7; k++) for (let b = 10; b >= 0; b--) id[p++] = (words[k] >>> (b + 4)) & 1;
     for (let b = 6; b >= 0; b--) id[p++] = (words[7] >>> b) & 1;
     this.errs = errs;
+    if (this.decrypt) this.decrypt(id);          // lift an encryption keystream off the 88 parameter bits
     return this.process(errs);
   }
 

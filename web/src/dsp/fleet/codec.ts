@@ -16,6 +16,8 @@ export interface VoiceCodec {
   readonly bad?: boolean;
   /** The last frame was the codec's own silence (a radio keyed with nobody talking): it neither takes nor keeps the audio. */
   readonly silent?: boolean;
+  /** P25 DES-OFB: lift a per-frame keystream off the 88 IMBE parameter bits before synthesis (IMBE codec only; null clears it). */
+  setDecrypt?(fn: ((id88: Uint8Array) => void) | null): void;
   reset(): void;
 }
 const registry = new Map<CodecId, () => VoiceCodec>();

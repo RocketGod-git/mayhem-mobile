@@ -23,7 +23,7 @@ function comfort(pcm: Float32Array): Float32Array {
 }
 registerCodec('imbe', () => {
   const d = new ImbeDecoder(); d.outGain = VOCODER_GAIN;
-  return { id: 'imbe', reset: () => d.reset(), decode: (bits: Uint8Array) => comfort(bits.length ? d.decodeVoice(bits).slice() : d.erase().slice()), get bad() { return d.status === 'R' || d.status === 'M'; } };
+  return { id: 'imbe', reset: () => d.reset(), decode: (bits: Uint8Array) => comfort(bits.length ? d.decodeVoice(bits).slice() : d.erase().slice()), get bad() { return d.status === 'R' || d.status === 'M'; }, setDecrypt: fn => { d.decrypt = fn; } };
 });
 registerCodec('ambe2', () => {
   const d = new AmbeDecoder(); d.outGain = VOCODER_GAIN;

@@ -1741,7 +1741,9 @@ export class FleetProcessor implements IqProcessor {
   private p25Sec(c: Carrier, from: 'LDU2' | 'HDU', es: { algId: number; keyId: number; mi: string }): void {
     const now = this.now(), clear = es.algId === 0x80;
     const adpDecrypting = es.algId === 0xAA && !!this.calls.prefs.adpKey;
-    const call = this.calls.securityAt(c.sys, c.hz, 0, { enc: !clear && !adpDecrypting, from, algId: es.algId, keyId: es.keyId, mi: es.mi });
+    // P25 DES-OFB: decrypt only when a key is set and bound to this call's key ID (or to any) — a non-matching call stays encrypted, not noise.
+    const desDecrypting = es.algId === 0x81 && !!this.calls.prefs.desKey && (this.calls.prefs.desKid === undefined || this.calls.prefs.desKid === es.keyId);
+    const call = this.calls.securityAt(c.sys, c.hz, 0, { enc: !clear && !adpDecrypting && !desDecrypting, from, algId: es.algId, keyId: es.keyId, mi: es.mi });
     if (adpDecrypting) { const st = this.adpKs.get(c.key); if (st) st.idx = 162; }
     if (call) this.pending = true;
     const name = from === 'HDU' ? 'HEADER' : 'ENCRYPTION SYNC';

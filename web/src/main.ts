@@ -5898,6 +5898,7 @@ const fleetUi = {
   prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(), audioOn: true, gain: 0.8, following: null as { key: string; home: number; until: number } | null,
   lock: loadDispatchLock(), force: loadFleetForce() as { hz: number; proto: string } | null, vu: { key: '', db: -90 },
   tea1Key: undefined as number | undefined, nxdnKey: undefined as number | undefined, adpKey: undefined as string | undefined,
+  desKey: undefined as string | undefined, desKid: undefined as number | undefined,
   /** Captured encrypted TETRA slots ready for the manual TEA1 key sieve, and the live sieve run. */
   tea1Ready: null as Tea1Slot[] | null,
   tea1: null as { running: boolean; pct: number; etaSec: number; cores: number; found: number; failed: boolean } | null,
@@ -5919,7 +5920,7 @@ function loadDispatchLock(): DispatchLock | null {
   return null;
 }
 /** What the worker is told: the talkgroup preferences and the lock. */
-const dispatchPrefsMsg = (): TgPrefs => ({ ...fleetUi.prefs, lock: fleetUi.lock, force: fleetUi.force, tea1Key: fleetUi.tea1Key, nxdnKey: fleetUi.nxdnKey, adpKey: fleetUi.adpKey });
+const dispatchPrefsMsg = (): TgPrefs => ({ ...fleetUi.prefs, lock: fleetUi.lock, force: fleetUi.force, tea1Key: fleetUi.tea1Key, nxdnKey: fleetUi.nxdnKey, adpKey: fleetUi.adpKey, desKey: fleetUi.desKey, desKid: fleetUi.desKid });
 /** Lock on one system (or one of its sites), or back to ALL with null. Tunes to the locked system when it is out of the span. */
 function dispatchLock(l: DispatchLock | null): void {
   fleetUi.lock = l;
@@ -6186,7 +6187,7 @@ function renderFleet(view: HTMLElement): void {
     <section class="controls">
       <div id="fl-now" class="fl-now" hidden></div>
       <div id="fl-head" class="fl-head"></div>
-      <div class="ctlrow">${segHtml([['AUTO', 'ALL BANDS'], ...fleetBandList().map(b => [b[0], b[4]])].map(([k, l]) => `<button data-flband="${k}">${l}</button>`))}<button class="chip" data-flranges="1" title="add or remove your own scan ranges">± RANGES</button><button class="chip ${fleetUi.force ? 'on' : ''}" data-flforce="1" title="pin one frequency to one protocol">1 FREQ</button><button class="chip ${fleetUi.tea1Key !== undefined || fleetUi.nxdnKey !== undefined || fleetUi.adpKey !== undefined ? 'on' : ''}" data-flkeys="1" title="decryption keys for TEA1, NXDN scrambler and P25 ADP">KEYS</button></div>
+      <div class="ctlrow">${segHtml([['AUTO', 'ALL BANDS'], ...fleetBandList().map(b => [b[0], b[4]])].map(([k, l]) => `<button data-flband="${k}">${l}</button>`))}<button class="chip" data-flranges="1" title="add or remove your own scan ranges">± RANGES</button><button class="chip ${fleetUi.force ? 'on' : ''}" data-flforce="1" title="pin one frequency to one protocol">1 FREQ</button><button class="chip ${fleetUi.tea1Key !== undefined || fleetUi.nxdnKey !== undefined || fleetUi.adpKey !== undefined || fleetUi.desKey !== undefined ? 'on' : ''}" data-flkeys="1" title="decryption keys for TEA1, NXDN scrambler, P25 ADP and P25 DES">KEYS</button></div>
       ${hack ? `<div class="ctlrow"><span class="rl">SPAN</span>${segHtml(FLEET_SPANS.map(([r, l]) => `<button data-flspan="${r}" class="${radioCan(r) ? '' : 'off'}">${l}</button>`))}</div>` : ''}
       <div id="fl-mode" class="ctlrow fl-mode"></div>
       <div id="fl-audio" class="ctlrow fl-audio" hidden></div>
@@ -6467,10 +6468,11 @@ function dispatchKeysDialog(): void {
   if (q('#fl-keysdlg')) return;
   const el = document.createElement('div');
   el.id = 'fl-keysdlg'; el.className = 'modal';
-  el.innerHTML = `<div class="modal-card"><h3>DECRYPTION KEYS</h3><p>Enter keys to decrypt live calls. TEA1 is 80 bits (20 hex) or 32 bits (8 hex, the collapsed key register). NXDN scrambler is 0–32767. P25 ADP is 40 bits (10 hex). Leave a field empty to clear it.</p>
+  el.innerHTML = `<div class="modal-card"><h3>DECRYPTION KEYS</h3><p>Enter keys to decrypt live calls. TEA1 is 80 bits (20 hex) or 32 bits (8 hex, the collapsed key register). NXDN scrambler is 0–32767. P25 ADP is 40 bits (10 hex). P25 DES is 64 bits (16 hex); set its key ID (4 hex, from the call's ENCRYPTION SYNC) so it decrypts only matching calls and leaves the rest encrypted — or leave the key ID empty to try it on any DES call. Leave a field empty to clear it.</p>
     <div class="ctlrow"><span class="rl">TEA1</span><input id="fl-key-tea1" class="txin" placeholder="80-bit hex or 32-bit register" value="${fleetUi.tea1Key !== undefined ? fleetUi.tea1Key.toString(16).toUpperCase().padStart(8, '0') : ''}"></div>
     <div class="ctlrow"><span class="rl">NXDN</span><input id="fl-key-nxdn" class="txin" inputmode="numeric" placeholder="0–32767" value="${fleetUi.nxdnKey !== undefined ? fleetUi.nxdnKey : ''}"></div>
     <div class="ctlrow"><span class="rl">ADP</span><input id="fl-key-adp" class="txin" placeholder="40-bit hex (10 chars)" value="${fleetUi.adpKey ?? ''}"></div>
+    <div class="ctlrow"><span class="rl">DES</span><input id="fl-key-des" class="txin" placeholder="64-bit hex (16 chars)" value="${fleetUi.desKey ?? ''}"><input id="fl-key-deskid" class="txin" style="max-width:88px" placeholder="key ID" value="${fleetUi.desKid !== undefined ? fleetUi.desKid.toString(16).toUpperCase().padStart(4, '0') : ''}"></div>
     <div id="fl-keys-err" class="note" hidden></div>
     <div class="modal-actions"><button id="fl-keys-apply" class="chip on">APPLY</button><button id="fl-keys-clear" class="chip">CLEAR ALL</button><button id="fl-keys-close" class="chip">CLOSE</button></div>
     <hr style="border:none;border-top:1px solid var(--line,#333);margin:12px 0"><h4 style="margin:0 0 6px">TEA1 KEY SIEVE</h4><div id="fl-tea1" class="tea1sec"></div></div>`;
@@ -6501,12 +6503,20 @@ function dispatchKeysDialog(): void {
       if (!/^[0-9a-fA-F]{10}$/.test(ak)) { errEl.textContent = 'ADP key: enter exactly 10 hex digits (40-bit key).'; errEl.hidden = false; return; }
       fleetUi.adpKey = ak;
     } else fleetUi.adpKey = undefined;
+    const dk = ($('fl-key-des') as HTMLInputElement).value.trim().replace(/\s/g, '');
+    const dkid = ($('fl-key-deskid') as HTMLInputElement).value.trim().replace(/\s/g, '');
+    if (dk) {
+      if (!/^[0-9a-fA-F]{16}$/.test(dk)) { errEl.textContent = 'DES key: enter exactly 16 hex digits (64-bit key).'; errEl.hidden = false; return; }
+      if (dkid && (!/^[0-9a-fA-F]{1,4}$/.test(dkid) || parseInt(dkid, 16) > 0xffff)) { errEl.textContent = 'DES key ID: enter up to 4 hex digits (0–FFFF), or leave it empty for any.'; errEl.hidden = false; return; }
+      fleetUi.desKey = dk.toUpperCase();
+      fleetUi.desKid = dkid ? parseInt(dkid, 16) : undefined;
+    } else { fleetUi.desKey = undefined; fleetUi.desKid = undefined; }
     worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
     refreshFleet(true); close();
   };
   $('fl-keys-apply').onclick = apply;
   $('fl-keys-clear').onclick = () => {
-    fleetUi.tea1Key = undefined; fleetUi.nxdnKey = undefined; fleetUi.adpKey = undefined;
+    fleetUi.tea1Key = undefined; fleetUi.nxdnKey = undefined; fleetUi.adpKey = undefined; fleetUi.desKey = undefined; fleetUi.desKid = undefined;
     worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
     refreshFleet(true); close();
   };
@@ -6516,7 +6526,7 @@ function dispatchKeysDialog(): void {
 function dispatchKeyCracked(proto: string, key: number): void {
   if (proto === 'NXDN') fleetUi.nxdnKey = key;
   const btn = document.querySelector<HTMLButtonElement>('[data-flkeys]');
-  if (btn) btn.classList.toggle('on', fleetUi.tea1Key !== undefined || fleetUi.nxdnKey !== undefined || (fleetUi.adpKey ?? '') !== '');
+  if (btn) btn.classList.toggle('on', fleetUi.tea1Key !== undefined || fleetUi.nxdnKey !== undefined || (fleetUi.adpKey ?? '') !== '' || (fleetUi.desKey ?? '') !== '');
   refreshFleet(true);
 }
 // --- TEA1 key sieve: the DSP worker gathers encrypted TETRA voice slots; here a Web Worker pool brute-forces the
