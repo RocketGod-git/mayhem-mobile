@@ -2844,6 +2844,10 @@ function hamBandTiles(): string {
   const mhz = (hz: number) => hz < 30e6 ? (hz / 1e6).toFixed(1) : String(Math.round(hz / 1e6));
   return hsHtml(`<div class="tiles">${[...BANDS, ...NON_HAM].map(b => `<button class="tl" data-band="${b.id}"><b>${b.name}</b><small>${mhz(b.lo)}–${mhz(b.hi)}</small></button>`).join('')}</div>`);
 }
+/** The standard FT8 dial frequency (USB) for each band, by band id. */
+const FT8_DIALS: Record<string, number> = { '160m': 1_840_000, '80m': 3_573_000, '40m': 7_074_000, '30m': 10_136_000, '20m': 14_074_000, '17m': 18_100_000, '15m': 21_074_000, '12m': 24_915_000, '10m': 28_074_000, '6m': 50_313_000, '2m': 144_174_000 };
+/** Where to land when FT8 is picked: the FT8 dial of the band we're on, else 20 m (14.074), the busiest FT8 band. */
+function ft8DialFor(hz: number): number { const b = bandOf(hz); return (b && FT8_DIALS[b.id]) ?? 14_074_000; }
 function renderHam(view: HTMLElement): void {
   const h = state.ham;
   const tabs = segHtml(([['rx', 'RX'], ['monitor', 'MONITOR'], ['digi', 'DIGITAL'], ['tx', 'TX'], ['log', 'LOG']] as const).map(([id, l]) => `<button class="${h.tab === id ? 'on' : ''}" data-hamtab="${id}">${l}</button>`), 'hamtabs');
@@ -2869,11 +2873,11 @@ function renderHam(view: HTMLElement): void {
         <div class="caption">TEXT</div><pre id="digi-text" class="panel digitext">${g.text}</pre>
         <div id="sstv-panel" hidden>${imgPanelHtml()}${hsHtml(`<div class="tiles wide">${[['20m 14.230', 14_230_000, 'USB'], ['20m 14.233', 14_233_000, 'USB'], ['10m 28.680', 28_680_000, 'USB'], ['40m 7.171', 7_171_000, 'LSB'], ['ISS 145.800', 145_800_000, 'NFM']].map(([l, f, md]) => `<button class="tl" data-sstvf="${f}" data-sstvm="${md}"><b>${String(l).split(' ')[1]}</b><small>SSTV · ${String(l).split(' ')[0]} ${md}</small></button>`).join('')}</div>`)}</div>
         <div id="ft8-panel"><div class="caption">FT8 · <span id="ft8-clock"></span> · UTC  SNR  DT  Hz  message</div><div id="ft8-list" class="panel list"></div>
-          ${hsHtml(`<div class="tiles">${[['160m', 1_840_000], ['80m', 3_573_000], ['40m', 7_074_000], ['30m', 10_136_000], ['20m', 14_074_000], ['17m', 18_100_000], ['15m', 21_074_000], ['12m', 24_915_000], ['10m', 28_074_000], ['6m', 50_313_000], ['2m', 144_174_000]].map(([l, f]) => `<button class="tl" data-ft8f="${f}"><b>${l}</b><small>${(Number(f) / 1e6).toFixed(3)}</small></button>`).join('')}</div>`)}</div>
+          ${hsHtml(`<div class="tiles">${Object.entries(FT8_DIALS).map(([l, f]) => `<button class="tl" data-ft8f="${f}"><b>${l}</b><small>${(f / 1e6).toFixed(3)}</small></button>`).join('')}</div>`)}</div>
       </section>`;
     scope = attach(tunableScope('scope', 200));
     qa<HTMLButtonElement>('[data-hamtab]', view).forEach(b => b.onclick = () => { h.tab = b.dataset.hamtab as typeof h.tab; open('ham'); });
-    qa<HTMLButtonElement>('[data-digi]', view).forEach(b => b.onclick = () => { g.mode = b.dataset.digi as typeof g.mode; if (g.mode === 'ft8' && h.mode !== 'USB') hamSetMode('USB'); if (g.mode === 'cw' && h.mode !== 'CW') hamSetMode('CW'); if ((g.mode === 'dmr' || g.mode === 'p25') && h.mode !== 'NFM') hamSetMode('NFM'); if ((g.mode === 'psk31' || g.mode === 'rtty') && h.mode !== 'USB' && h.mode !== 'LSB') hamSetMode('USB'); digiSend(); });
+    qa<HTMLButtonElement>('[data-digi]', view).forEach(b => b.onclick = () => { g.mode = b.dataset.digi as typeof g.mode; if (g.mode === 'ft8') { if (h.mode !== 'USB') hamSetMode('USB'); const d = ft8DialFor(tunedHz()); if (tunedHz() !== d) hamTune(d); } if (g.mode === 'cw' && h.mode !== 'CW') hamSetMode('CW'); if ((g.mode === 'dmr' || g.mode === 'p25') && h.mode !== 'NFM') hamSetMode('NFM'); if ((g.mode === 'psk31' || g.mode === 'rtty') && h.mode !== 'USB' && h.mode !== 'LSB') hamSetMode('USB'); digiSend(); });
     qa<HTMLButtonElement>('[data-dmrslot]', view).forEach(b => b.onclick = () => { g.dmrSlot = Number(b.dataset.dmrslot); digiSend(); });
     qa<HTMLButtonElement>('[data-sstvf]', view).forEach(b => b.onclick = () => { g.mode = 'sstv'; const md = b.dataset.sstvm as HamMode; if (h.mode !== md) hamSetMode(md); hamTune(Number(b.dataset.sstvf)); digiSend(); });
     imgBind();
