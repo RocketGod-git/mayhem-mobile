@@ -42,25 +42,34 @@ export const FLOOD_HOLD_MS = 3_000;
 export const PROBE_RATE = 24_000;
 /** How close (Hz) a carrier must sit to one of the radio's own spurs to be taken as it: the reference's error is ppm. */
 export const OWN_SPUR_HZ = 4_000;
+/** A receiver intermod product sits at 2·f1−f2 of two stronger carriers; a candidate within [INTERMOD_HZ] of one, both
+ *  parents [INTERMOD_DB] dB or more stronger, is made in our own front end and is not opened. */
+export const INTERMOD_HZ = 3_000, INTERMOD_DB = 6;
 /** Processor time a second the probes may take, and the cap's bounds. */
 export const BUDGET_MS = 450, CAP_MIN = 2, CAP_MAX = 32, CAP_START = 8;
 /** A channel stays open this long below its closing level. */
 export const CLOSE_HOLD_MS = 400;
 /** Shorter than this is a noise blip, not a transmission. */
 export const TX_MIN_MS = 250;
+/** A talking open shorter than this with no tone, CW/ident or digital frame is keyup splatter or a transient, not a tile. */
+export const TILE_MIN_MS = 1_000;
 /** Speech must span this long before an open channel is a talker; a stronger channel this near, this many dB over it and
  *  keyed within this long makes it that one's splatter. */
 export const TALK_SPAN_MS = 400, GHOST_HZ = 25_000, GHOST_DB = 15, GHOST_MS = 1_000;
+/** A weaker open within [GHOST_HZ] of a stronger one, keyed within [GHOST_MS] and this many dB down on the SAME tone, is
+ *  that carrier's splatter (a looser cut than GHOST_DB, safe because the matching tone confirms it is the one signal). */
+export const SPLATTER_DB = 6;
 /** A tone must be heard through this share of a transmission to be its tone. */
 export const TONE_SHARE = 0.5;
 /** A carrier open this long without a voice shows as a steady carrier. */
 export const STEADY_SHOW_MS = 3_000;
 /** A voice first heard this long after its carrier came up starts the transmission, less this much before it. */
 export const TALK_LATE_MS = 2_000, TALK_PRE_MS = 300;
-/** The span's noise moving this much off its median of the last [GAIN_REF] measurements is a gain step (AGC, LNA, amp);
- *  after one no carrier opens for [SETTLE_MS] while every closed channel's floor follows at once, so the first seconds
- *  of AGC open nothing. Judged only on a span of [GAIN_MIN_CH] channels or more (a narrower one's noise is too few). */
-export const GAIN_STEP_DB = 1.5, SETTLE_MS = 2_000, GAIN_REF = 5, GAIN_MIN_CH = 64;
+/** The span's noise holding this much off its median of the last [GAIN_REF] measurements for two measurements is a gain
+ *  step (AGC, LNA, amp); for [SETTLE_MS] after one every channel's floor is held (not reseeded) so the uniform shift
+ *  cancels against the common and a carrier keying up during it still opens. A single carrier keying up lifts the common
+ *  for one measurement, which no longer trips it. Judged only on a span of [GAIN_MIN_CH] channels or more. */
+export const GAIN_STEP_DB = 4, SETTLE_MS = 2_000, GAIN_REF = 5, GAIN_MIN_CH = 64;
 /** About the length of a speech block (the start of a block is this long before its end). */
 const SPEECH_BLOCK_MS = 85;
 const MEASURE_MS = 100, SNAP_MS = 500, OFF_WIN_MS = 100;
@@ -282,6 +291,9 @@ export interface Open<P extends WatchProbe = WatchProbe> {
   /** Keyed in the same second as [FLOOD_MIN] or more others: not counted until this (engine ms), while the event check
    *  reads their tones and audio. */
   holdUntil: number;
+  /** A weaker open beside a stronger one, keyed with it and on the same tone: that carrier's splatter, not its own
+   *  repeater, so it is never counted, tiled or shown as steady. */
+  splat: boolean;
 }
 
 /** The span's noise: the power the quietest quarter of its channels sit at (a carrier or a hundred barely move it). */
@@ -311,7 +323,7 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
   protected power = new Float32Array(0); protected floor = new Float32Array(0); protected snr = new Float32Array(0);
   protected readonly opens = new Map<number, Open<P>>();
   /** The span's noise at the last measurement, and until when the gain is settling (engine ms). */
-  private commons: number[] = []; private settleUntil = 0;
+  private commons: number[] = []; private settleUntil = 0; private gainOver = 0;
   private nextId = 1;
   private lastMeasure = 0; private lastSnap = 0; private lastCap = 0; private lastLog = 0; private lastCenter = 0;
   /** Probe processing time measured: ms a probe takes per second of signal (smoothed), and the cap it sets. */
@@ -351,7 +363,7 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     // only the plan's bands open channels: a span reaching past a band's edge leaves the rest alone
     this.hamBand = new Uint8Array(this.count); for (let k = 0; k < this.count; k++) this.hamBand[k] = this.plan.inPlan(this.hzOf(k)) ? 1 : 0;
     this.power = new Float32Array(this.count).fill(-120); this.floor = new Float32Array(this.count).fill(NaN); this.snr = new Float32Array(this.count);
-    this.lastCenter = this.centerHz; this.commons = []; this.settleUntil = 0;
+    this.lastCenter = this.centerHz; this.commons = []; this.settleUntil = 0; this.gainOver = 0;
     this.tracker.setSpan(this.centerHz - half, this.centerHz + half);
   }
   protected hzOf(k: number): number { return (this.first + k) * this.plan.raster; }
@@ -398,14 +410,23 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     // a gain step: until it has settled, every channel not open takes its level as its floor, so none opens on it
     if (this.count >= GAIN_MIN_CH && this.commons.length >= GAIN_REF) {
       const ref = [...this.commons].sort((a, b) => a - b)[GAIN_REF >> 1];
-      if (Math.abs(common - ref) >= GAIN_STEP_DB) this.settleUntil = now + SETTLE_MS;
+      // a real gain step holds: the common must stay off its median for two measurements before we settle, so one
+      // strong carrier keying up (which lifts the common for a single measurement) is not mistaken for an AGC/LNA/amp step
+      this.gainOver = Math.abs(common - ref) >= GAIN_STEP_DB ? this.gainOver + 1 : 0;
+      if (this.gainOver >= 2) this.settleUntil = now + SETTLE_MS;
     }
     this.commons.push(common); if (this.commons.length > GAIN_REF) this.commons.shift();
     const settling = now < this.settleUntil, held = new Set<number>();
-    if (settling) for (const o of this.opens.values()) for (let d = -1; d <= 1; d++) held.add(o.k + d);
+    // every open channel (and its neighbors) is "held": its floor is frozen so a steady carrier is not self-absorbed
+    for (const o of this.opens.values()) for (let d = -1; d <= 1; d++) held.add(o.k + d);
     for (let k = 0; k < this.count; k++) {
       const rel = this.power[k] - common, f = this.floor[k];
-      this.floor[k] = Number.isNaN(f) || (settling && !held.has(k)) ? rel : rel < f ? f + 0.3 * (rel - f) : f + 0.004 * (rel - f);
+      // the floor starts at the span's shared quiet level (0 over common), not the channel's own level, so a carrier
+      // already up when we tune to the band still shows an SNR and opens; it is frozen while the channel is open so a
+      // steady carrier is not slowly absorbed by its own power; a closed channel tracks its noise (fast down, slow up),
+      // and during a gain step every channel's floor is held (not reseeded) so the uniform shift cancels against the
+      // common and a carrier that keys up inside the settle window still opens.
+      this.floor[k] = Number.isNaN(f) ? 0 : (held.has(k) || settling) ? f : rel < f ? f + 0.3 * (rel - f) : f + 0.004 * (rel - f);
       this.snr[k] = rel - this.floor[k];
     }
     this.gate(now, pdb, binHz);
@@ -429,6 +450,7 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
       if (!peak) continue;
       let clear = true; for (const o of this.opens.values()) if (Math.abs(o.k - k) <= pl.clearSteps) { clear = false; break; }
       if (!clear) continue;
+      if (this.intermod(k)) continue;
       this.openAt(k, now);
     }
   }
@@ -439,7 +461,7 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
 
   protected openAt(k: number, now: number): Open<P> {
     const hz = this.hzOf(k), key = this.tileKey(hz);
-    const o: Open<P> = { id: this.nextId++, k, hz, startMs: now - MEASURE_MS, quietMs: 0, peak: this.snr[k], snr: this.snr[k], probe: null, cut: false, shifted: false, tileKey: key, talk: true, probeAt: now, keyMs: now - MEASURE_MS, flood: false, holdUntil: 0 };
+    const o: Open<P> = { id: this.nextId++, k, hz, startMs: now - MEASURE_MS, quietMs: 0, peak: this.snr[k], snr: this.snr[k], probe: null, cut: false, shifted: false, tileKey: key, talk: true, probeAt: now, keyMs: now - MEASURE_MS, flood: false, holdUntil: 0, splat: false };
     // the radio's own spur: shown as a steady carrier, never demodulated, counted or logged
     if (this.ownSpur(hz)) { o.talk = false; this.opens.set(o.id, o); return o; }
     if (this.fixedCap) this.cap = this.fixedCap;
@@ -470,7 +492,7 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
   protected lastSpeech(o: Open<P>): number { const s = o.probe?.speech; return s && s.lastMs >= 0 ? o.probeAt + s.lastMs : -1; }
   /** Open channels holding a carrier with no voice: how many, and each one's frequency, since when and its level. */
   steadyOpens(now: number): { hz: number; key: string; sinceMs: number; levelDb: number; own: boolean }[] {
-    return [...this.opens.values()].filter(o => !o.talk && now - o.startMs >= STEADY_SHOW_MS).map(o => ({ hz: o.hz, key: o.tileKey, sinceMs: o.startMs, levelDb: o.probe ? Math.round(o.probe.levelDb) : -90, own: this.ownSpur(o.hz) }));
+    return [...this.opens.values()].filter(o => !o.talk && !o.splat && now - o.startMs >= STEADY_SHOW_MS).map(o => ({ hz: o.hz, key: o.tileKey, sinceMs: o.startMs, levelDb: o.probe ? Math.round(o.probe.levelDb) : -90, own: this.ownSpur(o.hz) }));
   }
   /**
    * The attached radio's own spurs are every [ownSpurStep] Hz (0: none known). An RTL-SDR's R820T or R828D makes one at
@@ -479,6 +501,26 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
    */
   ownSpurStep = 0;
   ownSpur(hz: number): boolean { const st = this.ownSpurStep; if (st <= 0) return false; const r = hz % st; return Math.min(r, st - r) <= OWN_SPUR_HZ; }
+  /** A receiver intermodulation product (2·f1−f2 of two stronger open carriers), made in our own front end, not on the
+   *  air: a candidate within INTERMOD_HZ of one, both parents INTERMOD_DB dB or more stronger, is not opened as a carrier. */
+  protected intermod(k: number): boolean {
+    const hz = this.hzOf(k), p = this.power[k];
+    const strong = [...this.opens.values()].filter(o => this.power[o.k] >= p + INTERMOD_DB);
+    for (const a of strong) for (const b of strong) if (a !== b && Math.abs(hz - (2 * a.hz - b.hz)) <= INTERMOD_HZ) return true;
+    return false;
+  }
+  /** A weaker open beside a stronger one, keyed with it and carrying the same sub-audible tone, is that carrier's
+   *  splatter (an FM repeater's deviation reaches a raster point ~20 kHz off), not a repeater of its own. */
+  protected sameToneSplatter(o: Open<P>): boolean {
+    const t = o.probe?.tone() ?? 0; if (!t) return false;
+    for (const x of this.opens.values()) {
+      // weaker, near in frequency, its voice starting with the stronger carrier's, and keyed up AFTER it (a splatter
+      // copy cannot come up before its source, so a real repeater that keyed first is never hidden)
+      if (x === o || x.peak - o.peak < SPLATTER_DB || Math.abs(x.hz - o.hz) > GHOST_HZ || Math.abs(x.startMs - o.startMs) > GHOST_MS || o.keyMs < x.keyMs) continue;
+      const xt = x.probe?.tone() ?? 0; if (xt && Math.abs(xt - t) < 0.6) return true;
+    }
+    return false;
+  }
   /** A voice first heard this long after its carrier came up starts the transmission (CB's AM measure takes longer). */
   protected talkLateMs = TALK_LATE_MS;
   /** Speech: an open channel becomes a transmission once its voice is heard, and one whose voice has stopped for
@@ -486,6 +528,9 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
   private speechStep(now: number): void {
     for (const o of [...this.opens.values()]) {
       const p = o.probe; if (!p) continue;
+      // a weaker neighbor on the same tone, keyed with a stronger carrier, is that carrier's splatter: demote and ignore
+      if (!o.splat && o.talk && this.sameToneSplatter(o)) { o.splat = true; o.talk = false; }
+      if (o.splat) continue;
       if (!o.talk) {
         // a named digital mode is a transmission (its voice is not FM speech)
         if (p.digital?.()) { o.talk = true; continue; }
@@ -510,6 +555,9 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     const p = o.probe, off = p ? p.offset(2) : { hz: NaN, sd: 0 };
     if (p) p.end();
     const recorded = !!p && !o.cut, digital = !!p?.digital?.();
+    // a sub-second talking open with nothing to corroborate it (no tone, CW/ident or digital frame) is keyup splatter
+    // or a transient that briefly read as voice, not a transmission: no tile
+    if (endMs - o.startMs < TILE_MIN_MS && !digital && !(p && (p.tone() || p.dcs() || (p.cwId?.() || p.cw0) || p.ident?.()))) return;
     const t: TxRec = {
       id: o.id, hz: o.hz, startMs: o.startMs, endMs, peakDb: Math.round(o.peak * 10) / 10, offsetHz: off.hz, offsetSd: off.sd,
       tone: p && !digital ? p.tone() : 0, dcs: p && !digital ? p.dcs() : 0, cw: p?.cwId?.() || p?.cw0 || '', ident: p?.ident?.() ?? null, env: Float32Array.from((p?.env ?? []).slice(Math.max(0, Math.round((o.startMs - o.probeAt) / ENV_MS)), Math.max(0, Math.round((o.startMs - o.probeAt) / ENV_MS)) + Math.ceil((endMs - o.startMs) / ENV_MS))), recorded,

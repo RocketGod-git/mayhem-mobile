@@ -75,6 +75,8 @@ const val FLOOD_WIN_MS = 1_000.0
 const val FLOOD_HOLD_MS = 3_000.0
 /** Shorter than this is a noise blip, not a transmission. */
 const val TX_MIN_MS = 250.0
+/** A talking open shorter than this with no tone, CW/ident or digital frame is keyup splatter or a transient, not a tile. */
+const val TILE_MIN_MS = 1_000.0
 /** A tone must be heard through this share of a transmission to be its tone. */
 const val TONE_SHARE = 0.5
 /** A carrier open this long without a voice shows as a steady carrier. */
@@ -88,10 +90,17 @@ const val GHOST_HZ = 25_000L
 const val GHOST_DB = 15.0
 const val GHOST_MS = 1_000.0
 const val TALK_PRE_MS = 300.0
-/** The span's noise moving this much off its median of the last [GAIN_REF] measurements is a gain step (AGC, LNA, amp);
- *  after one no carrier opens for [SETTLE_MS] while every closed channel's floor follows at once, so the first seconds
- *  of AGC open nothing. Judged only on a span of [GAIN_MIN_CH] channels or more (a narrower one's noise is too few). */
-const val GAIN_STEP_DB = 1.5
+/** A weaker open within [GHOST_HZ] of a stronger one, keyed within [GHOST_MS] and this many dB down on the SAME tone, is
+ *  that carrier's splatter (a looser cut than [GHOST_DB], safe because the matching tone confirms it is the one signal). */
+const val SPLATTER_DB = 6.0
+/** A receiver intermod product sits at 2*f1-f2 of two stronger carriers; a candidate within [INTERMOD_HZ] of one, both
+ *  parents [INTERMOD_DB] dB or more stronger, is made in our own front end and is not opened. */
+const val INTERMOD_HZ = 3_000L
+const val INTERMOD_DB = 6.0
+/** The span's noise holding this much off its median of the last [GAIN_REF] measurements for two measurements is a gain
+ *  step (AGC, LNA, amp); for [SETTLE_MS] after one every channel's floor is held (not reseeded) so the uniform shift
+ *  cancels against the common and a carrier keying up during it still opens. Judged only on a span of [GAIN_MIN_CH] or more. */
+const val GAIN_STEP_DB = 4.0
 const val SETTLE_MS = 2_000.0
 const val GAIN_REF = 5
 const val GAIN_MIN_CH = 64
@@ -343,6 +352,9 @@ class WatchOpen<P : WatchProbe>(val id: Int, var k: Int, var hz: Long, var start
     /** Keyed in the same second as [FLOOD_MIN] or more others: not counted until this (engine ms), while the event check
      *  reads their tones and audio. */
     var holdUntil = 0.0
+    /** A weaker open beside a stronger one, keyed with it and on the same tone: that carrier's splatter, not its own
+     *  repeater, so it is never counted, tiled or shown as steady. */
+    var splat = false
 }
 
 /** A wideband event on the air: how many channels, their span, the tone they share (0 when the audio was the match), since when. */
@@ -434,7 +446,7 @@ abstract class ChannelWatch<P : WatchProbe>(
     protected var snr = FloatArray(0); private set
     protected val opens = LinkedHashMap<Int, WatchOpen<P>>()
     /** The span's noise at the last measurement, and until when the gain is settling (engine ms). */
-    private val commons = ArrayList<Float>(); private var settleUntil = 0.0
+    private val commons = ArrayList<Float>(); private var settleUntil = 0.0; private var gainOver = 0
     private var nextId = 1
     private var lastMeasure = 0.0; private var lastSnap = 0.0; private var lastCap = 0.0; private var lastLog = 0.0; private var lastCenter = 0L
     /** Probe processing time measured: ms a probe takes per second of signal (smoothed), and the cap it sets. */
@@ -475,7 +487,7 @@ abstract class ChannelWatch<P : WatchProbe>(
         // only the plan's bands open channels: a span reaching past a band's edge leaves the rest alone
         hamBand = BooleanArray(count) { plan.inPlan(hzOf(it)) }
         power = FloatArray(count) { -120f }; floorDb = FloatArray(count) { Float.NaN }; snr = FloatArray(count)
-        lastCenter = centerHz; commons.clear(); settleUntil = 0.0
+        lastCenter = centerHz; commons.clear(); settleUntil = 0.0; gainOver = 0
         tracker.setSpan(centerHz - half, centerHz + half)
     }
 
@@ -527,16 +539,24 @@ abstract class ChannelWatch<P : WatchProbe>(
         // a gain step: until it has settled, every channel not open takes its level as its floor, so none opens on it
         if (count >= GAIN_MIN_CH && commons.size >= GAIN_REF) {
             val ref = commons.sorted()[GAIN_REF shr 1]
-            if (abs(common - ref) >= GAIN_STEP_DB) settleUntil = now + SETTLE_MS
+            // a real gain step holds for two measurements before we settle, so one carrier keying up (which lifts the
+            // common for a single measurement) is not mistaken for an AGC/LNA/amp step
+            gainOver = if (abs(common - ref) >= GAIN_STEP_DB) gainOver + 1 else 0
+            if (gainOver >= 2) settleUntil = now + SETTLE_MS
         }
         commons.add(common); if (commons.size > GAIN_REF) commons.removeAt(0)
         val settling = now < settleUntil
         val held = HashSet<Int>()
-        if (settling) for (o in opens.values) for (d in -1..1) held.add(o.k + d)
+        // every open channel (and its neighbors) is held: its floor is frozen so a steady carrier is not self-absorbed
+        for (o in opens.values) for (d in -1..1) held.add(o.k + d)
         for (k in 0 until count) {
             val rel = power[k] - common
             val f = floorDb[k]
-            floorDb[k] = if (f.isNaN() || (settling && k !in held)) rel else if (rel < f) f + 0.3f * (rel - f) else f + 0.004f * (rel - f)
+            // the floor starts at the span's shared quiet level (0 over common), not the channel's own level, so a carrier
+            // already up when we tune to the band still opens; it is held while the channel is open (and during a gain step)
+            // so a steady carrier is not absorbed and a uniform shift cancels against the common; a closed channel tracks
+            // its noise (fast down, slow up)
+            floorDb[k] = if (f.isNaN()) 0f else if (k in held || settling) f else if (rel < f) f + 0.3f * (rel - f) else f + 0.004f * (rel - f)
             snr[k] = rel - floorDb[k]
         }
         gate(now, pdb, binHz)
@@ -562,6 +582,7 @@ abstract class ChannelWatch<P : WatchProbe>(
             for (d in -pl.peakSteps..pl.peakSteps) { val j = k + d; if (d != 0 && j in 0 until count && power[j] > power[k]) { peak = false; break } }
             if (!peak) continue
             if (opens.values.any { abs(it.k - k) <= pl.clearSteps }) continue
+            if (intermod(k)) continue
             openAt(k, now)
         }
     }
@@ -601,7 +622,7 @@ abstract class ChannelWatch<P : WatchProbe>(
     /** When the open channel's voice was last heard (engine ms), or -1. */
     protected fun lastSpeech(o: WatchOpen<P>): Double { val s = o.probe?.speech; return if (s != null && s.lastMs >= 0) o.probeAt + s.lastMs else -1.0 }
     /** Open channels holding a carrier with no voice: each one's frequency, since when and its level. */
-    fun steadyOpens(now: Double): List<HpSteady> = opens.values.filter { !it.talk && now - it.startMs >= STEADY_SHOW_MS }
+    fun steadyOpens(now: Double): List<HpSteady> = opens.values.filter { !it.talk && !it.splat && now - it.startMs >= STEADY_SHOW_MS }
         .map { o -> HpSteady(o.hz, o.tileKey, o.startMs, o.probe?.levelDb?.roundToInt()?.toDouble() ?: -90.0, ownSpur(o.hz)) }
     /**
      * The attached radio's own spurs are every [ownSpurStep] Hz (0: none known). An RTL-SDR's R820T or R828D makes one
@@ -610,6 +631,24 @@ abstract class ChannelWatch<P : WatchProbe>(
      */
     @Volatile var ownSpurStep = 0L
     fun ownSpur(hz: Long): Boolean { val st = ownSpurStep; if (st <= 0) return false; val r = hz % st; return min(r, st - r) <= OWN_SPUR_HZ }
+    /** A receiver intermodulation product (2*f1-f2 of two stronger open carriers), made in our own front end, not on the
+     *  air: a candidate within [INTERMOD_HZ] of one, both parents [INTERMOD_DB] dB or more stronger, is not opened. */
+    protected fun intermod(k: Int): Boolean {
+        val hz = hzOf(k); val p = power[k].toDouble()
+        val strong = opens.values.filter { power[it.k].toDouble() >= p + INTERMOD_DB }
+        for (a in strong) for (b in strong) if (a !== b && abs(hz - (2 * a.hz - b.hz)) <= INTERMOD_HZ) return true
+        return false
+    }
+    /** A weaker open beside a stronger one, its voice starting with that carrier's and keyed up after it, on the same
+     *  sub-audible tone, is that carrier's splatter (FM deviation reaching a raster point ~20 kHz off), not its own. */
+    protected fun sameToneSplatter(o: WatchOpen<P>): Boolean {
+        val t = o.probe?.tone() ?: 0.0; if (t == 0.0) return false
+        for (x in opens.values) {
+            if (x === o || x.peak - o.peak < SPLATTER_DB || abs(x.hz - o.hz) > GHOST_HZ || abs(x.startMs - o.startMs) > GHOST_MS || o.keyMs < x.keyMs) continue
+            val xt = x.probe?.tone() ?: 0.0; if (xt != 0.0 && abs(xt - t) < 0.6) return true
+        }
+        return false
+    }
     /** A voice first heard this long after its carrier came up starts the transmission (CB's AM measure takes longer). */
     protected var talkLateMs = TALK_LATE_MS
     /** Speech: an open channel becomes a transmission once its voice is heard, and one whose voice has stopped for
@@ -617,6 +656,9 @@ abstract class ChannelWatch<P : WatchProbe>(
     private fun speechStep(now: Double) {
         for (o in opens.values.toList()) {
             val p = o.probe ?: continue
+            // a weaker neighbor on the same tone, keyed with a stronger carrier, is that carrier's splatter: demote it
+            if (!o.splat && o.talk && sameToneSplatter(o)) { o.splat = true; o.talk = false }
+            if (o.splat) continue
             if (!o.talk) {
                 // a named digital mode is a transmission (its voice is not FM speech)
                 if (p.digital()) { o.talk = true; continue }
@@ -643,6 +685,10 @@ abstract class ChannelWatch<P : WatchProbe>(
         p?.end()
         val recorded = p != null && !o.cut
         val digital = p?.digital() == true
+        val cwStr = (p?.cwId()?.ifEmpty { null } ?: p?.cw0).orEmpty()
+        // a sub-second talking open with nothing to corroborate it (no tone, CW/ident or digital frame) is keyup splatter
+        // or a transient that briefly read as voice, not a transmission: no tile
+        if (endMs - o.startMs < TILE_MIN_MS && !digital && !(p != null && (p.tone() != 0.0 || p.dcs() != 0 || cwStr.isNotEmpty() || p.ident() != null))) return
         val tone = if (p != null && !digital) p.tone() else 0.0
         val envN = ceil((endMs - o.startMs) / ENV_MS).toInt()
         val e0 = max(0, ((o.startMs - o.probeAt) / ENV_MS).roundToInt())
