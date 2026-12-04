@@ -97,10 +97,10 @@ const val SPLATTER_DB = 6.0
  *  parents [INTERMOD_DB] dB or more stronger, is made in our own front end and is not opened. */
 const val INTERMOD_HZ = 3_000L
 const val INTERMOD_DB = 6.0
-/** The span's noise holding this much off its median of the last [GAIN_REF] measurements for two measurements is a gain
- *  step (AGC, LNA, amp); for [SETTLE_MS] after one every channel's floor is held (not reseeded) so the uniform shift
- *  cancels against the common and a carrier keying up during it still opens. Judged only on a span of [GAIN_MIN_CH] or more. */
-const val GAIN_STEP_DB = 4.0
+/** The span's noise moving this much off its median of the last [GAIN_REF] measurements is a gain step (AGC, LNA, amp);
+ *  after one no carrier opens for [SETTLE_MS] while every closed channel's floor follows at once (this frequent reseed
+ *  also damps ordinary AGC/common jitter). Judged only on a span of [GAIN_MIN_CH] channels or more. */
+const val GAIN_STEP_DB = 1.5
 const val SETTLE_MS = 2_000.0
 const val GAIN_REF = 5
 const val GAIN_MIN_CH = 64
@@ -446,7 +446,7 @@ abstract class ChannelWatch<P : WatchProbe>(
     protected var snr = FloatArray(0); private set
     protected val opens = LinkedHashMap<Int, WatchOpen<P>>()
     /** The span's noise at the last measurement, and until when the gain is settling (engine ms). */
-    private val commons = ArrayList<Float>(); private var settleUntil = 0.0; private var gainOver = 0
+    private val commons = ArrayList<Float>(); private var settleUntil = 0.0
     private var nextId = 1
     private var lastMeasure = 0.0; private var lastSnap = 0.0; private var lastCap = 0.0; private var lastLog = 0.0; private var lastCenter = 0L
     /** Probe processing time measured: ms a probe takes per second of signal (smoothed), and the cap it sets. */
@@ -487,7 +487,7 @@ abstract class ChannelWatch<P : WatchProbe>(
         // only the plan's bands open channels: a span reaching past a band's edge leaves the rest alone
         hamBand = BooleanArray(count) { plan.inPlan(hzOf(it)) }
         power = FloatArray(count) { -120f }; floorDb = FloatArray(count) { Float.NaN }; snr = FloatArray(count)
-        lastCenter = centerHz; commons.clear(); settleUntil = 0.0; gainOver = 0
+        lastCenter = centerHz; commons.clear(); settleUntil = 0.0
         tracker.setSpan(centerHz - half, centerHz + half)
     }
 
@@ -539,10 +539,7 @@ abstract class ChannelWatch<P : WatchProbe>(
         // a gain step: until it has settled, every channel not open takes its level as its floor, so none opens on it
         if (count >= GAIN_MIN_CH && commons.size >= GAIN_REF) {
             val ref = commons.sorted()[GAIN_REF shr 1]
-            // a real gain step holds for two measurements before we settle, so one carrier keying up (which lifts the
-            // common for a single measurement) is not mistaken for an AGC/LNA/amp step
-            gainOver = if (abs(common - ref) >= GAIN_STEP_DB) gainOver + 1 else 0
-            if (gainOver >= 2) settleUntil = now + SETTLE_MS
+            if (abs(common - ref) >= GAIN_STEP_DB) settleUntil = now + SETTLE_MS
         }
         commons.add(common); if (commons.size > GAIN_REF) commons.removeAt(0)
         val settling = now < settleUntil
@@ -552,11 +549,10 @@ abstract class ChannelWatch<P : WatchProbe>(
         for (k in 0 until count) {
             val rel = power[k] - common
             val f = floorDb[k]
-            // the floor starts at the span's shared quiet level (0 over common), not the channel's own level, so a carrier
-            // already up when we tune to the band still opens; it is held while the channel is open (and during a gain step)
-            // so a steady carrier is not absorbed and a uniform shift cancels against the common; a closed channel tracks
-            // its noise (fast down, slow up)
-            floorDb[k] = if (f.isNaN()) 0f else if (k in held || settling) f else if (rel < f) f + 0.3f * (rel - f) else f + 0.004f * (rel - f)
+            // a closed channel's floor tracks its own noise over the span common (fast down, slow up); it is frozen while
+            // the channel is open so a steady carrier that opened on a rising edge is not slowly absorbed; during a gain
+            // step a not-open channel takes its level so the AGC transient opens nothing
+            floorDb[k] = if (f.isNaN()) rel else if (k in held) f else if (settling) rel else if (rel < f) f + 0.3f * (rel - f) else f + 0.004f * (rel - f)
             snr[k] = rel - floorDb[k]
         }
         gate(now, pdb, binHz)
