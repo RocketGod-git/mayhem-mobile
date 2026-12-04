@@ -175,7 +175,12 @@ export function hpLiveHtml(s: HpSnap | null, now: number, audioOn: boolean, hold
   const who = [t ? nm.name(t) : '', r.stationLabel ? `${r.stationLabel} talking` : '', heard.length > 1 ? `+${heard.length - 1} more` : ''].filter(Boolean).join(' · ');
   const meta = [r.ident ? hpIdentLine(r.ident, hpResolve(res, r.ident, r.hz)) : '', nm.meta(r), r.direct ? 'HEARD DIRECT, NEARBY' : '', t?.kind === 'REPEATER' && t.offset ? `REPEATER ${t.offset}` : ''].filter(Boolean).join(' · ');
   const lvl = Math.max(5, Math.min(100, r.peakDb * 2.5));
-  return { cls: 'on', col: r.color >= 0 ? hpColor(r.color) : 'var(--ok)', html: `<div class="hp-lb1"><span class="fl-np-l"><i></i>NOW PLAYING</span><b>${esc(nm.chan(r.hz))}</b><span class="hp-lbw">${esc(who)}</span><span class="fl-np-d">${hpDur(now - r.startMs)}</span></div>`
+  const key = t?.key ?? String(r.hz), following = hold === key;
+  const acts = `<span class="hp-np-acts">`
+    + `<button class="chip ${following ? 'on' : ''}" data-hpfollow="${esc(key)}" title="hold only this channel">${following ? 'FOLLOWING' : 'FOLLOW'}</button>`
+    + `<button class="chip" data-hppref="mute:${esc(key)}" title="silence this frequency">MUTE</button>`
+    + `</span>`;
+  return { cls: 'on', col: r.color >= 0 ? hpColor(r.color) : 'var(--ok)', html: `<div class="hp-lb1"><span class="fl-np-l"><i></i>NOW PLAYING</span><b>${esc(nm.chan(r.hz))}</b><span class="hp-lbw">${esc(who)}</span><span class="fl-np-d">${hpDur(now - r.startMs)}</span>${acts}</div>`
     + `<div class="hp-lb2"><span class="hp-lbt">${esc(meta)}</span><span class="fl-vu"><span><i style="width:${lvl.toFixed(0)}%"></i></span></span></div>` };
 }
 
@@ -198,7 +203,7 @@ export function hpTilesHtml(s: HpSnap | null, now: number, hold: string, emptyHt
     const lid = t.liveIdent ?? (t.talkers[0]?.ident ?? null), lr = lid ? hpResolve(res, lid, t.hz) : null;
     const idLine = lid && identWho(lid) ? [hpIdentWho(lid, lr), hpIdentTarget(lid, lr)].filter(Boolean).join(' · ') : '';
     const badges = [t.net ? pill(`NET · ${t.net.control}`, 'acc') : '', t.link ? pill(t.linkWith ? `LINKED WITH ${hpMhz(t.linkWith)}` : `LINKED ${t.link}`, 'warm') : '', t.inputHz && now - t.nearMs < 600_000 ? pill('NEARBY', 'ok') : '',
-      t.followed ? pill('FOLLOWING', 'acc') : '', t.prio ? pill('PRIORITY', 'warm') : '', t.muted ? pill('MUTED') : '', t.unrecorded ? pill(`${t.unrecorded} NOT RECORDED · DEVICE BUSY`, 'bad') : ''].join('');
+      t.followed ? pill('FOLLOWING', 'acc') : '', t.prio ? pill('PRIORITY', 'warm') : '', t.muted ? pill('MUTED') : '', t.unrecorded ? pill(`${t.unrecorded} NOT RECORDED`, 'bad') + pill('DEVICE BUSY', 'bad') : ''].join('');
     return `<div class="fl-tile hp-tile ${t.live ? 'live' : ''} ${t.followed ? 'fol' : ''} ${t.muted ? 'muted' : ''} ${t.prio ? 'prio' : ''}" role="button" data-hpfollow="${t.key}">`
       + `<b>${hpMhz(t.hz)}${playing ? '<i class="hp-note">♪</i>' : ''}</b><small class="${t.callsign ? 'call' : ''}">${esc(hpName(t))}</small>`
       + (line ? `<span class="hp-line">${esc(line)}</span>` : '')
