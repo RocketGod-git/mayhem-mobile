@@ -5423,6 +5423,7 @@ function renderHamPlus(view: HTMLElement): void {
     if (t.closest('[data-hpclose]')) { hpUi.sel = ''; refreshHamPlus(true); return; }
     const nm = t.closest<HTMLElement>('[data-hpname]'); if (nm) { hpRename(nm.dataset.hpname!, nm.dataset.hpcur ?? ''); return; }
     const pr = t.closest<HTMLElement>('[data-hppref]'); if (pr) { const [k, ...rest] = pr.dataset.hppref!.split(':'); hpPref(k as 'mute' | 'prio', rest.join(':')); return; }
+    if (t.closest('[data-hpnext]')) { hpSend({ cmd: 'next' }); return; }
     const all = t.closest<HTMLElement>('[data-hpall]'); if (all) { hpUi.open.add(Number(all.dataset.hpall)); refreshHamPlus(true); return; }
     if (t.closest('[data-hpexport]')) { hpExport(); return; }
     const cv = t.closest<HTMLElement>('[data-hpconv]'); if (cv) { hpReplay(cv.dataset.hpconv!.split(',').map(Number), cv.dataset.hplabel ?? '', 'conv'); return; }
@@ -5599,6 +5600,7 @@ function renderCb(view: HTMLElement): void {
     const cc = t.closest<HTMLElement>('[data-cbclar]'); if (cc) { const [k, d] = cc.dataset.cbclar!.split(':'); const n = Number(d); cbUi.clar[k] = n === 0 ? 0 : Math.max(-CB_CLAR_MAX, Math.min(CB_CLAR_MAX, (cbUi.clar[k] ?? 0) + n)); if (!cbUi.clar[k]) delete cbUi.clar[k]; cbSave(); cbPushPrefs(); refreshCb(true); return; }
     const nm = t.closest<HTMLElement>('[data-hpname]'); if (nm) { cbRename(nm.dataset.hpname!, nm.dataset.hpcur ?? ''); return; }
     const pr = t.closest<HTMLElement>('[data-hppref]'); if (pr) { const [k, ...rest] = pr.dataset.hppref!.split(':'); cbPref(k as 'mute' | 'prio', rest.join(':')); return; }
+    if (t.closest('[data-hpnext]')) { cbSend({ cmd: 'next' }); return; }
     const all = t.closest<HTMLElement>('[data-hpall]'); if (all) { cbUi.open.add(Number(all.dataset.hpall)); refreshCb(true); return; }
     const cv = t.closest<HTMLElement>('[data-hpconv]'); if (cv) { cbReplay(cv.dataset.hpconv!.split(',').map(Number), cv.dataset.hplabel ?? '', 'conv'); return; }
     const pl = t.closest<HTMLElement>('[data-hpplay]'); if (pl) { cbReplay([Number(pl.dataset.hpplay)], pl.dataset.hplabel ?? '', 'tx'); return; }
@@ -5777,6 +5779,7 @@ function renderGmrs(view: HTMLElement): void {
     if (t.closest('[data-hpclose]')) { gmrsUi.sel = ''; refreshGmrs(true); return; }
     const nm = t.closest<HTMLElement>('[data-hpname]'); if (nm) { gmrsRename(nm.dataset.hpname!, nm.dataset.hpcur ?? ''); return; }
     const pr = t.closest<HTMLElement>('[data-hppref]'); if (pr) { const [k, ...rest] = pr.dataset.hppref!.split(':'); gmrsPref(k as 'mute' | 'prio', rest.join(':')); return; }
+    if (t.closest('[data-hpnext]')) { gmrsSend({ cmd: 'next' }); return; }
     const all = t.closest<HTMLElement>('[data-hpall]'); if (all) { gmrsUi.open.add(Number(all.dataset.hpall)); refreshGmrs(true); return; }
     const cv = t.closest<HTMLElement>('[data-hpconv]'); if (cv) { gmrsReplay(cv.dataset.hpconv!.split(',').map(Number), cv.dataset.hplabel ?? '', 'conv'); return; }
     const pl = t.closest<HTMLElement>('[data-hpplay]'); if (pl) { gmrsReplay([Number(pl.dataset.hpplay)], pl.dataset.hplabel ?? '', 'tx'); return; }

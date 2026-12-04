@@ -179,6 +179,7 @@ export function hpLiveHtml(s: HpSnap | null, now: number, audioOn: boolean, hold
   const acts = `<span class="hp-np-acts">`
     + `<button class="chip ${following ? 'on' : ''}" data-hpfollow="${esc(key)}" title="hold only this channel">${following ? 'FOLLOWING' : 'FOLLOW'}</button>`
     + `<button class="chip" data-hppref="mute:${esc(key)}" title="silence this frequency">MUTE</button>`
+    + `<button class="chip" data-hpnext="1" title="skip to the next channel on the air">NEXT ›</button>`
     + `</span>`;
   return { cls: 'on', col: r.color >= 0 ? hpColor(r.color) : 'var(--ok)', html: `<div class="hp-lb1"><span class="fl-np-l"><i></i>NOW PLAYING</span><b>${esc(nm.chan(r.hz))}</b><span class="hp-lbw">${esc(who)}</span><span class="fl-np-d">${hpDur(now - r.startMs)}</span>${acts}</div>`
     + `<div class="hp-lb2"><span class="hp-lbt">${esc(meta)}</span><span class="fl-vu"><span><i style="width:${lvl.toFixed(0)}%"></i></span></span></div>` };

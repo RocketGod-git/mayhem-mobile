@@ -551,6 +551,7 @@ self.onmessage = (e: MessageEvent) => {
       else if (m.cmd === 'replay') { if (!w.replayTx(m.ids as number[], m.label as string, m.kind as string)) { emit({ type: 'log', line: `${name}: that audio is no longer in the time machine` }); post({ type: `${m.type}Note`, text: 'That audio is no longer kept' }); } }
       else if (m.cmd === 'replayFrom') { if (!w.replayFrom(m.ms as number)) { emit({ type: 'log', line: `${name}: nothing recorded yet` }); post({ type: `${m.type}Note`, text: 'Nothing recorded yet' }); } }
       else if (m.cmd === 'stop') w.stopReplay();
+      else if (m.cmd === 'next') w.skipCurrent();
       else if (m.cmd === 'clear') w.clear();
       break;
     }

@@ -336,6 +336,10 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
   private outChunk = new Float32Array(2048); private outLen = 0; private mix = new Float32Array(0);
   private replay: { mixer: ReplayMixer; label: string; kind: string; to48: Resampler; buf8: Float32Array; buf48: Float32Array; acc: number } | null = null;
   playing: string[] = [];
+  /** NEWEST never interrupts: the channel playing is held until it drops. NEXT sets this to step on to another. */
+  private skipOnce = false;
+  /** NEXT: leave the channel playing now and move to the next one on the air (the user's skip past a hog). */
+  skipCurrent(): void { this.skipOnce = true; }
   /** The receiver clipped within [CLIP_HOLD_MS]: probes are told, so nothing digital is named from it. */
   protected clipUntil = 0;
   /** Clipping is checked on this watcher's buffers (CB leaves it off). */
@@ -665,7 +669,15 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     for (const o of [...c].sort((a, b) => b.snr - a.snr)) if (!one.some(k => this.linkedNow(k, o))) one.push(o);
     c = one;
     c.sort((a, b) => a.startMs - b.startMs);
-    return this.params.mode === 'newest' ? c.slice(-1) : c.slice(-4);
+    if (this.params.mode !== 'newest') return c.slice(-4);
+    // NEWEST never interrupts what is on the air: the channel already playing is held while it stays open, and
+    // only when it drops does the newest keyup take over. The user clears a hog (a steady carrier) with MUTE
+    // (dropped above) or NEXT (skipOnce), which steps on to the next one on the air.
+    const skip = this.skipOnce; this.skipOnce = false;
+    const cur = this.playing[0];
+    if (cur && !skip) { const held = c.find(o => o.tileKey === cur); if (held) return [held]; }
+    if (cur && skip && c.length > 1) { const i = c.findIndex(o => o.tileKey === cur); if (i >= 0) return [c[(i + 1) % c.length]]; }
+    return c.slice(-1);
   }
 
   private runProbes(n: number, now: number): void {
