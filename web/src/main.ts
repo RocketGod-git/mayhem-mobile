@@ -8923,6 +8923,9 @@ function loraHistKeep(): void {
 /** What is kept: the messages, the nodes, and the LOG's lines and count. */
 const loraHistJson = () => JSON.stringify({ ...loraHist, log: logs['lora'] ?? [], logCount: counts['lora'] ?? 0 });
 window.addEventListener('pagehide', () => { try { localStorage.setItem(LORA_HIST_KEY, loraHistJson()); } catch { /* blocked */ } });
+// On page unload (refresh, navigate, close) release the radio: a deep queue of in-flight WebUSB reads otherwise keeps
+// the device claimed, so a reload finds it busy and needs a physical replug. releaseNow() aborts the reads and closes it.
+window.addEventListener('pagehide', () => { try { radio?.releaseNow?.(); } catch { /* unloading */ } });
 const loraMsgKey = (m: LoraEventRow) => `${m.proto}|${m.nodeKey ?? m.from ?? ''}|${m.text ?? ''}|${Math.round(m.ms / 1000)}`;
 /** A snapshot from the decoder, merged into what is kept. A node keeps every field it ever sent (the newest value of
  *  each), the larger of its counts, and its newest signal history. */

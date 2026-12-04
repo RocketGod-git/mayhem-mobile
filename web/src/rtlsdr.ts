@@ -387,6 +387,9 @@ export class RtlSdr implements Radio {
   }
 
   stop(): void { this.stopFlag = true; }
+  /** On page unload: close the device, which aborts the in-flight reads and releases the interface, so a refresh
+   *  re-claims the radio without a replug. Fire-and-forget: the page is unloading, so there is no time to await. */
+  releaseNow(): void { this.stopFlag = true; this.dev.close().catch(() => undefined); }
 
   /** Configure the dongle from cold at the current targets. Also how a reopen picks up where the app is. */
   private async bringUp(): Promise<void> {

@@ -180,6 +180,10 @@ export class HackRf implements Radio {
   }
 
   stop(): void { this.stopFlag = true; }
+  /** On page unload: close the device, which aborts the in-flight bulk reads and releases the interface, so a refresh
+   *  re-claims the radio without a replug. Fire-and-forget: the page is unloading, so there is no time to await. The
+   *  transceiver is left in RECEIVE, which the next bring-up forces OFF first anyway. */
+  releaseNow(): void { this.stopFlag = true; this.setTransceiverMode(MODE_OFF).catch(() => undefined); this.dev.close().catch(() => undefined); }
 
   /** Queue a transmission; the RX loop picks it up between buffers. Returns false if the radio is down or busy. */
   transmit(job: { label: string; freqHz: number; rateHz: number; txVgaDb: number; amp: boolean; fill: (buf: Int8Array) => number; onDone: (err: string | null) => void }): boolean {

@@ -51,6 +51,9 @@ export interface Radio {
   open(): Promise<void>;
   run(): Promise<void>;
   stop(): void;
+  /** On page unload: abort any in-flight reads and close the USB device, so a refresh can re-claim it without a replug.
+   *  Best effort and synchronous-fire (the page is going away); absent on a radio with no local device (a network one). */
+  releaseNow?(): void;
   /**
    * Gain, in the three terms the interface offers. A radio that has fewer knobs than this maps them onto what
    * it does have and says so in its own control panel, rather than silently ignoring one.
