@@ -63,13 +63,16 @@ export const SPLATTER_DB = 6;
 export const TONE_SHARE = 0.5;
 /** A carrier open this long without a voice shows as a steady carrier. */
 export const STEADY_SHOW_MS = 3_000;
+/** A carrier must hold above threshold for this many consecutive measurements before it opens, so a one-measurement
+ *  burst of receiver energy (skirts, IMD, a spur) when a strong carrier keys up does not open a crowd across the span. */
+export const OPEN_PERSIST = 3;
 /** A voice first heard this long after its carrier came up starts the transmission, less this much before it. */
 export const TALK_LATE_MS = 2_000, TALK_PRE_MS = 300;
-/** The span's noise moving this much off its median of the last [GAIN_REF] measurements is a gain step (AGC, LNA, amp);
- *  after one no carrier opens for [SETTLE_MS] while every closed channel's floor follows at once, so the first seconds
- *  of AGC open nothing (this frequent reseed also damps ordinary AGC/common jitter). Judged only on a span of
- *  [GAIN_MIN_CH] channels or more (a narrower one's noise is too few). */
-export const GAIN_STEP_DB = 1.5, SETTLE_MS = 2_000, GAIN_REF = 5, GAIN_MIN_CH = 64;
+/** The span's noise holding this much off its median of the last [GAIN_REF] measurements for two measurements is a gain
+ *  step (AGC, LNA, amp); for [SETTLE_MS] after one every channel's floor is held (not reseeded) so the uniform shift
+ *  cancels against the common and a carrier keying up during it still opens. A single carrier keying up lifts the common
+ *  for one measurement, which no longer trips it. Judged only on a span of [GAIN_MIN_CH] channels or more. */
+export const GAIN_STEP_DB = 4, SETTLE_MS = 2_000, GAIN_REF = 5, GAIN_MIN_CH = 64;
 /** About the length of a speech block (the start of a block is this long before its end). */
 const SPEECH_BLOCK_MS = 85;
 const MEASURE_MS = 100, SNAP_MS = 500, OFF_WIN_MS = 100;
@@ -320,10 +323,10 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
   protected nfft = 4096; private re = new Float32Array(0); private im = new Float32Array(0); private win = new Float32Array(0); private acc = new Float32Array(0); private frames = 0;
   protected fi = new Float32Array(0); protected fq = new Float32Array(0);
   protected first = 0; protected count = 0; protected hamBand = new Uint8Array(0);
-  protected power = new Float32Array(0); protected floor = new Float32Array(0); protected snr = new Float32Array(0);
+  protected power = new Float32Array(0); protected floor = new Float32Array(0); protected snr = new Float32Array(0); protected over = new Int16Array(0);
   protected readonly opens = new Map<number, Open<P>>();
   /** The span's noise at the last measurement, and until when the gain is settling (engine ms). */
-  private commons: number[] = []; private settleUntil = 0;
+  private commons: number[] = []; private settleUntil = 0; private gainOver = 0;
   private nextId = 1;
   private lastMeasure = 0; private lastSnap = 0; private lastCap = 0; private lastLog = 0; private lastCenter = 0;
   /** Probe processing time measured: ms a probe takes per second of signal (smoothed), and the cap it sets. */
@@ -362,8 +365,8 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     this.first = first; this.count = Math.max(0, last - first + 1);
     // only the plan's bands open channels: a span reaching past a band's edge leaves the rest alone
     this.hamBand = new Uint8Array(this.count); for (let k = 0; k < this.count; k++) this.hamBand[k] = this.plan.inPlan(this.hzOf(k)) ? 1 : 0;
-    this.power = new Float32Array(this.count).fill(-120); this.floor = new Float32Array(this.count).fill(NaN); this.snr = new Float32Array(this.count);
-    this.lastCenter = this.centerHz; this.commons = []; this.settleUntil = 0;
+    this.power = new Float32Array(this.count).fill(-120); this.floor = new Float32Array(this.count).fill(NaN); this.snr = new Float32Array(this.count); this.over = new Int16Array(this.count);
+    this.lastCenter = this.centerHz; this.commons = []; this.settleUntil = 0; this.gainOver = 0;
     this.tracker.setSpan(this.centerHz - half, this.centerHz + half);
   }
   protected hzOf(k: number): number { return (this.first + k) * this.plan.raster; }
@@ -410,7 +413,10 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     // a gain step: until it has settled, every channel not open takes its level as its floor, so none opens on it
     if (this.count >= GAIN_MIN_CH && this.commons.length >= GAIN_REF) {
       const ref = [...this.commons].sort((a, b) => a - b)[GAIN_REF >> 1];
-      if (Math.abs(common - ref) >= GAIN_STEP_DB) this.settleUntil = now + SETTLE_MS;
+      // a real gain step holds: the common must stay off its median for two measurements before we settle, so one
+      // strong carrier keying up (which lifts the common for a single measurement) is not mistaken for an AGC/LNA/amp step
+      this.gainOver = Math.abs(common - ref) >= GAIN_STEP_DB ? this.gainOver + 1 : 0;
+      if (this.gainOver >= 2) this.settleUntil = now + SETTLE_MS;
     }
     this.commons.push(common); if (this.commons.length > GAIN_REF) this.commons.shift();
     const settling = now < this.settleUntil, held = new Set<number>();
@@ -418,10 +424,12 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     for (const o of this.opens.values()) for (let d = -1; d <= 1; d++) held.add(o.k + d);
     for (let k = 0; k < this.count; k++) {
       const rel = this.power[k] - common, f = this.floor[k];
-      // a closed channel's floor tracks its own noise over the span common (fast down, slow up); it is frozen while the
-      // channel is open so a steady carrier that opened on a rising edge is not slowly absorbed by its own power; during
-      // a gain step a not-open channel takes its level so the AGC transient opens nothing.
-      this.floor[k] = Number.isNaN(f) ? rel : held.has(k) ? f : settling ? rel : rel < f ? f + 0.3 * (rel - f) : f + 0.004 * (rel - f);
+      // the floor starts at the span's shared quiet level (0 over common), not the channel's own level, so a carrier
+      // already up when we tune to the band still shows an SNR and opens; it is frozen while the channel is open so a
+      // steady carrier is not slowly absorbed by its own power; a closed channel tracks its noise (fast down, slow up),
+      // and during a gain step every channel's floor is held (not reseeded) so the uniform shift cancels against the
+      // common and a carrier that keys up inside the settle window still opens.
+      this.floor[k] = Number.isNaN(f) ? 0 : (held.has(k) || settling) ? f : rel < f ? f + 0.3 * (rel - f) : f + 0.004 * (rel - f);
       this.snr[k] = rel - this.floor[k];
     }
     this.gate(now, pdb, binHz);
@@ -438,9 +446,12 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
       else if (!o.quietMs) o.quietMs = now;
       else if (now - o.quietMs >= CLOSE_HOLD_MS) this.close(o, o.quietMs);
     }
-    // new carriers: over the threshold, the strongest raster point within 7.5 kHz, clear of the open ones
+    // a carrier must hold above threshold for OPEN_PERSIST consecutive measurements before it opens, so a one-measurement
+    // burst of receiver energy (skirts, IMD, a spur) when a strong carrier keys up does not open a crowd across the span
+    for (let k = 0; k < this.count; k++) this.over[k] = this.snr[k] > p.thresholdDb ? this.over[k] + 1 : 0;
+    // new carriers: held over the threshold long enough, the strongest raster point within 7.5 kHz, clear of the open ones
     for (let k = 0; k < this.count; k++) {
-      if (this.snr[k] <= p.thresholdDb || nearDc(k) || !this.hamBand[k]) continue;
+      if (this.snr[k] <= p.thresholdDb || this.over[k] < OPEN_PERSIST || nearDc(k) || !this.hamBand[k]) continue;
       let peak = true; for (let d = -pl.peakSteps; d <= pl.peakSteps && peak; d++) { const j = k + d; if (d && j >= 0 && j < this.count && this.power[j] > this.power[k]) peak = false; }
       if (!peak) continue;
       let clear = true; for (const o of this.opens.values()) if (Math.abs(o.k - k) <= pl.clearSteps) { clear = false; break; }

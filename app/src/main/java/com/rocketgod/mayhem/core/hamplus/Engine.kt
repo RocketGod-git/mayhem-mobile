@@ -81,6 +81,9 @@ const val TILE_MIN_MS = 1_000.0
 const val TONE_SHARE = 0.5
 /** A carrier open this long without a voice shows as a steady carrier. */
 const val STEADY_SHOW_MS = 3_000.0
+/** A carrier must hold above threshold for this many consecutive measurements before it opens, so a one-measurement
+ *  burst of receiver energy (skirts, IMD, a spur) when a strong carrier keys up does not open a crowd across the span. */
+const val OPEN_PERSIST = 3
 /** A voice first heard this long after its carrier came up starts the transmission, less this much before it. */
 const val TALK_LATE_MS = 2_000.0
 /** Speech must span this long before an open channel is a talker; a stronger channel this near, this many dB over it and
@@ -97,10 +100,10 @@ const val SPLATTER_DB = 6.0
  *  parents [INTERMOD_DB] dB or more stronger, is made in our own front end and is not opened. */
 const val INTERMOD_HZ = 3_000L
 const val INTERMOD_DB = 6.0
-/** The span's noise moving this much off its median of the last [GAIN_REF] measurements is a gain step (AGC, LNA, amp);
- *  after one no carrier opens for [SETTLE_MS] while every closed channel's floor follows at once (this frequent reseed
- *  also damps ordinary AGC/common jitter). Judged only on a span of [GAIN_MIN_CH] channels or more. */
-const val GAIN_STEP_DB = 1.5
+/** The span's noise holding this much off its median of the last [GAIN_REF] measurements for two measurements is a gain
+ *  step (AGC, LNA, amp); for [SETTLE_MS] after one every channel's floor is held (not reseeded) so the uniform shift
+ *  cancels against the common and a carrier keying up during it still opens. Judged only on a span of [GAIN_MIN_CH] or more. */
+const val GAIN_STEP_DB = 4.0
 const val SETTLE_MS = 2_000.0
 const val GAIN_REF = 5
 const val GAIN_MIN_CH = 64
@@ -444,9 +447,10 @@ abstract class ChannelWatch<P : WatchProbe>(
     protected var power = FloatArray(0); private set
     private var floorDb = FloatArray(0)
     protected var snr = FloatArray(0); private set
+    private var over = IntArray(0)
     protected val opens = LinkedHashMap<Int, WatchOpen<P>>()
     /** The span's noise at the last measurement, and until when the gain is settling (engine ms). */
-    private val commons = ArrayList<Float>(); private var settleUntil = 0.0
+    private val commons = ArrayList<Float>(); private var settleUntil = 0.0; private var gainOver = 0
     private var nextId = 1
     private var lastMeasure = 0.0; private var lastSnap = 0.0; private var lastCap = 0.0; private var lastLog = 0.0; private var lastCenter = 0L
     /** Probe processing time measured: ms a probe takes per second of signal (smoothed), and the cap it sets. */
@@ -486,8 +490,8 @@ abstract class ChannelWatch<P : WatchProbe>(
         first = f; count = max(0, (l - f + 1).toInt())
         // only the plan's bands open channels: a span reaching past a band's edge leaves the rest alone
         hamBand = BooleanArray(count) { plan.inPlan(hzOf(it)) }
-        power = FloatArray(count) { -120f }; floorDb = FloatArray(count) { Float.NaN }; snr = FloatArray(count)
-        lastCenter = centerHz; commons.clear(); settleUntil = 0.0
+        power = FloatArray(count) { -120f }; floorDb = FloatArray(count) { Float.NaN }; snr = FloatArray(count); over = IntArray(count)
+        lastCenter = centerHz; commons.clear(); settleUntil = 0.0; gainOver = 0
         tracker.setSpan(centerHz - half, centerHz + half)
     }
 
@@ -539,7 +543,10 @@ abstract class ChannelWatch<P : WatchProbe>(
         // a gain step: until it has settled, every channel not open takes its level as its floor, so none opens on it
         if (count >= GAIN_MIN_CH && commons.size >= GAIN_REF) {
             val ref = commons.sorted()[GAIN_REF shr 1]
-            if (abs(common - ref) >= GAIN_STEP_DB) settleUntil = now + SETTLE_MS
+            // a real gain step holds for two measurements before we settle, so one carrier keying up (which lifts the
+            // common for a single measurement) is not mistaken for an AGC/LNA/amp step
+            gainOver = if (abs(common - ref) >= GAIN_STEP_DB) gainOver + 1 else 0
+            if (gainOver >= 2) settleUntil = now + SETTLE_MS
         }
         commons.add(common); if (commons.size > GAIN_REF) commons.removeAt(0)
         val settling = now < settleUntil
@@ -549,10 +556,11 @@ abstract class ChannelWatch<P : WatchProbe>(
         for (k in 0 until count) {
             val rel = power[k] - common
             val f = floorDb[k]
-            // a closed channel's floor tracks its own noise over the span common (fast down, slow up); it is frozen while
-            // the channel is open so a steady carrier that opened on a rising edge is not slowly absorbed; during a gain
-            // step a not-open channel takes its level so the AGC transient opens nothing
-            floorDb[k] = if (f.isNaN()) rel else if (k in held) f else if (settling) rel else if (rel < f) f + 0.3f * (rel - f) else f + 0.004f * (rel - f)
+            // the floor starts at the span's shared quiet level (0 over common), not the channel's own level, so a carrier
+            // already up when we tune to the band still opens; it is held while the channel is open (and during a gain step)
+            // so a steady carrier is not absorbed and a uniform shift cancels against the common; a closed channel tracks
+            // its noise (fast down, slow up)
+            floorDb[k] = if (f.isNaN()) 0f else if (k in held || settling) f else if (rel < f) f + 0.3f * (rel - f) else f + 0.004f * (rel - f)
             snr[k] = rel - floorDb[k]
         }
         gate(now, pdb, binHz)
@@ -571,9 +579,12 @@ abstract class ChannelWatch<P : WatchProbe>(
             else if (o.quietMs == 0.0) o.quietMs = now
             else if (now - o.quietMs >= CLOSE_HOLD_MS) close(o, o.quietMs)
         }
-        // new carriers: over the threshold, the strongest raster point within 7.5 kHz, clear of the open ones
+        // a carrier must hold above threshold for OPEN_PERSIST consecutive measurements before it opens, so a one-measurement
+        // burst of receiver energy (skirts, IMD, a spur) when a strong carrier keys up does not open a crowd across the span
+        for (k in 0 until count) over[k] = if (snr[k] > p.thresholdDb) over[k] + 1 else 0
+        // new carriers: held over the threshold long enough, the strongest raster point within 7.5 kHz, clear of the open ones
         for (k in 0 until count) {
-            if (snr[k] <= p.thresholdDb || nearDc(k) || !hamBand[k]) continue
+            if (snr[k] <= p.thresholdDb || over[k] < OPEN_PERSIST || nearDc(k) || !hamBand[k]) continue
             var peak = true
             for (d in -pl.peakSteps..pl.peakSteps) { val j = k + d; if (d != 0 && j in 0 until count && power[j] > power[k]) { peak = false; break } }
             if (!peak) continue
