@@ -1,6 +1,7 @@
 package com.rocketgod.mayhem.core.hamid
 
 import java.io.File
+import java.io.Reader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -41,8 +42,8 @@ object HamIdNet {
             return ins.use { it.readBytes() }
         } finally { c.disconnect() }
     }
-    /** A cached download: the file while it is younger than [maxAge], else a fresh copy (the old one if that fails). */
-    private fun cached(file: File, url: String, maxAge: Long, gzip: Boolean = false): String? {
+    /** Ensure the cached [file] is present and fresh (download if older than [maxAge]); return it, or null if absent. */
+    private fun ensureCached(file: File, url: String, maxAge: Long, gzip: Boolean = false): File? {
         val fresh = file.exists() && System.currentTimeMillis() - file.lastModified() < maxAge
         if (!fresh) {
             try {
@@ -53,18 +54,28 @@ object HamIdNet {
                 tmp.renameTo(file)
             } catch (_: Exception) { /* offline: use what is on disk */ }
         }
-        if (!file.exists()) return null
-        return if (gzip) GZIPInputStream(file.inputStream()).use { String(it.readBytes(), Charsets.UTF_8) } else file.readText()
+        return if (file.exists()) file else null
+    }
+    /** The cached file read whole into a String. Use only for small files; large ones go through [cachedReader]. */
+    private fun cached(file: File, url: String, maxAge: Long, gzip: Boolean = false): String? {
+        val f = ensureCached(file, url, maxAge, gzip) ?: return null
+        return if (gzip) GZIPInputStream(f.inputStream()).use { String(it.readBytes(), Charsets.UTF_8) } else f.readText()
+    }
+    /** A buffered reader over the cached file (gunzipped if [gzip]), for streaming parse. The caller closes it. */
+    private fun cachedReader(file: File, url: String, maxAge: Long, gzip: Boolean = false): Reader? {
+        val f = ensureCached(file, url, maxAge, gzip) ?: return null
+        val ins = if (gzip) GZIPInputStream(f.inputStream()) else f.inputStream()
+        return ins.bufferedReader(Charsets.UTF_8)
     }
 
     fun loadRadioIds(res: HamIdResolver, dir: File): Int {
-        val t = cached(File(dir, "hamid/radioid-users.csv.gz"), RADIOID_USERS_URL, WEEK, gzip = true) ?: return 0
-        val table = RadioIdTable.fromCsv(t); if (table.size > 0) res.users = table
+        val r = cachedReader(File(dir, "hamid/radioid-users.csv.gz"), RADIOID_USERS_URL, WEEK, gzip = true) ?: return 0
+        val table = r.use { RadioIdTable.fromCsvReader(it) }; if (table.size > 0) res.users = table
         return table.size
     }
     fun loadNxdnIds(res: HamIdResolver, dir: File): Int {
-        val t = cached(File(dir, "hamid/radioid-nxdn.csv.gz"), RADIOID_NXDN_URL, WEEK, gzip = true) ?: return 0
-        val table = RadioIdTable.fromCsv(t); if (table.size > 0) res.nxdnUsers = table
+        val r = cachedReader(File(dir, "hamid/radioid-nxdn.csv.gz"), RADIOID_NXDN_URL, WEEK, gzip = true) ?: return 0
+        val table = r.use { RadioIdTable.fromCsvReader(it) }; if (table.size > 0) res.nxdnUsers = table
         return table.size
     }
     fun loadTalkgroups(res: HamIdResolver, dir: File): Int {
@@ -72,12 +83,12 @@ object HamIdNet {
         return try { res.talkgroups.addBrandmeister(t) } catch (_: Exception) { 0 }
     }
     fun loadHearHam(res: HamIdResolver, dir: File): Int {
-        val t = cached(File(dir, "hamid/hearham.json.gz"), HEARHAM_URL, WEEK, gzip = true) ?: return 0
-        return try { parseHearHam(t).also { res.repeaters.add(it) }.size } catch (_: Exception) { 0 }
+        val r = cachedReader(File(dir, "hamid/hearham.json.gz"), HEARHAM_URL, WEEK, gzip = true) ?: return 0
+        return try { r.use { parseHearHam(it) }.also { res.repeaters.add(it) }.size } catch (_: Exception) { 0 }
     }
     fun loadBrandmeisterRepeaters(res: HamIdResolver, dir: File): Int {
-        val t = cached(File(dir, "hamid/bm-devices.json.gz"), BM_DEVICES_URL, WEEK, gzip = true) ?: return 0
-        return try { parseBrandmeisterDevices(t).also { res.repeaters.add(it) }.size } catch (_: Exception) { 0 }
+        val r = cachedReader(File(dir, "hamid/bm-devices.json.gz"), BM_DEVICES_URL, WEEK, gzip = true) ?: return 0
+        return try { r.use { parseBrandmeisterDevices(it) }.also { res.repeaters.add(it) }.size } catch (_: Exception) { 0 }
     }
     /** Looks up to [max] of the radio IDs the resolver has queued (DMR, then NXDN), one request each. */
     fun lookupWantedIds(res: HamIdResolver, dir: File, max: Int = 2): Int {
