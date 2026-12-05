@@ -6597,7 +6597,7 @@ function tea1SectionHtml(): string {
   const t = fleetUi.tea1, ready = fleetUi.tea1Ready?.length ?? 0;
   if (fleetUi.tea1Key !== undefined && !t?.running) return `<div class="note">TEA1 key is set. The sieve recovers the 32-bit key register from about 24 captured encrypted voice slots.</div>`;
   if (t?.running) return `<div class="note">Recovering TEA1 key on ${t.cores} cores · ${t.pct.toFixed(2)}% · ~${tea1Dur(t.etaSec)} left</div>
-    <div class="ctlrow"><div style="flex:1;height:8px;background:var(--panel,#222);border-radius:4px;overflow:hidden"><div style="width:${Math.min(100, t.pct).toFixed(2)}%;height:100%;background:var(--accent,#3af)"></div></div><button class="chip" data-tea1cancel="1">CANCEL</button></div>`;
+    <div class="ctlrow"><div style="flex:1;height:8px;background:var(--panel,#222);border-radius:var(--r);overflow:hidden"><div style="width:${Math.min(100, t.pct).toFixed(2)}%;height:100%;background:var(--accent,#3af)"></div></div><button class="chip" data-tea1cancel="1">CANCEL</button></div>`;
   if (t && t.found < 0) return `<div class="note">Sieve finished without a key. Capture more encrypted voice and try again.</div>
     ${ready >= 4 ? '<div class="ctlrow"><button class="chip on" data-tea1start="1">TRY AGAIN</button></div>' : ''}`;
   if (ready >= 4) {
