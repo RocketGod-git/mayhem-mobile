@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -35,13 +36,18 @@ fun DetailCard(
     onMap: (() -> Unit)?, onClose: () -> Unit, photo: ImageBitmap? = null,
     /** From the screen: a weight in its column, so the card shares the height with the map instead of taking it all. */
     modifier: Modifier = Modifier,
+    /** An optional frame tint (a notable aircraft takes its category color); defaults to the gold accent. */
+    frameColor: Color? = null,
+    /** An optional badge drawn just under the title (the notable category chip and the reason it was flagged). */
+    topBadge: (@Composable () -> Unit)? = null,
 ) {
     val d = rememberDims()
     val gold = Palette.accent2
+    val frame = frameColor ?: gold
     // the card never takes the whole screen: past about 40% of the height it scrolls, so the map or list under it
     // keeps some room on a small phone
     val maxH = (LocalConfiguration.current.screenHeightDp * 0.4f).dp
-    Column(modifier.fillMaxWidth().padding(bottom = d.dp(6f)).heightIn(max = maxH).panel(gold).verticalScroll(rememberScrollState()).padding(d.dp(8f))) {
+    Column(modifier.fillMaxWidth().padding(bottom = d.dp(6f)).heightIn(max = maxH).panel(frame).verticalScroll(rememberScrollState()).padding(d.dp(8f))) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = gold, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("  $sub", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -50,6 +56,7 @@ fun DetailCard(
                 ToggleBox("✕", false, gold) { onClose() }
             }
         }
+        topBadge?.let { Row(Modifier.fillMaxWidth().padding(top = d.dp(4f))) { it() } }
         Row(Modifier.fillMaxWidth().padding(top = d.dp(4f))) {
             Column(Modifier.weight(1f)) {
                 lines.forEachIndexed { i, l ->

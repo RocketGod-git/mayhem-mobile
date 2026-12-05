@@ -42,11 +42,14 @@ object AdsbStore {
         }
         planes.values.removeIf { nowMs - it.seenAtMs > AGE_MS }
         _flow.value = planes.values.sortedBy { it.firstSeenMs }
+        // log every flight and fire first-seen notable banners (journal is persistent; the live list is not)
+        AdsbJournal.record(planes.values, nowMs)
     }
 
     fun clear() {
         planes.clear()
         _flow.value = emptyList()
         _frames.value = 0L
+        AdsbJournal.rearm()   // the live list was cleared; re-arm the per-session first-seen banners
     }
 }

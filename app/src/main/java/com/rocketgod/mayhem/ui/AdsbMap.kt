@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.rocketgod.mayhem.core.AircraftInfo
+import com.rocketgod.mayhem.core.NotableAircraft
 import com.rocketgod.mayhem.model.Aircraft
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
@@ -78,7 +80,6 @@ private class PlanesOverlay(private val accentInt: Int, @Volatile var planes: Li
         val d = mapView.resources.displayMetrics.density
         val r = 10f * d
         label.textSize = 10f * d; labelHalo.textSize = 10f * d
-        val rgb = accentInt and 0x00FFFFFF
         val w = mapView.width; val h = mapView.height; val margin = max(w, h)
         home?.let { (la, lo) ->
             proj.toPixels(GeoPoint(la, lo), pt)
@@ -89,6 +90,10 @@ private class PlanesOverlay(private val accentInt: Int, @Volatile var planes: Li
             proj.toPixels(GeoPoint(la, lo), pt)
             if (pt.x < -margin || pt.y < -margin || pt.x > w + margin || pt.y > h + margin) continue
             val x = pt.x.toFloat(); val y = pt.y.toFloat()
+            // notable aircraft fly in their category color; everything else in the accent
+            val col = NotableAircraft.classify(a.icao, a.flight, a.squawk, AircraftInfo.get(a.icao)?.owner, AircraftInfo.get(a.icao)?.reg)?.cat?.colorArgb?.toInt() ?: accentInt
+            val rgb = col and 0x00FFFFFF
+            fill.color = col
             glow.shader = android.graphics.RadialGradient(x, y, r * 2.1f, (0x70 shl 24) or rgb, rgb, android.graphics.Shader.TileMode.CLAMP)
             canvas.drawCircle(x, y, r * 2.1f, glow)
             if (a.icao == selected) canvas.drawCircle(x, y, r * 1.9f, ring)

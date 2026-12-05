@@ -107,6 +107,34 @@ object SettingsNav {
 /** One searchable row of a Settings group: the words it answers to, and how it draws. */
 private class SRow(val keys: String, val content: @Composable () -> Unit)
 
+/** The Flights app's per-category notable-alert toggles: tap a color to silence that kind's first-seen banner. */
+@Composable
+private fun NotableAlertsRow() {
+    val d = rememberDims()
+    var tick by remember { mutableStateOf(0) }
+    @Suppress("UNUSED_EXPRESSION") tick
+    Column(Modifier.fillMaxWidth().padding(horizontal = d.dp(14f), vertical = d.dp(8f))) {
+        Text("Notable alerts", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Medium, fontSize = d.sp(13f))
+        Text("A banner and chime the first time each kind is heard this session. Tap a color to turn it off.",
+            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(14f), modifier = Modifier.padding(top = 2.dp))
+        Spacer(Modifier.height(d.dp(8f)))
+        val sc = rememberScrollState()
+        Row(Modifier.horizontalScroll(sc), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            for (c in com.rocketgod.mayhem.core.AircraftNotableCat.entries) {
+                val on = com.rocketgod.mayhem.core.AdsbJournal.isAlerted(c)
+                val col = Color(c.colorArgb)
+                val shape = RoundedCornerShape(6.dp)
+                Text(c.label, color = if (on) inkOn(col) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), maxLines = 1,
+                    modifier = Modifier.clip(shape)
+                        .background(if (on) col else Color.Transparent)
+                        .border(1.dp, if (on) col else col.copy(alpha = 0.45f), shape)
+                        .clickable { com.rocketgod.mayhem.core.AdsbJournal.setAlerted(c, !on); tick++ }
+                        .padding(horizontal = d.dp(8f), vertical = d.dp(4f)))
+            }
+        }
+    }
+}
+
 /**
  * Settings: everything that is about the radio, the bar or the app rather than the signal on screen. It opens on
  * the app it was opened from ("this app"), then the radio, and searches every row and every app's explainer. A
@@ -154,6 +182,9 @@ fun SettingsScreen(accent: Color) {
         MayhemApp.PAGER -> listOf(
             SRow("mode single multi hunt channels") { SegRow("Mode", listOf("0" to "SINGLE", "1" to "MULTI"), if (multi) "1" else "0") { Apps.setPagerMulti(it == "1") } },
             SRow("fold repeats duplicate") { SwitchRow("Fold repeats", PagerUi.fold) { PagerUi.fold = it } },
+        )
+        MayhemApp.ADSB -> listOf(
+            SRow("notable alerts banner chime emergency military police medevac special vip reach squawk") { NotableAlertsRow() },
         )
         else -> emptyList()
     }

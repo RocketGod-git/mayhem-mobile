@@ -45,7 +45,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rocketgod.mayhem.core.AdsbStore
 import com.rocketgod.mayhem.core.AdsbDecoder.squawkMeaning
+import com.rocketgod.mayhem.core.AdsbJournal
 import com.rocketgod.mayhem.core.AircraftInfo
+import com.rocketgod.mayhem.core.AircraftNotableCat
+import com.rocketgod.mayhem.core.NotableAircraft
+import com.rocketgod.mayhem.core.NotableSighting
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.rocketgod.mayhem.core.Apps
 import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.Geo
@@ -74,7 +80,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class View { MAP, LIST, LOG }
+private enum class View { MAP, LIST, LOG, JOURNAL }
 
 /**
  * The three traffic receivers share a frame: the face card (tag, what it has heard, a lamp counting what is live,
@@ -193,6 +199,19 @@ fun AdsbScreen(accent: Color) {
     var frozen by remember { mutableStateOf<List<Aircraft>?>(null) }
     var focusKey by remember { mutableStateOf(0) }
     var full by rememberSaveable { mutableStateOf(false) }
+    // the journal (loads the persisted log + alert prefs) and the per-session first-seen notable banner
+    LaunchedEffect(Unit) { AdsbJournal.bind(ctx) }
+    var banner by remember { mutableStateOf<NotableSighting?>(null) }
+    LaunchedEffect(Unit) {
+        AdsbJournal.sightings.collect { s ->
+            banner = s
+            runCatching {
+                val tg = android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 70)
+                tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 150); delay(300); tg.release()
+            }
+        }
+    }
+    LaunchedEffect(banner) { if (banner != null) { delay(6500); banner = null } }
     val planes = frozen ?: live
     val now = ticker()
     val a = live.firstOrNull { it.icao == sel } ?: planes.firstOrNull { it.icao == sel }
@@ -206,13 +225,15 @@ fun AdsbScreen(accent: Color) {
     val wf = waterfallOn(MayhemApp.ADSB, phoneDefault = false)
     TrafficFrame(accent, tunable = false, tag = "AIRCRAFT", title = "$frames FRAMES", count = planes.size, unit = "AIRCRAFT",
         waterfall = wf, onWaterfall = { Apps.setWaterfall(MayhemApp.ADSB, !wf) },
-        views = listOf(View.MAP, View.LIST), view = view, onView = { view = it },
+        views = listOf(View.MAP, View.LIST, View.JOURNAL), view = view, onView = { view = it },
         paused = frozen != null, onPause = { frozen = if (frozen == null) live else null }, onClear = { AdsbStore.clear(); sel = null; if (frozen != null) frozen = emptyList() }) {
+        banner?.let { s -> NotableBanner(s, onDismiss = { banner = null }) { sel = s.icao; if (s.lat != null) { view = View.MAP; focusKey++ }; banner = null } }
         if (a != null) AircraftCard(a, home, now, onMap = if (a.lat != null) ({ view = View.MAP; focusKey++ }) else null) { sel = null }
         val m = Modifier.fillMaxWidth().weight(1f)
         when (view) {
             View.MAP -> if (full) EmptyPanel("the map is open full screen", m) else mapPane(m)
-            else -> AircraftList(planes.sortedByDescending { it.seenAtMs }, sel, home, m) { p ->
+            View.JOURNAL -> AircraftJournal(now, m) { icao -> sel = icao; planes.firstOrNull { it.icao == icao }?.let { if (it.lat != null) { view = View.MAP; focusKey++ } } }
+            else -> AircraftList(notableSorted(planes), sel, home, m) { p ->
                 sel = p.icao; if (p.lat != null) { view = View.MAP; focusKey++ }
             }
         }
@@ -224,12 +245,12 @@ fun AdsbScreen(accent: Color) {
             mapPane(Modifier.weight(1f).fillMaxHeight())
             Column(Modifier.width(d.dp(360f)).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 if (a != null) AircraftCard(a, home, now, onMap = null) { sel = null }
-                AircraftList(planes.sortedByDescending { it.seenAtMs }, sel, home, Modifier.fillMaxWidth().weight(1f), pick)
+                AircraftList(notableSorted(planes), sel, home, Modifier.fillMaxWidth().weight(1f), pick)
             }
         } else {
             if (a != null) AircraftCard(a, home, now, onMap = null) { sel = null }
             mapPane(Modifier.fillMaxWidth().weight(0.62f).padding(vertical = d.dp(6f)))
-            AircraftList(planes.sortedByDescending { it.seenAtMs }, sel, home, Modifier.fillMaxWidth().weight(0.38f), pick)
+            AircraftList(notableSorted(planes), sel, home, Modifier.fillMaxWidth().weight(0.38f), pick)
         }
     }
 }
@@ -249,11 +270,13 @@ private fun AircraftList(planes: List<Aircraft>, selected: String?, home: Pair<D
             itemsIndexed(planes, key = { _, it -> it.icao }) { i, p ->
                 LaunchedEffect(p.icao) { AircraftInfo.lookup(p.icao) }
                 val info = AircraftInfo.get(p.icao)
+                val hit = NotableAircraft.classify(p.icao, p.flight, p.squawk, info?.owner, info?.reg)
                 val on = p.icao == selected
                 val ink = if (on) Palette.accent2 else Palette.ink
                 val sub = if (on) Palette.accent2.copy(alpha = 0.85f) else Palette.muted
                 val call = p.flight?.trim().orEmpty()
-                Row(Modifier.fillMaxWidth().background(if (i % 2 == 1) Palette.panel.copy(alpha = 0.5f) else Color.Transparent, RoundedCornerShape(3.dp))
+                val rowBg = hit?.let { Color(it.cat.colorArgb).copy(alpha = 0.12f) } ?: if (i % 2 == 1) Palette.panel.copy(alpha = 0.5f) else Color.Transparent
+                Row(Modifier.fillMaxWidth().background(rowBg, RoundedCornerShape(3.dp))
                     .clickable { onPick(p) }.padding(vertical = d.dp(5f), horizontal = d.dp(4f)),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                     Box(Modifier.size(d.dp(56f), d.dp(40f)).clip(RoundedCornerShape(4.dp)).background(Palette.surface), contentAlignment = Alignment.Center) {
@@ -270,6 +293,7 @@ private fun AircraftList(planes: List<Aircraft>, selected: String?, home: Pair<D
                                 Text("SQ $sq" + if (why.isNotEmpty()) " $why" else "", color = if (why.isNotEmpty()) Palette.danger else sub, fontFamily = Mono,
                                     fontWeight = if (why.isNotEmpty()) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(10f), maxLines = 1)
                             }
+                            hit?.let { NotableChip(it.cat) }
                         }
                         val id = listOfNotNull(info?.reg, info?.typeIcao).joinToString(" · ").ifEmpty { if (info != null && !info.done) "looking up…" else "" }
                         if (id.isNotEmpty()) Text(id, color = sub, fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -295,9 +319,11 @@ private fun AircraftList(planes: List<Aircraft>, selected: String?, home: Pair<D
 
 @Composable
 private fun AircraftCard(a: Aircraft, home: Pair<Double, Double>?, now: Long, onMap: (() -> Unit)?, onClose: () -> Unit) {
+    val d = rememberDims()
     LaunchedEffect(a.icao) { AircraftInfo.lookup(a.icao) }
     AircraftInfo.changed.collectAsState().value
     val info = AircraftInfo.get(a.icao)
+    val hit = NotableAircraft.classify(a.icao, a.flight, a.squawk, info?.owner, info?.reg)
     val call = a.flight?.trim().orEmpty()
     val lines = buildList {
         if (info?.reg != null || info?.typeIcao != null) add(listOfNotNull(info.reg, info.typeIcao).joinToString("  "))
@@ -320,7 +346,110 @@ private fun AircraftCard(a: Aircraft, home: Pair<Double, Double>?, now: Long, on
             "FIRST HEARD" to "${ageText(now - a.firstSeenMs)} · ${clockOf(a.firstSeenMs)}",
         ),
         onMap, onClose, photo = info?.photo?.asImageBitmap(),
+        frameColor = hit?.let { Color(it.cat.colorArgb) },
+        topBadge = hit?.let { h ->
+            {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
+                    NotableChip(h.cat)
+                    Text(h.reason, color = Color(h.cat.colorArgb), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                }
+            }
+        },
     )
+}
+
+/** A small category chip, used in the list, the card badge and the journal. */
+@Composable
+private fun NotableChip(cat: AircraftNotableCat) {
+    val d = rememberDims()
+    val col = Color(cat.colorArgb)
+    Text(cat.label, color = inkOn(col), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), maxLines = 1,
+        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(col).padding(horizontal = d.dp(5f), vertical = d.dp(1f)))
+}
+
+/** The first-seen banner: the category color, the plane, the callsign and why it was flagged; tap to jump to it. */
+@Composable
+private fun NotableBanner(s: NotableSighting, onDismiss: () -> Unit, onOpen: () -> Unit) {
+    val d = rememberDims()
+    val col = Color(s.hit.cat.colorArgb)
+    val shape = RoundedCornerShape(d.dp(10f))
+    Row(Modifier.fillMaxWidth().clip(shape).background(col.copy(alpha = 0.18f)).border(1.dp, col, shape)
+        .clickable { onOpen() }.padding(horizontal = d.dp(10f), vertical = d.dp(7f)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+        AppGlyph(MayhemApp.ADSB, col, Modifier.size(d.dp(18f)))
+        NotableChip(s.hit.cat)
+        Text(s.call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f), maxLines = 1)
+        Text(s.hit.reason, color = Palette.ink.copy(alpha = 0.8f), fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text("✕", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f), modifier = Modifier.clickable { onDismiss() }.padding(d.dp(2f)))
+    }
+}
+
+/** Notable aircraft ride at the top of the list, strongest category first; everything else by most-recently-heard. */
+private fun notableSorted(planes: List<Aircraft>): List<Aircraft> =
+    planes.sortedWith(
+        compareByDescending<Aircraft> { NotableAircraft.classify(it.icao, it.flight, it.squawk, AircraftInfo.get(it.icao)?.owner, AircraftInfo.get(it.icao)?.reg)?.cat?.priority ?: 0 }
+            .thenByDescending { it.seenAtMs })
+
+/** The journal view: filter chips (all / notable / each category, with counts) over the logged flights, newest first. */
+@Composable
+private fun AircraftJournal(now: Long, modifier: Modifier, onPick: (String) -> Unit) {
+    val d = rememberDims()
+    val entries by AdsbJournal.flow.collectAsState()
+    var filter by rememberSaveable { mutableStateOf("all") }
+    val counts = remember(entries) {
+        val m = HashMap<String, Int>()
+        m["all"] = entries.size; m["notable"] = entries.count { it.cat != null }
+        for (c in AircraftNotableCat.entries) m[c.name] = entries.count { it.cat == c }
+        m
+    }
+    val shown = entries.filter { when (filter) { "all" -> true; "notable" -> it.cat != null; else -> it.cat?.name == filter } }
+    Column(modifier) {
+        val sc = rememberScrollState()
+        Row(Modifier.fillMaxWidth().horizontalScroll(sc).padding(bottom = d.dp(4f)), horizontalArrangement = Arrangement.spacedBy(d.dp(5f)), verticalAlignment = Alignment.CenterVertically) {
+            JournalFilterChip("ALL", counts["all"] ?: 0, filter == "all", null) { filter = "all" }
+            JournalFilterChip("NOTABLE", counts["notable"] ?: 0, filter == "notable", null) { filter = "notable" }
+            for (c in AircraftNotableCat.entries) JournalFilterChip(c.label, counts[c.name] ?: 0, filter == c.name, Color(c.colorArgb)) { filter = c.name }
+            Text("CLEAR", color = Palette.danger, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f),
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).border(1.dp, Palette.danger.copy(alpha = 0.4f), RoundedCornerShape(6.dp)).clickable { AdsbJournal.clearJournal() }.padding(horizontal = d.dp(8f), vertical = d.dp(4f)))
+        }
+        if (shown.isEmpty()) { EmptyPanel("No flights logged yet. Every aircraft the radio hears lands here, notable or not.", Modifier.fillMaxWidth().weight(1f)); return@Column }
+        val state = rememberLazyListState()
+        Box(Modifier.fillMaxWidth().weight(1f).panel()) {
+            LazyColumn(Modifier.fillMaxSize().scrollGlow(state).padding(horizontal = d.dp(4f), vertical = d.dp(2f)), state = state) {
+                itemsIndexed(shown, key = { _, j -> j.icao }) { _, j ->
+                    val col = j.cat?.let { Color(it.colorArgb) }
+                    Row(Modifier.fillMaxWidth().background(col?.copy(alpha = 0.10f) ?: Color.Transparent, RoundedCornerShape(3.dp))
+                        .clickable { onPick(j.icao) }.padding(vertical = d.dp(5f), horizontal = d.dp(6f)),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                                Text(j.call.ifEmpty { j.icao.uppercase() }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
+                                if (j.call.isNotEmpty()) Text(j.icao.uppercase(), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                                j.cat?.let { NotableChip(it) }
+                            }
+                            Text(j.reason.ifEmpty { if (j.squawk.isNotEmpty()) "squawk ${j.squawk}" else "ordinary traffic" }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(ageText(now - j.lastMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1)
+                            Text("first ${clockOf(j.firstMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun JournalFilterChip(label: String, count: Int, on: Boolean, col: Color?, onClick: () -> Unit) {
+    val d = rememberDims()
+    val tint = col ?: Palette.accent2
+    val shape = RoundedCornerShape(6.dp)
+    Row(Modifier.clip(shape).background(if (on) tint.copy(alpha = 0.16f) else Palette.surface).border(1.dp, if (on) tint else Palette.line, shape)
+        .clickable { onClick() }.padding(horizontal = d.dp(7f), vertical = d.dp(4f)), horizontalArrangement = Arrangement.spacedBy(d.dp(3f))) {
+        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), maxLines = 1)
+        Text("$count", color = if (on) tint else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), maxLines = 1)
+    }
 }
 
 // ---- AIS -----------------------------------------------------------------------------------------------------------
@@ -340,7 +469,7 @@ fun AisScreen(accent: Color) {
     val now = ticker()
     val v = live.firstOrNull { it.mmsi == sel } ?: vessels.firstOrNull { it.mmsi == sel }
     TrafficFrame(accent, tunable = true, tag = "SHIPS", title = "$count PACKETS", count = vessels.size, unit = "VESSELS",
-        views = View.entries, view = view, onView = { view = it },
+        views = listOf(View.MAP, View.LIST, View.LOG), view = view, onView = { view = it },
         paused = frozen != null, onPause = { frozen = if (frozen == null) live else null },
         onClear = { Apps.ais.clear(); Apps.aisLog.clear(); sel = 0; if (frozen != null) frozen = emptyList() },
         shift = Apps.NARROW_SHIFT,
@@ -367,6 +496,7 @@ fun AisScreen(accent: Color) {
             View.LOG -> FrozenLog(Apps.aisLog, frozen != null, m, "listening on the AIS channel…", "ais") { l ->
                 Regex("MMSI (\\d+)").find(l)?.groupValues?.get(1)?.toIntOrNull()?.let { sel = it }
             }
+            View.JOURNAL -> {}
         }
     }
 }
@@ -453,7 +583,7 @@ fun AprsScreen(accent: Color) {
     val gap = rememberDims().dp(6f)
     TrafficFrame(accent, tunable = true, tag = "HAM MAP", title = "$count PACKETS" + if (spots.isNotEmpty()) " · ${spots.size} GRIDS" else "",
         count = stations.size + spots.size, unit = "STATIONS",
-        views = View.entries, view = view, onView = { view = it },
+        views = listOf(View.MAP, View.LIST, View.LOG), view = view, onView = { view = it },
         paused = frozen != null, onPause = { if (frozen == null) { frozen = live; frozenSpots = spotsAll } else { frozen = null; frozenSpots = null } },
         onClear = { Apps.aprs.clear(); Apps.aprsLog.clear(); HamSpots.clear(); sel = ""; if (frozen != null) { frozen = emptyList(); frozenSpots = emptyList() } },
         shift = Apps.NARROW_SHIFT,
@@ -500,6 +630,7 @@ fun AprsScreen(accent: Color) {
                 TwoLineList(rows, { it.key }, sel, m, "aprs", top = { it.top }, bottom = { it.bottom }) { x -> sel = x.key; if (x.onMap) view = View.MAP }
             }
             View.LOG -> HamLog(layers, frozen != null, m) { sel = it }
+            View.JOURNAL -> {}
         }
     }
 }
