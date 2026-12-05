@@ -1240,6 +1240,43 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .acnum { flex: none; display: flex; flex-direction: column; align-items: flex-end; line-height: 1.3; font-size: 11px; color: var(--muted); }
 .acnum b { color: var(--ink); font-size: 13px; } .acnum b i { font-style: normal; color: var(--ok); font-size: 10px; }
 .acnum small { font-size: 10px; }
+/* notable aircraft: the category color rides in on --nc (set per row / per card from NOTABLE_CAT) */
+.acnote { margin-left: 6px; padding: 1px 4px; border-radius: 4px; font-size: 8px; font-weight: 800; letter-spacing: 1px; color: #0b1416; background: var(--nc, var(--accent)); white-space: nowrap; }
+.acrow.notable { border-left: 3px solid var(--nc, var(--accent)); padding-left: 6px; background: color-mix(in srgb, var(--nc) 7%, transparent); }
+.acrow.notable.gold { background: color-mix(in srgb, var(--accent2) 10%, var(--surface)); }
+.accard.notable { border-color: var(--nc, var(--accent)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--nc) 35%, transparent), 0 4px 18px rgba(0, 0, 0, 0.35); }
+.accard-note { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--nc, var(--accent)); }
+/* notable first-seen banner: slides in at the top of the Flights controls in the category color */
+.acbanner { position: relative; display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; padding: 8px 10px 8px 12px; border-radius: 10px; border: 1px solid var(--nc, var(--accent)); background: color-mix(in srgb, var(--nc) 18%, var(--surface)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--nc) 30%, transparent), 0 6px 22px rgba(0, 0, 0, 0.4); cursor: pointer; overflow: hidden; transform: translateY(-8px); opacity: 0; transition: transform 0.22s ease, opacity 0.22s ease; }
+.acbanner.in { transform: translateY(0); opacity: 1; }
+.acbanner::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--nc, var(--accent)); }
+.acbanner .acb-ico { font-size: 16px; color: var(--nc); filter: drop-shadow(0 0 6px var(--nc)); }
+.acbanner .acb-tag { font-size: 9px; font-weight: 800; letter-spacing: 1.5px; color: #0b1416; background: var(--nc); border-radius: 4px; padding: 2px 6px; white-space: nowrap; }
+.acbanner .acb-call { font-size: 14px; font-weight: 800; letter-spacing: 1px; color: var(--ink); white-space: nowrap; }
+.acbanner .acb-why { font-size: 11px; color: var(--ink); opacity: 0.8; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acbanner .acb-x { margin-left: auto; flex: none; background: transparent; border: 0; color: var(--muted); font-size: 13px; cursor: pointer; padding: 2px 4px; }
+.acbanner .acb-x:hover { color: var(--ink); }
+/* per-category alert toggles in Settings (THIS APP) */
+.notealerts { display: flex; flex-wrap: wrap; gap: 6px; }
+.notealert { font-size: 9px; font-weight: 800; letter-spacing: 1px; padding: 4px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--nc) 45%, var(--line)); background: transparent; color: var(--muted); cursor: pointer; opacity: 0.55; }
+.notealert.on { color: #0b1416; background: var(--nc); border-color: var(--nc); opacity: 1; }
+/* journal view: filter chips over a log of every flight */
+.adsb-journal { display: flex; flex-direction: column; gap: 6px; }
+.jfilter { flex-wrap: wrap; gap: 5px; }
+.jchip { font-size: 9px; font-weight: 700; letter-spacing: 0.8px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); cursor: pointer; }
+.jchip i { font-style: normal; opacity: 0.7; margin-left: 2px; }
+.jchip.on { color: var(--ink); border-color: var(--nc, var(--accent2)); background: color-mix(in srgb, var(--nc, var(--accent2)) 14%, var(--surface)); }
+.jchip.jclear { margin-left: auto; color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
+.jrow { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 8px; border: 1px solid transparent; cursor: pointer; }
+.jrow + .jrow { margin-top: 2px; }
+.jrow:hover { background: var(--panel); }
+.jrow.notable { border-left: 3px solid var(--nc); padding-left: 6px; background: color-mix(in srgb, var(--nc) 6%, transparent); }
+.jmid { flex: 1; min-width: 0; line-height: 1.3; }
+.jhead b { font-size: 13px; letter-spacing: 1px; }
+.jhex { color: var(--muted); font-size: 9px; letter-spacing: 1px; margin-left: 4px; }
+.jsub { color: var(--muted); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jnum { flex: none; display: flex; flex-direction: column; align-items: flex-end; font-size: 9.5px; color: var(--muted); line-height: 1.35; }
+.jempty { color: var(--muted); font-size: 12px; padding: 16px 8px; text-align: center; }
 
 /* The full-screen map: over the whole window, the selected aircraft and the list in a sidebar. */
 .view.adsb.mapfull { position: fixed; inset: 0; z-index: 60; margin: 0; padding: 10px; background: var(--paper); display: block !important; }

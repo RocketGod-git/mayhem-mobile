@@ -37,6 +37,7 @@ import type { Burst } from './dsp/analyzer/capture.js';
 import { Tx, type SigMode } from './tx.js';
 import * as Apps from './tx-apps.js';
 import { squawkMeaning, type Aircraft } from './dsp/adsb.js';
+import { classifyNotable, NOTABLE_CAT, type NotableHit, type NotableCat } from './dsp/adsb-notable.js';
 import type { Vessel } from './dsp/ais.js';
 import type { AprsStation } from './dsp/aprs.js';
 import { aprsSymbolName } from './aprs-info.js';
@@ -202,7 +203,7 @@ const state = {
   /** The pager app's mode, as on Android: MULTI hunts the span's carriers, SINGLE decodes the tuned channel. */
   pagerMulti: true,
   r433: { heard: [] as HeardDevice[], stats: null as R433Report | null, hop: false, band: 0,
-    protocols: [] as R433Protocol[], showProtocols: false, pgroup: 'all', pfind: '', pdrawn: '', span: 250_000, filter: 'all' as R433Filter, sel: '', hist: new Map<string, { t: number; d: HeardDevice; hz: number }[]>() }, muted: false, adsbView: 'map' as 'map' | 'list', adsbFollow: true, adsbSel: '' as string, home: lastKnownPos() as { lat: number; lon: number } | null,   // the last GPS fix, kept between visits
+    protocols: [] as R433Protocol[], showProtocols: false, pgroup: 'all', pfind: '', pdrawn: '', span: 250_000, filter: 'all' as R433Filter, sel: '', hist: new Map<string, { t: number; d: HeardDevice; hz: number }[]>() }, muted: false, adsbView: 'map' as 'map' | 'list' | 'journal', adsbFollow: true, adsbSel: '' as string, home: lastKnownPos() as { lat: number; lon: number } | null,   // the last GPS fix, kept between visits
    
   capturing: false, captureName: '', captureBytes: 0, captures: [] as { name: string; size: number }[],
   aircraft: [] as Aircraft[], frames: 0, aisTable: [] as Vessel[], aisSel: 0, aisView: 'map' as 'map' | 'list' | 'log',
@@ -10315,10 +10316,12 @@ function renderAdsb(view: HTMLElement): void {
   view.innerHTML = `
     <section class="${visCls('adsb')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
     <section class="controls">
-      ${geoHeadHtml('adsb', `✈ ${state.frames} FRAMES · ${state.aircraft.length} AIRCRAFT`, ['map', 'list'])}
+      ${geoHeadHtml('adsb', `✈ ${state.frames} FRAMES · ${state.aircraft.length} AIRCRAFT`, ['map', 'list', 'journal'])}
+      <div id="adsb-banner" class="acbanner" hidden></div>
       <div id="adsb-card" class="accard" hidden></div>
       <div id="adsb-map" class="panel map"></div>
       <div id="adsb-list" class="panel list"></div>
+      <div id="adsb-journal" class="panel adsb-journal" hidden><div class="ctlrow jfilter" id="adsb-jfilter"></div><div class="list" id="adsb-jlist"></div></div>
       </section>`;
   scope = attach(new Scope($('scope'), 0, { rows: 80, spectrumHeight: 70 }));
   q('#pause-adsb')?.insertAdjacentHTML('beforebegin', `<button id="adsb-full" class="ib" title="full-screen map" aria-label="full-screen map">${adsbFull ? EXIT_SVG : FULL_SVG}</button>`);
@@ -10743,6 +10746,8 @@ function thisAppRows(app: AppId | null): string {
     }
     case 'pager': return srow('Mode', 'MULTI decodes up to four channels across the span at once; SINGLE the tuned one', segHtml([['0', 'SINGLE'], ['1', 'MULTI']].map(([v, l]) => `<button data-setmulti="${v}" class="${(v === '1') === state.pagerMulti ? 'on' : ''}">${l}</button>`)))
       + srow('Fold repeats', 'The same text sent again within two minutes is one card with a count', swHtml('set-fold', hunt.fold));
+    case 'adsb': return srow('Notable alerts', 'A banner and chime the first time each kind is heard this session. Tap a color to turn it off.',
+      `<div class="notealerts">${NOTABLE_ORDER.map(c => `<button class="notealert ${notableAlerts[c] ? 'on' : ''}" data-notalert="${c}" style="--nc:${NOTABLE_CAT[c].color}" aria-pressed="${notableAlerts[c]}">${NOTABLE_CAT[c].label}</button>`).join('')}</div>`);
     default: return '';
   }
 }
@@ -10916,6 +10921,7 @@ function renderSettings(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-setopens]', view).forEach(b => b.onclick = () => { barPrefs.opensLast = b.dataset.setopens === 'last'; saveBarPrefs(); refreshSettings(); });
   const bl = q<HTMLElement>('#barlist', view); if (bl) bindBarList(bl);
   qa<HTMLButtonElement>('[data-howopen]', view).forEach(b => b.onclick = () => { const id = b.dataset.howopen as AppId; if (hiddenApp(id)) { setStatus(appName(id) + ': transmitting needs a HackRF', false); return; } closeSettings(); openPicked(id); });
+  qa<HTMLButtonElement>('[data-notalert]', view).forEach(b => b.onclick = () => { const c = b.dataset.notalert as NotableCat; notableAlerts[c] = !notableAlerts[c]; saveNotableAlerts(); b.classList.toggle('on', notableAlerts[c]); b.setAttribute('aria-pressed', String(notableAlerts[c])); });
   const tg = q('#tx-toggle'); if (tg) tg.onclick = () => { tx.setEnabled(!tx.enabled); refreshSettings(); };
   const fs = q('#fs-toggle'); if (fs) fs.onclick = () => { setFsWanted(!fsOn()); setTimeout(refreshSettings, 300); };
   // the app under Settings redraws at once in the new units
@@ -11141,7 +11147,7 @@ function clearApp(id: string): void {
   switch (id) {
     case 'ais': state.aisTable = []; state.aisSel = 0; break;
     case 'aprs': state.aprsStations = []; state.aprsSel = ''; aprsLogMs.length = 0; hamSpots.clear(); break;
-    case 'adsb': state.aircraft = []; state.frames = 0; state.adsbSel = ''; break;
+    case 'adsb': state.aircraft = []; state.frames = 0; state.adsbSel = ''; bannerSeen.clear(); break;
     case 'devices': state.r433.heard = []; break;
     case 'btle': bleUi.tracker.clear(); bleUi.sel = ''; break;
     case 'wlan': wlanUi.snap = null; wlanUi.sel = ''; wlForget(); worker?.postMessage({ type: 'wlan', cmd: 'clear' }); break;
@@ -11370,6 +11376,128 @@ function setAdsbFull(on: boolean): void {
   // Leaflet measures its box once; tell it the box changed after the layout settles
   requestAnimationFrame(() => geo?.invalidate());
 }
+/** The notable classification for an aircraft, from its decoded fields plus the registry operator /
+ *  registration once the lookup lands (null = ordinary traffic). Pure and cheap, recomputed per frame
+ *  so a late callsign, squawk or operator upgrades it in place. */
+function notableOf(a: Aircraft): NotableHit | null {
+  const info = acInfo.get(a.icao);
+  return classifyNotable(a.icao, a.flight, a.squawk, info?.owner, info?.reg);
+}
+const NOTABLE_ORDER: NotableCat[] = ['emergency', 'special', 'military', 'police', 'medevac'];
+const catRank = (c: NotableCat | '') => c ? NOTABLE_CAT[c].priority : 0;
+// which categories drop a first-seen banner; all on by default, saved per device
+const notableAlerts: Record<NotableCat, boolean> = (() => {
+  const d: Record<NotableCat, boolean> = { emergency: true, special: true, military: true, police: true, medevac: true };
+  try { const v = JSON.parse(localStorage.getItem('mm.adsb.alerts') ?? 'null'); if (v) for (const c of NOTABLE_ORDER) if (c in v) d[c] = !!v[c]; } catch { /* ignore */ }
+  return d;
+})();
+function saveNotableAlerts(): void { try { localStorage.setItem('mm.adsb.alerts', JSON.stringify(notableAlerts)); } catch { /* ignore */ } }
+// a notable aircraft is announced once PER SESSION (this set is never persisted, so a reload re-arms them)
+const bannerSeen = new Set<string>();
+let pendingBanner: { icao: string; call: string; hit: NotableHit } | null = null;
+let bannerTimer = 0;
+let chimeCtx: AudioContext | null = null;
+/** A short two-note rise when a notable is first heard. Its own AudioContext, so it never touches the radio path. */
+function notableChime(): void {
+  try {
+    chimeCtx = chimeCtx ?? new AudioContext();
+    const ctx = chimeCtx; if (ctx.state === 'suspended') void ctx.resume();
+    const t = ctx.currentTime;
+    [660, 988].forEach((f, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain(), at = t + i * 0.1;
+      o.type = 'triangle'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, at); g.gain.linearRampToValueAtTime(0.05, at + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.2);
+      o.connect(g).connect(ctx.destination); o.start(at); o.stop(at + 0.22);
+    });
+  } catch { /* no audio available */ }
+}
+/** Drop the banner in with the category color; tapping it selects the aircraft and centers the map. */
+function showBanner(): void {
+  const b = q('#adsb-banner'); if (!b || !pendingBanner) return;
+  const { icao, call, hit } = pendingBanner; pendingBanner = null;
+  b.style.setProperty('--nc', NOTABLE_CAT[hit.cat].color);
+  b.innerHTML = `<span class="acb-ico">✈</span><span class="acb-tag">${esc(NOTABLE_CAT[hit.cat].label)}</span><span class="acb-call">${esc(call)}</span><span class="acb-why">${esc(hit.reason)}</span><button class="acb-x" aria-label="dismiss">✕</button>`;
+  b.hidden = false; b.classList.remove('in'); void b.offsetWidth; b.classList.add('in');
+  b.onclick = (e) => {
+    if ((e.target as HTMLElement).closest('.acb-x')) { hideBanner(); return; }
+    state.adsbSel = icao; if (!adsbFull && state.adsbView === 'journal') state.adsbView = 'map';
+    refreshAdsb();
+    const p = state.aircraft.find(x => x.icao === icao); if (p?.lat !== undefined && p.lon !== undefined) geo?.center(p.lat, p.lon);
+    hideBanner();
+  };
+  notableChime();
+  clearTimeout(bannerTimer); bannerTimer = window.setTimeout(hideBanner, 7000);
+}
+function hideBanner(): void { const b = q('#adsb-banner'); if (b) { b.classList.remove('in'); b.hidden = true; } }
+
+/** The journal: one row per aircraft ever heard (this device), its strongest notable category kept, newest activity
+ *  first. Persisted so it is a real log; the live list shows only what is on the air now. */
+interface JournalEntry { icao: string; call: string; cat: NotableCat | ''; reason: string; squawk: string; firstMs: number; lastMs: number; count: number }
+const JOURNAL_KEY = 'mm.adsb.journal';
+let journal: JournalEntry[] = (() => { try { const v = JSON.parse(localStorage.getItem(JOURNAL_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((j: JournalEntry) => j && typeof j.icao === 'string') : []; } catch { return []; } })();
+const journalByIcao = new Map(journal.map(j => [j.icao, j]));
+let journalSaveTimer = 0;
+let journalFilter: 'all' | 'notable' | NotableCat = 'all';
+function saveJournal(): void { clearTimeout(journalSaveTimer); journalSaveTimer = window.setTimeout(() => { try { localStorage.setItem(JOURNAL_KEY, JSON.stringify(journal.slice(0, 1000))); } catch { /* ignore */ } }, 1500); }
+/** Log every live aircraft, keep each one's strongest category, and fire a first-seen banner (per session, per enabled
+ *  category). Called on every aircraft update. */
+function journalAndAnnounce(list: Aircraft[]): void {
+  const now = Date.now();
+  for (const a of list) {
+    const hit = notableOf(a);
+    const call = (a.flight ?? '').trim();
+    let e = journalByIcao.get(a.icao);
+    if (!e) { e = { icao: a.icao, call, cat: hit?.cat ?? '', reason: hit?.reason ?? '', squawk: a.squawk ?? '', firstMs: now, lastMs: now, count: 1 }; journal.push(e); journalByIcao.set(a.icao, e); }
+    else {
+      e.lastMs = now; e.count++;
+      if (call) e.call = call;
+      if (a.squawk) e.squawk = a.squawk;
+      if (hit && catRank(hit.cat) > catRank(e.cat)) { e.cat = hit.cat; e.reason = hit.reason; }
+    }
+    if (hit && notableAlerts[hit.cat] && !bannerSeen.has(a.icao)) {
+      bannerSeen.add(a.icao);
+      pendingBanner = { icao: a.icao, call: call || a.icao.toUpperCase(), hit };
+      if (state.app === 'adsb') showBanner();
+    }
+  }
+  if (journal.length > 1000) { journal.sort((x, y) => y.lastMs - x.lastMs); journal.length = 1000; journalByIcao.clear(); for (const j of journal) journalByIcao.set(j.icao, j); }
+  saveJournal();
+}
+function clearJournal(): void { journal = []; journalByIcao.clear(); try { localStorage.removeItem(JOURNAL_KEY); } catch { /* ignore */ } }
+/** The journal view: a filter bar (all / notable / each category, with counts) over the logged rows, newest first. */
+function refreshAdsbJournal(): void {
+  const el = q('#adsb-journal'); if (!el) return;
+  const bar = q('#adsb-jfilter'), listEl = q('#adsb-jlist'); if (!bar || !listEl) return;
+  const counts: Record<string, number> = { all: journal.length, notable: 0 };
+  for (const c of NOTABLE_ORDER) counts[c] = 0;
+  for (const j of journal) if (j.cat) { counts.notable++; counts[j.cat]++; }
+  const filters: [string, string, string][] = [['all', 'ALL', ''], ['notable', 'NOTABLE', ''], ...NOTABLE_ORDER.map(c => [c, NOTABLE_CAT[c].label, NOTABLE_CAT[c].color] as [string, string, string])];
+  bar.innerHTML = filters.map(([k, l, col]) => `<button class="jchip ${journalFilter === k ? 'on' : ''}" data-jfilter="${k}" ${col ? `style="--nc:${col}"` : ''}>${l} <i>${counts[k] ?? 0}</i></button>`).join('') + `<button class="jchip jclear" id="adsb-jclear">CLEAR</button>`;
+  qa<HTMLButtonElement>('[data-jfilter]', bar).forEach(b => b.onclick = () => { journalFilter = b.dataset.jfilter as typeof journalFilter; refreshAdsbJournal(); });
+  const jc = q('#adsb-jclear'); if (jc) jc.onclick = () => { clearJournal(); refreshAdsbJournal(); };
+  const rows = journal.filter(j => journalFilter === 'all' || (journalFilter === 'notable' ? !!j.cat : j.cat === journalFilter))
+    .sort((a, b) => b.lastMs - a.lastMs).slice(0, 400);
+  syncRows(listEl, rows, j => j.icao, 'jicao', (icao) => {
+    const row = document.createElement('div');
+    row.className = 'jrow tap'; row.dataset.jicao = icao;
+    row.innerHTML = '<div class="jmid"><div class="jhead"><b data-r="call"></b> <span class="jhex" data-r="hex"></span><span class="acnote" data-r="cat" hidden></span></div><div class="jsub" data-r="why"></div></div><div class="jnum"><small data-r="last"></small><small data-r="seen"></small></div>';
+    row.onclick = () => { const p = state.aircraft.find(x => x.icao === icao); state.adsbSel = icao; if (p) { state.adsbView = 'map'; refreshAdsb(); if (p.lat !== undefined && p.lon !== undefined) geo?.center(p.lat, p.lon); } };
+    return row;
+  }, journalRowFill, '<div class="jempty">No flights logged yet. Every aircraft the radio hears lands here, notable or not.</div>');
+}
+function journalRowFill(row: HTMLElement, j: JournalEntry): void {
+  const set = (k: string, v: string) => { const e = row.querySelector<HTMLElement>(`[data-r="${k}"]`); if (e && e.textContent !== v) e.textContent = v; };
+  const nc = j.cat ? NOTABLE_CAT[j.cat] : null;
+  set('call', j.call || j.icao.toUpperCase());
+  set('hex', j.call ? j.icao.toUpperCase() : '');
+  const cat = row.querySelector<HTMLElement>('[data-r="cat"]');
+  if (cat) { cat.hidden = !nc; cat.textContent = nc?.label ?? ''; cat.className = nc ? `acnote nc-${j.cat}` : 'acnote'; }
+  set('why', j.reason || (j.squawk ? `squawk ${j.squawk}` : 'ordinary traffic'));
+  set('last', ageText(Date.now() - j.lastMs));
+  set('seen', `first ${new Date(j.firstMs).toLocaleTimeString()}`);
+  row.style.setProperty('--nc', nc ? nc.color : '');
+  row.classList.toggle('notable', !!nc);
+}
 /**
  * One aircraft in the list: its photo (from the registry, a plane glyph until one comes), callsign, registration and
  * type, operator, then altitude, speed and distance. Rows are kept per aircraft and updated in place, so a photo is
@@ -11391,6 +11519,18 @@ function acRowFill(row: HTMLElement, a: Aircraft): void {
   const why = a.squawk ? squawkMeaning(a.squawk) : '';
   set('sq', a.squawk ? `SQ ${a.squawk}${why ? ` ${why}` : ''}` : '');
   row.querySelector('.acsq')?.classList.toggle('alert', !!why);
+  // notable: a small category chip after the squawk, the row's left edge in the category color, the whole row lifted to the top
+  const hit = notableOf(a);
+  const noteEl = row.querySelector<HTMLElement>('.acnote');
+  if (noteEl) {
+    const lbl = hit ? NOTABLE_CAT[hit.cat].label : '';
+    if (noteEl.textContent !== lbl) noteEl.textContent = lbl;
+    noteEl.hidden = !hit;
+    const cls = hit ? `acnote nc-${hit.cat}` : 'acnote';
+    if (noteEl.className !== cls) noteEl.className = cls;
+  }
+  row.classList.toggle('notable', !!hit);
+  row.style.setProperty('--nc', hit ? NOTABLE_CAT[hit.cat].color : '');
   set('id', [info?.reg, info?.typeIcao].filter(Boolean).join(' · ') || (info && !info.done ? 'looking up…' : ''));
   set('op', info?.owner ?? [info?.maker, info?.type].filter(Boolean).join(' '));
   set('alt', a.alt !== undefined ? `${a.alt.toLocaleString()} ft` : '— ft');
@@ -11406,15 +11546,22 @@ function acRowFill(row: HTMLElement, a: Aircraft): void {
 function refreshAdsb(): void {
   const c = q('#adsb-count'); if (c) c.textContent = `✈ ${state.frames} FRAMES · ${state.aircraft.length} AIRCRAFT`;
   qa('[data-adsbview]').forEach(b => b.classList.toggle('on', b.dataset.adsbview === state.adsbView));
-  const el = q('#adsb-list'), mapEl = q('#adsb-map'); if (!el || !mapEl) return;
+  const el = q('#adsb-list'), mapEl = q('#adsb-map'), jr = q('#adsb-journal'); if (!el || !mapEl) return;
   el.hidden = !adsbFull && state.adsbView !== 'list'; mapEl.hidden = !adsbFull && state.adsbView !== 'map';
+  if (jr) jr.hidden = adsbFull || state.adsbView !== 'journal';
+  if (!adsbFull && state.adsbView === 'journal') { refreshAdsbJournal(); if (pendingBanner) showBanner(); return; }
+  if (pendingBanner) showBanner();
   renderAcCard(state.aircraft.find(a => a.icao === state.adsbSel));
   if (paused.has('adsb')) { qa<HTMLElement>('[data-icao]', el).forEach(d => d.classList.toggle('gold', d.dataset.icao === state.adsbSel)); return; }
   // the list's empty state shows only while the list has no rows; the map says in its own words when none has a position
-  syncRows(el, state.aircraft, a => a.icao, 'icao', (icao) => {
+  // notable aircraft ride at the top, strongest category first; the stable sort leaves everything else in its order
+  const ordered = state.aircraft.map(a => [a, notableOf(a)] as const)
+    .sort((x, y) => (y[1] ? NOTABLE_CAT[y[1].cat].priority : 0) - (x[1] ? NOTABLE_CAT[x[1].cat].priority : 0))
+    .map(([a]) => a);
+  syncRows(el, ordered, a => a.icao, 'icao', (icao) => {
     const row = document.createElement('div');
     row.className = 'acrow tap'; row.dataset.icao = icao;
-    row.innerHTML = '<div class="acth"></div><div class="acmid"><div><b data-r="call"></b> <span class="achex" data-r="hex"></span><span class="acsq" data-r="sq"></span></div><div class="acid" data-r="id"></div><div class="acop" data-r="op"></div></div><div class="acnum"><b><span data-r="alt"></span> <i data-r="vr"></i></b><span data-r="gs"></span><small data-r="far"></small></div>';
+    row.innerHTML = '<div class="acth"></div><div class="acmid"><div><b data-r="call"></b> <span class="achex" data-r="hex"></span><span class="acsq" data-r="sq"></span><span class="acnote" hidden></span></div><div class="acid" data-r="id"></div><div class="acop" data-r="op"></div></div><div class="acnum"><b><span data-r="alt"></span> <i data-r="vr"></i></b><span data-r="gs"></span><small data-r="far"></small></div>';
     row.onclick = () => {
       state.adsbSel = row.dataset.icao!; const p = state.aircraft.find(x => x.icao === state.adsbSel);
       if (p?.lat !== undefined && p.lon !== undefined) { if (!adsbFull) state.adsbView = 'map'; refreshAdsb(); geo?.center(p.lat, p.lon); } else refreshAdsb();
@@ -11423,7 +11570,7 @@ function refreshAdsb(): void {
   }, acRowFill, emptyState('adsb'));
   if (state.adsbView === 'map' || adsbFull) geo?.invalidate();
   geo?.setEmpty(state.aircraft.some(a => a.lat !== undefined) ? '' : 'NOTHING HEARD YET', mapEmptySub('aircraft appear here once each one sends its position'));
-  geo?.update(state.aircraft.filter(a => a.lat !== undefined && a.lon !== undefined).map(a => ({ id: a.icao, lat: a.lat!, lon: a.lon!, heading: a.track, label: (a.flight ?? '').trim() || a.icao.toUpperCase(), kind: 'plane' as const })), state.adsbSel);
+  geo?.update(state.aircraft.filter(a => a.lat !== undefined && a.lon !== undefined).map(a => { const h = notableOf(a); return { id: a.icao, lat: a.lat!, lon: a.lon!, heading: a.track, label: (a.flight ?? '').trim() || a.icao.toUpperCase(), kind: 'plane' as const, color: h ? NOTABLE_CAT[h.cat].color : undefined }; }), state.adsbSel);
 }
 // ---- AIS vessel card: everything the station has said about itself ----------------------------------------------------
 let shipCardKey = '';
@@ -11559,12 +11706,17 @@ function renderAcCard(a: Aircraft | undefined): void {
   card.hidden = false;
   lookupAircraft(a);
   const info = acInfo.get(a.icao);
+  const hit = classifyNotable(a.icao, a.flight, a.squawk, info?.owner, info?.reg);
+  card.classList.toggle('notable', !!hit);
+  card.style.setProperty('--nc', hit ? NOTABLE_CAT[hit.cat].color : '');
   const key = `${a.icao}|${a.flight ?? ''}|${info?.done ? 1 : 0}|${a.squawk ?? ''}`;
   const call = (a.flight ?? '').trim();
   if (key !== acCardKey) {
     acCardKey = key;
     // identity, one fact per line so nothing wraps mid-phrase: registration + type code / manufacturer + model / operator / country
     const lines: string[] = [];
+    // notable aircraft lead with their category and the reason it was flagged, in the category color
+    if (hit) lines.push(`<div class="accard-note nc-${hit.cat}">${esc(NOTABLE_CAT[hit.cat].label)} · ${esc(hit.reason)}</div>`);
     if (info?.reg || info?.typeIcao) lines.push(`<div class="accard-reg">${esc(info.reg ?? '')}${info.typeIcao ? ` <span>${esc(info.typeIcao)}</span>` : ''}</div>`);
     const model = [info?.maker, info?.type].filter((s): s is string => !!s).join(' '); if (model) lines.push(`<div class="accard-model">${esc(model)}</div>`);
     if (info?.owner) lines.push(`<div class="accard-op">${esc(info.owner)}</div>`);
@@ -11717,7 +11869,7 @@ function ensureWorker(): Worker {
       case 'atscState': atscSave(m.state); break;
       case 'measured': ppmMeasured?.(m as { offsetHz: number; snrDb: number }); break;
       case 'fmTap': (window as unknown as { mmFmTap: unknown }).mmFmTap = { rate: m.rate, samples: m.samples }; log(`fm tap: ${(m.samples as Float32Array).length} samples @ ${m.rate}`); break;
-      case 'aircraft': state.aircraft = m.list; state.frames = m.frames; refreshAdsb(); break;
+      case 'aircraft': state.aircraft = m.list; state.frames = m.frames; journalAndAnnounce(m.list); refreshAdsb(); break;
       case 'huntPage': onHuntPage(m); break;
       case 'huntState': onHuntState(m); break;
       case 'tune': tune(m.hz as number); break;
