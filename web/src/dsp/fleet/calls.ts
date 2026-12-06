@@ -304,7 +304,7 @@ export class CallTracker {
     const des = this.desPrep(c);                          // P25 DES-OFB keystream ready for this call's current MI
     for (const f of frames) {
       if (k.setDecrypt) {
-        const ks = c.desKs, base = 19 + 11 * c.desPos;    // validated layout: frame f uses keystream bytes [19+11f .. 30+11f)
+        const ks = c.desKs, base = 19 + 11 * c.desPos + 2 * ((c.desPos >= 8 ? 1 : 0) + (c.desPos >= 17 ? 1 : 0)); // voice frame f at keystream byte 19+11f, plus a 2-byte Low-Speed Data gap after VC8 and after VC17 (P25 encryption octet schedule, TIA-102.AAAD); O1 is consumed by MI expansion so voice starts at byte 19
         if (des && ks && base + 11 <= ks.length) { c.desPos++; k.setDecrypt(id => { for (let j = 0; j < 88; j++) id[j] ^= (ks[base + (j >> 3)] >> (7 - (j & 7))) & 1; }); }
         else k.setDecrypt(null);
       }
