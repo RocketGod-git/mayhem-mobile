@@ -166,6 +166,8 @@ export class P25Decoder {
   onLog: (line: string) => void = () => undefined;
   /** Raw 144-bit voice frames as they come out of an LDU, for the vocoder. */
   onVoice: (bits: Uint8Array) => void = () => undefined;
+  /** The start of an LDU, with its DUID (0x5 = LDU1, the start of a voice superframe; 0xa = LDU2), fired before its voice frames. */
+  onLduStart: (duid: number) => void = () => undefined;
   /** The encryption sync of an LDU2 (algorithm, key and message indicator), once it passes its checks. */
   onEs: (es: P25EncSync) => void = () => undefined;
   /** The header of a call (HDU): the same encryption sync, the manufacturer and the talkgroup, sent before the voice. */
@@ -299,6 +301,7 @@ export class P25Decoder {
    * between them, and low speed data before the last one.
    */
   private onLdu(): void {
+    this.onLduStart(this.duid);
     const v = new Uint8Array(144);
     // The frame sync is consumed by the receiver and never reaches this buffer, so the body starts straight
     // after the 32 symbols of the Network ID.

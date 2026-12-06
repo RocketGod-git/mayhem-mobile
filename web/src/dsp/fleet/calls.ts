@@ -82,6 +82,17 @@ const QUIET_HEARD_MS = 1_200, QUIET_GRANT_MS = 3_000, TRAIL_MS = 2_000, ID_AFTER
  * a call that holds the channel with silence, or frames that all fail, never keeps NOW PLAYING quiet.
  */
 export const liveMs = (c: { proto: string; tdma: boolean }) => c.proto === 'P25' && !c.tdma ? 600 : 360;
+/**
+ * The P25 Phase 1 message-indicator update LFSR (TIA-102.AAAD; matches OP25 cycle_p25_mi and DSD-FME LFSRP):
+ * C(x) = x^64 + x^62 + x^46 + x^38 + x^27 + x^15 + 1, clocked 64 times. Advances the 64-bit DES-OFB IV (the first 8
+ * MI octets) to the next voice superframe's IV, so a lost encryption sync can be predicted rather than desync the keystream.
+ */
+function cycleMi(ivHex: string): string {
+  const M = (1n << 64n) - 1n;
+  let m = BigInt('0x' + ivHex);
+  for (let i = 0; i < 64; i++) { const fb = ((m >> 63n) ^ (m >> 61n) ^ (m >> 45n) ^ (m >> 37n) ^ (m >> 26n) ^ (m >> 14n)) & 1n; m = ((m << 1n) | fb) & M; }
+  return m.toString(16).padStart(16, '0');
+}
 
 const gridKey = (hz: number) => Math.round(hz / 6250) * 6250;
 /** The DES-OFB IV: the first 8 octets of the message indicator, read from its hex. */
@@ -224,7 +235,8 @@ export class CallTracker {
     let sec: CallSec = 'unknown', from = '';
     if (c.proto === 'P25') {
       const last = said.syncs.length ? said.syncs[said.syncs.length - 1] : -1;
-      if (last >= 0) { sec = last === 0x80 ? 'clear' : 'enc'; from = said.from; }
+      // a call we hold a matching key for (DES-OFB 0x81 by key ID, or ADP 0xAA) decodes: do not mark it encrypted, or the hold/decode gate would block every frame past the first superframe
+      if (last >= 0) { sec = (last === 0x80 || (last === 0x81 && !!this.prefs.desKey && (this.prefs.desKid === undefined || this.prefs.desKid === c.keyId)) || (last === 0xAA && !!this.prefs.adpKey)) ? 'clear' : 'enc'; from = said.from; }
       // a Phase 2 talkgroup whose earlier calls were encrypted waits for its push to talk or ESS, and past a second
       // without either is taken as encrypted
       else if (said.histEnc) { sec = 'enc'; from = 'history'; }
@@ -320,15 +332,26 @@ export class CallTracker {
     const kp = this.prefs.desKey; if (!kp || c.algId !== 0x81) return false;
     return this.prefs.desKid === undefined || this.prefs.desKid === c.keyId;
   }
-  /** Build — or refresh on a new message indicator — the DES-OFB keystream for a call the key applies to. True when ready. */
+  /** Whether this call's DES-OFB keystream is ready. The keystream and IV are built per superframe in [desSuperframe]. */
   private desPrep(c: Call): boolean {
     if (!this.desApplies(c)) { if (c.desKs) { c.desKs = null; c.desMi = ''; } return false; }
-    if (c.desMi !== c.mi || !c.desKs) {
-      c.desMi = c.mi;
-      c.desKs = c.mi.length >= 16 ? desOfbKeystream(this.prefs.desKey!, ivOf(c.mi), 40) : null;
-      c.desPos = 0;
-    }
     return !!c.desKs;
+  }
+  /**
+   * The start of a P25 voice superframe (an LDU1), where the DES-OFB IV is set and the frame position realigned. The IV
+   * is the message indicator the air carries for this superframe: the ESS of the previous LDU2, authoritative when it
+   * decoded; when it was lost, the previous IV advanced once by the P25 MI LFSR ([cycleMi]) predicts it, so a dropped
+   * encryption sync does not desync the keystream. Anchoring this to the LDU1 boundary (not to the MI changing) is what
+   * keeps the per-frame keystream offset aligned across lost syncs.
+   */
+  desSuperframe(c: Call): void {
+    if (!this.desApplies(c)) return;
+    const essMi = c.mi.length >= 16 ? c.mi.slice(0, 16) : '';
+    if (!c.desMi || !c.desKs) c.desMi = essMi;                // seed from the HDU, or the first ESS to decode
+    else if (essMi && essMi !== c.desMi) c.desMi = essMi;     // a fresh ESS message indicator this superframe: use it
+    else c.desMi = cycleMi(c.desMi);                          // no fresh ESS: predict the next IV with the LFSR
+    c.desKs = c.desMi.length >= 16 ? desOfbKeystream(this.prefs.desKey!, ivOf(c.desMi), 40) : null;
+    c.desPos = 0;
   }
   /** 20 ms of decoded audio of a call: kept with it, and heard when the call is the one playing. */
   private play(c: Call, pcm: Float32Array, good: boolean, now: number): void {

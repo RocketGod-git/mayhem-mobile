@@ -585,6 +585,7 @@ export class FleetProcessor implements IqProcessor {
     ch.dmr.onBurst = e => this.dmrBurst(c, ch, e);
     ch.dmr.onVoice = (slot, d, n) => this.dmrVoice(c, ch, slot, d, n);
     ch.p25v.onVoice = bits => this.p25Voice(c, bits, ch);
+    ch.p25v.onLduStart = duid => { if (duid === 0x5) { const call = this.calls.at(c.sys, c.hz, 0); if (call) this.calls.desSuperframe(call); } };
     ch.onFill = (lane, n) => this.fill(c, lane, n);
     ch.onNxdnSync = baud => this.nxdnSeen.set(c.key, { ms: this.now(), baud });
     ch.p25v.onLog = () => this.p25Lc(c, ch);
