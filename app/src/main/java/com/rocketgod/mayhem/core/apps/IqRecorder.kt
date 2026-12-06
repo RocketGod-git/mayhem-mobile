@@ -57,9 +57,6 @@ class IqRecorder(private val dir: File) : IqProcessor {
         Diag.log("capture: stopped, ${_bytes.value} bytes, ${_dropped.value} dropped buffers")
     }
 
-    fun listCaptures(): List<String> =
-        captureFiles().map { "%s  %.1f MB".format(it.name, it.length() / 1e6) }
-
     /** Recordings, newest first. */
     fun captureFiles(): List<File> =
         (dir.listFiles() ?: emptyArray()).filter { it.name.endsWith(".c8") }.sortedByDescending { it.lastModified() }

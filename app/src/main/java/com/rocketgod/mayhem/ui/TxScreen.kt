@@ -224,11 +224,11 @@ fun TxScreen(defaultAccent: Color) {
 @Composable private fun ReplayTab(accent: Color, active: Boolean) {
     val d = rememberDims()
     val rec = Apps.recorder
-    val files = remember { rec?.listCaptures() ?: emptyList() }
+    val files = remember { rec?.captureFiles() ?: emptyList() }
     if (files.isEmpty()) { Note("No captures. Record raw IQ in the Capture app first; its sidecar carries the frequency to replay on."); return }
     Column(Modifier.fillMaxWidth()) {
         for (f in files) Box(Modifier.padding(bottom = d.dp(6f))) {
-            ToggleBox("▶  $f", false, accent, Modifier.fillMaxWidth()) { if (!active && rec != null) Tx.replay(java.io.File(rec.directory, f)) }
+            ToggleBox("▶  %s  %.1f MB".format(f.name, f.length() / 1e6), false, accent, Modifier.fillMaxWidth()) { if (!active) Tx.replay(f) }
         }
     }
 }
