@@ -82,7 +82,7 @@ jobs:
           cp "$(find app/build/outputs/bundle -name '*.aab' | head -1)" mayhem.aab
           ls -la mayhem.apk mayhem.aab
 
-      - name: Roll the "latest" prerelease (non-tag runs)
+      - name: Roll the "latest" release (non-tag runs)
         if: ${{ github.ref_type != 'tag' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -96,7 +96,9 @@ jobs:
           body: |
             Mayhem Mobile v${{ steps.ver.outputs.version }} (${{ steps.ver.outputs.code }}) — commit ${{ github.sha }}.
             The web app at the same commit: https://rocketgod-git.github.io/mayhem-mobile/
-          prerelease: ${{ github.ref_type != 'tag' }}
+          # every build from main is the newest release, so GitHub's Latest and the app's update check point at it
+          prerelease: false
+          make_latest: true
           files: |
             mayhem.apk
             mayhem.aab
