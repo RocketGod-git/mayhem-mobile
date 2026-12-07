@@ -268,8 +268,9 @@ object Dispatch {
      * call being heard is on the air.
      */
     private fun visitDue(s: FleetSnap, now: Long): Boolean {
-        // only AUTO leaves its band to check positions: a band the listener tapped holds, and LOCK never leaves its system
-        if (_lock.value != null || Apps.fleetBand.value != "AUTO" || now - lastVisit < 120_000) return false
+        // only AUTO leaves its band to check positions: a band the listener tapped holds, LOCK never leaves its system, and
+        // a hand pause (manual control) never leaves at all
+        if (_lock.value != null || _scan.value.paused || Apps.fleetBand.value != "AUTO" || now - lastVisit < 120_000) return false
         if (_audioOn.value && s.calls.any { it.key == s.playing && it.onAir }) return false
         // a look away only when nothing clear has played for a while
         val a = auto; if (a != null && now - a.lastClear < 15_000) return false
@@ -307,6 +308,9 @@ object Dispatch {
         if (s != null) follow(s, now)
         val sc = _scan.value
         if (_following.value != null) { _scan.value = sc.copy(dwellEnd = max(sc.dwellEnd, now + 6_000)); return }
+        // paused by hand (the ‹ ❚❚ › control): stay on this window until the scan is resumed, never leaving for a position
+        // look or the band scan
+        if (sc.paused) { if (_visit.value != null) { _visit.value = null; lastVisit = now }; _scan.value = sc.copy(found = true, dwellEnd = now + 6_000); return }
         // a look at a band where units report positions: back home when it is over
         val v = _visit.value
         if (v != null) { if (now >= v.until) { tune(v.home); _visit.value = null; lastVisit = now; _scan.value = sc.copy(dwellEnd = max(sc.dwellEnd, now + 6_000)) }; return }
@@ -318,8 +322,6 @@ object Dispatch {
             if (s != null && lk.hz != 0L && (lk.hz < s.spanLo || lk.hz > s.spanHi)) tuneLock()
             return
         }
-        // paused by hand: stay on this window until the scan is resumed
-        if (sc.paused) { _scan.value = sc.copy(found = true, dwellEnd = now + 6_000); return }
         val live = s != null && s.carriers.any { (it.role == "control" || it.role == "rest") && it.hz > s.spanLo && it.hz < s.spanHi && now - it.lastDecodeMs < 5_000 }
         // AUTO holds the window where clear voice is heard, looks elsewhere now and then, and scans while nothing has earned it
         val a = auto
@@ -334,7 +336,7 @@ object Dispatch {
     /** ‹ and ›: the previous or next window of the band, and the scan pauses there; [dir] 0 pauses or resumes. */
     fun stepWindow(dir: Int) {
         val sc = _scan.value; val n = sc.windows.size
-        if (dir == 0) { _scan.value = sc.copy(paused = !sc.paused); return }
+        if (dir == 0) { val p = !sc.paused; if (p && _visit.value != null) { tune(_visit.value!!.home); _visit.value = null; lastVisit = System.currentTimeMillis() }; _scan.value = sc.copy(paused = p); return }
         if (n < 2) return
         val i = ((sc.idx + dir) % n + n) % n
         _scan.value = sc.copy(idx = i, paused = true); tune(sc.windows[i].hz); auto?.moved(i, System.currentTimeMillis())

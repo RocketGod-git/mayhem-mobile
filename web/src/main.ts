@@ -1805,7 +1805,7 @@ function setFreqDisplay(hz: number): void {
 /** Nudge one digit of the tuned frequency; flashes the digit in the direction it moved. */
 function nudgeDigit(el: HTMLElement, dir: 1 | -1): void {
   const w = Number(el.dataset.w); if (!w) return;
-  tune(state.freq + dir * w);
+  tune(state.freq + dir * w); manualTuneHold();   // nudging a digit is manual tuning: hold there instead of scanning away
   el.classList.remove('up', 'down'); void el.offsetWidth; el.classList.add(dir > 0 ? 'up' : 'down');
 }
 /** Key a frequency in on the app's keypad (the same one Spectrum's tiles and the Android app use): a unit key enters
@@ -5948,8 +5948,9 @@ function dispatchForce(f: { hz: number; proto: string } | null): void {
  * being heard is on the air.
  */
 function dispatchVisitDue(s: FleetSnap, now: number): boolean {
-  // only AUTO leaves its band to check positions: a band the listener tapped holds, and LOCK never leaves its system
-  if (fleetUi.lock || fleetUi.band !== 'AUTO' || now - fleetUi.lastVisit < 120_000) return false;
+  // only AUTO leaves its band to check positions: a band the listener tapped holds, LOCK never leaves its system, and a
+  // pinned frequency or a hand pause (manual control) never leaves at all
+  if (fleetUi.lock || fleetUi.force || fleetUi.paused || fleetUi.band !== 'AUTO' || now - fleetUi.lastVisit < 120_000) return false;
   if (fleetUi.audioOn && s.calls.some(c => c.key === s.playing && c.onAir)) return false;
   // a look away only when nothing clear has played for a while
   if (fleetAuto && now - fleetAuto.lastClear < 15_000) return false;
@@ -6105,12 +6106,13 @@ function fleetDwell(): void {
     if (state.app !== 'fleet') return;
     const s = fleetUi.snap, now = Date.now();
     if (fleetUi.following) { fleetUi.dwellEnd = Math.max(fleetUi.dwellEnd, now + 6_000); fleetUi.scanTimer = window.setTimeout(check, 500); return; }
+    // manual control holds the receiver until the listener releases it: a pinned frequency (ONE FREQ) or a hand pause
+    // (the ‹ ❚❚ › control, or a frequency keyed or nudged in). It never leaves for a position look or the band scan.
+    if (fleetUi.force || fleetUi.paused) { if (fleetUi.visit) { fleetUi.visit = null; fleetUi.lastVisit = now; } fleetUi.found = true; fleetUi.dwellEnd = now + 6_000; fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     // a look at a band where units report positions: back home when it is over
     if (fleetUi.visit) { if (now >= fleetUi.visit.until) { tune(fleetUi.visit.home); fleetUi.visit = null; fleetUi.lastVisit = now; fleetUi.dwellEnd = Math.max(fleetUi.dwellEnd, now + 6_000); refreshFleet(true); } fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     if (s && dispatchVisitDue(s, now)) { fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     // locked: the receiver stays with the locked system (and goes back to it if something moved it)
-    // paused by hand: stay on this window until the scan is resumed
-    if (fleetUi.paused) { fleetUi.found = true; fleetUi.dwellEnd = now + 6_000; fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     if (fleetUi.lock) { fleetUi.found = true; fleetUi.dwellEnd = now + 6_000; if (s && fleetUi.lock.hz && (fleetUi.lock.hz < s.spanLo || fleetUi.lock.hz > s.spanHi)) dispatchTuneLock(); fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     const live = s ? s.carriers.some(c => (c.role === 'control' || c.role === 'rest') && c.hz > s.spanLo && c.hz < s.spanHi && now - c.lastDecodeMs < 5_000) : false;
     // AUTO holds the window where clear voice is heard, looks elsewhere now and then, and scans while nothing has earned it
@@ -6129,7 +6131,7 @@ function fleetDwell(): void {
 /** ‹ and ›: the previous or next window of the band, and the scan pauses there; ❚❚ / ▶ (dir 0) pauses or resumes. */
 function fleetStepWindow(dir: number): void {
   const n = fleetUi.windows.length;
-  if (!dir) { fleetUi.paused = !fleetUi.paused; refreshFleet(true); return; }
+  if (!dir) { fleetUi.paused = !fleetUi.paused; if (fleetUi.paused && fleetUi.visit) { tune(fleetUi.visit.home); fleetUi.visit = null; fleetUi.lastVisit = Date.now(); } refreshFleet(true); return; }
   if (n < 2) return;
   fleetUi.idx = (fleetUi.idx + dir + n) % n; fleetUi.paused = true;
   tune(fleetUi.windows[fleetUi.idx].hz); fleetAuto?.moved(fleetUi.idx, Date.now()); refreshFleet(true);

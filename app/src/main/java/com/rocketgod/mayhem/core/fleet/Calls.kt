@@ -341,7 +341,7 @@ class CallTracker(private val now: () -> Long) {
         val now = now()
         val des = desPrep(c)                          // P25 DES-OFB keystream ready for this call's current MI
         for (f in frames) {
-            val ks = c.desKs; val base = 19 + 11 * c.desPos    // validated layout: frame f uses keystream bytes [19+11f .. 30+11f)
+            val ks = c.desKs; val base = 19 + 11 * c.desPos + 2 * ((if (c.desPos >= 8) 1 else 0) + (if (c.desPos >= 17) 1 else 0))    // voice frame f at keystream byte 19+11f, plus a 2-byte Low-Speed Data gap after VC8 and after VC17 (P25 encryption octet schedule, TIA-102.AAAD); O1 is consumed by MI expansion so voice starts at byte 19
             if (des && ks != null && base + 11 <= ks.size) {
                 c.desPos++
                 k.setDecrypt { idv -> for (j in 0 until 88) idv[j] = idv[j] xor ((ks[base + (j shr 3)] ushr (7 - (j and 7))) and 1) }
