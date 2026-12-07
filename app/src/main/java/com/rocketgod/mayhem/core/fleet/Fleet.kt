@@ -756,6 +756,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         ch.dmr.onBurst = { e -> dmrBurst(c, e) }
         ch.dmr.onVoice = { slot, d, n -> dmrVoice(c, ch, slot, d, n) }
         ch.p25v.onVoice = { bits -> p25Voice(c, bits.copyOf(), ch) }
+        ch.p25v.onLduStart = { duid -> if (duid == 0x5) { val call = calls.at(c.sys, c.hz, 0); if (call != null) calls.desSuperframe(call) } }
         ch.onFill = { lane, n -> fill(c, lane, n) }
         ch.onNxdnSync = { baud -> nxdnSeen[c.key] = now() to baud }
         ch.p25v.onLog = { p25Lc(c, ch) }

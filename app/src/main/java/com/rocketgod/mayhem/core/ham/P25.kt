@@ -159,6 +159,8 @@ class P25Decoder {
     var onLog: (String) -> Unit = {}
     /** Raw 144-bit voice frames as they come out of an LDU, for the vocoder. */
     var onVoice: (IntArray) -> Unit = {}
+    /** The start of an LDU, with its DUID (0x5 = LDU1, the start of a voice superframe; 0xa = LDU2), fired before its voice frames. */
+    var onLduStart: (Int) -> Unit = {}
     /** The encryption sync of an LDU2 (algorithm, key and message indicator), once it passes its checks. */
     var onEs: (P25EncSync) -> Unit = {}
     /** The header of a call (HDU): the same encryption sync, the manufacturer and the talkgroup, sent before the voice. */
@@ -264,6 +266,7 @@ class P25Decoder {
 
     /** Nine 144-bit vocoder frames with link control (LDU1) or encryption sync (LDU2) threaded between them. */
     private fun onLdu() {
+        onLduStart(duid)
         var at = 32
         val lc = ArrayList<Int>(120)
         fun takeVoice() {

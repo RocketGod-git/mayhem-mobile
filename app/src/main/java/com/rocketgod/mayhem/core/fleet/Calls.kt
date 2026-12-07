@@ -26,6 +26,19 @@ data class TgPrefs(val mute: List<String> = emptyList(), val hold: String = "", 
 
 /** The DES-OFB IV: the first 8 octets of the message indicator, read from its hex. */
 private fun ivOf(miHex: String): IntArray { val o = IntArray(8); for (i in 0 until 8) o[i] = miHex.substring(i * 2, i * 2 + 2).toInt(16); return o }
+/**
+ * The P25 Phase 1 message-indicator update LFSR (TIA-102.AAAD; matches OP25 cycle_p25_mi and DSD-FME LFSRP):
+ * C(x) = x^64 + x^62 + x^46 + x^38 + x^27 + x^15 + 1, clocked 64 times. Advances the 64-bit DES-OFB IV (the first 8
+ * MI octets) to the next voice superframe's IV, so a lost encryption sync can be predicted rather than desync the keystream.
+ */
+private fun cycleMi(ivHex: String): String {
+    var m = java.lang.Long.parseUnsignedLong(ivHex, 16)
+    for (i in 0 until 64) {
+        val fb = ((m ushr 63) xor (m ushr 61) xor (m ushr 45) xor (m ushr 37) xor (m ushr 26) xor (m ushr 14)) and 1L
+        m = (m shl 1) or fb
+    }
+    return java.lang.Long.toUnsignedString(m, 16).padStart(16, '0')
+}
 
 /** A call as the screen sees it (a copy, safe to hand to another thread). */
 data class CallRow(
@@ -263,7 +276,8 @@ class CallTracker(private val now: () -> Long) {
         var sec = "unknown"; var from = ""
         if (c.proto == "P25") {
             val last = if (said.syncs.isNotEmpty()) said.syncs.last() else -1
-            if (last >= 0) { sec = if (last == 0x80) "clear" else "enc"; from = said.from }
+            // a call we hold a matching key for (DES-OFB 0x81 by key ID, or ADP 0xAA) decodes: do not mark it encrypted, or the hold/decode gate would block every frame past the first superframe
+            if (last >= 0) { sec = if (last == 0x80 || (last == 0x81 && prefs.des != null && (prefs.desKid < 0 || prefs.desKid == c.keyId)) || (last == 0xAA && prefs.adp != null)) "clear" else "enc"; from = said.from }
             // a Phase 2 talkgroup whose earlier calls were encrypted waits for its push to talk or ESS, and past a second
             // without either is taken as encrypted
             else if (said.histEnc) { sec = "enc"; from = "history" }
@@ -358,15 +372,26 @@ class CallTracker(private val now: () -> Long) {
         if (prefs.des == null || c.algId != 0x81) return false
         return prefs.desKid < 0 || prefs.desKid == c.keyId
     }
-    /** Build — or refresh on a new message indicator — the DES-OFB keystream for a call the key applies to. True when ready. */
+    /** Whether this call's DES-OFB keystream is ready. The keystream and IV are built per superframe in [desSuperframe]. */
     private fun desPrep(c: Call): Boolean {
         if (!desApplies(c)) { if (c.desKs != null) { c.desKs = null; c.desMi = "" }; return false }
-        if (c.desMi != c.mi || c.desKs == null) {
-            c.desMi = c.mi
-            c.desKs = if (c.mi.length >= 16) desOfbKeystream(prefs.des!!, ivOf(c.mi), 40) else null
-            c.desPos = 0
-        }
         return c.desKs != null
+    }
+    /**
+     * The start of a P25 voice superframe (an LDU1), where the DES-OFB IV is set and the frame position realigned. The IV
+     * is the message indicator the air carries for this superframe: the ESS of the previous LDU2, authoritative when it
+     * decoded; when it was lost, the previous IV advanced once by the P25 MI LFSR ([cycleMi]) predicts it, so a dropped
+     * encryption sync does not desync the keystream. Anchoring this to the LDU1 boundary (not to the MI changing) is what
+     * keeps the per-frame keystream offset aligned across lost syncs.
+     */
+    fun desSuperframe(c: Call) {
+        if (!desApplies(c)) return
+        val essMi = if (c.mi.length >= 16) c.mi.substring(0, 16) else ""
+        if (c.desMi.isEmpty() || c.desKs == null) c.desMi = essMi
+        else if (essMi.isNotEmpty() && essMi != c.desMi) c.desMi = essMi
+        else c.desMi = cycleMi(c.desMi)
+        c.desKs = if (c.desMi.length >= 16) desOfbKeystream(prefs.des!!, ivOf(c.desMi), 40) else null
+        c.desPos = 0
     }
     /** 20 ms of decoded audio of a call: kept with it, and heard when the call is the one playing. */
     private fun play(c: Call, pcm: FloatArray, good: Boolean, now: Long) {
