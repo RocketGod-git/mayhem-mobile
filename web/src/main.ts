@@ -5901,8 +5901,7 @@ const fleetUi = {
   windows: [] as { band: string; hz: number }[], idx: 0, dwellEnd: 0, found: false, timer: 0, scanTimer: 0, drawn: 0, pending: 0, full: false, hold: false, wired: false,
   prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(), audioOn: true, gain: 0.8, following: null as { key: string; home: number; until: number } | null,
   lock: loadDispatchLock(), force: loadFleetForce() as { hz: number; proto: string } | null, vu: { key: '', db: -90 },
-  tea1Key: undefined as number | undefined, nxdnKey: undefined as number | undefined, adpKey: undefined as string | undefined,
-  desKey: undefined as string | undefined, desKid: undefined as number | undefined,
+  ...loadFleetKeys(),
   /** Captured encrypted TETRA slots ready for the manual TEA1 key sieve, and the live sieve run. */
   tea1Ready: null as Tea1Slot[] | null,
   tea1: null as { running: boolean; pct: number; etaSec: number; cores: number; found: number; failed: boolean } | null,
@@ -6048,6 +6047,24 @@ function fleetRate(): number {
   return radioCan(2_400_000) ? 2_400_000 : 2_000_000;
 }
 /** The centers a band is heard from: one when the span covers it, else even steps across it. */
+/** The decrypt keys the listener entered (or a sieve/auto-crack recovered), kept so they survive a reload. */
+interface FleetKeys { tea1Key?: number; nxdnKey?: number; adpKey?: string; desKey?: string; desKid?: number; }
+function loadFleetKeys(): FleetKeys {
+  try {
+    const v = JSON.parse(localStorage.getItem('mm.fleet.keys') ?? 'null');
+    if (v && typeof v === 'object') return {
+      tea1Key: typeof v.tea1Key === 'number' ? v.tea1Key : undefined,
+      nxdnKey: typeof v.nxdnKey === 'number' ? v.nxdnKey : undefined,
+      adpKey: typeof v.adpKey === 'string' ? v.adpKey : undefined,
+      desKey: typeof v.desKey === 'string' ? v.desKey : undefined,
+      desKid: typeof v.desKid === 'number' ? v.desKid : undefined,
+    };
+  } catch { /* storage blocked */ }
+  return {};
+}
+function saveFleetKeys(): void {
+  try { localStorage.setItem('mm.fleet.keys', JSON.stringify({ tea1Key: fleetUi.tea1Key, nxdnKey: fleetUi.nxdnKey, adpKey: fleetUi.adpKey, desKey: fleetUi.desKey, desKid: fleetUi.desKid })); } catch { /* storage full or blocked */ }
+}
 function fleetWindows(): { band: string; hz: number }[] {
   // one frequency pinned to one protocol: that is the only window, so the scan holds there
   if (fleetUi.force) return [{ band: 'FORCE', hz: fleetUi.force.hz }];
@@ -6517,12 +6534,14 @@ function dispatchKeysDialog(): void {
       fleetUi.desKey = dk.toUpperCase();
       fleetUi.desKid = dkid ? parseInt(dkid, 16) : undefined;
     } else { fleetUi.desKey = undefined; fleetUi.desKid = undefined; }
+    saveFleetKeys();
     worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
     refreshFleet(true); close();
   };
   $('fl-keys-apply').onclick = apply;
   $('fl-keys-clear').onclick = () => {
     fleetUi.tea1Key = undefined; fleetUi.nxdnKey = undefined; fleetUi.adpKey = undefined; fleetUi.desKey = undefined; fleetUi.desKid = undefined;
+    saveFleetKeys();
     worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
     refreshFleet(true); close();
   };
@@ -6530,7 +6549,7 @@ function dispatchKeysDialog(): void {
   ($('fl-key-tea1') as HTMLInputElement).focus();
 }
 function dispatchKeyCracked(proto: string, key: number): void {
-  if (proto === 'NXDN') fleetUi.nxdnKey = key;
+  if (proto === 'NXDN') { fleetUi.nxdnKey = key; saveFleetKeys(); }
   const btn = document.querySelector<HTMLButtonElement>('[data-flkeys]');
   if (btn) btn.classList.toggle('on', fleetUi.tea1Key !== undefined || fleetUi.nxdnKey !== undefined || (fleetUi.adpKey ?? '') !== '' || (fleetUi.desKey ?? '') !== '');
   refreshFleet(true);
@@ -6582,6 +6601,7 @@ function tea1Finish(keepers: Tea1Found[], ui: NonNullable<typeof fleetUi.tea1>):
   ui.running = false; ui.found = key;
   if (key >= 0) {
     fleetUi.tea1Key = key >>> 0;
+    saveFleetKeys();
     worker?.postMessage({ type: 'fleet', cmd: 'prefs', prefs: dispatchPrefsMsg() });
     log(`TETRA: TEA1 key register 0x${(key >>> 0).toString(16).padStart(8, '0')} recovered`);
     const btn = document.querySelector<HTMLButtonElement>('[data-flkeys]'); if (btn) btn.classList.add('on');
