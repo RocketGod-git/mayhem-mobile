@@ -1915,7 +1915,7 @@ const EMPTY: Record<string, [string, string, string[]]> = {
   adsb: ['adsb', 'No aircraft yet', ['Aircraft send on 1090 MHz several times a second: a window with a view of the sky helps', 'A 1090 MHz antenna (about 6.9 cm) reaches 100+ miles']],
   ais: ['ais', 'No vessels yet', ['Ships under way report every 2–10 s, at anchor every 3 minutes', 'AIS is VHF: you need a line of sight to the water']],
   aprs: ['aprs', 'No stations yet', ['North America uses 144.390 MHz: cars and digipeaters beacon every few minutes', 'An antenna up high hears much farther']],
-  analyzer: ['analyzer', 'No bursts yet', ['Press a key fob or a remote near the antenna', 'Or IMPORT a recording (.cu8 .cs8 .sub) or a session (.mmanalyzer)']],
+  analyzer: ['analyzer', 'No bursts yet', ['Press a key fob or a remote near the antenna', 'Or IMPORT (or drop here) an I/Q, WAV, SigMF or sound recording, a .sub, or a session (.mmanalyzer)']],
   devices: ['devices', 'Nothing heard yet', ['Press a key fob or a remote near the antenna', 'Sensors report every 30 to 60 seconds; tire sensors wake when a car moves', 'HOP takes turns between 315 and 433.92']],
   satcom: ['satcom', 'Waiting for the satellite', ['This needs an L-band patch antenna and an LNA (1525 to 1560 MHz): a stock antenna hears nothing up here', 'Aim the patch at the Inmarsat satellite for your ocean region, toward the equator, with a clear view of the sky', 'EGC: the NCS carrier is on all the time; safety broadcasts come every few minutes', 'AERO: tap a P-channel carrier on the waterfall, about 1545 to 1555 MHz']],
   pager: ['pager', 'No pages yet', ['US FLEX networks sit around 929–932 MHz: try the presets', 'POCSAG is common on 152–158 and 466 MHz']],
@@ -11922,7 +11922,8 @@ function ensureWorker(): Worker {
       }
       case 'spframe': spectrumUi.onFrame(m); break;
       case 'zscap': spectrumUi.onCapture(m); break;
-      case 'anburst': analyzerUi.onBurst(m.burst as Burst, !!m.file); break;
+      case 'anburst': analyzerUi.onBurst(m.burst as Burst, !!m.file, typeof m.center === 'number' ? m.center : undefined); break;
+      case 'anfile': case 'anprog': case 'anfv': case 'anconv': analyzerUi.onWorker(m); break;
       case 'anstats': analyzerUi.onStats(m as unknown as Parameters<typeof analyzerUi.onStats>[0]); break;
       case 'animport': analyzerUi.onImport(m as unknown as Parameters<typeof analyzerUi.onImport>[0]); break;
       case 'r433stats': {

@@ -105,6 +105,18 @@ class BurstChannels(private val onChannel: ChannelSink, private val onEnd: Chann
     /** The absolute sample a channel's first block starts at (its look-back included). */
     fun startOf(slot: Int): Long = open.firstOrNull { it.slot == slot }?.start ?: 0L
 
+    companion object {
+        /**
+         * How many samples at [rate] a fresh finder reads before it can open its first channel: it learns the noise floor
+         * over its first 32 decisions (each LOOKS looks of its FFT length) and needs two lit decisions in a row.
+         * Twin of channels.ts BurstChannels.warmupSamples.
+         */
+        fun warmupSamples(rate: Int): Int {
+            var n = 64; while (rate / n > 8_000 && n < 4096) n *= 2
+            return 33 * LOOKS * n * max(1, (rate.toDouble() / FINDER_BUDGET).roundToInt())
+        }
+    }
+
     fun reset(rate: Int) {
         this.rate = rate
         // bins of roughly 8 kHz: narrow enough to see a weak key, wide enough that a burst's power lands in a few

@@ -55,17 +55,6 @@ private val CODING = mapOf(3 to "Manchester", 4 to "level per bit", 5 to "pulse 
     9 to "differential Manchester", 10 to "pulse width, Oregon v1", 11 to "level per bit, clocked", 12 to "NRZ-S", 13 to "return to zero, inverted",
     16 to "frequency shift, level per bit", 17 to "frequency shift, pulse width", 18 to "frequency shift, Manchester")
 
-/** Which part of the protocol list an rtl_433 protocol belongs in, from what it is. */
-private fun groupOf(name: String, what: String): String {
-    val t = "$name $what"
-    return when {
-        Regex("""\btpms\b|tire|tyre""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "tire"
-        Regex("""weather|thermo|hygro|temperature|rain gauge|anemometer""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "weather"
-        Regex("""\b(car key|car remote|key ?fob|keyless|keeloq)\b""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "key"
-        Regex("""remote|doorbell|gate|garage|blind""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "remote"
-        else -> "other"
-    }
-}
 private val GROUP_ORDER = listOf("tire", "key", "remote", "weather", "other")
 
 /** Every key, remote and weather decoder that runs on each burst, by name. */

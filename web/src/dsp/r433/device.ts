@@ -90,6 +90,19 @@ export interface RDevice {
   what?: string;
 }
 
+/**
+ * Which part of the protocol list an rtl_433 protocol belongs in, from what it is (its name and `what` line). Moved
+ * here from processor.ts so the Analyzer can name a reading's family without the Devices receiver.
+ */
+export function groupOf(name: string, what: string): 'tire' | 'key' | 'remote' | 'weather' | 'other' {
+  const t = `${name} ${what}`;
+  if (/\btpms\b|tire|tyre/i.test(t)) return 'tire';
+  if (/weather|thermo|hygro|temperature|rain gauge|anemometer/i.test(t)) return 'weather';
+  if (/\b(car key|car remote|key ?fob|keyless|keeloq)\b/i.test(t)) return 'key';
+  if (/remote|doorbell|gate|garage|blind/i.test(t)) return 'remote';
+  return 'other';
+}
+
 /** Every decoder, in protocol order. Modules register themselves at import time. */
 export const REGISTRY: RDevice[] = [];
 

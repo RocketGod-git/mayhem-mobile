@@ -82,6 +82,22 @@ class RDevice(
     val decode: DecodeFn,
 )
 
+/**
+ * Which part of the protocol list an rtl_433 protocol belongs in, from what it is (its name and `what` line): tire, weather,
+ * key, remote or other. Moved here from R433Processor.kt so the Analyzer can name a reading's family without the Devices
+ * receiver. Twin of device.ts groupOf.
+ */
+internal fun groupOf(name: String, what: String): String {
+    val t = "$name $what"
+    return when {
+        Regex("""\btpms\b|tire|tyre""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "tire"
+        Regex("""weather|thermo|hygro|temperature|rain gauge|anemometer""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "weather"
+        Regex("""\b(car key|car remote|key ?fob|keyless|keeloq)\b""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "key"
+        Regex("""remote|doorbell|gate|garage|blind""", RegexOption.IGNORE_CASE).containsMatchIn(t) -> "remote"
+        else -> "other"
+    }
+}
+
 // ================================================================================================ slicers
 
 /** A burst as the front end measured it: alternating mark and space durations, in samples. */

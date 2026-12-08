@@ -3761,3 +3761,52 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .pl-tags span.band { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .pl-tags span.warn { background: color-mix(in srgb, var(--accent2) 18%, transparent); color: var(--accent2); }
 .pl-none { color: var(--muted); font-size: 12px; padding: 18px 4px; text-align: center; }
+
+/* the Analyzer's files: the open files panel, the file view, DIFF, the solver and the generator */
+.an-files { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; max-height: 34vh; overflow: auto; flex: none; }
+.an-files[hidden] { display: none; }
+.an-file { display: flex; flex-direction: column; gap: 5px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); min-width: 0; }
+.an-filehead { display: flex; gap: 8px; align-items: center; min-width: 0; flex-wrap: wrap; }
+.an-filehead b { color: var(--accent); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
+.an-filehead span { font-size: 10px; letter-spacing: 1px; color: var(--muted); flex: 1; min-width: 80px; }
+.an-filehead .chip { padding: 4px 9px; font-size: 10px; flex: none; }
+.an-filefacts { font-size: 10px; letter-spacing: .5px; color: var(--ink); line-height: 1.5; overflow-wrap: anywhere; }
+.an-filefacts i { font-style: normal; color: var(--muted); }
+.an-file .an-ctl .chip, .an-file .an-ctl .tog { padding: 4px 8px; font-size: 10px; }
+.an-file select.txin { padding: 5px; font-size: 11px; width: auto; max-width: 100%; flex: none; }
+.an-rates { display: inline-flex; flex-wrap: wrap; gap: 3px; }
+.an-guess, .an-file i.an-guess { color: var(--accent2) !important; font-weight: 700; }
+.an-guessbtn { border-color: var(--accent2) !important; color: var(--accent2) !important; }
+.an-bad { color: var(--danger, #ff5d5d); }
+.an-badin { border-color: var(--danger, #ff5d5d) !important; }
+.an-prog { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.an-prog i { display: block; height: 100%; background: var(--accent2); transition: width .2s; }
+.view.an-drop { outline: 2px dashed var(--accent2); outline-offset: -6px; }
+.an-fvwrap { position: relative; flex: none; }
+.an-fvwrap canvas { width: 100%; height: max(220px, 40vh); display: block; border-radius: var(--r); border: 1px solid var(--line); touch-action: none; cursor: crosshair; }
+.an-fvwrap.collapsed canvas { height: 26px; }
+.an-fvhide { position: absolute; top: 6px; left: 6px; z-index: 2; width: 24px; height: 22px; border-radius: var(--r); border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 80%, transparent); color: var(--ink); cursor: pointer; font-size: 12px; }
+.an-fvzoom { position: absolute; top: 6px; right: 6px; display: flex; align-items: center; gap: 2px; background: color-mix(in srgb, var(--surface) 80%, transparent); border: 1px solid var(--line); border-radius: var(--r); padding: 1px; z-index: 2; }
+.an-fvzoom button { background: none; border: 0; color: var(--ink); font-size: 12px; min-width: 24px; height: 22px; cursor: pointer; border-radius: var(--r); padding: 0 3px; }
+.an-fvzoom button:hover { background: var(--accent); color: #fff; }
+.an-fvzoom span { font-size: 10px; min-width: 26px; padding: 0 3px; text-align: center; color: var(--accent2); letter-spacing: 1px; white-space: nowrap; }
+.an-fvwrap.collapsed .an-fvzoom { display: none; }
+.an-fvwave { width: 100%; height: 130px; display: block; border-radius: var(--r); border: 1px solid var(--line); flex: none; touch-action: none; cursor: crosshair; }
+#an-fvsheet { overflow: auto; }
+.an-dtbl td { text-align: left !important; vertical-align: top; }
+.an-dtbl tr.an-dd td { background: color-mix(in srgb, var(--accent2) 12%, transparent); }
+.an-dtbl em, .an-dtbl .hx em { font-style: normal; color: var(--accent2); font-weight: 700; }
+.an-dtbl .hx { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.an-dtbl small { color: var(--muted); }
+.an-solved { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r); }
+.an-solved > div { display: flex; gap: 8px; align-items: center; font-size: 11px; font-family: ui-monospace, monospace; flex-wrap: wrap; }
+.an-solved > div > span { flex: 1; min-width: 160px; overflow-wrap: anywhere; }
+.an-solved .chip { padding: 2px 8px; font-size: 10px; }
+.an-wseg { flex: none !important; min-width: 0 !important; }
+.an-head .an-wseg > button { padding: 4px 6px; font-size: 10px; }
+.an-flex code { font-family: ui-monospace, monospace; color: var(--accent2); overflow-wrap: anywhere; }
+.an-flex .chip, .an-check .chip { padding: 2px 8px; font-size: 10px; }
+#an-genhex { font-family: ui-monospace, monospace; resize: vertical; }
+.an-ctl select.txin { padding: 5px; font-size: 11px; width: auto; flex: none; }
+.an-fvtools .seg { min-width: 300px; }
+@media (max-width: 420px) { .an-fvtools .seg { min-width: 0; flex: 1 1 100%; } }

@@ -5,7 +5,7 @@ import com.rocketgod.mayhem.core.apps.MeshField
 
 /**
  * Honda Static: FM (Honda1 route), a symbol stream of ~63 µs elements (short 28..98 µs = one symbol, long 61..191 µs =
- * two), parsed on the first other pulse: an alternating preamble, then 64 Manchester bits (button nibble, 28-bit serial,
+ * two, the run's average element within 12% of 63 µs), parsed on the first other pulse: an alternating preamble, then 64 Manchester bits (button nibble, 28-bit serial,
  * 24-bit counter, XOR checksum byte), tried inverted first, then plain, then bit-reversed.
  */
 class PPHondaStatic : PPDecoder("Honda Static", PPModulation.FM, PPConst(63, 126, 35, 64)) {
@@ -13,6 +13,12 @@ class PPHondaStatic : PPDecoder("Honda Static", PPModulation.FM, PPConst(63, 126
         private const val BIT_COUNT = 64; private const val MIN_SYMBOLS = 36
         private const val SHORT_BASE = 28; private const val SHORT_SPAN = 70; private const val LONG_BASE = 61; private const val LONG_SPAN = 130
         private const val SYMBOL_CAPACITY = 512; private const val PREAMBLE_MAX_TRANSITIONS = 19
+        /**
+         * The element a run must average to be Honda Static: 63 µs, within 12% (55.4 to 70.6 µs). The windows above take
+         * anything from 28 µs, so a 9.6 kbit/s FSK Manchester tire sensor (52 µs elements, a CRC-8 over its bytes) read
+         * as a Honda key with a new serial at every pass. Our own check, not in the C.
+         */
+        private const val TE_US = 63.0; private const val TE_TOL = 0.12
         private val buttonNames = arrayOf("Lock", "Unlock", "Unknown", "Trunk", "Remote Start", "Unknown", "Unknown", "Panic", "Lock x2")
 
         private fun getBits(data: IntArray, start: Int, count: Int): Long {
@@ -80,6 +86,9 @@ class PPHondaStatic : PPDecoder("Honda Static", PPModulation.FM, PPConst(63, 126
 
     private var symbolsCount = 0
     private val symbols = IntArray((512 + 7) / 8)
+    /** The run's durations summed and its elements counted (a long one is two), for its average element. */
+    private var teSum = 0L
+    private var teUnits = 0
 
     private fun symbolSet(index: Int, v: Int) {
         val byteIndex = (index ushr 3) and 0xFF
@@ -109,6 +118,7 @@ class PPHondaStatic : PPDecoder("Honda Static", PPModulation.FM, PPConst(63, 126
 
     private fun parseSymbols(inverted: Boolean): Boolean {
         val count = symbolsCount
+        if (teUnits == 0 || kotlin.math.abs(teSum.toDouble() / teUnits - TE_US) > TE_TOL * TE_US) return false
         var index = 1; var transitions = 0
         while (index < count) {
             if (symbolGet(index) != symbolGet(index - 1)) transitions++
@@ -136,25 +146,26 @@ class PPHondaStatic : PPDecoder("Honda Static", PPModulation.FM, PPConst(63, 126
         emit()
     }
 
-    override fun reset() { super.reset(); symbolsCount = 0 }
+    override fun reset() { super.reset(); symbolsCount = 0; teSum = 0; teUnits = 0 }
 
     override fun feed(level: Boolean, duration: Int) {
         val sym = if (level) 1 else 0
         if (duration >= SHORT_BASE && duration - SHORT_BASE <= SHORT_SPAN) {
-            if (symbolsCount < SYMBOL_CAPACITY) { symbolSet(symbolsCount, sym); symbolsCount++ }
+            if (symbolsCount < SYMBOL_CAPACITY) { symbolSet(symbolsCount, sym); symbolsCount++; teSum += duration; teUnits++ }
             return
         }
         if (duration >= LONG_BASE && duration - LONG_BASE <= LONG_SPAN) {
             if (symbolsCount + 2 <= SYMBOL_CAPACITY) {
                 symbolSet(symbolsCount, sym); symbolsCount++
                 symbolSet(symbolsCount, sym); symbolsCount++
+                teSum += duration; teUnits += 2
             }
             return
         }
         if (symbolsCount >= MIN_SYMBOLS) {
             if (!parseSymbols(true)) parseSymbols(false)
         }
-        symbolsCount = 0
+        symbolsCount = 0; teSum = 0; teUnits = 0
     }
 
     override fun describe(): PPHit {

@@ -25,10 +25,33 @@ import kotlin.math.sqrt
  * state, so the same burst always reads the same way. Twin of web/src/dsp/analyzer/demod.ts and Demod.swift.
  */
 
-enum class Mod { OOK, ASK, FSK }
-enum class Coding { NRZ, Manchester, PWM, PPM }
+/**
+ * OOK, ASK and FSK are worked out as before; 4FSK (four tones, two bits a symbol) only where an FSK burst's tones
+ * fall in four even clusters; BPSK only where nothing else is keyed and the burst's square shows a carrier line
+ * (see Psk.kt); DBPSK is never worked out (it looks just like BPSK) but can be picked. [label] is the name the web
+ * and Apple apps and every saved file use ("4FSK"); it is also what the enum prints as.
+ */
+enum class Mod(val label: String) {
+    OOK("OOK"), ASK("ASK"), FSK("FSK"), FSK4("4FSK"), BPSK("BPSK"), DBPSK("DBPSK");
+    override fun toString(): String = label
+    companion object { fun of(s: String?): Mod? = entries.firstOrNull { it.label == s } }
+}
+/**
+ * NRZ, Manchester, PWM and PPM are worked out as before. Differential Manchester, Miller and the two biphase codes
+ * are picked by hand: on the air they make the same one- and two-half-bit runs as Manchester, so the waveform
+ * alone cannot tell them apart.
+ */
+enum class Coding { NRZ, Manchester, PWM, PPM, DiffManchester, Miller, BiphaseMark, BiphaseSpace;
+    companion object { fun of(s: String?): Coding? = entries.firstOrNull { it.name == s } }
+}
 val MODS: List<Mod> = Mod.entries
 val CODINGS: List<Coding> = Coding.entries
+/** Codings read from half-bit symbols in pairs. */
+val HALF_BIT_CODINGS: List<Coding> = listOf(Coding.Manchester, Coding.DiffManchester, Coding.Miller, Coding.BiphaseMark, Coding.BiphaseSpace)
+/** Whether a modulation is read from the discriminator. */
+fun isFm(m: Mod): Boolean = m == Mod.FSK || m == Mod.FSK4
+/** Whether a modulation is phase keyed. */
+private fun isPsk(m: Mod): Boolean = m == Mod.BPSK || m == Mod.DBPSK
 
 /** One run of the sliced line: high or low, for `n` samples. */
 class Run(val hi: Boolean, var n: Int)
@@ -52,6 +75,9 @@ data class Overrides(
     /** Only this part of the burst, in samples. */
     val from: Double? = null,
     val to: Double? = null,
+    /** Dewhiten each frame from bit [whitenFrom] (or, unset, from after its training run and a 16-bit sync word). */
+    val whiten: Whitening? = null,
+    val whitenFrom: Int? = null,
 )
 
 class Analysis(
@@ -76,6 +102,13 @@ class Analysis(
     val shiftHz: Double,
     /** A short account of why it was read this way, for the panel. */
     val why: String,
+    /** FSK whose tone changes are Gaussian-shaped (GFSK): the shift takes a good part of a symbol. A label only. */
+    val gauss: Boolean = false,
+    /** 4FSK: the four tones, discriminator units, low to high. */
+    val levels4: DoubleArray? = null,
+    /** BPSK / DBPSK: the line sliced (the Costas loop's I arm), and the carrier offset it locked from (Hz). */
+    val line: ShortArray? = null,
+    val carrierHz: Double? = null,
 )
 
 /** Two-means result: the two centers, the share in the upper one, and the spread within them. */
@@ -94,6 +127,15 @@ internal const val GAP_SYMBOLS = 20
 const val INNER = 8
 /** Frames shorter than this are fragments, not frames. */
 private const val MIN_FRAME_BITS = 8
+/**
+ * How far a run may be from a whole number k of symbols and still fit: 0.25 + 0.03 k of a symbol, never more than
+ * this. Uncapped it passed half a symbol from k = 9 on, so every long run fit any tiny symbol.
+ */
+const val FIT_TOL_MAX = 0.45
+/** The fit tolerance for a run of about k symbols (see FIT_TOL_MAX). */
+fun fitTol(k: Long): Double = min(0.25 + 0.03 * k, FIT_TOL_MAX)
+/** The tolerance before fix round 2, uncapped: kept for [regularity] only (see symbolOf). */
+private fun legacyTol(k: Long): Double = 0.25 + 0.03 * k
 
 /** A growable list of doubles without boxing. */
 internal class DoubleBuf(cap: Int = 64) {
@@ -168,6 +210,30 @@ fun twoMeans(v: DoubleArray, count: Int = v.size): TwoMeans {
     return TwoMeans(a, b, nb.toDouble() / count, sqrt(ss / count))
 }
 
+/** Less than this share of a burst over the carrier threshold, with its gaps held up, is a steady carrier (see below). */
+const val STEADY_ON_SHARE = 0.5
+/** Gaps whose median stands this far over the look-back's noise (amplitude, 3.5 dB) never fell back to it. */
+const val STEADY_GAP_OVER = 1.5
+
+/**
+ * A steady, unkeyed carrier a little over the noise (7 dB, under the 10 dB carrier threshold): its envelope only
+ * flickers over the threshold, so sliced as on-off keying its noise reads as a fast NRZ code. Told by all three of:
+ * less than half of [from, to) over the threshold; the rest (the "gaps") never falling back to the noise, their
+ * median 1.5 times the look-back's or more (an on-off burst's gaps are the noise); and one level, not two (the
+ * envelope's two-means centers less than 3 spreads apart, the test ASK uses for two levels). Twin of demod.ts steadyCarrier.
+ */
+fun steadyCarrier(env: ShortArray, on: BooleanArray, from: Int, to: Int, noise: Double): Boolean {
+    val span = to - from
+    if (span < 8) return false
+    val all = DoubleArray(span); val gaps = DoubleBuf()
+    for (i in from until to) { all[i - from] = env[i].toDouble(); if (!on[i]) gaps.add(env[i].toDouble()) }
+    if ((span - gaps.size).toDouble() / span >= STEADY_ON_SHARE || gaps.size == 0) return false
+    val g = gaps.a.copyOf(gaps.size); g.sort()
+    if (g[g.size shr 1] < STEADY_GAP_OVER * noise) return false
+    val t = twoMeans(all)
+    return t.b - t.a < 3 * t.sd
+}
+
 /** Runs of one level shorter than `min` samples are glitches: they are folded into the runs around them. */
 fun deglitch(runs: List<Run>, min: Int): List<Run> {
     val out = ArrayList<Run>()
@@ -198,9 +264,12 @@ fun sliceRuns(sig: ShortArray, from: Int, to: Int, cut: Double, hyst: Double, ga
 
 /**
  * The symbol length in samples: the mean of the shortest runs, then refined over every run that is a whole number
- * of symbols (up to 16), so a hundred runs vote rather than the one shortest.
+ * of symbols (up to 16), so a hundred runs vote rather than the one shortest. [legacy] measures as before fix round 2
+ * (rests skipped inside a stretch, the fit tolerance uncapped): [regularity] uses it, so which modulation a burst
+ * reads as is unchanged.
  */
-fun symbolOf(runs: List<Run>): Double {
+fun symbolOf(runs: List<Run>, legacy: Boolean = false): Double {
+    val tol: (Long) -> Double = if (legacy) ::legacyTol else ::fitTol
     val inner = if (runs.size > 2) runs.subList(1, runs.size - 1).map { it.n }.filter { it > 0 }.toIntArray() else IntArray(0)
     if (inner.isEmpty()) return if (runs.isNotEmpty()) runs[0].n.toDouble() else 1.0
     val s = inner.copyOf(); s.sort()
@@ -220,13 +289,19 @@ fun symbolOf(runs: List<Run>): Double {
     if (cands.isEmpty()) cands.add(s[s.size shr 1].toDouble())
     // The longest symbol that the frame is a whole number of (any shorter one would fit it too). Measured as the
     // longest unbroken stretch of runs that fit, so noise before the preamble, which fits nothing for long, has no say.
-    val fits = cands.map { c -> if (c >= 1) stretchOf(inner, c) else 0 }
+    val fits = cands.map { c -> if (c >= 1) stretchOf(inner, c, legacy) else 0 }
     val most = fits.max()
     var u = 0.0
     for (k in cands.indices) if (fits[k] >= most * 0.8 && cands[k] > u) u = cands[k]
+    return refineSymbol(inner, u, tol)
+}
+
+/** A symbol [u] refined three times over every run that is a whole number (1..16) of it, within [tol]. */
+internal fun refineSymbol(inner: IntArray, u0: Double, tol: (Long) -> Double = ::fitTol): Double {
+    var u = u0
     for (it in 0 until 3) {
         var sr = 0.0; var sk = 0L
-        for (n in inner) { val x = n / u; val k = Math.round(x); if (k >= 1 && k <= 16 && abs(x - k) < 0.25 + 0.03 * k) { sr += n; sk += k } }
+        for (n in inner) { val x = n / u; val k = Math.round(x); if (k >= 1 && k <= 16 && abs(x - k) < tol(k)) { sr += n; sk += k } }
         if (sk != 0L) u = sr / sk
     }
     return u
@@ -243,19 +318,24 @@ fun symbolOf(runs: List<Run>): Double {
 fun regularity(runs: List<Run>, usPer: Double): Double {
     if (runs.size < 10) return 0.0
     val inner = runs.subList(1, runs.size - 1)
-    val u = symbolOf(runs)
+    // measured as before fix round 2, so the modulation picked does not change (see symbolOf)
+    val u = symbolOf(runs, true)
     var ok = 0; var all = 0; var ks = 0L
-    for (r in inner) { val x = r.n / u; val k = Math.round(x); if (k > GAP_SYMBOLS) continue; all++; if (k >= 1 && abs(x - k) < 0.25 + 0.03 * k) { ok++; ks += k } }
+    for (r in inner) { val x = r.n / u; val k = Math.round(x); if (k > GAP_SYMBOLS) continue; all++; if (k >= 1 && abs(x - k) < legacyTol(k)) { ok++; ks += k } }
     return if (all != 0 && ok != 0) (ok.toDouble() / all) / (ks.toDouble() / ok) else 0.0
 }
 
-/** The longest unbroken stretch of runs that are close to a whole number (1..16) of symbols `u`; rests are skipped. */
-private fun stretchOf(runs: IntArray, u: Double): Int {
+/**
+ * The longest unbroken stretch of runs that are close to a whole number (1..16) of symbols [u]. A rest (a run of
+ * more than 16 symbols) ends the stretch: skipped, it let a short symbol chain the frames on either side of it
+ * while one odd run (a frame's long lead mark) broke the true symbol's stretch inside one frame.
+ */
+private fun stretchOf(runs: IntArray, u: Double, legacy: Boolean = false): Int {
     var best = 0; var cur = 0
     for (n in runs) {
         val x = n / u; val k = Math.round(x)
-        if (k > 16) continue
-        if (k >= 1 && abs(x - k) < 0.25 + 0.03 * k) { cur++; if (cur > best) best = cur } else cur = 0
+        if (k > 16) { if (!legacy) cur = 0; continue }
+        if (k >= 1 && abs(x - k) < (if (legacy) legacyTol(k) else fitTol(k))) { cur++; if (cur > best) best = cur } else cur = 0
     }
     return best
 }
@@ -276,6 +356,45 @@ fun framesOf(runs: List<Run>, gap: Double): List<FrameRuns> {
     // a frame ends on its last mark: a short low after it is the carrier dying away, not a symbol
     for (f in out) while (f.runs.isNotEmpty() && !f.runs[f.runs.size - 1].hi) f.runs.removeAt(f.runs.size - 1)
     return out
+}
+
+/** A frame whose runs are this share or more whole numbers of the symbol reads in whole symbols (see fitFrames). */
+const val FIT_FRAME = 0.8
+
+/**
+ * The frames that read in whole symbols [u]: FIT_FRAME of their runs (rests of more than 16 symbols aside) within
+ * fitTol of a whole number. A fragment of fewer than 8 runs is too short to judge and stays. All of them when none
+ * fits. Twin of demod.ts fitFrames.
+ */
+fun fitFrames(frames: List<FrameRuns>, u: Double): List<FrameRuns> {
+    val fit = frames.filter { f ->
+        if (f.runs.size < MIN_FRAME_BITS) return@filter true
+        var ok = 0; var all = 0
+        for (r in f.runs) { val x = r.n / u; val k = Math.round(x); if (k > 16) continue; all++; if (k >= 1 && abs(x - k) < fitTol(k)) ok++ }
+        all > 0 && ok >= FIT_FRAME * all
+    }
+    return fit.ifEmpty { frames }
+}
+
+/** A pulse code's repeats part on a rest this many times its long gap or more. */
+const val REST_GAPS = 2
+
+/**
+ * A pulse code's long gap: the longest length that recurs among its gaps (gaps within 20% of each other, a group
+ * holding at least 10% of them). The few rests between repeats recur too seldom to count. 0 when none does.
+ */
+fun longGap(spaces: DoubleArray): Double {
+    if (spaces.size < 4) return 0.0
+    val s = spaces.copyOf(); s.sort()
+    var best = 0.0
+    var i = 0
+    while (i < s.size) {
+        var j = i; var sum = 0.0
+        while (j < s.size && s[j] <= s[i] * 1.2) { sum += s[j]; j++ }
+        if (j - i >= s.size * 0.1) best = sum / (j - i)
+        i = j
+    }
+    return best
 }
 
 /** How each mark and the gap after it measure, for telling the pulse codings apart. */
@@ -342,6 +461,7 @@ internal class IntBuf(cap: Int = 64) {
     fun add(x: Int) { if (size == a.size) a = a.copyOf(a.size * 2); a[size++] = x }
     operator fun get(i: Int) = a[i]
     fun toArray(): IntArray = a.copyOf(size)
+    fun clear() { size = 0 }
 }
 
 /**
@@ -352,7 +472,7 @@ internal class IntBuf(cap: Int = 64) {
 fun decodeSpans(runs: List<Run>, at: Int, coding: Coding, u: Double, marks: TwoMeans, spaces: TwoMeans): Spans {
     val bits = StringBuilder()
     val spans = IntBuf()
-    if (coding == Coding.NRZ || coding == Coding.Manchester) {
+    if (coding == Coding.NRZ || coding in HALF_BIT_CODINGS) {
         val half = StringBuilder()
         val hs = IntBuf()
         var pos = at.toDouble()
@@ -362,6 +482,7 @@ fun decodeSpans(runs: List<Run>, at: Int, coding: Coding, u: Double, marks: TwoM
             pos += r.n
         }
         if (coding == Coding.NRZ) return Spans(half.toString(), hs.toArray())
+        if (coding != Coding.Manchester) return pairDecode(half.toString(), hs.toArray(), coding)
         // Pairs of half bits: high then low is 1, low then high is 0. Which half bit a pair starts on (the phase) is the
         // one that makes more of the frame's pairs valid: a run of equal bits reads validly on both phases, and read on
         // the wrong one it comes out inverted, so picking it from the start (as a greedy reader does) can get a whole
@@ -401,6 +522,47 @@ fun decodeSpans(runs: List<Run>, at: Int, coding: Coding, u: Double, marks: TwoM
     return Spans(bits.toString(), spans.toArray())
 }
 
+/**
+ * The codings read from half bits in pairs, other than Manchester (which keeps its own reader, above). The phase
+ * (which half bit a pair starts on) is the one that breaks the code's rule least often:
+ *  - differential Manchester: every bit changes level in its middle; a 0 also changes at its start, a 1 does not;
+ *  - biphase mark (FM1): every bit changes level at its start; a 1 also changes in its middle;
+ *  - biphase space (FM0): every bit changes level at its start; a 0 also changes in its middle;
+ *  - Miller (delay modulation): a 1 changes level in its middle; a 0 does not, but two 0s in a row change between
+ *    them. Read on the wrong phase it is still valid Miller, so its phase is not guessed: the frame's first mark
+ *    starts a bit.
+ * Before the first bit the line is taken to have been low (a frame starts on a mark).
+ */
+private fun pairDecode(half: String, hs: IntArray, coding: Coding): Spans {
+    val n = half.length
+    fun at(i: Int) = if (i < 0) '0' else half[i]
+    fun mid(i: Int) = i + 1 < n && half[i] != half[i + 1]
+    fun edge(i: Int) = at(i - 1) != half[i]
+    fun bad(p: Int): Int {
+        var v = 0
+        var i = p
+        while (i + 1 < n) {
+            if (coding == Coding.DiffManchester && !mid(i)) v++
+            else if ((coding == Coding.BiphaseMark || coding == Coding.BiphaseSpace) && i > 0 && !edge(i)) v++
+            else if (coding == Coding.Miller && i > 0 && edge(i) && (mid(i) || (i >= 2 && mid(i - 2)))) v++
+            i += 2
+        }
+        return v
+    }
+    // Miller reads as well on either phase: the frame's first mark starts a bit
+    val p = if (coding != Coding.Miller && bad(1) < bad(0)) 1 else 0
+    val bits = StringBuilder()
+    val spans = IntBuf()
+    var i = p
+    while (i + 1 < n) {
+        val m = mid(i)
+        bits.append(when (coding) { Coding.DiffManchester -> if (edge(i)) '0' else '1'; Coding.BiphaseSpace -> if (m) '0' else '1'; else -> if (m) '1' else '0' })
+        spans.add(hs[2 * i]); spans.add(hs[2 * i + 3])
+        i += 2
+    }
+    return Spans(bits.toString(), spans.toArray())
+}
+
 /** Math.round as JavaScript does it (halves up), so spans land on the same samples as the web's. */
 private fun jsRound(x: Double): Int = Math.floor(x + 0.5).toInt()
 
@@ -436,15 +598,17 @@ fun bitsToAscii(bits: String): String {
     return out.toString()
 }
 
-/** The burst's signal to read for a modulation: the envelope, or the discriminator. */
-fun signalOf(mod: Mod, env: ShortArray, fm: ShortArray): ShortArray = if (mod == Mod.FSK) fm else env
+/** The burst's signal to read for a modulation: the envelope, the discriminator, or (phase keying) the Costas line. */
+fun signalOf(mod: Mod, env: ShortArray, fm: ShortArray, line: ShortArray? = null): ShortArray =
+    if (isFm(mod)) fm else if (isPsk(mod) && line != null) line else env
 
 private fun f1(x: Double) = String.format(Locale.US, "%.1f", x)
 
 /**
- * Read one burst. `rate` is the stream's sample rate; `n` how many samples it holds.
+ * Read one burst. `rate` is the stream's sample rate; `n` how many samples it holds. `iq`, the burst's own samples,
+ * is only needed to tell and read phase keying (BPSK, DBPSK); without it those are never worked out.
  */
-fun analyze(env: ShortArray, fm: ShortArray, n: Int, rate: Double, o: Overrides = Overrides()): Analysis {
+fun analyze(env: ShortArray, fm: ShortArray, n: Int, rate: Double, o: Overrides = Overrides(), iq: ByteArray? = null): Analysis {
     val usPer = 1e6 / rate
     val noise = noiseOf(env, n, rate)
     val on = carrierOf(env, n, noise)
@@ -453,10 +617,13 @@ fun analyze(env: ShortArray, fm: ShortArray, n: Int, rate: Double, o: Overrides 
     while (to > from && !on[to - 1]) to--
     if (o.from != null) from = max(0, min(n, Math.round(o.from).toInt()))
     if (o.to != null) to = max(from, min(n, Math.round(o.to).toInt()))
-    if (to - from < 8) return Analysis(
+    fun empty(why: String) = Analysis(
         o.mod ?: Mod.OOK, Mod.OOK, o.symUs ?: 0.0, 0.0, o.thr ?: 0.5, 0.5,
         o.coding ?: Coding.NRZ, Coding.NRZ, o.invert, 0.0, 0.0, 0.0, from, to, emptyList(), emptyList(), 0.0, 0.0,
-        "no carrier above the noise")
+        why)
+    if (to - from < 8) return empty("no carrier above the noise")
+    // a steady carrier that only flickers over the carrier threshold reads as nothing keyed (see steadyCarrier)
+    if (o.mod == null && steadyCarrier(env, on, from, to, noise)) return empty("a steady carrier, nothing keyed")
 
     // the envelope and the discriminator, measured where the carrier is up; the discriminator away from the edges of
     // each mark, where it swings in from the noise
@@ -493,13 +660,25 @@ fun analyze(env: ShortArray, fm: ShortArray, n: Int, rate: Double, o: Overrides 
             if (x != 0 && x != l) { if (l != 0) fmEdges++; l = x }
         }
     }
+    // BPSK: only looked for when nothing else is keyed, so every on-off and two-tone burst reads as it always has
+    var pskFreq: Double? = null
+    fun pskOf(): Double { pskFreq?.let { return it }; val f = pskDetect(iq!!, from, to).freq; pskFreq = f; return f }
+    var line: ShortArray? = null
+    fun lineOf(): ShortArray { line?.let { return it }; val l = costas(iq!!, n, from, to, pskOf()); line = l; return l }
     // the line sliced as a given modulation: the two levels, where to cut, and the runs
     val minRun = max(2, Math.round(12 / usPer).toInt())
     class Sliced(val lo: Double, val hi: Double, val thrAuto: Double, val thr: Double, val cut: Double, val runs: List<Run>)
     fun sliceAs(m: Mod, thrO: Double?): Sliced {
         var lo: Double; var hi: Double
-        if (m == Mod.FSK) { lo = fmT.a; hi = fmT.b }
+        var sig = signalOf(m, env, fm)
+        if (m == Mod.FSK || m == Mod.FSK4) { lo = fmT.a; hi = fmT.b }
         else if (m == Mod.ASK) { lo = envT.a; hi = envT.b }
+        else if (isPsk(m) && iq != null) {
+            sig = lineOf()
+            val v = DoubleBuf(to - from)
+            for (i in from until to) if (innerAt[i]) v.add(sig[i].toDouble())
+            val t2 = twoMeans(v.a, v.size); lo = t2.a; hi = t2.b
+        }
         else {
             lo = noise
             hi = markLevel(envOn.a, envOn.size, noise)
@@ -513,8 +692,9 @@ fun analyze(env: ShortArray, fm: ShortArray, n: Int, rate: Double, o: Overrides 
         val cut = lo + thr * (hi - lo)
         // FSK noise rides around the middle of the two tones, so it gets the key slicer's wider band; an OOK cut sits
         // near the noise, and a band that wide would reach below it
-        val hyst = (hi - lo) * (if (m == Mod.FSK) 0.12 else 0.08)
-        val runs = deglitch(sliceRuns(signalOf(m, env, fm), from, to, cut, hyst, if (m == Mod.FSK) on else null), minRun)
+        val fmLike = m == Mod.FSK || m == Mod.FSK4 || isPsk(m)
+        val hyst = (hi - lo) * (if (fmLike) 0.12 else 0.08)
+        val runs = deglitch(sliceRuns(sig, from, to, cut, hyst, if (fmLike) on else null), minRun)
         return Sliced(lo, hi, thrAuto, thr, cut, runs)
     }
     // When more than one reading is plausible, each is sliced and the one whose pulses come out regular (whole numbers
@@ -530,41 +710,200 @@ fun analyze(env: ShortArray, fm: ShortArray, n: Int, rate: Double, o: Overrides 
         var best = -1.0
         for (m in cands) { val sc = regularity(sliceAs(m, null).runs, usPer); if (sc > best + 0.02) { best = sc; modAuto = m } }
     }
-    val why = if (cands.isEmpty()) "a plain carrier: nothing keyed"
-        else if (modAuto == Mod.FSK) "two tones ${f1((fmSpread / FM_SCALE) * rate / (2 * PI) / 1e3)} kHz apart"
+    // four tones where two were expected: 4FSK
+    val four = if (modAuto == Mod.FSK) fourLevels(fmOn.toArray()) else null
+    if (four != null) modAuto = Mod.FSK4
+    if (cands.isEmpty() && iq != null && pskDetect(iq, from, to).psk) modAuto = Mod.BPSK
+    fun hz(v: Double) = (v / FM_SCALE) * rate / (2 * PI)
+    val why = if (modAuto == Mod.BPSK) "a steady carrier whose square shows a line, phase keyed, carrier ${f1(hz(FM_SCALE * 2 * PI * pskOf()) / 1e3)} kHz"
+        else if (cands.isEmpty()) "a plain carrier: nothing keyed"
+        else if (modAuto == Mod.FSK4) "four tones ${four!!.joinToString(" / ") { f1(hz(it) / 1e3) }} kHz"
+        else if (modAuto == Mod.FSK) "two tones ${f1(hz(fmSpread) / 1e3)} kHz apart"
         else if (modAuto == Mod.OOK) "carrier keyed on and off (${Math.round(offFrac * 100)}% off)"
         else "two levels, the lower ${Math.round(envT.a / envT.b * 100)}% of the upper"
-    val mod = o.mod ?: modAuto
+    var mod = o.mod ?: modAuto
+    if (isPsk(mod) && iq == null) mod = Mod.OOK
+
+    if (mod == Mod.FSK4) return read4(o, env, fm, n, rate, from, to, on, fmOn.toArray(), modAuto, why)
+
     val sl = sliceAs(mod, o.thr)
     val lo = sl.lo; val hi = sl.hi; val thrAuto = sl.thrAuto; val thr = sl.thr; val cut = sl.cut; val runs = sl.runs
 
     // symbol, frames and coding
-    val uAuto = symbolOf(runs)
+    fun gapOf(x: Double) = max(x * GAP_SYMBOLS, 12.0)
+    val symSet = o.symUs != null && o.symUs != 0.0
+    var uAuto = symbolOf(runs)
+    var frames0 = framesOf(runs, gapOf(if (symSet) o.symUs!! / usPer else uAuto))
+    // refined on the frames that read in whole symbols: a receiver's weak image of another hop caught in the same
+    // burst (16 dB down) slices to noise, which pulls the refinement off; a weak copy of the data still counts
+    val fit0 = fitFrames(frames0, uAuto)
+    if (fit0.size < frames0.size) {
+        uAuto = refineSymbol(fit0.flatMap { f -> f.runs.drop(1).map { it.n } }.toIntArray(), uAuto)
+        if (!symSet) frames0 = framesOf(runs, gapOf(uAuto))
+    }
     val symAuto = uAuto * usPer
-    val u = if (o.symUs != null && o.symUs != 0.0) o.symUs / usPer else uAuto
-    val frames0 = framesOf(runs, max(u * GAP_SYMBOLS, 12.0))
-    val codingAuto = if (frames0.isNotEmpty()) codingOf(frames0, u) else Coding.NRZ
+    val u = if (symSet) o.symUs!! / usPer else uAuto
+    // the coding from the frames that read in whole symbols (a weak copy of the data counts, the image's noise does not)
+    val codingAuto = if (isPsk(mod)) Coding.NRZ else if (frames0.isNotEmpty()) codingOf(fitFrames(frames0, u), u) else Coding.NRZ
     val coding = o.coding ?: codingAuto
+    // a pulse code's repeats part on a rest over twice its long gap, even one under 20 symbols (an Acurite's 9 ms
+    // rest between copies of its word is 19 of its 488 us marks)
+    if (coding == Coding.PPM || coding == Coding.PWM) {
+        val lg = longGap(pairStats(frames0).spaces)
+        if (lg > 0 && REST_GAPS * lg < gapOf(u)) frames0 = framesOf(runs, max(REST_GAPS * lg, 12.0))
+    }
     val ps = pairStats(frames0)
     val mk = twoMeans(ps.marks); val sp = twoMeans(ps.spaces)
     val frames = ArrayList<Frame>()
     for (f in frames0) {
         val dd = decodeSpans(f.runs, from + f.start, coding, u, mk, sp)
         var bits = dd.bits
-        if (o.invert) bits = buildString(bits.length) { for (c in bits) append(if (c == '0') '1' else if (c == '1') '0' else c) }
+        var spansAll = dd.spans
+        // DBPSK: the bits are the phase changes between symbols
+        if (mod == Mod.DBPSK) { bits = differential(bits); spansAll = if (spansAll.size >= 2) spansAll.copyOfRange(2, spansAll.size) else IntArray(0) }
+        if (o.invert) bits = invertBits(bits)
         // copies of one frame often carry a few more or fewer training bits; trimmed so the sync starts on a byte,
         // every copy reads as the same hex
         val cut = syncTrim(bits)
         bits = bits.substring(cut)
         if (bits.length < MIN_FRAME_BITS) continue
+        if (o.whiten != null) bits = dewhiten(bits, o.whiten, o.whitenFrom ?: whitenStart(bits))
         val len = f.runs.sumOf { it.n }
-        val spans = if (2 * cut <= dd.spans.size) dd.spans.copyOfRange(2 * cut, dd.spans.size) else IntArray(0)
+        val spans = if (2 * cut <= spansAll.size) spansAll.copyOfRange(2 * cut, spansAll.size) else IntArray(0)
         frames.add(Frame(if (spans.isNotEmpty()) spans[0] else from + f.start, from + f.start + len, bits, spans))
     }
     val period = if (ps.periods.isNotEmpty()) ps.periods.copyOf().also { it.sort() }[ps.periods.size shr 1] else 2 * u
-    val baud = if (coding == Coding.Manchester) rate / (2 * u) else if (coding == Coding.NRZ) rate / u else rate / period
+    val baud = if (coding in HALF_BIT_CODINGS) rate / (2 * u) else if (coding == Coding.NRZ) rate / u else rate / period
     val shiftHz = if (mod == Mod.FSK) abs(hi - lo) / FM_SCALE * rate / (2 * PI) else 0.0
-    return Analysis(mod, modAuto, u * usPer, symAuto, thr, thrAuto, coding, codingAuto, o.invert, lo, hi, cut, from, to, runs, frames, baud, shiftHz, why)
+    val gauss = mod == Mod.FSK && gaussian(fm, innerAt, from, to, lo, hi, u)
+    val psk = isPsk(mod) && line != null
+    return Analysis(mod, modAuto, u * usPer, symAuto, thr, thrAuto, coding, codingAuto, o.invert, lo, hi, cut, from, to, runs, frames, baud, shiftHz, why,
+        gauss, null, if (psk) line else null, if (psk) hz(FM_SCALE * 2 * PI * pskOf()) else null)
+}
+
+/** Every bit the other way up. */
+private fun invertBits(bits: String): String = buildString(bits.length) { for (c in bits) append(if (c == '0') '1' else if (c == '1') '0' else c) }
+
+/**
+ * Four tones: the discriminator's values in four clusters (four-means from the 12.5/37.5/62.5/87.5 percentiles),
+ * each holding at least 8% of the values, evenly spaced (each gap within 0.6 to 1.6 times the mean gap), every gap
+ * at least 3 times the widest cluster's spread, and two clusters plainly not enough (the two-means spread over a
+ * quarter of the range), and the middle two dwelt on: the median run (of 3 samples or more) at each middle tone at
+ * least 0.4 of the longer of the outer two tones' median run.
+ * Null when not.
+ */
+fun fourLevels(v: DoubleArray): DoubleArray? {
+    val n = v.size
+    if (n < 64) return null
+    val s = v.copyOf(); s.sort()
+    var c = doubleArrayOf(0.125, 0.375, 0.625, 0.875).map { q -> s[Math.floor(n * q).toInt()] }.toDoubleArray()
+    fun assign(x: Double): Int { var k = 0; for (j in 1 until 4) if (abs(x - c[j]) < abs(x - c[k])) k = j; return k }
+    for (it in 0 until 16) {
+        val sum = DoubleArray(4); val cnt = IntArray(4)
+        for (i in 0 until n) { val k = assign(s[i]); sum[k] += s[i]; cnt[k]++ }
+        val c2 = DoubleArray(4) { k -> if (cnt[k] != 0) sum[k] / cnt[k] else c[k] }
+        if ((0 until 4).all { c2[it] == c[it] }) break
+        c = c2
+    }
+    c.sort()
+    val cnt = IntArray(4); val ss = DoubleArray(4)
+    for (i in 0 until n) { val k = assign(s[i]); cnt[k]++; ss[k] += (s[i] - c[k]) * (s[i] - c[k]) }
+    if (cnt.any { it < n * 0.08 }) return null
+    var sd = 0.0
+    for (k in 0 until 4) sd = max(sd, sqrt(ss[k] / cnt[k]))
+    val gaps = doubleArrayOf(c[1] - c[0], c[2] - c[1], c[3] - c[2]); val mg = (c[3] - c[0]) / 3
+    if (gaps.any { g -> g < 0.6 * mg || g > 1.6 * mg || g < 3 * sd }) return null
+    val t2 = twoMeans(v)
+    if (t2.sd < 0.25 * (c[3] - c[0]) / 2) return null
+    // the middle tones must be dwelt on, as the outer ones are: a Gaussian-filtered two-tone signal passes through the
+    // middle on every change but never rests there
+    val dwell = Array(4) { ArrayList<Int>() }
+    var k0 = -1; var run = 0
+    for (i in 0 until n) {
+        val k = assign(v[i])
+        if (k == k0) run++ else { if (k0 >= 0) dwell[k0].add(run); k0 = k; run = 1 }
+    }
+    if (k0 >= 0) dwell[k0].add(run)
+    // the median run at each middle tone at least 0.4 of the outer tones' (runs under 3 samples left out: passing
+    // through on the way between the outer tones leaves only those). A Gaussian-filtered two-tone signal rests in the
+    // middle only briefly, at the top of an isolated bit.
+    fun med(a: List<Int>): Int { val b = a.filter { it >= 3 }.sorted(); return if (b.isNotEmpty()) b[b.size shr 1] else 0 }
+    if (min(med(dwell[1]), med(dwell[2])) < 0.4 * max(med(dwell[0]), med(dwell[3]))) return null
+    return c
+}
+
+/**
+ * GFSK: the samples inside the carrier caught between the tones (25% to 75% of the way across), per tone change,
+ * number at least 0.15 of a symbol and 4 samples. Hard-keyed FSK crosses in a few samples (the channel filter's
+ * own settling); a Gaussian filter spreads each change over a good part of a symbol.
+ */
+private fun gaussian(fm: ShortArray, inner: BooleanArray, from: Int, to: Int, lo: Double, hi: Double, u: Double): Boolean {
+    val a = lo + 0.25 * (hi - lo); val b = lo + 0.75 * (hi - lo); val t = (lo + hi) / 2; val h = (hi - lo) * 0.15
+    var mid = 0; var changes = 0; var l = 0
+    for (i in from until to) {
+        if (!inner[i]) continue
+        val x = fm[i].toDouble()
+        if (x > a && x < b) mid++
+        val s = if (x > t + h) 1 else if (x < t - h) -1 else 0
+        if (s != 0 && s != l) { if (l != 0) changes++; l = s }
+    }
+    if (changes < 8) return false
+    val per = mid.toDouble() / changes
+    return per >= max(4.0, 0.15 * u)
+}
+
+/**
+ * 4FSK, read as NRZ symbols of two bits each: every inner sample goes to its nearest tone, runs of one tone are
+ * whole numbers of symbols (the symbol as for two tones, see symbolOf), and the tones low to high are 00 01 10 11.
+ * Frames split where the carrier rests 20 symbols or more.
+ */
+private fun read4(o: Overrides, env: ShortArray, fm: ShortArray, n: Int, rate: Double, from: Int, to: Int, on: BooleanArray, fmOn: DoubleArray, modAuto: Mod, why: String): Analysis {
+    val usPer = 1e6 / rate
+    val lv = fourLevels(fmOn) ?: run { val t = twoMeans(fmOn); val d = (t.b - t.a) / 3; doubleArrayOf(t.a, t.a + d, t.a + 2 * d, t.b) }
+    fun near(x: Double): Int { var k = 0; for (j in 1 until 4) if (abs(x - lv[j]) < abs(x - lv[k])) k = j; return k }
+    // runs of one tone (or of no carrier, -1), glitches under 12 µs folded into the run before
+    val minRun = max(2, Math.round(12 / usPer).toInt())
+    val rawK = IntBuf(); val rawN = IntBuf()
+    for (i in from until to) {
+        val k = if (on[i]) near(fm[i].toDouble()) else -1
+        if (rawK.size > 0 && rawK[rawK.size - 1] == k) rawN.a[rawN.size - 1]++ else { rawK.add(k); rawN.add(1) }
+    }
+    val rk = ArrayList<Int>(); val rn = ArrayList<Int>()
+    for (j in 0 until rawK.size) {
+        val k = rawK[j]; val m = rawN[j]
+        if (m < minRun && rk.isNotEmpty()) { rn[rn.size - 1] += m; continue }
+        if (rk.isNotEmpty() && rk[rk.size - 1] == k) rn[rn.size - 1] += m else { rk.add(k); rn.add(m) }
+    }
+    val runs = rk.indices.map { Run(rk[it] >= 2, rn[it]) }
+    val uAuto = symbolOf(rk.indices.map { Run(it % 2 == 0, rn[it]) })
+    val u = if (o.symUs != null && o.symUs != 0.0) o.symUs / usPer else uAuto
+    val frames = ArrayList<Frame>()
+    val bits = StringBuilder(); val spans = IntBuf(); var pos = from; var start = -1; var end = from
+    fun close() {
+        if (bits.length >= MIN_FRAME_BITS) {
+            var b = if (o.invert) invertBits(bits.toString()) else bits.toString()
+            if (o.whiten != null) b = dewhiten(b, o.whiten, o.whitenFrom ?: whitenStart(b))
+            frames.add(Frame(start, end, b, spans.toArray()))
+        }
+        bits.setLength(0); spans.clear(); start = -1
+    }
+    val dibits = arrayOf("00", "01", "10", "11")
+    for (j in rk.indices) {
+        val k = rk[j]; val m = rn[j]
+        if (k < 0) { if (m >= u * GAP_SYMBOLS) close(); pos += m; continue }
+        val ks = max(1L, Math.round(m / u)).toInt()
+        if (start < 0) start = pos
+        for (q in 0 until ks) {
+            val a = jsRound(pos + q * m.toDouble() / ks); val b = jsRound(pos + (q + 1) * m.toDouble() / ks); val mid = jsRound((a + b) / 2.0)
+            bits.append(dibits[k])
+            spans.add(a); spans.add(mid); spans.add(mid); spans.add(b)
+        }
+        pos += m; end = pos
+    }
+    close()
+    val symUs = u * usPer
+    return Analysis(Mod.FSK4, modAuto, symUs, uAuto * usPer, 0.5, 0.5, Coding.NRZ, Coding.NRZ, o.invert, lv[0], lv[3], (lv[1] + lv[2]) / 2, from, to, runs, frames,
+        rate / u * 2, abs(lv[3] - lv[0]) / FM_SCALE * rate / (2 * PI), why, false, lv)
 }
 
 /**

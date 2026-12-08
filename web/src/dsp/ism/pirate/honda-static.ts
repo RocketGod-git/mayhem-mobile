@@ -4,6 +4,12 @@ import { PPDecoder, PPModulation, PPMath, ppConst, hx, M32, type PPHit } from '.
 const BIT_COUNT = 64, MIN_SYMBOLS = 36;
 const SHORT_BASE = 28, SHORT_SPAN = 70, LONG_BASE = 61, LONG_SPAN = 130;
 const SYMBOL_CAPACITY = 512, PREAMBLE_MAX_TRANSITIONS = 19;
+/**
+ * The element a run must average to be Honda Static: 63 us, within 12% (55.4 to 70.6 us). The windows above take
+ * anything from 28 us, so a 9.6 kbit/s FSK Manchester tire sensor (52 us elements, a CRC-8 over its bytes) read
+ * as a Honda key with a new serial at every pass. Our own check, not in the C.
+ */
+const TE_US = 63, TE_TOL = 0.12;
 const buttonNames = ['Lock', 'Unlock', 'Unknown', 'Trunk', 'Remote Start', 'Unknown', 'Unknown', 'Panic', 'Lock x2'];
 
 interface Fields { serial: bigint; counter: bigint; button: number; checksum: number }
@@ -71,12 +77,15 @@ function validateReverse(packet: number[]): Fields | null {
 
 /**
  * Honda Static: FM (Honda1 route), a symbol stream of ~63 us elements (short 28..98 us = one symbol, long 61..191 us =
- * two), parsed on the first other pulse: an alternating preamble, then 64 Manchester bits (button nibble, 28-bit serial,
+ * two, the run's average element within 12% of 63 us), parsed on the first other pulse: an alternating preamble, then 64 Manchester bits (button nibble, 28-bit serial,
  * 24-bit counter, XOR checksum byte), tried inverted first, then plain, then bit-reversed.
  */
 export class PPHondaStatic extends PPDecoder {
   private symbolsCount = 0;
   private readonly symbols = new Array<number>((512 + 7) >> 3).fill(0);
+  /** The run's durations summed and its elements counted (a long one is two), for its average element. */
+  private teSum = 0;
+  private teUnits = 0;
 
   constructor() { super('Honda Static', PPModulation.FM, ppConst(63, 126, 35, 64)); }
 
@@ -107,6 +116,7 @@ export class PPHondaStatic extends PPDecoder {
 
   private parseSymbols(inverted: boolean): boolean {
     const count = this.symbolsCount;
+    if (!this.teUnits || Math.abs(this.teSum / this.teUnits - TE_US) > TE_TOL * TE_US) return false;
     let index = 1, transitions = 0;
     while (index < count) {
       if (this.symbolGet(index) !== this.symbolGet(index - 1)) transitions++;
@@ -137,25 +147,26 @@ export class PPHondaStatic extends PPDecoder {
     this.emit();
   }
 
-  override reset(): void { super.reset(); this.symbolsCount = 0; }
+  override reset(): void { super.reset(); this.symbolsCount = 0; this.teSum = 0; this.teUnits = 0; }
 
   feed(level: boolean, duration: number): void {
     const sym = level ? 1 : 0;
     if (duration >= SHORT_BASE && duration - SHORT_BASE <= SHORT_SPAN) {
-      if (this.symbolsCount < SYMBOL_CAPACITY) { this.symbolSet(this.symbolsCount, sym); this.symbolsCount++; }
+      if (this.symbolsCount < SYMBOL_CAPACITY) { this.symbolSet(this.symbolsCount, sym); this.symbolsCount++; this.teSum += duration; this.teUnits++; }
       return;
     }
     if (duration >= LONG_BASE && duration - LONG_BASE <= LONG_SPAN) {
       if (this.symbolsCount + 2 <= SYMBOL_CAPACITY) {
         this.symbolSet(this.symbolsCount, sym); this.symbolsCount++;
         this.symbolSet(this.symbolsCount, sym); this.symbolsCount++;
+        this.teSum += duration; this.teUnits += 2;
       }
       return;
     }
     if (this.symbolsCount >= MIN_SYMBOLS) {
       if (!this.parseSymbols(true)) this.parseSymbols(false);
     }
-    this.symbolsCount = 0;
+    this.symbolsCount = 0; this.teSum = 0; this.teUnits = 0;
   }
 
   override describe(): PPHit {

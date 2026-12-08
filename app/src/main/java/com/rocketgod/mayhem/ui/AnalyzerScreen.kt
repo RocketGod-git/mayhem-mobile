@@ -1,8 +1,5 @@
 package com.rocketgod.mayhem.ui
 
-import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -129,6 +126,49 @@ import com.rocketgod.mayhem.core.analyzer.noiseOf
 import com.rocketgod.mayhem.core.analyzer.recognize
 import com.rocketgod.mayhem.core.analyzer.similar
 import com.rocketgod.mayhem.core.analyzer.suggest
+import com.rocketgod.mayhem.core.analyzer.AUDIO_RATE
+import com.rocketgod.mayhem.core.analyzer.Annotation
+import com.rocketgod.mayhem.core.analyzer.AudioMode
+import com.rocketgod.mayhem.core.analyzer.CheckKind
+import com.rocketgod.mayhem.core.analyzer.CheckSpec
+import com.rocketgod.mayhem.core.analyzer.GenTiming
+import com.rocketgod.mayhem.core.analyzer.IqFormat
+import com.rocketgod.mayhem.core.analyzer.RowIn
+import com.rocketgod.mayhem.core.analyzer.SessionBurst
+import com.rocketgod.mayhem.core.analyzer.Solved
+import com.rocketgod.mayhem.core.analyzer.WHITENINGS
+import com.rocketgod.mayhem.core.analyzer.Whitening
+import com.rocketgod.mayhem.core.analyzer.bestFrame
+import com.rocketgod.mayhem.core.analyzer.bytesOf
+import com.rocketgod.mayhem.core.analyzer.checkOf
+import com.rocketgod.mayhem.core.analyzer.checkSpecs
+import com.rocketgod.mayhem.core.analyzer.decodeBundle
+import com.rocketgod.mayhem.core.analyzer.demodToAudio
+import com.rocketgod.mayhem.core.analyzer.dewhiten
+import com.rocketgod.mayhem.core.analyzer.diffProtocols
+import com.rocketgod.mayhem.core.analyzer.encodeBurst
+import com.rocketgod.mayhem.core.analyzer.encodeF
+import com.rocketgod.mayhem.core.analyzer.exportName
+import com.rocketgod.mayhem.core.analyzer.flexSpec
+import com.rocketgod.mayhem.core.analyzer.frameRows
+import com.rocketgod.mayhem.core.analyzer.hexDiff
+import com.rocketgod.mayhem.core.analyzer.i8ToF
+import com.rocketgod.mayhem.core.analyzer.pairBursts
+import com.rocketgod.mayhem.core.analyzer.rowsCsv
+import com.rocketgod.mayhem.core.analyzer.rowsJson
+import com.rocketgod.mayhem.core.analyzer.setField
+import com.rocketgod.mayhem.core.analyzer.sigmfMeta
+import com.rocketgod.mayhem.core.analyzer.singleFrameCrc16
+import com.rocketgod.mayhem.core.analyzer.solveCheck
+import com.rocketgod.mayhem.core.analyzer.synthIq
+import com.rocketgod.mayhem.core.analyzer.synthesize
+import com.rocketgod.mayhem.core.analyzer.tarOf
+import com.rocketgod.mayhem.core.analyzer.timingOf
+import com.rocketgod.mayhem.core.analyzer.toCs8
+import com.rocketgod.mayhem.core.analyzer.toSub
+import com.rocketgod.mayhem.core.analyzer.toWav
+import com.rocketgod.mayhem.core.analyzer.whitenStart
+import com.rocketgod.mayhem.core.analyzer.whitenStarts
 import com.rocketgod.mayhem.core.r433.Devices
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -173,10 +213,11 @@ import kotlin.math.roundToInt
 
 private fun fmt(f: String, vararg a: Any?) = String.format(Locale.US, f, *a)
 private fun mhzOf(hz: Double) = fmt("%.3f MHz", hz / 1e6)
-private val CODING_LABEL = mapOf(Coding.NRZ to "NRZ", Coding.Manchester to "MANCH", Coding.PWM to "PWM", Coding.PPM to "PPM")
+internal val CODING_LABEL = mapOf(Coding.NRZ to "NRZ", Coding.Manchester to "MANCH", Coding.PWM to "PWM", Coding.PPM to "PPM",
+    Coding.DiffManchester to "DIFF M", Coding.Miller to "MILLER", Coding.BiphaseMark to "BI-M", Coding.BiphaseSpace to "BI-S")
 private fun rateLabel(bps: Double) = if (bps >= 1000) fmt("%.2f kbit/s", bps / 1000) else fmt("%.0f bit/s", bps)
 private fun group8(bits: String) = bits.chunked(8).joinToString(" ")
-private fun modColor(m: Mod): Color = when (m) { Mod.OOK -> Color(0xFFFFB020); Mod.ASK -> Color(0xFFB48CFF); Mod.FSK -> Color(0xFF3FD0C9) }
+private fun modColor(m: Mod): Color = when (m) { Mod.OOK -> Color(0xFFFFB020); Mod.ASK -> Color(0xFFB48CFF); Mod.FSK, Mod.FSK4 -> Color(0xFF3FD0C9); Mod.BPSK, Mod.DBPSK -> Color(0xFFFF6FAE) }
 
 /** Field colors by kind: preamble gray, sync blue, ID green, counter orange, CRC red, data purple. */
 private fun kindColor(k: FieldKind): Color = when (k) {
@@ -219,6 +260,10 @@ internal object UiState {
     var listFull by mutableStateOf(false)
     var showFilter by mutableStateOf(false)
     var showProtocols by mutableStateOf(false)
+    /** The pop-up row under the buttons: the frames table's choices. */
+    var table by mutableStateOf(false)
+    /** DIFF, full screen. */
+    var diff by mutableStateOf(false)
 }
 
 @Composable
@@ -247,15 +292,23 @@ fun AnalyzerScreen(accent: Color) {
     // a press opens straight on its best frame's full view; its other frames are a strip along the top of it
     fun openTransmission(t: Transmission) { comparing = false; if (t.ids.size == 1) { openTx = 0; sel = t.id } else { openTx = t.id; sel = repOf(t.ids.mapNotNull { byId[it] }).b.id } }
 
-    // import: any file the document picker offers; the rate comes from its name, as on the web
-    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) kotlin.concurrent.thread(isDaemon = true, name = "analyzer-import") {
-            val name = displayName(ctx, uri)
-            val bytes = runCatching { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-            if (bytes == null) android.os.Handler(android.os.Looper.getMainLooper()).post { Toast.makeText(ctx, "Could not read $name", Toast.LENGTH_LONG).show() }
-            else Analyzer.import(name, bytes)
+    LaunchedEffect(Unit) { AnFiles.init(ctx) }
+    // import: any files the document picker offers, several at once. Recordings open in the files panel (read a window
+    // at a time); sessions and Flipper files are read whole, as before
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val rest = AnFiles.open(ctx, uris)
+        if (rest.isNotEmpty()) kotlin.concurrent.thread(isDaemon = true, name = "analyzer-import") {
+            for ((uri, name) in rest) {
+                val bytes = runCatching { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                if (bytes == null) android.os.Handler(android.os.Looper.getMainLooper()).post { Toast.makeText(ctx, "Could not read $name", Toast.LENGTH_LONG).show() }
+                else Analyzer.import(name, bytes)
+            }
         }
     }
+    // the burst ANALYZE asked for opens as it arrives
+    val openReq = AnFiles.openReq
+    LaunchedEffect(openReq) { if (openReq != 0) { comparing = false; openTx = 0; sel = openReq } }
     var pending by remember { mutableStateOf<PendingSave?>(null) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val p = pending; pending = null
@@ -313,16 +366,20 @@ fun AnalyzerScreen(accent: Color) {
                 // first in the row, so it is always in reach: the list full screen, and back to the waterfall
                 ToggleBox("FULL LIST", UiState.listFull, accent, Modifier.fillMaxHeight()) { UiState.listFull = !UiState.listFull }
                 ToggleBox("CAPTURE", capturing, accent, Modifier.fillMaxHeight()) { Analyzer.setCapturing(!capturing) }
-                ToggleBox("IMPORT", false, accent, Modifier.fillMaxHeight()) { runCatching { importer.launch(arrayOf("*/*")) } }
+                ToggleBox("IMPORT", false, accent, Modifier.fillMaxHeight()) { runCatching { importer.launch(IMPORT_TYPES) } }
                 ToggleBox("FILTER", UiState.showFilter, accent, Modifier.fillMaxHeight()) { UiState.showFilter = !UiState.showFilter }
                 ToggleBox("★ STARRED", UiState.starredOnly, accent, Modifier.fillMaxHeight()) { UiState.starredOnly = !UiState.starredOnly }
                 ToggleBox("PROTOCOLS${if (protocols.isNotEmpty()) " ${protocols.size}" else ""}", UiState.showProtocols, accent, Modifier.fillMaxHeight()) { UiState.showProtocols = !UiState.showProtocols }
                 ToggleBox("EXPORT SESSION", false, accent, Modifier.fillMaxHeight(), dim = bursts.isEmpty() && protocols.isEmpty()) {
                     if (bursts.isNotEmpty() || protocols.isNotEmpty()) save(Analyzer.sessionName(), Analyzer.exportSession())
                 }
+                ToggleBox("FRAMES TABLE", UiState.table, accent, Modifier.fillMaxHeight()) { UiState.table = !UiState.table }
+                ToggleBox("DIFF", UiState.diff, accent, Modifier.fillMaxHeight()) { UiState.diff = true }
                 IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Analyzer.clear(); if (Analyzer.bursts.value.none { it.b.id == sel || it.b.id == openTx }) { sel = 0; openTx = 0; comparing = false } }
             }
             if (UiState.showFilter) FilterRow(accent)
+            if (UiState.table) FramesTableRow(bursts, protocols, accent, save)
+            FilesPanel(accent, Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.34f).dp))
             if (UiState.showProtocols) ProtocolList(protocols, accent)
             StatusLines(stats, freq, capturing, bursts, txs.size, note, filtered)
         }
@@ -331,6 +388,8 @@ fun AnalyzerScreen(accent: Color) {
             TransmissionCards(shown, byId, meta, protocols, if (openTx != 0) openTx else sel, UiState.starredOnly, Modifier.fillMaxSize()) { openTransmission(it) }
         }
     }
+    if (AnFiles.fv != 0) FileViewDialog(accent)
+    if (UiState.diff) DiffDialog(protocols, bursts, accent) { UiState.diff = false }
     val members = opened?.ids?.mapNotNull { byId[it] } ?: emptyList()
     if (picked != null || (opened != null && members.isNotEmpty())) {
         val c = modColor((picked ?: repOf(members)).auto.mod)
@@ -351,10 +410,10 @@ fun AnalyzerScreen(accent: Color) {
                     picked != null -> BurstDetail(picked, meta[picked.b.id] ?: BurstMeta(), protocols, c, save, onCompare = { comparing = true }, onClose = closeAll,
                         onBack = null,
                         frames = if (opened != null && members.size > 1) members else null, onFrame = { sel = it }, onCompareAll = { sel = 0; comparing = true },
-                        onTx = { a ->
+                        onTx = { a, pulses ->
                             // closed first: Transmit takes the screen, and the burst must not reopen on the way back
                             val keep = sel; val keepTx = openTx; sel = 0; openTx = 0; comparing = false
-                            val why = Analyzer.sendToTx(picked, a)
+                            val why = if (pulses != null) Analyzer.sendToTx(picked, a, pulses) else Analyzer.sendToTx(picked, a)
                             if (why != null) { sel = keep; openTx = keepTx; Toast.makeText(ctx, why, Toast.LENGTH_LONG).show() }
                         })
                     opened != null -> TransmissionView(opened, members, meta, protocols, c, onCompare = { comparing = true }, onClose = closeAll) { sel = it }
@@ -391,11 +450,6 @@ private fun similarTo(sel: AnBurst, bursts: List<AnBurst>): List<AnBurst> {
 }
 
 private fun Double.roundToLong(): Long = Math.round(this)
-
-private fun displayName(ctx: Context, uri: Uri): String =
-    runCatching {
-        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "import.cu8"
 
 @Composable
 private fun StatusLines(s: com.rocketgod.mayhem.core.analyzer.AnalyzerStats?, center: Long, capturing: Boolean, bursts: List<AnBurst>, nTx: Int, note: String, filtered: Int) {
@@ -615,7 +669,7 @@ private fun BurstCard(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, selec
     val a = x.auto
     val c = modColor(a.mod)
     val proto = remember(x, protocols) { Analyzer.recognized(x, protocols) }
-    val big = if (a.frames.isNotEmpty()) "${a.mod} · ${a.coding.name.uppercase()}" else if (a.mod == Mod.OOK && a.why.startsWith("a plain")) "CARRIER" else a.mod.name
+    val big = if (a.frames.isNotEmpty()) "${a.mod} · ${a.coding.name.uppercase()}" else if (a.mod == Mod.OOK && a.why.startsWith("a plain")) "CARRIER" else a.mod.label
     val sub = if (a.frames.isNotEmpty()) "${rateLabel(a.baud)} · ${x.best.length} bits${if (a.frames.size > 1) " · ${a.frames.size} frames" else ""}" else a.why
     val shape = RoundedCornerShape(d.dp(14f))
     Column(Modifier.fillMaxWidth().clip(shape)
@@ -727,7 +781,7 @@ private fun charsOf(fmtI: Int, b0: Int, b1: Int): Pair<Int, Int> = when (fmtI) {
 
 @Composable
 private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: Color, save: (String, ByteArray) -> Unit,
-                        onCompare: () -> Unit, onClose: () -> Unit, onBack: (() -> Unit)?, onTx: (Analysis) -> Unit,
+                        onCompare: () -> Unit, onClose: () -> Unit, onBack: (() -> Unit)?, onTx: (Analysis, List<Int>?) -> Unit,
                         frames: List<AnBurst>? = null, onFrame: (Int) -> Unit = {}, onCompareAll: () -> Unit = {}) {
     val d = rememberDims()
     val b = x.b
@@ -745,7 +799,7 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
     val a: Analysis = remember(b.id, o, selOnly, pick) {
         val p = pick
         val oo = if (selOnly && p != null) o.copy(from = p.first.toDouble(), to = p.second.toDouble()) else o
-        if (oo == Overrides()) x.auto else analyze(b.env, b.fm, b.n, b.rate, oo)
+        if (oo == Overrides()) x.auto else analyze(b.env, b.fm, b.n, b.rate, oo, b.iq)
     }
     fun setOver(f: (Overrides) -> Overrides) = Analyzer.setOver(b.id, f(o))
     val hlSpan = hl?.let { h -> a.frames.getOrNull(h.frame)?.let { spanOf(it, h.b0, h.b1) } }
@@ -771,7 +825,7 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
             ToggleBox("COMPARE", false, c, Modifier.weight(1f).fillMaxHeight()) { onCompare() }
             // no Transmit to send to on a radio that hides it (an RTL-SDR)
             if (!com.rocketgod.mayhem.core.AppVisibility.hidden(com.rocketgod.mayhem.core.MayhemApp.TRANSMIT, txKind))
-                ToggleBox("SEND TO TX", false, Palette.danger, Modifier.weight(1f).fillMaxHeight(), dim = a.runs.isEmpty()) { if (a.runs.isNotEmpty()) onTx(a) }
+                ToggleBox("SEND TO TX", false, Palette.danger, Modifier.weight(1f).fillMaxHeight(), dim = a.runs.isEmpty()) { if (a.runs.isNotEmpty()) onTx(a, null) }
         }
         // every frame of the press this one belongs to: tap one to read it, or compare them all
         if (frames != null) ChipRow {
@@ -841,13 +895,22 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
                 if (ts.curA != null) ToggleBox("CLEAR CURSORS", false, c) { ts.curA = null; ts.curB = null; ts.cross = null }
             }
             Section("DEMODULATION", c) {
+            // two rows each, so every choice fits a phone: the kinds worked out, then the ones picked by hand
             CtlRow("MOD") {
-                val opts = listOf<Mod?>(null) + MODS
-                SegBar(opts.map { it?.name ?: "AUTO" }, opts.indexOf(o.mod), c, Modifier.weight(1f)) { i -> setOver { it.copy(mod = opts[i], thr = null) } }
+                val opts = listOf<Mod?>(null) + MODS.take(3)
+                SegBar(opts.map { it?.label ?: "AUTO" }, opts.indexOf(o.mod), c, Modifier.weight(1f)) { i -> setOver { it.copy(mod = opts[i], thr = null) } }
+            }
+            CtlRow("") {
+                val opts = MODS.drop(3)
+                SegBar(opts.map { it.label }, opts.indexOf(o.mod), c, Modifier.weight(1f)) { i -> setOver { it.copy(mod = opts[i], thr = null) } }
             }
             CtlRow("CODING") {
-                val opts = listOf<Coding?>(null) + CODINGS
+                val opts = listOf<Coding?>(null) + CODINGS.take(4)
                 SegBar(opts.map { if (it == null) "AUTO" else CODING_LABEL.getValue(it) }, opts.indexOf(o.coding), c, Modifier.weight(1f)) { i -> setOver { it.copy(coding = opts[i]) } }
+            }
+            CtlRow("") {
+                val opts = CODINGS.drop(4)
+                SegBar(opts.map { CODING_LABEL.getValue(it) }, opts.indexOf(o.coding), c, Modifier.weight(1f)) { i -> setOver { it.copy(coding = opts[i]) } }
             }
             CtlRow("SYMBOL") {
                 ToggleBox("−", false, c, Modifier.fillMaxHeight()) { setOver { it.copy(symUs = a.symUs / 1.05) } }
@@ -867,9 +930,21 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
                 ToggleBox("INVERT", o.invert, c, Modifier.fillMaxHeight()) { setOver { it.copy(invert = !it.invert) } }
                 ToggleBox("SELECTION ONLY", selOnly, c, Modifier.fillMaxHeight()) { UiState.selOnly = !selOnly }
             }
+            WhitenRows(x, a, o, m.edited, c) { f -> setOver(f) }
             }
-            val why = "${a.mod} (${a.why}) · ${a.coding} · symbol ${fmt("%.1f", a.symUs)} µs · ${rateLabel(a.baud)}" + if (a.mod == Mod.FSK) fmt(" · shift %.1f kHz", a.shiftHz / 1e3) else ""
+            val why = "${if (a.gauss) "GFSK" else a.mod.label} (${a.why}${if (a.gauss) ", Gaussian-shaped tone changes" else ""}) · ${a.coding} · symbol ${fmt("%.1f", a.symUs)} µs · ${rateLabel(a.baud)}" +
+                (if (a.mod == Mod.FSK || a.mod == Mod.FSK4) fmt(" · shift %.1f kHz", a.shiftHz / 1e3) else "") + (a.carrierHz?.let { fmt(" · carrier %.2f kHz", it / 1e3) } ?: "")
             Text(why, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
+            // the reading as an rtl_433 flex decoder line, to paste after rtl_433
+            val flex = remember(a, m.name) { flexSpec(a, b.rate, m.name.ifEmpty { Analyzer.recognized(x, protocols)?.protocol?.name ?: "analyzer_${b.id}" }, b.env) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                Text("RTL_433 FLEX", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
+                if (flex != null) {
+                    SelectionContainer(Modifier.weight(1f)) { Text(flex, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f)) }
+                    Text("COPY", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f),
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { copy(flex) }.padding(horizontal = d.dp(8f), vertical = d.dp(2f)))
+                } else Text("no flex equivalent for ${a.mod.label} ${CODING_LABEL.getValue(a.coding)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+            }
             val fit = meas.fit
             if (fit.runs > 0) Text(fmt("symbol %.1f µs ± %.1f%% over %d runs · %s", fit.symUs, fit.errPct, fit.runs, rateLabel(fit.baud)), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
             if (a.runs.size > 2) {
@@ -883,6 +958,7 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
             }
             Section("FRAMES", c, copyText = { copy(framesCsv(meas.segs)) }) { FramesPanel(meas.segs) }
             Section("LEVELS", c, copyText = { copy(levelsText(a, meas.lv)) }) { LevelsPanel(a, meas.lv, c) }
+            Section("GENERATOR · EDIT AND SEND", c, startOpen = false) { GeneratorPanel(x, a, m, protocols, c, save, onTx) }
             ToggleBox("SELECTION .CSV", false, c) {
                 val (s0, s1) = pick ?: (ts.a0 to ts.a1)
                 save(Analyzer.nameFor(x, "csv").replace(".csv", "_${s0}-${s1}.csv"),
@@ -900,6 +976,12 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
                 ToggleBox(".CU8", false, c, Modifier.fillMaxHeight()) { save(Analyzer.nameFor(x, "cu8"), Analyzer.cu8(x)) }
                 ToggleBox(".CS8", false, c, Modifier.fillMaxHeight()) { save(Analyzer.nameFor(x, "cs8"), Analyzer.cs8(x)) }
                 ToggleBox(".SUB", false, c, Modifier.fillMaxHeight(), dim = a.runs.isEmpty()) { if (a.runs.isNotEmpty()) save(Analyzer.nameFor(x, "sub"), Analyzer.sub(x, a)) }
+            }
+            // the further formats: raw layouts, WAV I/Q, SigMF, or sound
+            CtlRow("") {
+                var more by remember { mutableStateOf(MORE_EXPORTS[0]) }
+                PickBox(more.second, c, MORE_EXPORTS.map { it.second }, Modifier.fillMaxHeight()) { more = MORE_EXPORTS[it] }
+                ToggleBox("SAVE", false, c, Modifier.fillMaxHeight()) { exportMore(x, a, m, more.first, save) }
             }
             Text(fmt("%.0f kHz I/Q, %d samples", b.rate / 1e3, b.n), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
@@ -929,9 +1011,9 @@ private fun ChipRow(content: @Composable RowScope.() -> Unit) {
 
 /** A collapsible panel with an optional COPY. */
 @Composable
-private fun Section(title: String, c: Color, copyText: (() -> Unit)? = null, content: @Composable () -> Unit) {
+private fun Section(title: String, c: Color, copyText: (() -> Unit)? = null, startOpen: Boolean? = null, content: @Composable () -> Unit) {
     val d = rememberDims()
-    val open = UiState.open[title] ?: (d.wide || title == "DEMODULATION")
+    val open = UiState.open[title] ?: startOpen ?: (d.wide || title == "DEMODULATION")
     Column(Modifier.fillMaxWidth().panel(if (open) c.copy(alpha = 0.5f) else Palette.line).padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         Row(Modifier.fillMaxWidth().clickable { UiState.open[title] = !open }, verticalAlignment = Alignment.CenterVertically) {
             Text((if (open) "▾ " else "▸ ") + title, color = if (open) c else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, modifier = Modifier.weight(1f))
@@ -1069,7 +1151,7 @@ private fun valueAt(b: com.rocketgod.mayhem.core.analyzer.Burst, view: Int, s: I
 private fun ProtocolFields(a: Analysis, protocols: List<Protocol>) {
     val d = rememberDims()
     val f = bestOf(a) ?: return
-    val hit = remember(f.bits, protocols, a.mod, a.coding) { recognize(protocols, f.bits, a.mod.name, a.coding.name) } ?: return
+    val hit = remember(f.bits, protocols, a.mod, a.coding) { recognize(protocols, f.bits, a.mod.label, a.coding.name) } ?: return
     val p = hit.protocol
     val holds = checkHolds(p, f.bits, hit.start)
     Column(Modifier.fillMaxWidth().panel(Palette.accent2.copy(alpha = 0.6f)).padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
@@ -1184,7 +1266,15 @@ private val leftOut = mutableStateMapOf<Int, Boolean>()
 private object CompareState {
     val fields = mutableStateMapOf<Int, List<Field>>()
     val checks = mutableStateMapOf<Int, CheckFound?>()
+    /** The whitening taken off every row, and which of the places it may start (see whitenStarts). */
+    val whiten = mutableStateMapOf<Int, Whitening?>()
+    val whitenAt = mutableStateMapOf<Int, Int>()
+    /** The models the checksum solver found. */
+    val solved = mutableStateMapOf<Int, List<Solved>?>()
 }
+
+/** A frame as COMPARE lines it up: its bits, dewhitened when a whitening is picked. */
+private fun cmpBits(x: AnBurst, w: Whitening?, at: Int): String = if (w == null) x.best else dewhiten(x.best, w, whitenStarts(x.best).getOrNull(at) ?: whitenStart(x.best))
 
 /**
  * The repeats of the selected burst lined up bit by bit: each one's longest frame, read with its own auto settings,
@@ -1194,8 +1284,11 @@ private object CompareState {
 private fun ComparePanel(sel: AnBurst, group: List<AnBurst>, protocols: List<Protocol>, c: Color, onBack: () -> Unit, onClose: () -> Unit, title: String? = null) {
     val d = rememberDims()
     val rows = group.filter { leftOut[it.b.id] != true || it.b.id == sel.b.id }
-    val al = remember(rows) { align(rows.map { it.best }) }
     val id = sel.b.id
+    val ctx = LocalContext.current
+    val cw = CompareState.whiten[id]; val cwAt = CompareState.whitenAt[id] ?: 0
+    val al = remember(rows, cw, cwAt) { align(rows.map { cmpBits(it, cw, cwAt) }) }
+    val solved = CompareState.solved[id]
     // a burst that is a saved protocol starts with that protocol's fields
     if (CompareState.fields[id] == null) {
         val rec = Analyzer.recognized(sel, protocols)
@@ -1219,12 +1312,47 @@ private fun ComparePanel(sel: AnBurst, group: List<AnBurst>, protocols: List<Pro
         } else {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 ToggleBox("SUGGEST", false, c, Modifier.fillMaxHeight()) {
-                    val sg = suggest(al)
-                    CompareState.fields[id] = sg.fields; CompareState.checks[id] = sg.check
+                    var sg = suggest(al)
+                    // nothing holds on the raw bits: try them dewhitened, and keep the whitening that makes a check hold
+                    if (sg.check == null && cw == null) {
+                        search@ for (at in 0 until 4) for (kind in WHITENINGS) {
+                            val s2 = suggest(align(rows.map { cmpBits(it, kind, at) }))
+                            val ck = s2.check
+                            if (ck != null) {
+                                sg = s2; CompareState.whiten[id] = kind; CompareState.whitenAt[id] = at
+                                Toast.makeText(ctx, "${whitenLabel(kind)} DEWHITENING, ${ck.name.substringBefore(" (")} HOLDS", Toast.LENGTH_LONG).show()
+                                break@search
+                            }
+                        }
+                    }
+                    CompareState.fields[id] = sg.fields; CompareState.checks[id] = sg.check; CompareState.solved[id] = null
+                }
+                ToggleBox("SOLVE CHECK", false, c, Modifier.fillMaxHeight()) {
+                    val f = fields.firstOrNull { it.kind == FieldKind.Crc }
+                    val w = if (f != null) f.to - f.from else 0
+                    if (f == null || (w != 8 && w != 16) || f.from % 8 != 0) {
+                        Toast.makeText(ctx, "Mark the checksum first, drag across its 8 or 16 bits (on a byte boundary from the data start) and name it with kind crc.", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(ctx, "SOLVING…", Toast.LENGTH_SHORT).show()
+                        val byteRows = fromStart(al, dataStart(al)).map { bytesOf(it) }
+                        kotlin.concurrent.thread(isDaemon = true, name = "analyzer-solve") {
+                            val got = solveCheck(byteRows, f.from / 8, w)
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                CompareState.solved[id] = got
+                                Toast.makeText(ctx, if (got.isNotEmpty()) (if (got.size == 1) "1 MODEL HOLDS" else "${got.size} MODELS HOLD") else "NOTHING HOLDS, check the field or capture more frames", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
                 }
                 ToggleBox("CLEAR FIELDS", false, c, Modifier.fillMaxHeight(), dim = fields.isEmpty()) { CompareState.fields[id] = emptyList(); CompareState.checks[id] = null }
             }
-            AlignedRows(al, rows, sel.b.id, c, fields, check) { CompareState.fields[id] = it }
+            // take whitening off every frame
+            val wopts = listOf<Whitening?>(null) + WHITENINGS
+            SegBar(wopts.map { if (it == null) "RAW" else whitenLabel(it) }, wopts.indexOf(cw), c) { i -> CompareState.whiten[id] = wopts[i]; CompareState.whitenAt[id] = 0; CompareState.solved[id] = null }
+            AlignedRows(al, rows, sel.b.id, c, fields, check, extra = {
+                if (cw != null) Text("BITS SHOWN DEWHITENED (${whitenLabel(cw)}) after the training run and a ${if (cwAt < 2) 16 else 32}-bit sync", color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
+                if (solved != null) SolverBlock(solved, rows.size, c) { m -> CompareState.checks[id] = CheckFound(m.name, CheckSpec(CheckKind.Crc, m.width, m.poly, m.init, m.refl, m.xorout), m.from, m.to, m.at, m.little) }
+            }) { CompareState.fields[id] = it }
             SaveProtocol(sel, al, fields, check, protocols, c)
         }
         val out = group.filter { leftOut[it.b.id] == true && it.b.id != sel.b.id }
@@ -1261,7 +1389,7 @@ private fun SaveProtocol(sel: AnBurst, al: BitAlignment, fields: List<Field>, ch
         ToggleBox("SAVE", false, Palette.accent2) {
             val n = name.trim()
             if (n.isNotEmpty()) {
-                Analyzer.saveProtocol(Protocol(n, sync, sel.auto.mod.name, sel.auto.coding.name, sel.auto.symUs,
+                Analyzer.saveProtocol(Protocol(n, sync, sel.auto.mod.label, sel.auto.coding.name, sel.auto.symUs,
                     fields.map { it.copy(from = it.from - base, to = it.to - base) }, if (base == 0) check else null))
                 asking = false
             }
@@ -1270,7 +1398,7 @@ private fun SaveProtocol(sel: AnBurst, al: BitAlignment, fields: List<Field>, ch
 }
 
 @Composable
-private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Color, fields: List<Field>, check: CheckFound?, onFields: (List<Field>) -> Unit) {
+private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Color, fields: List<Field>, check: CheckFound?, extra: @Composable () -> Unit = {}, onFields: (List<Field>) -> Unit) {
     val d = rememberDims()
     val pre = al.preamble; val sync = al.sync
     val start = dataStart(al)
@@ -1282,6 +1410,7 @@ private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Co
         Text("${check.name} over bytes ${check.from}–${check.to - 1} ${if (holds) "✓" else "✗"}", color = if (holds) Palette.ok else Palette.danger,
             fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
     }
+    extra()
     // the segment bar: fixed and changing stretches, with their lengths where there is room
     val total = max(1, al.segments.sumOf { it.to - it.from })
     if (al.segments.isNotEmpty()) Row(Modifier.fillMaxWidth().height(d.dp(18f)).clip(RoundedCornerShape(4.dp)), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -1424,3 +1553,327 @@ private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Co
         color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
 }
 
+
+// ---- whitening, the generator and the further exports --------------------------------------------------------------
+
+private fun whitenLabel(w: Whitening?): String = when (w) { null -> "OFF"; Whitening.PN9 -> "PN9"; Whitening.CCITT7 -> "CCITT 7" }
+
+/** What dewhitening finds on one frame when the raw bits hold no check: a 16-bit CRC only (see singleFrameCrc16). */
+private class WhitenFound(val kind: Whitening, val name: String, val from: Int)
+private fun whitenOf(o: Overrides, a: Analysis): WhitenFound? {
+    val bits = bestFrame(a.frames)
+    if (o.whiten != null || bits.length < 48) return null
+    val specs = checkSpecs()
+    // each place the whitening may start (see whitenStarts), each kind; only when the raw bits hold no check there
+    for (from in whitenStarts(bits)) {
+        if (singleFrameCrc16(bytesOf(bits.substring(from)), specs) != null) continue
+        for (kind in WHITENINGS) { val c = singleFrameCrc16(bytesOf(dewhiten(bits, kind, from).substring(from)), specs); if (c != null) return WhitenFound(kind, c.name, from) }
+    }
+    return null
+}
+
+/** WHITEN: off, PN9 or CCITT 7, from which bit (or AUTO: after the training run and the sync), and what trying them found. */
+@Composable
+private fun WhitenRows(x: AnBurst, a: Analysis, o: Overrides, edited: String?, c: Color, setOver: ((Overrides) -> Overrides) -> Unit) {
+    val d = rememberDims()
+    CtlRow("WHITEN") {
+        val opts = listOf<Whitening?>(null) + WHITENINGS
+        SegBar(opts.map { whitenLabel(it) }, opts.indexOf(o.whiten), c, Modifier.weight(1f)) { i -> setOver { it.copy(whiten = opts[i]) } }
+    }
+    CtlRow("") {
+        val on = o.whiten != null
+        fun step(k: Int) { if (!on) return; val cur = o.whitenFrom ?: whitenStart(edited ?: bestFrame(a.frames)); setOver { it.copy(whitenFrom = max(0, cur + k)) } }
+        ToggleBox("−", false, c, Modifier.fillMaxHeight(), dim = !on) { step(-1) }
+        Text(if (o.whitenFrom != null) "from bit ${o.whitenFrom}" else "after the sync", color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
+            fontSize = d.sp(11f), maxLines = 1, modifier = Modifier.weight(1f))
+        ToggleBox("+", false, c, Modifier.fillMaxHeight(), dim = !on) { step(1) }
+        ToggleBox("AUTO", o.whitenFrom == null, c, Modifier.fillMaxHeight(), dim = !on) { if (on) setOver { it.copy(whitenFrom = null) } }
+    }
+    val wf = remember(x.b.id, o, a) { whitenOf(o, a) }
+    if (wf != null) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        Text("${whitenLabel(wf.kind)} WHITENING · once dewhitened, ${wf.name} holds", color = Palette.ok, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+        ToggleBox("APPLY", false, c, Modifier.fillMaxHeight()) { setOver { it.copy(whiten = wf.kind, whitenFrom = wf.from) } }
+    }
+}
+
+/** The timings the generator sends with, from the burst's own reading. */
+private fun genTiming(x: AnBurst, a: Analysis): GenTiming {
+    val t = timingOf(a, x.b.rate, x.b.env)
+    return GenTiming(a.symUs, t.markShort, t.markLong, (t.markShort + t.spaceLong + t.markLong + t.spaceShort) / 2, t.spaceShort, t.spaceLong, max(1, a.frames.size), if (t.frameGap != 0.0) t.frameGap else 10_000.0)
+}
+
+/** The generator's frame put back the way it was on the air: whitened again, inverted again. */
+private fun genAir(bits0: String, a: Analysis, o: Overrides): String {
+    var bits = bits0
+    if (o.whiten != null) bits = dewhiten(bits, o.whiten, o.whitenFrom ?: whitenStart(bits))
+    if (a.invert) bits = bits.map { if (it == '0') '1' else if (it == '1') '0' else it }.joinToString("")
+    return bits
+}
+
+private fun isKeyed(m: Mod) = m == Mod.OOK || m == Mod.ASK || m == Mod.FSK
+
+/** The generator's frame as pulses, line coded with the burst's own coding and timing. */
+private fun genPulses(x: AnBurst, a: Analysis, o: Overrides, bits: String): List<Int> = encodeBurst(genAir(bits, a, o), a.coding, genTiming(x, a))
+
+/** The generator's frame as I/Q at 1 Msps: keyed codes through their pulses, 4FSK and phase keying directly (synthIq). */
+private fun genIq(x: AnBurst, a: Analysis, o: Overrides, bits: String): ByteArray {
+    if (isKeyed(a.mod)) return synthesize(genPulses(x, a, o, bits), a.mod == Mod.FSK)
+    val t = genTiming(x, a)
+    // 4FSK: the symbol carries two bits, and the reading's symbol is its length
+    return synthIq(genAir(bits, a, o), a.mod, a.symUs, t.repeats, t.gapUs, a.levels4?.let { lv -> DoubleArray(lv.size) { lv[it] / FM_SCALE * x.b.rate / (2 * PI) } })
+}
+
+/** GENERATOR · EDIT AND SEND: the frame (by field, or as hex), sent as a .sub, as I/Q, or to Transmit. */
+@Composable
+private fun GeneratorPanel(x: AnBurst, a: Analysis, m: BurstMeta, protocols: List<Protocol>, c: Color, save: (String, ByteArray) -> Unit, onTx: (Analysis, List<Int>?) -> Unit) {
+    val d = rememberDims()
+    val b = x.b
+    val o = Analyzer.over.collectAsState().value[b.id] ?: Overrides()
+    if (a.frames.isEmpty()) { Text("no frames to edit, read the burst to bits first", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f)); return }
+    val keyed = isKeyed(a.mod)
+    val bits = m.edited ?: bestFrame(a.frames)
+    val t = remember(a, b.id) { genTiming(x, a) }
+    val hit = remember(x, protocols) { Analyzer.recognized(x, protocols) }
+    val p = hit?.protocol
+    val chk = if (p?.check != null) checkHolds(p, bits, hit.start) else null
+    fun edit(next: String) = Analyzer.setMeta(b.id) { it.copy(edited = next) }
+    Text("SENT AS ${a.mod.label} · ${CODING_LABEL.getValue(a.coding)} · ${fmt("%.1f", a.symUs)} µs · ${t.repeats} time${if (t.repeats == 1) "" else "s"}" +
+        (if (t.repeats > 1) fmt(", %.1f ms apart", t.gapUs / 1000) else "") + (if (m.edited != null) " · EDITED" else "") + when (chk) { null -> ""; true -> " · CHECK ✓"; false -> " · CHECK ✗" },
+        color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
+    if (p != null) for (f in p.fields.filter { it.kind != FieldKind.Preamble }) {
+        var text by remember(b.id, f.name, m.edited == null) { mutableStateOf(fieldValue(bits, hit.start, f).split(' ')[0]) }
+        var bad by remember(b.id, f.name) { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            TxField(text, if (bad) Palette.danger else c, f.name.uppercase(Locale.US).take(10), Modifier.weight(1f)) { v ->
+                text = v
+                val next = setField(m.edited ?: bestFrame(a.frames), hit.start + f.from, hit.start + f.to, v)
+                bad = next == null
+                if (next != null) edit(next)
+            }
+            Text("${f.to - f.from} bit${if (f.to - f.from == 1) "" else "s"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+        }
+    }
+    var hex by remember(b.id, m.edited == null) { mutableStateOf(bitsToHex(bits)) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        TxField(hex, c, "FRAME", Modifier.weight(1f), kb = Kb.HEX, lines = 2) { v ->
+            hex = v
+            val orig = bestFrame(a.frames).let { if (m.edited != null) m.edited else it }
+            val digits = v.filter { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
+            val sb = StringBuilder(); for (ch in digits) sb.append(Integer.toBinaryString(Character.digit(ch, 16)).padStart(4, '0'))
+            // the hex shows whole digits: the frame keeps its own length (its last digit padded)
+            val all = sb.toString()
+            val keep = max(orig.length, min(all.length, orig.length + 4 * (digits.length - (orig.length + 3) / 4)))
+            val next = all.take(keep)
+            if (next.length >= 8) edit(next)
+        }
+        Text("${bits.length} bits, as hex", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+    }
+    val txKind by com.rocketgod.mayhem.core.Radio.kind.collectAsState()
+    val txShown = !com.rocketgod.mayhem.core.AppVisibility.hidden(com.rocketgod.mayhem.core.MayhemApp.TRANSMIT, txKind)
+    ChipRow {
+        Box(Modifier.width(d.dp(74f))) { RowLabel("SEND") }
+        if (p?.check != null) ToggleBox("FIX CHECK", false, c, Modifier.fillMaxHeight()) {
+            val ck = p.check
+            val bytes = bytesOf(bits.substring(min(bits.length, hit.start)))
+            if (ck.at + (ck.spec.width shr 3) <= bytes.size) {
+                val v = checkOf(ck.spec, bytes, ck.from, ck.to)
+                val w = ck.spec.width
+                val value = if (w == 16 && ck.little) ((v and 0xff) shl 8) or (v shr 8) else v
+                setField(bits, hit.start + ck.at * 8, hit.start + ck.at * 8 + w, Integer.toBinaryString(value).padStart(w, '0'))?.let { edit(it) }
+            }
+        }
+        ToggleBox("RESET", false, c, Modifier.fillMaxHeight(), dim = m.edited == null) { Analyzer.setMeta(b.id) { it.copy(edited = null) } }
+        if (keyed) ToggleBox(".SUB", false, c, Modifier.fillMaxHeight()) {
+            save(Analyzer.nameFor(x, "sub").replace(".sub", "_gen.sub"),
+                toSub(genPulses(x, a, o, bits), if (x.center != 0L) Analyzer.freqOf(x) else 433_920_000.0, a.mod == Mod.FSK, a.shiftHz).toByteArray(Charsets.UTF_8))
+        }
+        ToggleBox(".CS8", false, c, Modifier.fillMaxHeight()) { save(exportName(Analyzer.freqOf(x), 1e6, b.id, "cs8").replace(".cs8", "_gen.cs8"), toCs8(genIq(x, a, o, bits))) }
+        if (keyed && txShown) ToggleBox("SEND TO TX", false, Palette.danger, Modifier.fillMaxHeight()) { onTx(a, genPulses(x, a, o, bits)) }
+    }
+    if (!keyed) Text("${a.mod.label} goes out as I/Q only, a Flipper .sub and Transmit's replay key a carrier on and off or between two tones",
+        color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
+}
+
+/** The further export formats, as the web's select lists them. */
+private val MORE_EXPORTS = listOf("cs16" to ".CS16", "cu16" to ".CU16", "cf32" to ".CF32", "cf64" to ".CF64", "wav" to "WAV I/Q", "sigmf" to "SIGMF", "am" to "AUDIO AM", "fm" to "AUDIO FM")
+
+/** A burst in one of the further formats: raw layouts, WAV I/Q, SigMF, or sound. */
+private fun exportMore(x: AnBurst, a: Analysis, m: BurstMeta, kind: String, save: (String, ByteArray) -> Unit) {
+    val b = x.b
+    val hz = Analyzer.freqOf(x); val f = i8ToF(b.iq)
+    when (kind) {
+        "wav" -> save(exportName(hz, b.rate, b.id, "wav"), toWav(f, b.rate, 2, 16, if (x.center != 0L) hz else 0.0))
+        "am", "fm" -> save(exportName(hz, b.rate, b.id, "wav").replace(".wav", "_$kind.wav"), toWav(demodToAudio(f, b.rate, if (kind == "am") AudioMode.AM else AudioMode.FM), AUDIO_RATE, 1, 16))
+        "sigmf" -> {
+            val base = exportName(hz, b.rate, b.id, "sigmf").removeSuffix(".sigmf")
+            val bw = max(20_000.0, a.shiftHz * 1.6)
+            val label = "${if (a.gauss) "GFSK" else a.mod.label} ${a.coding} ${fmt("%.1f", a.symUs)} us${if (x.best.isNotEmpty()) " ${bitsToHex(x.best)}" else ""}${if (m.name.isNotEmpty()) " (${m.name})" else ""}"
+            val ann = Annotation(a.from.toLong(), max(1, a.to - a.from).toLong(), label, if (x.center != 0L) hz - bw / 2 else null, if (x.center != 0L) hz + bw / 2 else null)
+            val meta = sigmfMeta(IqFormat.CS8, b.rate, if (x.center != 0L) hz else 0.0, m.note.ifEmpty { m.name }.ifEmpty { "Analyzer burst" }, listOf(ann))
+            save("$base.sigmf", tarOf(listOf("$base/$base.sigmf-meta" to meta.toByteArray(Charsets.UTF_8), "$base/$base.sigmf-data" to toCs8(b.iq))))
+        }
+        else -> { val fm = IqFormat.of(kind) ?: return; save(exportName(hz, b.rate, b.id, fm.ext), encodeF(f, fm)) }
+    }
+}
+
+// ---- the frames table and DIFF ---------------------------------------------------------------------------------------
+
+/** Every frame of every kept burst, as the frames table holds them (each burst read with its own settings). */
+private fun tableRows(bursts: List<AnBurst>, protocols: List<Protocol>, overs: Map<Int, Overrides>): List<RowIn> = bursts.map { x ->
+    val b = x.b
+    val a = overs[b.id]?.let { analyze(b.env, b.fm, b.n, b.rate, it, b.iq) } ?: x.auto
+    val frames = a.frames.map { it.bits }
+    val p = Analyzer.recognized(x, protocols)?.protocol
+    val hits = if (p != null) frames.map { recognize(listOf(p), it, a.mod.label, a.coding.name) } else emptyList()
+    RowIn(b.id, b.wall, b.t, b.src, Analyzer.freqOf(x), if (a.gauss) "GFSK" else a.mod.label, a.coding.name, a.symUs, a.baud, frames,
+        a.frames.map { it.start / b.rate }, b.n / b.rate, p?.name,
+        if (p != null) frames.mapIndexed { i, bits -> val h = hits[i]; if (h != null) p.fields.associate { it.name to fieldValue(bits, h.start, it) } else emptyMap() } else null,
+        if (p != null) frames.mapIndexed { i, bits -> hits[i]?.let { checkHolds(p, bits, it.start) } } else null)
+}
+
+/** The frames table's row under the buttons: what it holds, and SAVE .CSV / .JSON. */
+@Composable
+private fun FramesTableRow(bursts: List<AnBurst>, protocols: List<Protocol>, accent: Color, save: (String, ByteArray) -> Unit) {
+    val d = rememberDims()
+    val frames = bursts.sumOf { it.auto.frames.size }
+    Row(Modifier.fillMaxWidth().panel(accent.copy(alpha = 0.5f)).padding(d.dp(8f)).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        Column(Modifier.weight(1f)) {
+            RowLabel("FRAMES TABLE")
+            Text("$frames frame${if (frames == 1) "" else "s"} of ${bursts.size} burst${if (bursts.size == 1) "" else "s"} · time, frequency, modulation, coding, symbol, bits, hex, fields, check",
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+        }
+        fun base() = "analyzer_frames_" + java.text.SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(java.util.Date())
+        ToggleBox("SAVE .CSV", false, accent, Modifier.fillMaxHeight(), dim = frames == 0) {
+            if (frames > 0) save("${base()}.csv", rowsCsv(frameRows(tableRows(bursts, protocols, Analyzer.over.value))).toByteArray(Charsets.UTF_8))
+        }
+        ToggleBox("SAVE .JSON", false, accent, Modifier.fillMaxHeight(), dim = frames == 0) {
+            if (frames > 0) save("${base()}.json", rowsJson(frameRows(tableRows(bursts, protocols, Analyzer.over.value))).toByteArray(Charsets.UTF_8))
+        }
+    }
+}
+
+/** A session read for DIFF: its name, protocols and bursts as DIFF compares them. */
+private class DiffSession(val name: String, val protocols: List<Protocol>, val bursts: List<SessionBurst>)
+
+private fun readDiffSession(name: String, bytes: ByteArray): DiffSession? {
+    val s = decodeBundle(bytes) ?: return null
+    val ps = s.meta.optJSONArray("protocols")
+    val protos = if (ps == null) emptyList() else (0 until ps.length()).mapNotNull { k -> ps.optJSONObject(k)?.let { runCatching { Protocol.fromJson(it) }.getOrNull() } }
+    val list = s.meta.optJSONArray("bursts")
+    val bursts = ArrayList<SessionBurst>()
+    if (list != null) for (k in 0 until list.length()) {
+        val o = list.optJSONObject(k) ?: continue
+        val arr = s.arrays.getOrNull(k) ?: continue
+        val n = arr.env.size
+        val a = analyze(arr.env, arr.fm, n, o.optDouble("rate", 250_000.0), Overrides(), arr.iq)
+        bursts.add(SessionBurst(o.optInt("id"), o.optString("name", ""), a.mod.label, a.coding.name, a.symUs, bestFrame(a.frames), o.optLong("center", 0L) + o.optDouble("hz", 0.0)))
+    }
+    return DiffSession(name, protos, bursts)
+}
+
+/** DIFF: two protocols, or two sessions, side by side, what differs lit. */
+@Composable
+private fun DiffDialog(protocols: List<Protocol>, bursts: List<AnBurst>, accent: Color, onClose: () -> Unit) {
+    val d = rememberDims()
+    val ctx = LocalContext.current
+    val meta by Analyzer.meta.collectAsState()
+    var mode by remember { mutableStateOf(0) }
+    var pa by remember { mutableStateOf(0) }
+    var pb by remember { mutableStateOf(min(1, max(0, protocols.size - 1))) }
+    var other by remember { mutableStateOf<Pair<DiffSession, DiffSession>?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val here = DiffSession("this session", protocols, bursts.map { x -> SessionBurst(x.b.id, meta[x.b.id]?.name ?: "", x.auto.mod.label, x.auto.coding.name, x.auto.symUs, x.best, Analyzer.freqOf(x)) })
+        kotlin.concurrent.thread(isDaemon = true, name = "analyzer-diff") {
+            val got = uris.take(2).mapNotNull { u -> runCatching { ctx.contentResolver.openInputStream(u)?.use { it.readBytes() } }.getOrNull()?.let { readDiffSession(displayNameOf(ctx, u), it) } }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (got.isEmpty()) Toast.makeText(ctx, "NOT A SESSION FILE", Toast.LENGTH_LONG).show()
+                else other = if (got.size == 2) got[0] to got[1] else here to got[0]
+            }
+        }
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
+        val shape = RoundedCornerShape(d.dp(14f))
+        Column(Modifier.fillMaxSize().padding(d.dp(4f)).clip(shape).background(Palette.paper).border(1.5.dp, accent.copy(alpha = 0.8f), shape).padding(d.dp(10f)),
+            verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                Column(Modifier.weight(1f)) {
+                    Text("DIFF", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
+                    Text("differences lit", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+                }
+                ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { onClose() }
+            }
+            SegBar(listOf("PROTOCOLS", "SESSIONS"), mode, accent) { mode = it }
+            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                val lit = Palette.accent2
+                @Composable fun cells(k: String, a: String, b: String, same: Boolean, w0: Float = 0.8f) {
+                    Row(Modifier.fillMaxWidth().background(if (same) Color.Transparent else lit.copy(alpha = 0.14f)).padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                        Text(k, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(w0))
+                        Text(a, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+                        Text(b, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+                    }
+                }
+                if (mode == 0) {
+                    if (protocols.size < 2) Text("save two protocols in COMPARE to set them side by side", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+                    else {
+                        val ia = pa.coerceIn(0, protocols.size - 1); val ib = pb.coerceIn(0, protocols.size - 1)
+                        CtlRow("A") { PickBox(protocols[ia].name, accent, protocols.map { it.name }, Modifier.fillMaxHeight()) { pa = it } }
+                        CtlRow("B") { PickBox(protocols[ib].name, accent, protocols.map { it.name }, Modifier.fillMaxHeight()) { pb = it } }
+                        cells("", "A", "B", true)
+                        for (r in diffProtocols(protocols[ia], protocols[ib])) cells(r.key, r.a, r.b, r.same)
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                        ToggleBox("PICK SESSION FILES", false, accent, Modifier.fillMaxHeight()) { runCatching { picker.launch(arrayOf("*/*")) } }
+                        Text("one file, compared with this session · two, with each other", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
+                    }
+                    other?.let { (sa, sb) ->
+                        Text("${sa.name} ↔ ${sb.name}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
+                        val na = sa.protocols.map { it.name }.toSet(); val nb = sb.protocols.map { it.name }.toSet()
+                        val names = (na + nb).toList()
+                        cells("PROTOCOL", "A", "B", true)
+                        if (names.isEmpty()) Text("no protocols", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+                        for (n in names) cells(n, if (n in na) "✓" else "-", if (n in nb) "✓" else "-", n in na && n in nb)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                            Text("A", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+                            Text("B", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+                        }
+                        for (p in pairBursts(sa.bursts, sb.bursts)) {
+                            val hd = if (p.a != null && p.b != null) hexDiff(p.a.bits, p.b.bits) else null
+                            @Composable fun side(x: SessionBurst?, marks: List<Int>, mod: Modifier) {
+                                Column(mod) {
+                                    if (x == null) { Text("-", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f)); return@Column }
+                                    Text("#${x.id}${if (x.name.isNotEmpty()) " ${x.name}" else ""}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
+                                    Text("${x.mod} · ${x.coding} · ${fmt("%.0f", x.symUs)} µs", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                                    val set = marks.toSet(); val h = bitsToHex(x.bits)
+                                    Text(buildAnnotatedString { h.forEachIndexed { i, ch -> if (i in set) withStyle(SpanStyle(color = lit, fontWeight = FontWeight.Bold)) { append(ch) } else append(ch) } },
+                                        color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().background(if (p.same) Color.Transparent else lit.copy(alpha = 0.10f)).padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                                side(p.a, hd?.a ?: emptyList(), Modifier.weight(1f))
+                                side(p.b, hd?.b ?: emptyList(), Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The checksum solver's answer: every model that holds on all the frames, a CRC usable as the compare's check. */
+@Composable
+private fun SolverBlock(solved: List<Solved>, rows: Int, c: Color, onUse: (Solved) -> Unit) {
+    val d = rememberDims()
+    Column(Modifier.fillMaxWidth().panel(Palette.accent2.copy(alpha = 0.6f)).padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+        Text("SOLVER · " + if (solved.isNotEmpty()) "${if (solved.size == 1) "1 model holds" else "${solved.size} models hold"} on all $rows frames${if (solved.size > 3) ", capture more frames to narrow them" else ""}" else "nothing holds on every frame",
+            color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
+        for (m in solved) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            Text(m.name + (if (m.kind == "crc") " over bytes ${m.from}–${m.to - 1}" else "") + (if (m.width == 16) (if (m.little) ", low byte first" else ", high byte first") else ""),
+                color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+            if (m.kind == "crc") ToggleBox("USE", false, c, Modifier.fillMaxHeight()) { onUse(m) }
+        }
+    }
+}

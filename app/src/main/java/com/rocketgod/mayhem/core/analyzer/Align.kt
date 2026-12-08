@@ -101,6 +101,22 @@ private fun trainingRun(c: String, from: Int, to: Int): Int {
     return max(alt, same) + 1 - from
 }
 
+/**
+ * Whether the data starts one bit before column `e` rather than on it: a common check holds on the frames read from
+ * there and not from `e`, or, with no check either way, most frames end a whole number of bytes from there and
+ * fewer from `e` (a sync word, its payload and its check are whole bytes).
+ */
+private fun syncLeadsEarly(rows: List<AlignedRow>, e: Int): Boolean {
+    val reach = rows.filter { it.shift <= e - 1 }
+    if (reach.size < 2) return false
+    val late = reach.map { it.bits.substring(min(it.bits.length, e - it.shift)) }
+    val early = reach.map { it.bits.substring(min(it.bits.length, e - 1 - it.shift)) }
+    if (findCheck(late) != null) return false
+    if (findCheck(early) != null) return true
+    val w = early.count { it.length % 8 == 0 }
+    return w >= 2 && 2 * w > reach.size && w > late.count { it.length % 8 == 0 }
+}
+
 /** Line up the frames. The one of median length is the reference; the rest are slid against it up to `maxShift` bits either way. */
 fun align(frames: List<String>, maxShift: Int = 64): Alignment {
     if (frames.isEmpty()) return Alignment(emptyList(), 0, IntArray(0), "", null, null, emptyList(), 0, 0)
@@ -136,6 +152,13 @@ fun align(frames: List<String>, maxShift: Int = 64): Alignment {
         var k = 0; while (k < len && state[s + k] == 1) k++
         len = k
         if (len >= 8 && (preamble == null || len > preamble.second - preamble.first)) preamble = s to s + len
+    }
+    // an alternating run that ends on a repeated bit (…0101 1…) leaves one bit in doubt: the sync word may start on
+    // the repeat (0x55 then 0xD3) or one bit before it, its first bit carrying the alternation on (0xAA then 0xD3)
+    val pre = preamble
+    if (pre != null) {
+        val e = pre.second
+        if (e - pre.first > 8 && e < c1 && state[e] == 1 && consensus[e] == consensus[e - 1] && consensus[e - 1] != consensus[e - 2] && syncLeadsEarly(rows, e)) preamble = pre.first to e - 1
     }
     // the sync word: the fixed run straight after the preamble (or the first fixed run of 8 or more)
     var sync: SyncWord? = null

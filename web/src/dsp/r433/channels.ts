@@ -97,6 +97,15 @@ export class BurstChannels {
 
   constructor(private readonly onChannel: ChannelSink, private readonly onEnd: ChannelEnd) {}
 
+  /**
+   * How many samples at `rate` a fresh finder reads before it can open its first channel: it learns the noise floor
+   * over its first 32 decisions (each LOOKS looks of its FFT length) and needs two lit decisions in a row.
+   */
+  static warmupSamples(rate: number): number {
+    let n = 64; while (rate / n > 8_000 && n < 4096) n *= 2;
+    return 33 * LOOKS * n * Math.max(1, Math.round(rate / FINDER_BUDGET));
+  }
+
   reset(rate: number): void {
     this.rate = rate;
     // bins of roughly 8 kHz: narrow enough to see a weak key, wide enough that a burst's power lands in a few

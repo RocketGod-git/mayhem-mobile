@@ -16,7 +16,7 @@ import { PulseDetect, PulseKind } from './detect.js';
 import { BurstChannels, MAX_CHANNELS, type BurstChannel } from './channels.js';
 import { KeyDecoders, keyProtocols, type KeyReading } from './keys.js';
 import { R433 } from './runner.js';
-import { REGISTRY, type R433Data, type RDevice } from './device.js';
+import { REGISTRY, groupOf, type R433Data, type RDevice } from './device.js';
 import { describeBurst, shapeSummary, type BurstShape } from './analyze.js';
 import type { R433Stats } from './runner.js';
 import { ZWaveNets, ZWaveRx, zwDescribe, zwHex, type ZwHeard } from './zwave.js';
@@ -71,15 +71,6 @@ const CODING: Record<number, string> = {
   18: 'frequency shift, Manchester',
 };
 
-/** Which part of the protocol list an rtl_433 protocol belongs in, from what it is. */
-function groupOf(name: string, what: string): R433Protocol['group'] {
-  const t = `${name} ${what}`;
-  if (/\btpms\b|tire|tyre/i.test(t)) return 'tire';
-  if (/weather|thermo|hygro|temperature|rain gauge|anemometer/i.test(t)) return 'weather';
-  if (/\b(car key|car remote|key ?fob|keyless|keeloq)\b/i.test(t)) return 'key';
-  if (/remote|doorbell|gate|garage|blind/i.test(t)) return 'remote';
-  return 'other';
-}
 const GROUP_ORDER: R433Protocol['group'][] = ['tire', 'key', 'remote', 'weather', 'other'];
 
 /** Everything that runs on each burst: the rtl_433 protocols and Z-Wave, then the car key, remote and weather

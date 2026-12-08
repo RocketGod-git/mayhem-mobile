@@ -9,6 +9,7 @@
  *
  * Twin of core/analyzer/Align.kt and Align.swift.
  */
+import { findCheck } from './fields.js';
 
 export interface AlignedRow {
   /** Which of the frames passed in this is. */
@@ -92,6 +93,22 @@ function trainingRun(c: string, from: number, to: number): number {
   return Math.max(alt, same) + 1 - from;
 }
 
+/**
+ * Whether the data starts one bit before column `e` rather than on it: a common check holds on the frames read from
+ * there and not from `e`, or, with no check either way, most frames end a whole number of bytes from there and
+ * fewer from `e` (a sync word, its payload and its check are whole bytes).
+ */
+function syncLeadsEarly(rows: AlignedRow[], e: number): boolean {
+  const reach = rows.filter(r => r.shift <= e - 1);
+  if (reach.length < 2) return false;
+  const late = reach.map(r => r.bits.slice(e - r.shift)), early = reach.map(r => r.bits.slice(e - 1 - r.shift));
+  if (findCheck(late)) return false;
+  if (findCheck(early)) return true;
+  const whole = (fs: string[]) => fs.filter(f => f.length % 8 === 0).length;
+  const w = whole(early);
+  return w >= 2 && 2 * w > reach.length && w > whole(late);
+}
+
 /** Line up the frames. The one of median length is the reference; the rest are slid against it up to `maxShift` bits either way. */
 export function align(frames: string[], maxShift = 64): Alignment {
   const empty: Alignment = { rows: [], width: 0, state: new Uint8Array(0), consensus: '', preamble: null, sync: null, segments: [], fixedBits: 0, changingBits: 0 };
@@ -127,6 +144,12 @@ export function align(frames: string[], maxShift = 64): Alignment {
     let k = 0; while (k < len && state[s + k] === 1) k++;
     len = k;
     if (len >= 8 && (!preamble || len > preamble[1] - preamble[0])) preamble = [s, s + len];
+  }
+  // an alternating run that ends on a repeated bit (…0101 1…) leaves one bit in doubt: the sync word may start on
+  // the repeat (0x55 then 0xD3) or one bit before it, its first bit carrying the alternation on (0xAA then 0xD3)
+  if (preamble && preamble[1] - preamble[0] > 8 && preamble[1] < c1 && state[preamble[1]] === 1) {
+    const e = preamble[1];
+    if (consensus[e] === consensus[e - 1] && consensus[e - 1] !== consensus[e - 2] && syncLeadsEarly(rows, e)) preamble = [preamble[0], e - 1];
   }
   // the sync word: the fixed run straight after the preamble (or the first fixed run of 8 or more)
   let sync: Alignment['sync'] = null;

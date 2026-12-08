@@ -37,7 +37,10 @@ import { SondeProcessor } from './dsp/sonde/front.js';
 import { UatProcessor } from './dsp/uat/demod.js';
 import { IsmDecoder } from './dsp/ism/ism.js';
 import { R433Processor, protocolList } from './dsp/r433/index.js';
-import { AnalyzerProcessor, captureFile } from './dsp/analyzer/capture.js';
+import { AnalyzerProcessor, burstOf, captureFile, captureSource, REGION_LEAD_S, type Burst } from './dsp/analyzer/capture.js';
+import { blobReader, openFile, openPcm, type OpenOpts, type Source } from './dsp/analyzer/source.js';
+import { renderView, type ViewReq } from './dsp/analyzer/fileview.js';
+import { convert, type Target } from './dsp/analyzer/convert.js';
 import { SpectrumProcessor, type SpecConfig } from './dsp/spectrum/processor.js';
 import { fromIqFile, parseSub, rateFromName, synthesize } from './dsp/analyzer/files.js';
 import { IqRecorder } from './dsp/capture.js';
@@ -533,6 +536,7 @@ self.onmessage = (e: MessageEvent) => {
     case 'analyzer':
       if (m.cmd === 'pause') analyzer.capture.paused = !!m.on;
       else if (m.cmd === 'import') analyzerImport(m.name as string, new Uint8Array(m.bytes as ArrayBuffer));
+      else void analyzerFiles(m);
       break;
     case 'capture': void captureCmd(m); break;
     case 'hamParams': ham.set(m.params); break;
@@ -889,4 +893,91 @@ function analyzerImport(name: string, bytes: Uint8Array): void {
     note = `${(rate / 1e6).toFixed(rate % 1e6 ? 3 : 0)} Msps`;
   }
   emit({ type: 'animport', name, count, note });
+}
+
+// ---- the Analyzer's files: opened, scanned, viewed, converted, a window at a time --------------------------------
+
+/** Every file opened in the Analyzer, by the id the screen gave it, and the job each one is running. */
+const anFiles = new Map<number, { src: Source; files: File[]; job: number; view: number }>();
+
+/** A burst from a file, with its center, as the screen takes it. A sound's bursts are moved back to its own frequencies. */
+function sendFileBurst(src: Source, b: Burst): void {
+  b.hz -= src.captureShift;
+  emit({ type: 'anburst', burst: b, file: true, center: src.info.centerHz }, [b.env.buffer, b.fm.buffer, b.iq.buffer]);
+}
+
+async function analyzerFiles(m: Record<string, unknown>): Promise<void> {
+  const fid = m.fid as number;
+  const f = anFiles.get(fid);
+  try {
+    switch (m.cmd) {
+      case 'open': {
+        // files picked together (a SigMF pair), or a sound the screen decoded (MP3 and the like)
+        const files = (m.files as File[] | undefined) ?? [];
+        const o = (m.opts ?? {}) as OpenOpts;
+        let src: Source | string;
+        if (m.pcm) src = openPcm(m.name as string, m.pcm as Float32Array, m.rate as number, o);
+        else {
+          const all = files.map(x => ({ name: x.name, size: x.size, read: blobReader(x) }));
+          src = await openFile(all[0], o, all.slice(1));
+        }
+        if (typeof src === 'string') { emit({ type: 'anfile', fid, name: (m.name as string) ?? files[0]?.name, error: src }); return; }
+        anFiles.set(fid, { src, files, job: 0, view: 0 });
+        emit({ type: 'anfile', fid, info: src.info, captureRate: src.captureRate });
+        if (m.scan !== false) await analyzerScan(fid);
+        return;
+      }
+      case 'scan': await analyzerScan(fid); return;
+      case 'stop': if (f) { f.job++; f.view++; } return;
+      case 'close': if (f) { f.job++; f.view++; } anFiles.delete(fid); return;
+      case 'view': {
+        if (!f) return;
+        const job = m.job as number, q = m.q as ViewReq, src = f.src;
+        f.view = job;
+        await renderView((s, c) => src.readF(s, c), src.info.rate, q, t => emit({ type: 'anfv', fid, job, tile: t }, [t.db.buffer, t.amp.buffer, t.fq.buffer]), () => f.view !== job);
+        return;
+      }
+      case 'region': {
+        // a stretch of the file read as one burst: from a little before it, so the reader has noise to measure
+        if (!f) return;
+        const src = f.src, up = src.up, rate = src.captureRate;
+        const lead = Math.round(REGION_LEAD_S * rate);
+        const a = Math.max(0, Math.round((m.t0 as number) * up) - lead), b = Math.min(src.captureSamples, Math.round((m.t1 as number) * up));
+        const iq = await src.readI8(a, b - a);
+        const bu = burstOf(iq, rate, (m.hz as number) + src.captureShift, a / rate, src.info.name);
+        sendFileBurst(src, bu);
+        emit({ type: 'animport', name: src.info.name, count: 1, note: 'the selection, as one burst' });
+        return;
+      }
+      case 'convert': {
+        if (!f) return;
+        const job = ++f.job, parts: Uint8Array[] = [], n = f.src.info.nSamples;
+        let last = 0;
+        const name = await convert(f.src, m.to as Target, b => { parts.push(b); }, {
+          progress: d => { const now = Date.now(); if (now - last > 250) { last = now; emit({ type: 'anprog', fid, what: 'convert', done: d, total: n }); } },
+          stop: () => f.job !== job,
+        });
+        if (f.job !== job) { emit({ type: 'anprog', fid, what: 'convert', done: 0, total: 0, stopped: true }); return; }
+        emit({ type: 'anconv', fid, name, blob: new Blob(parts as BlobPart[], { type: 'application/octet-stream' }) });
+        return;
+      }
+    }
+  } catch (e) {
+    emit({ type: 'anfile', fid, name: f?.src.info.name ?? (m.name as string) ?? '', error: (e as Error).message });
+  }
+}
+
+/** Every burst in a file, as if heard off the air: the whole file through a fresh capture, a window at a time. */
+async function analyzerScan(fid: number): Promise<void> {
+  const f = anFiles.get(fid);
+  if (!f) return;
+  const job = ++f.job, src = f.src, total = src.captureSamples;
+  let last = 0;
+  const count = await captureSource((s, c) => src.readI8(s, c), total, src.captureRate, src.info.name, b => sendFileBurst(src, b), {
+    progress: d => { const now = Date.now(); if (now - last > 250) { last = now; emit({ type: 'anprog', fid, what: 'scan', done: d, total }); } },
+    stop: () => f.job !== job,
+  });
+  emit({ type: 'anprog', fid, what: 'scan', done: total, total, finished: true });
+  const i = src.info;
+  emit({ type: 'animport', name: i.name, count, note: `${i.container}, ${(i.rate / 1e6).toFixed(i.rate % 1e6 ? 3 : 0)} Msps${i.rateFrom === 'guess' ? ' (a guess)' : ''}` });
 }

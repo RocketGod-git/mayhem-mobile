@@ -25,8 +25,8 @@ class AnBurst(
     val best: String,
 )
 
-/** What the person has said about a burst: a name, a star, a note. */
-data class BurstMeta(val name: String = "", val star: Boolean = false, val note: String = "")
+/** What the person has said about a burst: a name, a star, a note, and the generator's frame as they edited it. */
+data class BurstMeta(val name: String = "", val star: Boolean = false, val note: String = "", val edited: String? = null)
 
 /**
  * The Analyzer app: one capture on the radio, the bursts it kept (newest last, at most [MAX_KEPT]), what the person
@@ -132,7 +132,7 @@ object Analyzer {
 
     /** The saved protocol a burst's best frame carries, if any. */
     fun recognized(a: AnBurst, protocols: List<Protocol>): Recognized? =
-        if (protocols.isEmpty() || a.best.isEmpty()) null else recognize(protocols, a.best, a.auto.mod.name, a.auto.coding.name)
+        if (protocols.isEmpty() || a.best.isEmpty()) null else recognize(protocols, a.best, a.auto.mod.label, a.auto.coding.name)
 
     // ---- bursts in ------------------------------------------------------------------------------------------------
 
@@ -157,7 +157,7 @@ object Analyzer {
     }
 
     private fun readBurst(b: Burst, center: Long): AnBurst {
-        val auto = analyze(b.env, b.fm, b.n, b.rate)
+        val auto = analyze(b.env, b.fm, b.n, b.rate, Overrides(), b.iq)
         val best = bestFrame(auto.frames)
         return AnBurst(b, center, auto, best)
     }
@@ -176,6 +176,37 @@ object Analyzer {
 
     /** Add bursts the tests or a preview made, without a radio. */
     fun addForPreview(b: Burst, center: Long) = add(b, center, store = false)
+
+    /**
+     * A burst read from an opened file (see the files panel): through the capture filter, then kept. A file's bursts
+     * are the person's own choice, so they are not held to carrying data (as an import never was). Returns the burst
+     * kept, or null when the filter dropped it. Runs on the analyzer thread.
+     */
+    fun fileBurst(b: Burst, center: Long, onKept: ((AnBurst) -> Unit)? = null) {
+        work.execute {
+            if (!passes(_filter.value, b, center)) { _filtered.value++; return@execute }
+            val x = add(b, center)
+            onKept?.invoke(x)
+        }
+    }
+
+    /** A file's outcome on the status line (from the files panel). */
+    fun fileNote(line: String, log: String) { work.execute { _note.value = line; Diag.log("Analyzer: $log") } }
+
+    /** Drop the unstarred bursts a file gave (before it is read again with new settings). */
+    fun dropFrom(name: String) {
+        work.execute {
+            val m = _meta.value
+            val gone = _bursts.value.filter { it.b.src == name && m[it.b.id]?.star != true }
+            if (gone.isEmpty()) return@execute
+            val ids = gone.map { it.b.id }.toSet()
+            _bursts.value = _bursts.value.filter { it.b.id !in ids }
+            _meta.value = _meta.value.filterKeys { it !in ids }
+            _over.value = _over.value.filterKeys { it !in ids }
+            for (id in ids) burstFile(id)?.delete()
+            saveSession()
+        }
+    }
 
     /**
      * A file opened in the Analyzer: a recording (.cu8 .u8 .iq unsigned, .cs8 signed; the rate from its name, else
@@ -270,14 +301,14 @@ object Analyzer {
      * frequency. Transmit asks its own safety question before anything goes out, and nothing is sent until REPLAY
      * is pressed there. Returns a reason when it cannot.
      */
-    fun sendToTx(a: AnBurst, r: Analysis): String? {
-        val pulses = pulsesUs(r, a.b.rate)
+    fun sendToTx(a: AnBurst, r: Analysis, pulses: List<Int> = pulsesUs(r, a.b.rate)): String? {
         if (pulses.isEmpty()) return "nothing to send: no marks in this reading"
         val hz = if (a.center != 0L) Math.round(freqOf(a)) else 0L
         val notes = ArrayList<String>()
         if (r.mod == Mod.FSK) notes.add("this burst is FSK: the replay keys it as OOK")
         if (hz == 0L) notes.add("the recording did not say its frequency: set it on the dial")
-        Tx.handOff(Tx.SubHandoff(subText(a, r), hz, "from Analyzer burst ${a.b.id}" + (if (notes.isNotEmpty()) " · " + notes.joinToString(" · ") else "")))
+        val text = toSub(pulses, if (a.center != 0L) freqOf(a) else 433_920_000.0, r.mod == Mod.FSK, r.shiftHz)
+        Tx.handOff(Tx.SubHandoff(text, hz, "from Analyzer burst ${a.b.id}" + (if (notes.isNotEmpty()) " · " + notes.joinToString(" · ") else "")))
         Apps.open(MayhemApp.TRANSMIT)
         return null
     }
@@ -298,17 +329,20 @@ object Analyzer {
     private fun burstFile(id: Int): File? = dir?.let { File(it, "b$id.bin") }
 
     private fun overJson(o: Overrides): JSONObject = JSONObject().also { j ->
-        o.mod?.let { j.put("mod", it.name) }; o.symUs?.let { j.put("symUs", it) }; o.thr?.let { j.put("thr", it) }
+        o.mod?.let { j.put("mod", it.label) }; o.symUs?.let { j.put("symUs", it) }; o.thr?.let { j.put("thr", it) }
         o.coding?.let { j.put("coding", it.name) }; if (o.invert) j.put("invert", true)
+        o.whiten?.let { j.put("whiten", it.key) }; o.whitenFrom?.let { j.put("whitenFrom", it) }
     }
     private fun overOf(j: JSONObject?): Overrides? {
         if (j == null) return null
         return Overrides(
-            mod = j.optString("mod").takeIf { it.isNotEmpty() }?.let { m -> Mod.entries.firstOrNull { it.name == m } },
+            mod = j.optString("mod").takeIf { it.isNotEmpty() }?.let { m -> Mod.of(m) },
             symUs = if (j.has("symUs")) j.optDouble("symUs") else null,
             thr = if (j.has("thr")) j.optDouble("thr") else null,
             coding = j.optString("coding").takeIf { it.isNotEmpty() }?.let { c -> Coding.entries.firstOrNull { it.name == c } },
             invert = j.optBoolean("invert"),
+            whiten = Whitening.of(j.optString("whiten")),
+            whitenFrom = if (j.has("whitenFrom")) j.optInt("whitenFrom") else null,
         ).takeIf { it != Overrides() }
     }
 
@@ -318,7 +352,7 @@ object Analyzer {
         val j = JSONObject().put("id", b.id).put("t", b.t).put("wall", b.wall).put("hz", b.hz).put("rate", b.rate).put("n", b.n)
             .put("ms", b.ms).put("dbfs", b.dbfs).put("snr", b.snr).put("matches", JSONArray(b.matches)).put("center", x.center)
         b.src?.let { j.put("src", it) }
-        _meta.value[b.id]?.let { m -> if (m.name.isNotEmpty()) j.put("name", m.name); if (m.star) j.put("star", true); if (m.note.isNotEmpty()) j.put("note", m.note) }
+        _meta.value[b.id]?.let { m -> if (m.name.isNotEmpty()) j.put("name", m.name); if (m.star) j.put("star", true); if (m.note.isNotEmpty()) j.put("note", m.note); m.edited?.let { j.put("edited", it) } }
         _over.value[b.id]?.let { j.put("over", overJson(it)) }
         return j
     }
@@ -327,12 +361,13 @@ object Analyzer {
         val ms = o.optJSONArray("matches") ?: JSONArray()
         return Burst(id, o.optDouble("t", 0.0), o.optLong("wall", System.currentTimeMillis()), o.optDouble("hz", 0.0), o.optDouble("rate", 250_000.0),
             a.env.size, a.env, a.fm, a.iq, o.optDouble("ms", 0.0), o.optDouble("dbfs", 0.0), o.optDouble("snr", 0.0),
-            (0 until ms.length()).map { ms.optString(it) }, if (o.has("src")) o.optString("src") else null)
+            // a label from an older session loses its protocol number ("protocol 60: …" reads "tire: …"), each device once
+            uniqueLabels((0 until ms.length()).map { normalizeLabel(ms.optString(it)) }), if (o.has("src")) o.optString("src") else null)
     }
 
     /** The name, star, note and hand settings a stored burst carries. */
     private fun applyStored(id: Int, o: JSONObject) {
-        val m = BurstMeta(o.optString("name", ""), o.optBoolean("star"), o.optString("note", ""))
+        val m = BurstMeta(o.optString("name", ""), o.optBoolean("star"), o.optString("note", ""), o.opt("edited") as? String)
         if (m != BurstMeta()) _meta.value = _meta.value + (id to m)
         overOf(o.optJSONObject("over"))?.let { _over.value = _over.value + (id to it) }
     }

@@ -11,15 +11,29 @@
 
 import { openKeypad, FREQ_UNITS, freqAuto } from './keypad.js';
 import type { Scope, ScopeMark } from './scope.js';
-import { analyze, carrierOf, noiseOf, bitsToAscii, bitsToHex, pulsesUs, CODINGS, MODS, type Analysis, type Coding, type Mod, type Overrides } from './dsp/analyzer/demod.js';
+import { analyze, carrierOf, noiseOf, FM_SCALE, bitsToAscii, bitsToHex, pulsesUs, CODINGS, MODS, type Analysis, type Coding, type Mod, type Overrides } from './dsp/analyzer/demod.js';
 import { align, similar, type Alignment } from './dsp/analyzer/align.js';
 import { decodeBundle, encodeBundle, exportName, freqFromName, toCs8, toCu8, toSub } from './dsp/analyzer/files.js';
 import { checkHolds, dataStart, fieldValue, recognize, suggest, FIELD_KINDS, type CheckFound, type Field, type FieldKind, type Protocol } from './dsp/analyzer/fields.js';
-import { DEFAULT_FILTER, NO_FILTER, hasData, passes, type Burst, type CaptureFilter } from './dsp/analyzer/capture.js';
+import { DEFAULT_FILTER, NO_FILTER, hasData, normalizeLabel, passes, uniqueLabels, type Burst, type CaptureFilter } from './dsp/analyzer/capture.js';
 import { groupPresses, informative, sameFrame, type Transmission } from './dsp/analyzer/group.js';
 import { store, type StoredBurst } from './analyzer-store.js';
 import { classCsv, clockDrift, frameSegments, framesCsv, levels, pulseCsv, pulseTable, samplesCsv, selectionCsv, symbolFit, type FrameSeg, type Levels, type PulseClass, type PulseTable } from './dsp/analyzer/measure.js';
 import { fmtTime, innerMask, paintHistogram, paintMini, paintTrace, valueAt, type View } from './analyzer-paint.js';
+import { AnalyzerFiles, IMPORT_ACCEPT } from './analyzer-files-ui.js';
+import { encodeF, i8ToF, sigmfMeta, tarOf, toWav, FORMAT_EXT, type IqFormat } from './dsp/analyzer/formats.js';
+import { demodToAudio, AUDIO_RATE } from './dsp/analyzer/audio.js';
+import { flexSpec, timingOf } from './dsp/analyzer/flex.js';
+import { dewhiten, whitenStart, whitenStarts, WHITENINGS, type Whitening } from './dsp/analyzer/whiten.js';
+import { singleFrameCrc16, solveCheck, type Solved } from './dsp/analyzer/solve.js';
+import { encodeBurst, setField, synthIq } from './dsp/analyzer/generate.js';
+import { frameRows, rowsCsv, rowsJson, type RowIn } from './dsp/analyzer/table.js';
+import { diffProtocols, hexDiff, pairBursts, type SessionBurst } from './dsp/analyzer/diff.js';
+import { bytesOf, checkOf, checkSpecs, fromStart } from './dsp/analyzer/fields.js';
+import { synthesize } from './dsp/analyzer/files.js';
+
+/** A session read for DIFF: its name, protocols and bursts as DIFF compares them. */
+interface DiffSession { name: string; protocols: Protocol[]; bursts: SessionBurst[] }
 
 /** What the screen needs from the app around it. */
 export interface Host {
@@ -56,6 +70,8 @@ export interface AnBurst extends Burst {
   seenAt: number;
   /** The saved protocol it matched, and where that protocol's data starts in `best`. */
   proto: { protocol: Protocol; start: number } | null;
+  /** The generator's frame, as the person edited it (kept, and saved in sessions). */
+  edited?: string;
 }
 
 type Tool = 'select' | 'measure' | 'pan';
@@ -65,7 +81,7 @@ const VIEW_SHORT: Record<View, string> = { amp: 'AMP', freq: 'FREQ', iq: 'I/Q', 
 /** One press: its bursts, kept in time order. */
 type Tx = Transmission & { members: AnBurst[] };
 /** A decoder's reading without its family ("car key: Land Rover FSK A824" → "Land Rover FSK A824"). */
-const shortLabel = (l: string) => l.replace(/^(car key|remote|weather): /, '');
+const shortLabel = (l: string) => l.replace(/^(car key|remote|weather|tire|sensor): /, '');
 /** Waterfall boxes fade out over this long after their burst. */
 const MARK_FADE_MS = 30_000;
 type Fmt = 'bits' | 'hex' | 'ascii';
@@ -74,13 +90,13 @@ type Fmt = 'bits' | 'hex' | 'ascii';
 const MAX_KEPT = 200;
 /** Field colors, by kind. */
 const KIND_COLOR: Record<FieldKind, string> = { preamble: '#8d97ab', sync: '#4c8dff', id: '#3fd07a', counter: '#ffaf00', crc: '#ff5d5d', data: '#b48cff' };
-const MOD_COLOR: Record<Mod, string> = { OOK: '#ffb020', ASK: '#b48cff', FSK: '#3fd0c9' };
+const MOD_COLOR: Record<Mod, string> = { OOK: '#ffb020', ASK: '#b48cff', FSK: '#3fd0c9', '4FSK': '#3fd0c9', BPSK: '#ff6fae', DBPSK: '#ff6fae' };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const two = (n: number) => String(n).padStart(2, '0');
 const clock = (t: number) => { const d = new Date(t); return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`; };
 const mhz = (hz: number) => `${(hz / 1e6).toFixed(3)} MHz`;
-const CODING_LABEL: Record<Coding, string> = { NRZ: 'NRZ', Manchester: 'MANCH', PWM: 'PWM', PPM: 'PPM' };
+const CODING_LABEL: Record<Coding, string> = { NRZ: 'NRZ', Manchester: 'MANCH', PWM: 'PWM', PPM: 'PPM', DiffManchester: 'DIFF M', Miller: 'MILLER', BiphaseMark: 'BI-M', BiphaseSpace: 'BI-S' };
 const rateLabel = (bps: number) => (bps >= 1000 ? `${(bps / 1000).toFixed(2)} kbit/s` : `${bps.toFixed(0)} bit/s`);
 
 export class AnalyzerUi {
@@ -141,7 +157,28 @@ export class AnalyzerUi {
   private clearArmed = 0;
   private marksTimer = 0;
 
-  constructor(private readonly host: Host) { void this.restore(); }
+  /** The files IMPORT opened, and the file view. */
+  readonly files: AnalyzerFiles;
+  /** ANALYZE on the file view asked for a burst: open it when it comes (when asked, ms). */
+  private openNextAt = 0;
+  /** The pop-up row under the buttons: the frames table's choices. */
+  private pop: '' | 'table' = '';
+  /** DIFF: what is compared. */
+  private diff: { mode: 'protocols' | 'sessions'; a: number; b: number; other: { name: string; a: DiffSession; b: DiffSession | null } | null } | null = null;
+  /** COMPARE: models the checksum solver found, and the whitening taken off every row. */
+  private solved: Solved[] | null = null;
+  private cmpWhiten: Whitening | null = null;
+  /** Which of the places the whitening may start (see whitenStarts) COMPARE takes it off from. */
+  private cmpWhitenAt = 0;
+
+  constructor(private readonly host: Host) {
+    this.files = new AnalyzerFiles({
+      post: (m, t) => this.host.post(m, t), flash: s => this.flash(s), log: l => this.host.log(l),
+      openNext: () => { this.openNextAt = Date.now(); },
+      dropFrom: name => { for (let i = this.bursts.length - 1; i >= 0; i--) if (this.bursts[i].src === name && !this.bursts[i].star) { void store.deleteBurst(this.bursts[i].id); this.bursts.splice(i, 1); } this.draw(); },
+    });
+    void this.restore();
+  }
 
   // ---- keeping things between visits --------------------------------------------------------------------------
 
@@ -151,8 +188,9 @@ export class AnalyzerUi {
     const saved = (await store.allBursts()).sort((a, b) => a.id - b.id);
     for (const s of saved) {
       const b = s as unknown as AnBurst;
-      const auto = analyze(b.env, b.fm, b.n, b.rate);
-      this.bursts.push({ ...b, auto, best: bestOf(auto), seenAt: 0, proto: null, over: b.over ?? {}, name: b.name ?? '', note: b.note ?? '', star: !!b.star });
+      const auto = analyze(b.env, b.fm, b.n, b.rate, {}, b.iq);
+      // labels kept by an older version ("protocol 60: …") read as they do now
+      this.bursts.push({ ...b, matches: uniqueLabels((b.matches ?? []).map(normalizeLabel)), auto, best: bestOf(auto), seenAt: 0, proto: null, over: b.over ?? {}, name: b.name ?? '', note: b.note ?? '', star: !!b.star });
       this.lastId = Math.max(this.lastId, b.id);
     }
     this.recognizeAll();
@@ -168,10 +206,10 @@ export class AnalyzerUi {
 
   // ---- what the worker sends ----------------------------------------------------------------------------------
 
-  onBurst(raw: Burst, fromFile: boolean): void {
-    const center = fromFile ? (freqFromName(raw.src ?? '') ?? 0) : this.host.center();
+  onBurst(raw: Burst, fromFile: boolean, fileCenter?: number): void {
+    const center = fromFile ? (fileCenter ?? freqFromName(raw.src ?? '') ?? 0) : this.host.center();
     if (!passes(this.filter, raw, center)) { this.filtered++; this.refresh(); return; }
-    const auto = analyze(raw.env, raw.fm, raw.n, raw.rate);
+    const auto = analyze(raw.env, raw.fm, raw.n, raw.rate, {}, raw.iq);
     // a file's bursts are the person's own choice: only live ones are held to carrying data
     if (this.filter.dataOnly && !fromFile && !hasData(auto, raw)) { this.filtered++; this.refresh(); return; }
     const b: AnBurst = { ...raw, id: ++this.lastId, center, auto, best: bestOf(auto), name: '', star: false, note: '', over: {}, seenAt: fromFile ? 0 : performance.now(), proto: null };
@@ -180,8 +218,12 @@ export class AnalyzerUi {
     this.save(b);
     this.trim();
     if (!this.sel || (fromFile && !this.bursts.some(x => x.id === this.sel))) this.sel = b.id;
+    // the burst ANALYZE asked for opens as it arrives
+    if (fromFile && this.openNextAt && Date.now() - this.openNextAt < 60_000) { this.openNextAt = 0; this.files.closeView(); this.openBurst(b.id); return; }
     this.refresh();
   }
+  /** What the worker sends about open files: passed to the files panel. */
+  onWorker(m: Record<string, unknown>): void { this.files.onWorker(m); }
   onStats(m: { channels: number; followed: number; captured: number; span: number }): void { this.stats = m; this.refresh(); }
   onImport(m: { name: string; count: number; note: string }): void { this.host.log(`Analyzer: ${m.count} burst${m.count === 1 ? '' : 's'} in ${m.name}${m.note ? ` (${m.note})` : ''}`); this.flash(`${m.count} BURST${m.count === 1 ? '' : 'S'} IN ${m.name}`); }
 
@@ -218,12 +260,16 @@ export class AnalyzerUi {
   /** The Analyzer's own part of the screen, under the waterfall and the band presets main.ts draws. */
   html(): string {
     return `
-      <div class="ctlrow an-ctlrow"><button id="an-full" class="tog">FULL LIST</button><button id="an-cap" class="tog">CAPTURE</button><button id="an-imp" class="tog">IMPORT</button><button id="an-filt" class="tog">FILTER</button><button id="an-star" class="tog">☆ STARRED</button><button id="an-sess" class="tog">EXPORT SESSION</button><input id="an-file" type="file" accept=".cu8,.cs8,.u8,.iq,.raw,.sub,.mmanalyzer" hidden><button class="ib" id="an-clear" title="clear (starred bursts stay; tap twice to clear them too)" aria-label="clear">✕</button></div>
+      <div class="ctlrow an-ctlrow"><button id="an-full" class="tog">FULL LIST</button><button id="an-cap" class="tog">CAPTURE</button><button id="an-imp" class="tog">IMPORT</button><button id="an-filt" class="tog">FILTER</button><button id="an-star" class="tog">☆ STARRED</button><button id="an-sess" class="tog">EXPORT SESSION</button><button id="an-table" class="tog" title="every decoded frame as a table">FRAMES TABLE</button><button id="an-diff" class="tog" title="two protocols or two sessions side by side">DIFF</button><input id="an-file" type="file" multiple accept="${IMPORT_ACCEPT}" hidden><input id="an-dfile" type="file" multiple accept=".mmanalyzer" hidden><button class="ib" id="an-clear" title="clear (starred bursts stay; tap twice to clear them too)" aria-label="clear">✕</button></div>
       <div id="an-filter" class="an-filter" hidden></div>
+      <div id="an-pop" class="an-filter" hidden></div>
+      <div id="an-files" class="an-files" hidden></div>
       <div id="an-stats" class="mt-sum"><div>listening&hellip;</div></div>
       <div id="an-list" class="mt-cards an-cards"></div>
       <div id="an-modal" class="an-modal" hidden><div class="an-sheet" id="an-detail"></div></div>
-      <div class="note">Every burst in the span is tuned to on its own and kept whole, from 12 ms before it began, and boxed on the waterfall where it was heard (tap a box to open it). Open one to see it four ways with its bits marked under the trace, read it to bits (the modulation, symbol length, threshold and line coding are worked out, and each can be set by hand), and COMPARE to line its repeats up bit by bit: SUGGEST names the preamble, sync, ID, counter and checksum, and a set of named fields saves as a protocol that is recognized from then on. Captures are kept between visits; star the ones that matter. Export one as raw I/Q or a Flipper .sub, send it to Transmit, or export the whole session.</div>`;
+      <div id="an-fvmodal" class="an-modal" hidden><div class="an-sheet" id="an-fvsheet"></div></div>
+      <div id="an-dmodal" class="an-modal" hidden><div class="an-sheet" id="an-dsheet"></div></div>
+      <div class="note">Every burst in the span is tuned to on its own and kept whole, from 12 ms before it began, and boxed on the waterfall where it was heard (tap a box to open it). Open one to see it four ways with its bits marked under the trace, read it to bits (the modulation, symbol length, threshold and line coding are worked out, and each can be set by hand), and COMPARE to line its repeats up bit by bit: SUGGEST names the preamble, sync, ID, counter and checksum, and a set of named fields saves as a protocol that is recognized from then on. Captures are kept between visits; star the ones that matter. Export one as raw I/Q or a Flipper .sub, send it to Transmit, or export the whole session. IMPORT (or drop files here) opens any I/Q recording (8, 16-bit, float), WAV, SigMF and sound files; VIEW shows a whole file as a spectrogram to pick a signal from, and CONVERT writes it in any other format.</div>`;
   }
 
   mount(root: HTMLElement): void {
@@ -234,14 +280,17 @@ export class AnalyzerUi {
     cap.onclick = () => { this.capturing = !this.capturing; cap.classList.toggle('on', this.capturing); this.host.post({ type: 'analyzer', cmd: 'pause', on: !this.capturing }); this.draw(); };
     const file = $('an-file') as HTMLInputElement;
     $('an-imp').onclick = () => file.click();
-    file.onchange = async () => {
-      const f = file.files?.[0]; file.value = '';
-      if (!f) return;
-      this.flash(`READING ${f.name}…`);
-      const bytes = await f.arrayBuffer();
-      if (/\.mmanalyzer$/i.test(f.name)) this.importSession(new Uint8Array(bytes), f.name);
-      else this.host.post({ type: 'analyzer', cmd: 'import', name: f.name, bytes }, [bytes]);
-    };
+    file.onchange = () => { const fs = [...(file.files ?? [])]; file.value = ''; void this.importFiles(fs); };
+    // files dropped anywhere on the Analyzer open as IMPORT would open them
+    const view = (root.closest('.view') ?? root) as HTMLElement;
+    view.ondragover = (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); view.classList.add('an-drop'); } };
+    view.ondragleave = (e) => { if (e.target === view) view.classList.remove('an-drop'); };
+    view.ondrop = (e) => { e.preventDefault(); view.classList.remove('an-drop'); void this.importFiles([...(e.dataTransfer?.files ?? [])]); };
+    $('an-table').onclick = () => { this.pop = this.pop === 'table' ? '' : 'table'; this.draw(); };
+    $('an-diff').onclick = () => { this.diff = { mode: 'protocols', a: 0, b: Math.min(1, this.protocols.length - 1), other: null }; this.drawDiff(); };
+    const dfile = $('an-dfile') as HTMLInputElement;
+    dfile.onchange = async () => { const fs = [...(dfile.files ?? [])]; dfile.value = ''; await this.loadDiffSessions(fs); };
+    this.files.mount(root);
     // the list full screen: the readout and the waterfall step aside for it, and come back
     $('an-full').onclick = () => {
       const v = this.root?.closest('.view') ?? document.querySelector('.view.analyzer');
@@ -284,6 +333,8 @@ export class AnalyzerUi {
 
   /** Keys while the full-screen view is open: Esc steps back out of it. */
   onKey(e: KeyboardEvent): boolean {
+    if (this.diff && e.key === 'Escape') { this.diff = null; this.drawDiff(); return true; }
+    if (this.files.onKey(e)) return true;
     if (!this.opened || e.key !== 'Escape') return false;
     this.back();
     return true;
@@ -342,7 +393,7 @@ export class AnalyzerUi {
     if (this.selOnly && (this.pick || this.zoom)) { const r = this.pick ?? this.zoom!; o.from = r[0]; o.to = r[1]; }
     if (!Object.keys(o).length) return b.auto;
     const key = `${b.id}:${JSON.stringify(o)}`;
-    if (this.readCache?.key !== key) this.readCache = { key, a: analyze(b.env, b.fm, b.n, b.rate, o) };
+    if (this.readCache?.key !== key) this.readCache = { key, a: analyze(b.env, b.fm, b.n, b.rate, o, b.iq) };
     return this.readCache.a;
   }
 
@@ -393,6 +444,9 @@ export class AnalyzerUi {
       st.innerHTML = (s ? `<div>WATCHING ${((c - s.span / 2) / 1e6).toFixed(2)}–${((c + s.span / 2) / 1e6).toFixed(2)} MHz${s.channels ? ` · TUNED TO ${s.channels} BURST${s.channels === 1 ? '' : 'S'} NOW` : ''}${this.capturing ? '' : ' · CAPTURE OFF'}</div>` : `<div>${this.capturing ? 'listening…' : 'CAPTURE OFF'}</div>`)
         + `<div class="muted">${txs.length} transmission${txs.length === 1 ? '' : 's'} (${this.bursts.length} frame${this.bursts.length === 1 ? '' : 's'}) · ${matched} matched a Devices decoder${protos ? ` · ${protos} a saved protocol` : ''}${this.filtered ? ` · ${this.filtered} filtered out` : ''}${s ? ` · ${s.followed} bursts followed` : ''}</div>`;
     }
+    const pop = $('an-pop');
+    if (pop) { pop.hidden = !this.pop; if (this.pop && full) { pop.innerHTML = this.popHtml(); this.wirePop(pop); } }
+    $('an-table')?.classList.toggle('on', this.pop === 'table');
     const fl = $('an-filter');
     if (fl) { fl.hidden = !this.showFilter; if (this.showFilter && full) { fl.innerHTML = this.filterHtml(); this.wireFilter(fl); } }
     const list = $('an-list');
@@ -532,7 +586,9 @@ export class AnalyzerUi {
     const a = this.reading(b), o = b.over;
     const hz = b.center ? mhz(b.center + b.hz) : `${(b.hz / 1e3).toFixed(1)} kHz off center`;
     const seg = (name: string, vals: string[], cur: string, label = (v: string) => v) => `<div class="seg an-seg">${vals.map(v => `<button data-an${name}="${v}" class="${cur === v ? 'on' : ''}">${label(v)}</button>`).join('')}</div>`;
-    const why = `${a.mod} (${esc(a.why)}) · ${a.coding} · symbol ${a.symUs.toFixed(1)} µs · ${rateLabel(a.baud)}${a.mod === 'FSK' ? ` · shift ${(a.shiftHz / 1e3).toFixed(1)} kHz` : ''}`;
+    const why = `${a.gauss ? 'GFSK' : a.mod} (${esc(a.why)}${a.gauss ? ', Gaussian-shaped tone changes' : ''}) · ${a.coding} · symbol ${a.symUs.toFixed(1)} µs · ${rateLabel(a.baud)}${a.mod === 'FSK' || a.mod === '4FSK' ? ` · shift ${(a.shiftHz / 1e3).toFixed(1)} kHz` : ''}${a.carrierHz !== undefined ? ` · carrier ${(a.carrierHz / 1e3).toFixed(2)} kHz` : ''}`;
+    const flex = flexSpec(a, b.rate, b.name || b.proto?.protocol.name || `analyzer_${b.id}`, b.env);
+    const wf = this.whitenOf(b, a);
     const proto = b.proto;
     const fieldsHtml = proto ? (() => {
       const p = proto.protocol, ok = checkHolds(p, b.best, proto.start);
@@ -560,20 +616,25 @@ export class AnalyzerUi {
       + `<div class="an-out" id="an-out">${this.outHtml(a)}</div>`
       + `</div>`
       + `<div class="an-scroll">`
-      + sec('demod', 'DEMODULATION', `<div class="an-ctl"><span class="rl">MOD</span>${seg('mod', ['AUTO', ...MODS], o.mod ?? 'AUTO')}<span class="rl">CODING</span>${seg('coding', ['AUTO', ...CODINGS], o.coding ?? 'AUTO', v => (v === 'AUTO' ? v : CODING_LABEL[v as Coding]))}</div>`
+      + sec('demod', 'DEMODULATION', `<div class="an-ctl"><span class="rl">MOD</span>${seg('mod', ['AUTO', ...MODS.slice(0, 3)], o.mod ?? 'AUTO')}${seg('mod', MODS.slice(3), o.mod ?? 'AUTO')}</div>`
+        + `<div class="an-ctl"><span class="rl">CODING</span>${seg('coding', ['AUTO', ...CODINGS.slice(0, 4)], o.coding ?? 'AUTO', v => (v === 'AUTO' ? v : CODING_LABEL[v as Coding]))}${seg('coding', CODINGS.slice(4), o.coding ?? 'AUTO', v => CODING_LABEL[v as Coding])}</div>`
         + `<div class="an-ctl"><span class="rl">SYMBOL</span><div class="stepper an-step"><button data-ando="sym-">−</button><b>${a.symUs.toFixed(1)} µs</b><button data-ando="sym+">+</button></div><button class="tog ${o.symUs ? '' : 'on'}" data-ando="symauto">AUTO</button>`
         + `<span class="rl">CUT</span><input id="an-thr" type="range" min="2" max="98" value="${Math.round(a.thr * 100)}"><b class="an-pct">${Math.round(a.thr * 100)}%</b><button class="tog ${o.thr !== undefined ? '' : 'on'}" data-ando="thrauto">AUTO</button>`
         + `<button class="tog ${o.invert ? 'on' : ''}" data-ando="invert">INVERT</button><button class="tog ${this.selOnly ? 'on' : ''}" data-ando="selonly">SELECTION ONLY</button></div>`
+        + `<div class="an-ctl"><span class="rl">WHITEN</span>${seg('whiten', ['OFF', ...WHITENINGS], o.whiten ?? 'OFF', v => ({ OFF: 'OFF', pn9: 'PN9', ccitt7: 'CCITT 7' }[v] ?? v))}<div class="stepper an-step"><button data-ando="wf-" ${o.whiten ? '' : 'disabled'}>−</button><b>${o.whitenFrom !== undefined ? `from bit ${o.whitenFrom}` : 'after the sync'}</b><button data-ando="wf+" ${o.whiten ? '' : 'disabled'}>+</button></div><button class="tog ${o.whitenFrom === undefined ? 'on' : ''}" data-ando="wfauto" ${o.whiten ? '' : 'disabled'}>AUTO</button></div>`
+        + (wf ? `<div class="an-why an-check">${wf.kind === 'pn9' ? 'PN9' : 'CCITT 7'} WHITENING · once dewhitened, ${esc(wf.name)} holds <button class="chip" data-ando="wfapply">APPLY</button></div>` : '')
         + `<div class="an-why">${why}</div>`
+        + `<div class="an-why an-flex">RTL_433 FLEX ${flex ? `<code>${esc(flex)}</code> <button class="chip" data-ancopy="flex">COPY</button>` : `<span class="an-dim">no flex equivalent for ${a.mod} ${CODING_LABEL[a.coding]}</span>`}</div>`
         + `<div class="an-why">SYMBOL ${fit.symUs.toFixed(1)} µs ± ${fit.errPct.toFixed(1)}% over ${fit.runs} runs · ${rateLabel(fit.baud)}${drift.length ? ` · CLOCK DRIFT worst ${Math.max(...drift.map(d => d.worstPct)).toFixed(0)}%, mean ${(drift.reduce((s, d) => s + d.meanPct, 0) / drift.length).toFixed(0)}% of a symbol` : ''}</div>`)
       + sec('pulses', `PULSES · ${pt.pulses.length}`, histHtml + this.pulsesHtml(pt))
       + sec('frames', `FRAMES · ${segs.length}`, this.framesHtml(segs))
       + sec('levels', 'LEVELS', this.levelsHtml(a, lv))
+      + sec('gen', 'GENERATOR · EDIT AND SEND', this.genHtml(b, a), false)
       + fieldsHtml
       + `<div class="an-why">${b.matches.length ? `DEVICES DECODERS: ${b.matches.map(esc).join(' · ')}` : 'no Devices decoder claimed it'}</div>`
       + `<div class="an-ctl"><span class="rl">NAME</span><input id="an-nm" class="txin an-grow" maxlength="60" value="${esc(b.name)}" placeholder="what it is (gate, left key, lock…)"></div>`
       + `<div class="an-ctl"><span class="rl">NOTE</span><textarea id="an-nt" class="txin an-grow" rows="2" maxlength="500" placeholder="anything worth remembering about it">${esc(b.note)}</textarea></div>`
-      + `<div class="an-ctl"><span class="rl">EXPORT</span><button class="chip" data-ando="cu8">.CU8</button><button class="chip" data-ando="cs8">.CS8</button><button class="chip" data-ando="sub" ${a.runs.length ? '' : 'disabled'}>.SUB</button><button class="chip" data-ando="csv">${this.pick ? 'SELECTION' : 'VIEW'} .CSV</button><span class="an-dim">${(b.rate / 1e3).toFixed(0)} kHz I/Q, ${b.n} samples</span></div>`
+      + `<div class="an-ctl"><span class="rl">EXPORT</span><button class="chip" data-ando="cu8">.CU8</button><button class="chip" data-ando="cs8">.CS8</button><button class="chip" data-ando="sub" ${a.runs.length ? '' : 'disabled'}>.SUB</button><button class="chip" data-ando="csv">${this.pick ? 'SELECTION' : 'VIEW'} .CSV</button><select id="an-xfmt" class="txin" title="more formats">${[['cs16', '.CS16'], ['cu16', '.CU16'], ['cf32', '.CF32'], ['cf64', '.CF64'], ['wav', 'WAV I/Q'], ['sigmf', 'SIGMF'], ['am', 'AUDIO AM'], ['fm', 'AUDIO FM']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select><button class="chip" data-ando="xsave">SAVE</button><span class="an-dim">${(b.rate / 1e3).toFixed(0)} kHz I/Q, ${b.n} samples</span></div>`
       + `</div></div>`;
   }
 
@@ -647,6 +708,7 @@ export class AnalyzerUi {
     if (what === 'frames') return framesCsv(frameSegments(a, b.rate));
     if (what === 'levels') { const lv = levels(a, b.env, b.fm, b.rate); return Object.entries(lv).filter(([k]) => k !== 'toneHist').map(([k, v]) => `${k},${typeof v === 'number' ? v.toFixed(3) : v}`).join('\n'); }
     if (what === 'demod') { const f = symbolFit(a, b.rate); return `modulation,${a.mod}\ncoding,${a.coding}\nsymbol_us,${a.symUs.toFixed(2)}\nsymbol_fit_error_pct,${f.errPct.toFixed(2)}\nbaud,${a.baud.toFixed(1)}\nshift_hz,${a.shiftHz.toFixed(0)}\nthreshold,${a.thr.toFixed(3)}`; }
+    if (what === 'flex') return flexSpec(a, b.rate, b.name || b.proto?.protocol.name || `analyzer_${b.id}`, b.env) ?? '';
     if (what === 'cursors') { const d = document.createElement('div'); d.innerHTML = this.cursorText(b, a); d.querySelectorAll('button').forEach(x => x.remove()); return d.textContent?.trim() ?? ''; }
     return '';
   }
@@ -711,6 +773,9 @@ export class AnalyzerUi {
     det.querySelectorAll<HTMLButtonElement>('[data-anfmt]').forEach(x => x.onclick = () => { this.fmt = x.dataset.anfmt as Fmt; this.draw(); });
     det.querySelectorAll<HTMLButtonElement>('[data-anmod]').forEach(x => x.onclick = () => this.setOver(b, o => { o.mod = x.dataset.anmod === 'AUTO' ? undefined : x.dataset.anmod as Mod; o.thr = undefined; }));
     det.querySelectorAll<HTMLButtonElement>('[data-ancoding]').forEach(x => x.onclick = () => this.setOver(b, o => { o.coding = x.dataset.ancoding === 'AUTO' ? undefined : x.dataset.ancoding as Coding; }));
+    det.querySelectorAll<HTMLButtonElement>('[data-anwhiten]').forEach(x => x.onclick = () => this.setOver(b, o => { o.whiten = x.dataset.anwhiten === 'OFF' ? undefined : x.dataset.anwhiten as Whitening; }));
+    det.querySelectorAll<HTMLButtonElement>('.an-flex [data-ancopy]').forEach(x => x.onclick = () => this.copy(b, 'flex', x));
+    this.wireGen(det, b, this.reading(b));
     det.querySelectorAll<HTMLElement>('details[data-ansec]').forEach(d => d.addEventListener('toggle', () => { const id = d.dataset.ansec!; if ((d as HTMLDetailsElement).open) this.openSec.add(id); else this.openSec.delete(id); if (id === 'pulses' && (d as HTMLDetailsElement).open) { const hc = det.querySelector<HTMLCanvasElement>('#an-hist'); if (hc) paintHistogram(hc, this.reading(b), b.rate, this.pulsesOf(b, this.reading(b))); } }));
     det.querySelectorAll<HTMLButtonElement>('summary [data-ancopy]').forEach(x => x.onclick = (e) => { e.preventDefault(); e.stopPropagation(); this.copy(b, x.dataset.ancopy!, x); });
     const thr = det.querySelector<HTMLInputElement>('#an-thr');
@@ -744,13 +809,22 @@ export class AnalyzerUi {
         case 'close': this.close(); break;
         case 'star': b.star = !b.star; this.save(b); this.draw(); break;
         case 'back': this.back(); break;
-        case 'compare': this.cmpTx = 0; this.comparing = true; this.fields = []; this.check = null; this.colPick = null; this.editing = -1; this.draw(); break;
+        case 'compare': this.cmpTx = 0; this.comparing = true; this.fields = []; this.check = null; this.colPick = null; this.editing = -1; this.solved = null; this.cmpWhiten = null; this.draw(); break;
         case 'txcompare': { const t = this.txs().find(x => x.id === this.txOpen); if (t) { this.cmpTx = t.id; this.comparing = true; this.fields = []; this.check = null; this.colPick = null; this.editing = -1; this.sel = repOf(t).id; this.draw(); } break; }
         case 'sym-': this.setOver(b, o => { o.symUs = a.symUs / 1.05; }); break;
         case 'sym+': this.setOver(b, o => { o.symUs = a.symUs * 1.05; }); break;
         case 'symauto': this.setOver(b, o => { o.symUs = undefined; }); break;
         case 'thrauto': this.setOver(b, o => { o.thr = undefined; }); break;
         case 'invert': this.setOver(b, o => { o.invert = o.invert ? undefined : true; }); break;
+        case 'wf-': case 'wf+': { const cur = b.over.whitenFrom ?? whitenStart(this.genBits(b, a)); this.setOver(b, o => { o.whitenFrom = Math.max(0, cur + (x.dataset.ando === 'wf+' ? 1 : -1)); }); break; }
+        case 'wfauto': this.setOver(b, o => { o.whitenFrom = undefined; }); break;
+        case 'wfapply': { const w = this.whitenOf(b, a); if (w) this.setOver(b, o => { o.whiten = w.kind; o.whitenFrom = w.from; }); break; }
+        case 'xsave': this.exportMore(b, a, (det.querySelector<HTMLSelectElement>('#an-xfmt')?.value) ?? 'cs16'); break;
+        case 'genfix': this.genFix(b, a); break;
+        case 'genreset': b.edited = undefined; this.save(b); this.draw(); break;
+        case 'gensub': save(exportName(b.center + b.hz, b.rate, b.id, 'sub').replace('.sub', '_gen.sub'), new TextEncoder().encode(toSub(this.genPulses(b, a), b.center ? b.center + b.hz : 433_920_000, a.mod === 'FSK', a.shiftHz))); break;
+        case 'geniq': save(exportName(b.center + b.hz, 1e6, b.id, 'cs8').replace('.cs8', '_gen.cs8'), toCs8(this.genIq(b, a))); break;
+        case 'gentx': this.opened = false; this.host.sendToTx(toSub(this.genPulses(b, a), b.center ? b.center + b.hz : 433_920_000, a.mod === 'FSK', a.shiftHz), b.center ? b.center + b.hz : this.host.center() + b.hz, a.mod === 'FSK'); break;
         case 'selonly': this.selOnly = !this.selOnly; this.draw(); break;
         case 'cu8': save(exportName(b.center + b.hz, b.rate, b.id, 'cu8'), toCu8(b.iq)); break;
         case 'cs8': save(exportName(b.center + b.hz, b.rate, b.id, 'cs8'), toCs8(b.iq)); break;
@@ -971,17 +1045,20 @@ export class AnalyzerUi {
     return similar(sum, me).map(s => s.x);
   }
 
+  /** A frame as COMPARE lines it up: its bits, dewhitened when a whitening is picked. */
+  private cmpBits(x: AnBurst): string { return this.cmpWhiten ? dewhiten(x.best, this.cmpWhiten, whitenStarts(x.best)[this.cmpWhitenAt] ?? whitenStart(x.best)) : x.best; }
+
   private compareHtml(b: AnBurst): string {
     const cands = this.group();
     const rows = cands.filter(x => !this.left.has(x.id) || x.id === b.id);
     const head = `<div class="an-head"><b>COMPARE</b><span>${rows.length} of ${cands.length} frame${cands.length === 1 ? '' : 's'} ${this.cmpTx ? 'of this transmission' : `like burst ${b.id}`} · ${b.auto.mod} · ${b.auto.coding} · ${b.auto.symUs.toFixed(0)} µs</span>`
-      + `<button class="chip" data-ando="suggest">SUGGEST</button><button class="chip" data-ando="clearfields" ${this.fields.length ? '' : 'disabled'}>CLEAR FIELDS</button><button class="chip" data-ando="saveproto" ${this.fields.length ? '' : 'disabled'}>SAVE AS PROTOCOL</button><button class="chip ${this.showProtocols ? 'on' : ''}" data-ando="protocols">PROTOCOLS ${this.protocols.length}</button><button class="chip" data-ando="back">BACK</button><button class="chip" data-ando="close">✕</button></div>`;
+      + `<button class="chip" data-ando="suggest">SUGGEST</button><button class="chip" data-ando="solve" title="work out an unknown checksum, mark it as a crc field first">SOLVE CHECK</button><div class="seg an-seg an-wseg">${(['OFF', ...WHITENINGS] as const).map(v => `<button data-ancw="${v}" class="${(this.cmpWhiten ?? 'OFF') === v ? 'on' : ''}" title="take whitening off every frame">${({ OFF: 'RAW', pn9: 'PN9', ccitt7: 'CCITT 7' } as Record<string, string>)[v]}</button>`).join('')}</div><button class="chip" data-ando="clearfields" ${this.fields.length ? '' : 'disabled'}>CLEAR FIELDS</button><button class="chip" data-ando="saveproto" ${this.fields.length ? '' : 'disabled'}>SAVE AS PROTOCOL</button><button class="chip ${this.showProtocols ? 'on' : ''}" data-ando="protocols">PROTOCOLS ${this.protocols.length}</button><button class="chip" data-ando="back">BACK</button><button class="chip" data-ando="close">✕</button></div>`;
     const out = cands.filter(x => this.left.has(x.id) && x.id !== b.id);
     const inout = `<div class="an-sub">FRAMES · TAP TO LEAVE ONE OUT</div><div class="an-inout">${rows.map(x => `<button class="chip on" data-anin="${x.id}" ${x.id === b.id ? 'disabled' : ''}>${x.id}${x.name ? ` ${esc(x.name)}` : ''}</button>`).join('')}</div>`
       + (out.length ? `<div class="an-sub">LEFT OUT (tap to put back)</div><div class="an-inout">${out.map(x => `<button class="chip" data-anin="${x.id}">#${x.id}${x.name ? ` ${esc(x.name)}` : ''}</button>`).join('')}</div>` : '');
     const protos = this.showProtocols ? `<div class="an-protos">${this.protocols.length ? this.protocols.map((p, i) => `<div><b>${esc(p.name)}</b><span>${p.mod} · ${p.coding} · sync ${bitsToHex(p.sync)} · ${p.fields.length} fields${p.check ? ` · ${esc(p.check.name.split(' (')[0])}` : ''} · ${this.bursts.filter(x => x.proto?.protocol === p).length} heard</span><button class="chip" data-anprn="${i}">RENAME</button><button class="chip" data-anprd="${i}">DELETE</button></div>`).join('') : '<div class="mt-wait">no saved protocols yet: SUGGEST or drag out fields here, then SAVE AS PROTOCOL</div>'}</div>` : '';
     if (rows.length < 2) return head + `<div class="an-scroll">${protos}${inout}<div class="mt-wait">capture the same button a few more times: frames that read alike are lined up here</div></div>`;
-    return head + `<div class="an-scroll an-cmp">${protos}${this.alignedHtml(align(rows.map(x => x.best)), rows, b.id)}${inout}</div>`;
+    return head + `<div class="an-scroll an-cmp">${protos}${this.alignedHtml(align(rows.map(x => this.cmpBits(x))), rows, b.id)}${inout}</div>`;
   }
 
   private alignedHtml(al: Alignment, rows: AnBurst[], selId: number): string {
@@ -1029,7 +1106,9 @@ export class AnalyzerUi {
     const form = ed
       ? `<div class="an-ctl an-newf"><span class="rl">FIELD</span><span class="an-dim">bits ${ed.from}–${ed.to} from the data start (${ed.to - ed.from})</span><input id="an-fname" class="txin" maxlength="32" placeholder="name" value="${esc(ed.name)}"><select id="an-fkind" class="txin">${kinds(ed.kind)}</select><button class="chip primary" data-ando="savefield">SAVE FIELD</button><button class="chip" data-ando="delfield">DELETE</button><button class="chip" data-ando="nopick">CANCEL</button></div>`
       : this.colPick ? `<div class="an-ctl an-newf"><span class="rl">NEW FIELD</span><span class="an-dim">bits ${this.colPick[0] - start}–${this.colPick[1] - start} from the data start (${this.colPick[1] - this.colPick[0]})</span><input id="an-fname" class="txin" maxlength="32" placeholder="name"><select id="an-fkind" class="txin">${kinds('data' as FieldKind)}</select><button class="chip primary" data-ando="addfield">ADD FIELD</button><button class="chip" data-ando="nopick">CANCEL</button></div>` : '';
-    const chk = this.check ? `<div class="an-why an-check">CHECK: ${esc(this.check.name)} over bytes ${this.check.from}–${this.check.to - 1}, stored at byte ${this.check.at}${this.check.spec.width === 16 ? (this.check.little ? ' (low byte first)' : ' (high byte first)') : ''} ✓ on every frame</div>` : '';
+    const chk = (this.check ? `<div class="an-why an-check">CHECK: ${esc(this.check.name)} over bytes ${this.check.from}–${this.check.to - 1}, stored at byte ${this.check.at}${this.check.spec.width === 16 ? (this.check.little ? ' (low byte first)' : ' (high byte first)') : ''} ✓ on every frame</div>` : '')
+      + (this.cmpWhiten ? `<div class="an-why">BITS SHOWN DEWHITENED (${this.cmpWhiten === 'pn9' ? 'PN9' : 'CCITT 7'}) after the training run and a ${this.cmpWhitenAt < 2 ? 16 : 32}-bit sync</div>` : '')
+      + (this.solved ? `<div class="an-solved"><div class="an-sub">SOLVER · ${this.solved.length ? `${this.solved.length === 1 ? '1 model holds' : `${this.solved.length} models hold`} on all ${rows.length} frames${this.solved.length > 3 ? ', capture more frames to narrow them' : ''}` : 'nothing holds on every frame'}</div>${this.solved.map((m, i) => `<div><span>${esc(m.name)}${m.kind === 'crc' ? ` over bytes ${m.from}–${m.to - 1}` : ''}${m.width === 16 ? (m.little ? ', low byte first' : ', high byte first') : ''}</span>${m.kind === 'crc' ? `<button class="chip" data-anuse="${i}">USE</button>` : ''}</div>`).join('')}</div>` : '');
     return `<div class="an-why">${esc(sum)}</div><div class="an-segbar">${bar}</div>`
       + `<div class="an-bytes"><b>BYTES FROM THE ${sync ? 'SYNC WORD' : pre ? 'END OF THE PREAMBLE' : 'FIRST SHARED BIT'}</b>${bytes}</div>${chk}`
       + `<div class="an-fchips">${chips || '<span class="an-dim">no fields yet: SUGGEST, or drag across the bits below to mark one</span>'}</div>${form}`
@@ -1039,7 +1118,14 @@ export class AnalyzerUi {
 
   private wireCompare(det: HTMLElement, b: AnBurst): void {
     const rows = this.group().filter(x => !this.left.has(x.id) || x.id === b.id);
-    const al = rows.length >= 2 ? align(rows.map(x => x.best)) : null;
+    const al = rows.length >= 2 ? align(rows.map(x => this.cmpBits(x))) : null;
+    det.querySelectorAll<HTMLButtonElement>('[data-ancw]').forEach(x => x.onclick = () => { this.cmpWhiten = x.dataset.ancw === 'OFF' ? null : x.dataset.ancw as Whitening; this.cmpWhitenAt = 0; this.solved = null; this.draw(); });
+    det.querySelectorAll<HTMLButtonElement>('[data-anuse]').forEach(x => x.onclick = () => {
+      const m = this.solved?.[+x.dataset.anuse!];
+      if (!m || m.kind !== 'crc') return;
+      this.check = { name: m.name, spec: { kind: 'crc', width: m.width, poly: m.poly, init: m.init, refl: m.refl, xorout: m.xorout }, from: m.from, to: m.to, at: m.at, little: m.little };
+      this.draw();
+    });
     det.querySelectorAll<HTMLButtonElement>('[data-anin]').forEach(x => x.onclick = () => { const id = +x.dataset.anin!; if (id !== b.id && !this.left.delete(id)) this.left.add(id); this.draw(); });
     det.querySelectorAll<HTMLButtonElement>('[data-anfd]').forEach(x => x.onclick = () => { const i = +x.dataset.anfd!; this.editing = this.editing === i ? -1 : i; this.colPick = null; this.draw(); this.root?.querySelector<HTMLInputElement>('#an-fname')?.focus(); });
     det.querySelectorAll<HTMLButtonElement>('[data-anprd]').forEach(x => x.onclick = () => { const i = +x.dataset.anprd!; if (!confirm(`Delete the protocol "${this.protocols[i].name}"?`)) return; this.protocols.splice(i, 1); this.saveProtocols(); this.recognizeAll(); this.draw(); });
@@ -1049,7 +1135,35 @@ export class AnalyzerUi {
         case 'close': this.close(); break;
         case 'back': this.back(); break;
         case 'protocols': this.showProtocols = !this.showProtocols; this.draw(); break;
-        case 'suggest': if (al) { const s = suggest(al); this.fields = s.fields; this.check = s.check; this.editing = -1; } this.draw(); break;
+        case 'suggest': if (al) {
+          let s = suggest(al);
+          // nothing holds on the raw bits: try them dewhitened, and keep the whitening that makes a check hold
+          if (!s.check && !this.cmpWhiten) {
+            search: for (let at = 0; at < 4; at++) {
+              for (const kind of WHITENINGS) {
+                this.cmpWhiten = kind; this.cmpWhitenAt = at;
+                const s2 = suggest(align(rows.map(x => this.cmpBits(x))));
+                if (s2.check) { s = s2; this.flash(`${kind === 'pn9' ? 'PN9' : 'CCITT 7'} DEWHITENING, ${s2.check.name.split(' (')[0]} HOLDS`); break search; }
+              }
+            }
+            if (!s.check) { this.cmpWhiten = null; this.cmpWhitenAt = 0; }
+          }
+          this.fields = s.fields; this.check = s.check; this.editing = -1; this.solved = null;
+        } this.draw(); break;
+        case 'solve': {
+          if (!al) break;
+          const f = this.fields.find(x => x.kind === 'crc');
+          const w = f ? f.to - f.from : 0;
+          if (!f || (w !== 8 && w !== 16) || f.from % 8) { alert('Mark the checksum first, drag across its 8 or 16 bits (on a byte boundary from the data start) and name it with kind crc.'); break; }
+          this.flash('SOLVING…');
+          setTimeout(() => {
+            const byteRows = fromStart(al, dataStart(al)).map(bytesOf);
+            this.solved = solveCheck(byteRows, f.from / 8, w as 8 | 16);
+            this.flash(this.solved.length ? (this.solved.length === 1 ? '1 MODEL HOLDS' : `${this.solved.length} MODELS HOLD`) : 'NOTHING HOLDS, check the field or capture more frames');
+            this.draw();
+          }, 30);
+          break;
+        }
         case 'nopick': this.colPick = null; this.editing = -1; this.draw(); break;
         case 'clearfields': this.fields = []; this.check = null; this.colPick = null; this.editing = -1; this.draw(); break;
         case 'addfield': {
@@ -1121,13 +1235,236 @@ export class AnalyzerUi {
     };
   }
 
+  // ---- files, the frames table and DIFF -------------------------------------------------------------------------
+
+  /** IMPORT or a drop: recordings to the files panel, sessions and Flipper files read as before. */
+  private async importFiles(fs: File[]): Promise<void> {
+    if (!fs.length) return;
+    const rest = await this.files.open(fs);
+    for (const f of rest) {
+      this.flash(`READING ${f.name}…`);
+      const bytes = await f.arrayBuffer();
+      if (/\.mmanalyzer$/i.test(f.name)) this.importSession(new Uint8Array(bytes), f.name);
+      else this.host.post({ type: 'analyzer', cmd: 'import', name: f.name, bytes }, [bytes]);
+    }
+    this.draw();
+  }
+
+  /** A burst read with its own settings (the card and the table show what the person set). */
+  private settled(b: AnBurst): Analysis { return Object.keys(b.over).length ? analyze(b.env, b.fm, b.n, b.rate, b.over, b.iq) : b.auto; }
+
+  /** Every frame of every kept burst, for the frames table. */
+  private tableRows(): RowIn[] {
+    return this.bursts.map(b => {
+      const a = this.settled(b), frames = a.frames.map(f => f.bits), p = b.proto?.protocol;
+      const hits = p ? frames.map(bits => recognize([p], bits, a.mod, a.coding)) : [];
+      return {
+        id: b.id, wall: b.wall, t: b.t, src: b.src, freqHz: b.center + b.hz, mod: a.gauss ? 'GFSK' : a.mod, coding: a.coding, symUs: a.symUs, baud: a.baud, frames,
+        offsets: a.frames.map(f => f.start / b.rate), dur: b.n / b.rate,
+        protocol: p?.name,
+        fields: p ? frames.map((bits, i) => { const o: Record<string, string> = {}; const h = hits[i]; if (h) for (const f of p.fields) o[f.name] = fieldValue(bits, h.start, f); return o; }) : undefined,
+        checks: p ? frames.map((bits, i) => (hits[i] ? checkHolds(p, bits, hits[i]!.start) : null)) : undefined,
+      };
+    });
+  }
+
+  private popHtml(): string {
+    if (this.pop !== 'table') return '';
+    const frames = this.bursts.reduce((n, b) => n + b.auto.frames.length, 0);
+    return `<span class="rl">FRAMES TABLE</span><span class="an-dim">${frames} frame${frames === 1 ? '' : 's'} of ${this.bursts.length} burst${this.bursts.length === 1 ? '' : 's'} · time, frequency, modulation, coding, symbol, bits, hex, fields, check</span><button class="chip" data-anpop="csv" ${frames ? '' : 'disabled'}>SAVE .CSV</button><button class="chip" data-anpop="json" ${frames ? '' : 'disabled'}>SAVE .JSON</button>`;
+  }
+  private wirePop(el: HTMLElement): void {
+    el.querySelectorAll<HTMLButtonElement>('[data-anpop]').forEach(x => x.onclick = () => {
+      const rows = frameRows(this.tableRows()), d = new Date();
+      const base = `analyzer_frames_${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}`;
+      if (x.dataset.anpop === 'csv') save(`${base}.csv`, new TextEncoder().encode(rowsCsv(rows)));
+      else save(`${base}.json`, new TextEncoder().encode(rowsJson(rows)));
+    });
+  }
+
+  /** This session as DIFF compares it. */
+  private thisSession(): DiffSession {
+    return { name: 'this session', protocols: this.protocols, bursts: this.bursts.map(b => ({ id: b.id, name: b.name, mod: b.auto.mod, coding: b.auto.coding, symUs: b.auto.symUs, bits: b.best, hz: b.center + b.hz })) };
+  }
+
+  /** Session files picked for DIFF: one is compared with this session, two with each other. */
+  private async loadDiffSessions(fs: File[]): Promise<void> {
+    const read = async (f: File): Promise<DiffSession | null> => {
+      const s = decodeBundle(new Uint8Array(await f.arrayBuffer()));
+      if (!s) return null;
+      return {
+        name: f.name, protocols: (s.meta.protocols ?? []) as Protocol[],
+        bursts: s.meta.bursts.map((m, i) => {
+          const arr = s.arrays[i], a = analyze(arr.env, arr.fm, m.n, (m as unknown as AnBurst).rate, {}, arr.iq), mb = m as unknown as AnBurst;
+          return { id: mb.id, name: mb.name ?? '', mod: a.mod, coding: a.coding, symUs: a.symUs, bits: bestOf(a), hz: (mb.center ?? 0) + mb.hz };
+        }),
+      };
+    };
+    const got = (await Promise.all(fs.slice(0, 2).map(read))).filter((x): x is DiffSession => !!x);
+    if (!got.length) { this.flash('NOT A SESSION FILE'); return; }
+    this.diff = { mode: 'sessions', a: 0, b: 0, other: got.length === 2 ? { name: got[0].name, a: got[0], b: got[1] } : { name: got[0].name, a: this.thisSession(), b: got[0] } };
+    this.drawDiff();
+  }
+
+  private drawDiff(): void {
+    const m = this.root?.querySelector<HTMLElement>('#an-dmodal'), sh = this.root?.querySelector<HTMLElement>('#an-dsheet');
+    if (!m || !sh) return;
+    m.hidden = !this.diff;
+    if (!this.diff) return;
+    const d = this.diff;
+    const seg = `<div class="seg an-seg"><button data-andm="protocols" class="${d.mode === 'protocols' ? 'on' : ''}">PROTOCOLS</button><button data-andm="sessions" class="${d.mode === 'sessions' ? 'on' : ''}">SESSIONS</button></div>`;
+    let body = '';
+    if (d.mode === 'protocols') {
+      const opt = (sel: number) => this.protocols.map((p, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+      if (this.protocols.length < 2) body = '<div class="mt-wait">save two protocols in COMPARE to set them side by side</div>';
+      else {
+        const rows = diffProtocols(this.protocols[d.a], this.protocols[d.b]);
+        body = `<div class="an-ctl"><span class="rl">A</span><select class="txin" data-andp="a">${opt(d.a)}</select><span class="rl">B</span><select class="txin" data-andp="b">${opt(d.b)}</select></div>`
+          + `<table class="an-tbl an-dtbl"><thead><tr><th></th><th>A</th><th>B</th></tr></thead><tbody>${rows.map(r => `<tr class="${r.same ? '' : 'an-dd'}"><td><b>${esc(r.key)}</b></td><td>${esc(r.a)}</td><td>${esc(r.b)}</td></tr>`).join('')}</tbody></table>`;
+      }
+    } else {
+      const o = d.other;
+      body = `<div class="an-ctl"><button class="chip" data-andfile="1">PICK SESSION FILES</button><span class="an-dim">one file, compared with this session · two, with each other</span></div>`;
+      if (o) {
+        const b = o.b ?? { name: '', protocols: [], bursts: [] };
+        const pn = (s: DiffSession) => new Set(s.protocols.map(p => p.name));
+        const pa = pn(o.a), pb = pn(b);
+        const names = [...new Set([...pa, ...pb])];
+        const hexHtml = (bits: string, marks: number[]) => { const set = new Set(marks); return [...bitsToHex(bits)].map((c, i) => (set.has(i) ? `<em>${c}</em>` : c)).join(''); };
+        const pairs = pairBursts(o.a.bursts, b.bursts);
+        body += `<div class="an-sub">${esc(o.a.name)} ↔ ${esc(b.name)}</div>`
+          + `<table class="an-tbl an-dtbl"><thead><tr><th>PROTOCOL</th><th>A</th><th>B</th></tr></thead><tbody>${names.map(n => `<tr class="${pa.has(n) && pb.has(n) ? '' : 'an-dd'}"><td><b>${esc(n)}</b></td><td>${pa.has(n) ? '✓' : '-'}</td><td>${pb.has(n) ? '✓' : '-'}</td></tr>`).join('') || '<tr><td colspan="3">no protocols</td></tr>'}</tbody></table>`
+          + `<table class="an-tbl an-dtbl"><thead><tr><th>A</th><th>B</th></tr></thead><tbody>${pairs.map(p => {
+            const hd = p.a && p.b ? hexDiff(p.a.bits, p.b.bits) : { a: [], b: [] };
+            const side = (x: SessionBurst | null, marks: number[]) => (x ? `<b>#${x.id}${x.name ? ` ${esc(x.name)}` : ''}</b> <small>${x.mod} · ${x.coding} · ${x.symUs.toFixed(0)} µs</small><div class="hx">${hexHtml(x.bits, marks)}</div>` : '-');
+            return `<tr class="${p.same ? '' : 'an-dd'}"><td>${side(p.a, hd.a)}</td><td>${side(p.b, hd.b)}</td></tr>`;
+          }).join('')}</tbody></table>`;
+      }
+    }
+    sh.innerHTML = `<div class="an-head"><b>DIFF</b><span>differences lit</span>${seg}<button class="chip" data-andx="1" title="close (Esc)">✕</button></div><div class="an-scroll">${body}</div>`;
+    sh.querySelector<HTMLButtonElement>('[data-andx]')!.onclick = () => { this.diff = null; this.drawDiff(); };
+    sh.querySelectorAll<HTMLButtonElement>('[data-andm]').forEach(x => x.onclick = () => { d.mode = x.dataset.andm as 'protocols' | 'sessions'; this.drawDiff(); });
+    sh.querySelectorAll<HTMLSelectElement>('[data-andp]').forEach(x => x.onchange = () => { if (x.dataset.andp === 'a') d.a = +x.value; else d.b = +x.value; this.drawDiff(); });
+    sh.querySelector<HTMLButtonElement>('[data-andfile]')?.addEventListener('click', () => this.root?.querySelector<HTMLInputElement>('#an-dfile')?.click());
+  }
+
+  // ---- export, flex, whitening and the generator ----------------------------------------------------------------
+
+  /** A burst in one of the further formats: raw layouts, WAV I/Q, SigMF, or sound. */
+  private exportMore(b: AnBurst, a: Analysis, kind: string): void {
+    const hz = b.center + b.hz, f = i8ToF(b.iq);
+    if (kind === 'wav') { save(exportName(hz, b.rate, b.id, 'wav'), toWav(f, b.rate, 2, 16, b.center ? hz : 0)); return; }
+    if (kind === 'am' || kind === 'fm') { save(exportName(hz, b.rate, b.id, 'wav').replace('.wav', `_${kind}.wav`), toWav(demodToAudio(f, b.rate, kind), AUDIO_RATE, 1, 16)); return; }
+    if (kind === 'sigmf') {
+      const base = exportName(hz, b.rate, b.id, 'sigmf').replace(/\.sigmf$/, '');
+      const bw = Math.max(20_000, a.shiftHz * 1.6);
+      const label = `${a.gauss ? 'GFSK' : a.mod} ${a.coding} ${a.symUs.toFixed(1)} us${b.best ? ` ${bitsToHex(b.best)}` : ''}${b.name ? ` (${b.name})` : ''}`;
+      const meta = sigmfMeta({ fmt: 'cs8', rate: b.rate, centerHz: b.center ? hz : 0, description: b.note || b.name || 'Analyzer burst', annotations: [{ start: a.from, count: Math.max(1, a.to - a.from), label, ...(b.center ? { fLo: hz - bw / 2, fHi: hz + bw / 2 } : {}) }] });
+      save(`${base}.sigmf`, tarOf([{ name: `${base}/${base}.sigmf-meta`, data: new TextEncoder().encode(meta) }, { name: `${base}/${base}.sigmf-data`, data: toCs8(b.iq) }]));
+      return;
+    }
+    save(exportName(hz, b.rate, b.id, FORMAT_EXT[kind as IqFormat]), encodeF(f, kind as IqFormat));
+  }
+
+  /** What dewhitening finds on one frame when the raw bits hold no check: a 16-bit CRC only (see singleFrameCrc16). */
+  private whitenTry: { key: string; found: { kind: Whitening; name: string; from: number } | null } | null = null;
+  private whitenOf(b: AnBurst, a: Analysis): { kind: Whitening; name: string; from: number } | null {
+    const bits = bestOf(a);
+    if (b.over.whiten || bits.length < 48) return null;
+    const key = `${b.id}:${JSON.stringify(b.over)}:${bits}`;
+    if (this.whitenTry?.key === key) return this.whitenTry.found;
+    const specs = checkSpecs();
+    let found: { kind: Whitening; name: string; from: number } | null = null;
+    // each place the whitening may start (see whitenStarts), each kind; only when the raw bits hold no check there
+    for (const from of whitenStarts(bits)) {
+      if (found || singleFrameCrc16(bytesOf(bits.slice(from)), specs)) continue;
+      for (const kind of WHITENINGS) { const c = singleFrameCrc16(bytesOf(dewhiten(bits, kind, from).slice(from)), specs); if (c) { found = { kind, name: c.name, from }; break; } }
+    }
+    this.whitenTry = { key, found };
+    return found;
+  }
+
+  /** The timings the generator sends with, from the burst's own reading. */
+  private genTiming(b: AnBurst, a: Analysis) {
+    const t = timingOf(a, b.rate, b.env);
+    return { symUs: a.symUs, markShort: t.markShort, markLong: t.markLong, period: (t.markShort + t.spaceLong + t.markLong + t.spaceShort) / 2, spaceShort: t.spaceShort, spaceLong: t.spaceLong, repeats: Math.max(1, a.frames.length), gapUs: t.frameGap || 10_000 };
+  }
+
+  /** The generator's frame for a burst: what the person edited, else the burst's own. */
+  private genBits(b: AnBurst, a: Analysis): string { return b.edited ?? (bestOf(a) || ''); }
+
+  /** The generator's frame as I/Q at 1 Msps: keyed codes through their pulses, 4FSK and phase keying directly (synthIq). */
+  private genIq(b: AnBurst, a: Analysis): Int8Array {
+    if (a.mod === 'OOK' || a.mod === 'ASK' || a.mod === 'FSK') return synthesize(this.genPulses(b, a), a.mod === 'FSK');
+    let bits = this.genBits(b, a);
+    if (b.over.whiten) bits = dewhiten(bits, b.over.whiten, b.over.whitenFrom ?? whitenStart(bits));
+    if (a.invert) bits = bits.replace(/[01]/g, c => (c === '0' ? '1' : '0'));
+    const t = this.genTiming(b, a), hz = (v: number) => v / FM_SCALE * b.rate / (2 * Math.PI);
+    // 4FSK: the symbol carries two bits, and the reading's symbol is its length
+    return synthIq(bits, a.mod as '4FSK' | 'BPSK' | 'DBPSK', { symUs: a.symUs, repeats: t.repeats, gapUs: t.gapUs, tonesHz: a.levels4?.map(hz) });
+  }
+
+  /** The generator's frame as pulses, put back the way it was on the air (whitened again, inverted again). */
+  private genPulses(b: AnBurst, a: Analysis): number[] {
+    let bits = this.genBits(b, a);
+    if (b.over.whiten) bits = dewhiten(bits, b.over.whiten, b.over.whitenFrom ?? whitenStart(bits));
+    if (a.invert) bits = bits.replace(/[01]/g, c => (c === '0' ? '1' : '0'));
+    return encodeBurst(bits, a.coding, this.genTiming(b, a));
+  }
+
+  private genHtml(b: AnBurst, a: Analysis): string {
+    if (!a.frames.length) return '<div class="mt-wait">no frames to edit, read the burst to bits first</div>';
+    const keyed = a.mod === 'OOK' || a.mod === 'ASK' || a.mod === 'FSK';
+    const bits = this.genBits(b, a), t = this.genTiming(b, a), p = b.proto;
+    const fields = p ? p.protocol.fields.filter(f => f.kind !== 'preamble').map((f, i) => `<div class="an-ctl"><span class="rl" title="${esc(f.kind)}">${esc(f.name.toUpperCase().slice(0, 10))}</span><input class="txin an-grow" data-angf="${i}" value="${esc(fieldValue(bits, p.start, f).split(' ')[0])}"><span class="an-dim">${f.to - f.from} bit${f.to - f.from === 1 ? '' : 's'}</span></div>`).join('') : '';
+    const chk = p && p.protocol.check ? checkHolds(p.protocol, bits, p.start) : null;
+    return `<div class="an-why">SENT AS ${a.mod} · ${CODING_LABEL[a.coding]} · ${a.symUs.toFixed(1)} µs · ${t.repeats} time${t.repeats === 1 ? '' : 's'}${t.repeats > 1 ? `, ${(t.gapUs / 1000).toFixed(1)} ms apart` : ''}${b.edited ? ' · EDITED' : ''}${chk === null ? '' : chk ? ' · CHECK ✓' : ' · CHECK ✗'}</div>`
+      + fields
+      + `<div class="an-ctl"><span class="rl">FRAME</span><textarea id="an-genhex" class="txin an-grow" rows="2" spellcheck="false">${esc(bitsToHex(bits))}</textarea><span class="an-dim">${bits.length} bits, as hex</span></div>`
+      + `<div class="an-ctl"><span class="rl">SEND</span>${p?.protocol.check ? '<button class="chip" data-ando="genfix">FIX CHECK</button>' : ''}<button class="chip" data-ando="genreset" ${b.edited ? '' : 'disabled'}>RESET</button>${keyed ? '<button class="chip" data-ando="gensub">.SUB</button>' : ''}<button class="chip" data-ando="geniq">.CS8</button>${keyed && this.host.txShown() ? '<button class="chip primary" data-ando="gentx">SEND TO TX</button>' : ''}</div>`
+      + (keyed ? '' : `<div class="an-why">${a.mod} goes out as I/Q only, a Flipper .sub and Transmit's replay key a carrier on and off or between two tones</div>`);
+  }
+
+  private wireGen(det: HTMLElement, b: AnBurst, a: Analysis): void {
+    const hex = det.querySelector<HTMLTextAreaElement>('#an-genhex');
+    const orig = this.genBits(b, a);
+    if (hex) hex.onchange = () => {
+      const v = hex.value.replace(/[^0-9a-f]/gi, '');
+      let bits = '';
+      for (const c of v) bits += parseInt(c, 16).toString(2).padStart(4, '0');
+      // the hex shows whole digits: the frame keeps its own length (its last digit padded)
+      bits = bits.slice(0, Math.max(orig.length, Math.min(bits.length, orig.length + 4 * (v.length - Math.ceil(orig.length / 4)))));
+      if (bits.length < 8) return;
+      b.edited = bits; this.save(b); this.draw();
+    };
+    det.querySelectorAll<HTMLInputElement>('[data-angf]').forEach(x => x.onchange = () => {
+      const p = b.proto; if (!p) return;
+      const f = p.protocol.fields.filter(q => q.kind !== 'preamble')[+x.dataset.angf!];
+      const next = setField(this.genBits(b, a), p.start + f.from, p.start + f.to, x.value);
+      if (next === null) { x.classList.add('an-badin'); return; }
+      b.edited = next; this.save(b); this.draw();
+    });
+  }
+
+  /** The protocol's checksum written into the generator's frame. */
+  private genFix(b: AnBurst, a: Analysis): void {
+    const p = b.proto, c = p?.protocol.check;
+    if (!p || !c) return;
+    const bits = this.genBits(b, a), bytes = bytesOf(bits.slice(p.start));
+    if (c.at + (c.spec.width >> 3) > bytes.length) return;
+    const v = checkOf(c.spec, bytes, c.from, c.to);
+    const w = c.spec.width, val = w === 16 && c.little ? ((v & 0xff) << 8) | (v >> 8) : v;
+    const next = setField(bits, p.start + c.at * 8, p.start + c.at * 8 + w, val.toString(2).padStart(w, '0'));
+    if (next) { b.edited = next; this.save(b); this.draw(); }
+  }
+
   // ---- sessions -----------------------------------------------------------------------------------------------
 
   private exportSession(): void {
     if (!this.bursts.length && !this.protocols.length) { this.flash('NOTHING TO EXPORT YET'); return; }
     const meta = {
       version: 1, app: 'Mayhem Analyzer', saved: new Date().toISOString(), protocols: this.protocols,
-      bursts: this.bursts.map(b => ({ id: b.id, t: b.t, wall: b.wall, hz: b.hz, rate: b.rate, n: b.n, ms: b.ms, dbfs: b.dbfs, snr: b.snr, matches: b.matches, src: b.src, center: b.center, name: b.name, star: b.star, note: b.note, over: b.over })),
+      bursts: this.bursts.map(b => ({ id: b.id, t: b.t, wall: b.wall, hz: b.hz, rate: b.rate, n: b.n, ms: b.ms, dbfs: b.dbfs, snr: b.snr, matches: b.matches, src: b.src, center: b.center, name: b.name, star: b.star, note: b.note, over: b.over, ...(b.edited ? { edited: b.edited } : {}) })),
     };
     const d = new Date();
     save(`analyzer_session_${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}.mmanalyzer`, encodeBundle(meta, this.bursts.map(b => ({ env: b.env, fm: b.fm, iq: b.iq }))));
@@ -1139,8 +1476,8 @@ export class AnalyzerUi {
     let n = 0;
     for (let i = 0; i < s.meta.bursts.length; i++) {
       const m = s.meta.bursts[i] as unknown as AnBurst, arr = s.arrays[i];
-      const auto = analyze(arr.env, arr.fm, m.n, m.rate);
-      const b: AnBurst = { ...m, ...arr, id: ++this.lastId, matches: m.matches ?? [], name: m.name ?? '', star: !!m.star, note: m.note ?? '', over: m.over ?? {}, auto, best: bestOf(auto), seenAt: 0, proto: null };
+      const auto = analyze(arr.env, arr.fm, m.n, m.rate, {}, arr.iq);
+      const b: AnBurst = { ...m, ...arr, id: ++this.lastId, matches: uniqueLabels((m.matches ?? []).map(normalizeLabel)), name: m.name ?? '', star: !!m.star, note: m.note ?? '', over: m.over ?? {}, edited: typeof m.edited === 'string' ? m.edited : undefined, auto, best: bestOf(auto), seenAt: 0, proto: null };
       this.bursts.push(b); this.save(b); n++;
     }
     const ps = (s.meta.protocols ?? []) as Protocol[];
