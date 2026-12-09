@@ -29,14 +29,12 @@ class AnBurst(
 data class BurstMeta(val name: String = "", val star: Boolean = false, val note: String = "", val edited: String? = null)
 
 /**
- * The Analyzer app: one capture on the radio, the bursts it kept (newest last, at most [MAX_KEPT]), what the person
+ * The Analyzer app: one capture on the radio, the bursts it kept (newest last, within [MAX_KEPT] and [MAX_KEPT_SAMPLES]), what the person
  * named, starred, noted and set by hand on each, the saved protocols, the capture filter, imports and the status
  * line. All of it but the status survives a restart (the app's files dir, `analyzer/`). Twin of the web app's
  * AnalyzerUi state (web/src/analyzer-ui.ts).
  */
 object Analyzer {
-    /** Bursts kept: the oldest go first (starred ones last). */
-    const val MAX_KEPT = 200
     /** The same band list as Devices: the Analyzer listens where the keys, remotes and sensors are. */
     val BANDS = Devices.BANDS
     /** A second CLEAR this soon after the first clears the starred bursts too. */
@@ -69,7 +67,8 @@ object Analyzer {
     /** Reading a burst, imports and the files run here, off the DSP thread, one at a time and in order. */
     private val work = Executors.newSingleThreadExecutor { r -> Thread(r, "analyzer").apply { isDaemon = true } }
 
-    val proc = AnalyzerProcessor({ b -> val c = SdrEngine.freqHz.value; work.execute { arrive(b, c) } }, { _stats.value = it })
+    // the end of each burst (Z-Wave, the measurements, the copies) runs on [work] too, off the DSP thread
+    val proc = AnalyzerProcessor({ b -> arrive(b, SdrEngine.freqHz.value) }, { _stats.value = it }, work)
 
     /**
      * Always open on 433.92 at 2 Msps with the Devices gains: that band carries most of what there is to read. Opened
@@ -119,6 +118,17 @@ object Analyzer {
 
     fun setFilter(f: CaptureFilter) { _filter.value = f; persist() }
 
+    /** HIDE on a card: the channel at [hz] (absolute) leaves the list, and its new bursts are dropped as they arrive. */
+    fun hide(hz: Double) {
+        setFilter(hideChannel(_filter.value, hz))
+        _note.value = "${channelText(hz)} MHz HIDDEN, ITS CHIP IN FILTER SHOWS IT AGAIN"
+    }
+    /** A hidden channel's chip removed in FILTER: its bursts that are still kept show again. */
+    fun show(hz: Double) = setFilter(showChannel(_filter.value, hz))
+
+    /** Whether a kept burst sits on a hidden channel (the list still shows it when it is starred). */
+    fun hiddenNow(a: AnBurst, f: CaptureFilter = _filter.value): Boolean = a.center != 0L && f.hidden.isNotEmpty() && hiddenAt(f, freqOf(a))
+
     // ---- protocols ------------------------------------------------------------------------------------------------
 
     /** Save a protocol; one of the same name is replaced. */
@@ -162,16 +172,23 @@ object Analyzer {
         return AnBurst(b, center, auto, best)
     }
 
-    /** Past [MAX_KEPT], the oldest unstarred bursts go (then the oldest starred). */
+    /**
+     * Past [MAX_KEPT] bursts or [MAX_KEPT_SAMPLES] samples (a burst up to a second long holds 1.5 MB), the oldest
+     * unstarred bursts go, the unnamed ones before the named (see trimKept). Starred bursts always stay.
+     */
     private fun trim(list: ArrayList<AnBurst>) {
-        while (list.size > MAX_KEPT) {
-            val m = _meta.value
-            val i = list.indexOfFirst { m[it.b.id]?.star != true }.let { if (it < 0) 0 else it }
-            val gone = list.removeAt(i)
-            burstFile(gone.b.id)?.delete()
-            _meta.value = _meta.value - gone.b.id
-            _over.value = _over.value - gone.b.id
-        }
+        val m = _meta.value
+        // the names are worked out only when the list is over a limit: a burst a decoder or a saved protocol names
+        // stays past the unnamed ones (see trimKept)
+        if (list.size <= MAX_KEPT && list.fold(0L) { s, x -> s + x.b.n } <= MAX_KEPT_SAMPLES) return
+        val ps = _protocols.value
+        val gone = trimKept(list.map { it.b.n }, list.map { m[it.b.id]?.star == true }, list.map { it.b.matches.isNotEmpty() || recognized(it, ps) != null })
+        if (gone.isEmpty()) return
+        val ids = gone.map { list[it].b.id }.toSet()
+        list.removeAll { it.b.id in ids }
+        for (id in ids) burstFile(id)?.delete()
+        _meta.value = _meta.value - ids
+        _over.value = _over.value - ids
     }
 
     /** Add bursts the tests or a preview made, without a radio. */
@@ -391,7 +408,8 @@ object Analyzer {
         val j = JSONObject().put("version", 1)
             .put("bursts", JSONArray().also { a -> for (x in _bursts.value) a.put(burstJson(x)) })
             .put("protocols", JSONArray().also { a -> for (p in _protocols.value) a.put(p.toJson()) })
-            .put("filter", JSONObject().put("loHz", f.loHz).put("hiHz", f.hiHz).put("minSnr", f.minSnr).put("minMs", f.minMs).put("maxMs", f.maxMs).put("unknownOnly", f.unknownOnly).put("dataOnly", f.dataOnly))
+            .put("filter", JSONObject().put("loHz", f.loHz).put("hiHz", f.hiHz).put("minSnr", f.minSnr).put("minMs", f.minMs).put("maxMs", f.maxMs).put("unknownOnly", f.unknownOnly).put("dataOnly", f.dataOnly)
+                .put("hidden", JSONArray().also { a -> for (h in f.hidden) a.put(h) }))
         runCatching {
             val tmp = File(d, "session.json.tmp")
             tmp.writeText(j.toString(), Charsets.UTF_8)
@@ -405,7 +423,8 @@ object Analyzer {
         val j = runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrNull()
         if (j == null) { d.listFiles()?.forEach { if (it.name.endsWith(".bin")) it.delete() }; return }
         j.optJSONObject("filter")?.let { o ->
-            _filter.value = CaptureFilter(o.optDouble("loHz", 0.0), o.optDouble("hiHz", 0.0), o.optDouble("minSnr", 0.0), o.optDouble("minMs", 0.0), o.optDouble("maxMs", 0.0), o.optBoolean("unknownOnly"), o.optBoolean("dataOnly", true))
+            _filter.value = CaptureFilter(o.optDouble("loHz", 0.0), o.optDouble("hiHz", 0.0), o.optDouble("minSnr", 0.0), o.optDouble("minMs", 0.0), o.optDouble("maxMs", 0.0), o.optBoolean("unknownOnly"), o.optBoolean("dataOnly", true),
+                o.optJSONArray("hidden")?.let { a -> (0 until a.length()).map { a.optDouble(it) }.filter { it > 0 } } ?: emptyList())
         }
         val ps = j.optJSONArray("protocols") ?: JSONArray()
         _protocols.value = (0 until ps.length()).mapNotNull { k -> ps.optJSONObject(k)?.let { runCatching { Protocol.fromJson(it) }.getOrNull() } }

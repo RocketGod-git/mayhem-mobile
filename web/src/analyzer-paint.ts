@@ -157,7 +157,10 @@ export function paintTrace(cv: HTMLCanvasElement, c: TraceCtx): Layout {
     if (sliced && a.runs.length) { g.strokeStyle = k.accent2; g.setLineDash([6 * dpr, 4 * dpr]); g.beginPath(); g.moveTo(0, yOf(a.cut)); g.lineTo(W, yOf(a.cut)); g.stroke(); g.setLineDash([]); }
     g.fillStyle = k.muted; g.font = font(10); g.textBaseline = 'top';
     const note = c.view === 'freq' ? `±${toKhz(hi, b.rate).toFixed(1)} kHz` : `${dbfs(hi).toFixed(0)} dBFS top`;
-    g.fillText(`${note}${c.yz > 1 ? ` · Y ×${c.yz}` : ''}`, W - g.measureText(note).width - (c.yz > 1 ? 60 : 6) * dpr, top + 2 * dpr);
+    // on a solid box, so the trace under it never runs through the words
+    const text = `${note}${c.yz > 1 ? ` · Y ×${c.yz}` : ''}`, tw = g.measureText(text).width, tx = W - tw - 6 * dpr;
+    g.fillStyle = k.paper; g.fillRect(tx - 2 * dpr, top + 1 * dpr, tw + 4 * dpr, 13 * dpr);
+    g.fillStyle = k.muted; g.fillText(text, tx, top + 2 * dpr);
   }
 
   // the symbol clock: a faint tick at every symbol from each frame's start

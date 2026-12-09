@@ -152,3 +152,10 @@ export function decodeBundle(bytes: Uint8Array): { meta: { version: number; burs
   }
   return { meta, arrays };
 }
+
+/**
+ * The status line when a file's card is closed: it replaces the file's own line ("108 BURSTS IN …"), and says its
+ * bursts stay (they were imported; CLEAR or the list removes them). Twin of Files.kt.
+ */
+export const closedNote = (name: string, bursts: number): string =>
+  (bursts > 0 ? `${name} CLOSED, ITS ${bursts} BURST${bursts === 1 ? '' : 'S'} STAY IN THE LIST` : `${name} CLOSED`);

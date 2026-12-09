@@ -55,6 +55,12 @@ export const MAX_BURST_S = 1.0;
 const MIN_BURST_MS = 0.5;
 /** Full scale of the envelope (see Baseband). */
 const ENV_FULL = 16384;
+/**
+ * A peak envelope level in dB below full scale, never above 0: the envelope is |I + jQ|, which reaches 3 dB over full
+ * scale when I and Q are both at the top (a sound file turned into I/Q does that, as does a radio clipping). Twin of
+ * Capture.kt dbfsOf.
+ */
+export const dbfsOf = (peak: number): number => Math.min(0, 20 * Math.log10(Math.max(1, peak) / ENV_FULL));
 
 /**
  * Two bursts at the same time within 150 kHz are one signal followed twice: an FSK packet's tones and sidebands can
@@ -78,8 +84,25 @@ const HOLD_S = 0.15;
 
 interface Slot {
   env: Int16Array; fm: Int16Array; iq: Int8Array; n: number; t: number; hz: number; rate: number;
-  pd: PulseDetect; keys: KeyDecoders; matches: Set<string>;
+  pd: PulseDetect; keys: KeyDecoders; found: Found;
 }
+
+/**
+ * What the decoders said of one burst, each label with when it was said (a count kept on the feeding side), so labels
+ * the worker adds later still read in the order they were heard. `keys` is written while feeding (the key decoders,
+ * a file's exact pulses), `rtl` by whoever runs rtl_433 (the worker, when there is one).
+ */
+interface Found { keys: [number, string][]; rtl: [number, string][] }
+const newFound = (): Found => ({ keys: [], rtl: [] });
+
+/** One ended channel: its samples (the first n count), where and when it was, and what the decoders said so far. */
+interface EndOf {
+  env: Int16Array; fm: Int16Array; iq: Int8Array; n: number; t: number; hz: number; rate: number;
+  found: Found; keys: [number, string][]; end: number; wall: number;
+}
+
+/** Runs a job later, in the order given (Kotlin: an Executor; Swift: a serial queue). */
+export type Runner = (job: () => void) => void;
 
 let nextId = 1;
 
@@ -114,12 +137,15 @@ export const labelKey = (label: string): string => label.replace(/^[^:]*: /, '')
 
 /**
  * Labels with each device once: two decoders that name the same device ("weather: Acurite 606TX 28" and rtl_433's
- * "weather: Acurite-606TX 28") read the same once case, spaces and punctuation are set aside. The first is kept.
+ * "weather: Acurite-606TX 28") read the same once case, spaces and punctuation are set aside. Each device keeps the
+ * place of its first label and, of its labels, the one first in plain character order (a space before a hyphen), so
+ * the same device reads the same name whichever decoder heard it first (a sound file and its I/Q did not). Twin of
+ * Capture.kt.
  */
 export function uniqueLabels(labels: string[]): string[] {
-  const seen = new Set<string>(), out: string[] = [];
-  for (const l of labels) { const k = labelKey(l); if (seen.has(k)) continue; seen.add(k); out.push(l); }
-  return out;
+  const at = new Map<string, string>();
+  for (const l of labels) { const k = labelKey(l), had = at.get(k); if (had === undefined || l < had) at.set(k, l); }
+  return [...at.values()];
 }
 
 export class AnalyzerCapture implements IqProcessor {
@@ -144,13 +170,26 @@ export class AnalyzerCapture implements IqProcessor {
   /** When the last bursts started and how strong they were, kept or not, for telling an overload image. */
   private readonly onsets: { t: number; snr: number }[] = [];
 
-  constructor(private readonly onBurst: (b: Burst) => void) {
+  /** Ended channels handed to the worker and not yet released, so a quiet band hands it nothing. */
+  private waiting = 0;
+  private said = 0;
+
+  /**
+   * With no `worker` everything runs as samples are fed (an import, a test), exactly as always. With one, feeding
+   * keeps only the channels: finding, tuning, the decoders that read pulses as they come, and the bookkeeping. When a
+   * channel lets go, its arrays are handed to the worker as they are (the slot starts fresh ones) and the rest runs
+   * there in order: rtl_433 on each pulse burst, Z-Wave over the whole burst, the measurements, the copies to size,
+   * holding and releasing, and onBurst. Each release is handed over with the sample time it was asked at, so the
+   * bursts and their order are the same either way. Twin of Capture.kt (an Executor there, the DSP thread being the
+   * radio's own) and Capture.swift.
+   */
+  constructor(private readonly onBurst: (b: Burst) => void, private readonly worker?: Runner) {
     this.channels = new BurstChannels((ch, env, fm, n, iq) => this.onChannel(ch, env, fm, n, iq), ch => this.onEnd(ch));
     this.channels.keepIq = true;
     for (let i = 0; i < MAX_CHANNELS; i++) {
       const slot: Slot = {
         env: new Int16Array(0), fm: new Int16Array(0), iq: new Int8Array(0), n: 0, t: 0, hz: 0, rate: 0,
-        pd: new PulseDetect(250_000), keys: new KeyDecoders(r => slot.matches.add(matchLabel(r))), matches: new Set(),
+        pd: new PulseDetect(250_000), keys: new KeyDecoders(r => slot.found.keys.push([this.said++, matchLabel(r)])), found: newFound(),
       };
       this.slots.push(slot);
     }
@@ -161,15 +200,23 @@ export class AnalyzerCapture implements IqProcessor {
   onIq(iq: Int8Array, rate: number): void {
     if (rate !== this.rate) this.reset(rate);
     this.channels.process(iq);
-    this.release(false);
+    if (!this.worker) this.release(false, this.now());
+    else if (this.waiting > 0) { const t = this.now(); this.worker(() => this.release(false, t)); }
   }
+
+  /** The sample clock, seconds: where the capture is in the recording (or since the radio started). */
+  private now(): number { return this.offsetS + this.channels.samples / this.rate; }
 
   /** Bursts being followed right now, and how many have been since the start, for the status line. */
   active(): number { return this.channels.active(); }
   followed(): number { return this.channels.opened; }
 
   /** Let every open channel go and pass on everything held: the end of an imported file. */
-  finish(): void { this.channels.reset(this.rate); this.release(true); }
+  finish(): void {
+    this.channels.reset(this.rate);
+    const t = this.now();
+    if (!this.worker) this.release(true, t); else this.worker(() => this.release(true, t));
+  }
 
   /** The seconds a burst spans, for telling which overlap. */
   private static span(b: Burst): [number, number] { return [b.t, b.t + b.n / b.rate]; }
@@ -179,8 +226,7 @@ export class AnalyzerCapture implements IqProcessor {
    * same frequency was far stronger: then this one is that one's splatter (an FSK packet's sidebands open a
    * channel of their own beside it), not a signal.
    */
-  private release(all: boolean): void {
-    const now = this.offsetS + this.channels.samples / this.rate;
+  private release(all: boolean, now: number): void {
     const beats = (snr: number, spread: number, b: Burst, bSpread: number) => snr > b.snr + SHADOW_DB || (snr > b.snr - SHADOW_DB && spread > bSpread);
     const shadowed = (b: Burst, bSpread: number) => {
       const [a0, a1] = AnalyzerCapture.span(b);
@@ -213,18 +259,30 @@ export class AnalyzerCapture implements IqProcessor {
         this.onBurst(h.b);
       }
       this.held.splice(i, 1);
+      if (this.worker) this.waiting--;
     }
   }
 
+  /**
+   * A completed rtl_433 burst of the channel being read. Without a worker it is decoded right here; with one, the
+   * pulses are copied and decoded there, ahead of the burst's end (the worker runs in order).
+   */
   private readonly sink = (kind: PulseKind, pulses: PulseData) => {
-    for (const r of this.radio.run(kind, pulses)) if (!r.dev.disabled) this.slots[this.cur].matches.add(deviceLabel(r.dev, r.data));
+    const f = this.slots[this.cur].found, at = this.said++;
+    if (!this.worker) { this.decodeInto(f, at, kind, pulses); return; }
+    const p: PulseData = { ...pulses, pulse: pulses.pulse.slice(), gap: pulses.gap.slice() };
+    this.worker(() => this.decodeInto(f, at, kind, p));
   };
+
+  private decodeInto(f: Found, at: number, kind: PulseKind, pulses: PulseData): void {
+    for (const r of this.radio.run(kind, pulses)) if (!r.dev.disabled) f.rtl.push([at, deviceLabel(r.dev, r.data)]);
+  }
 
   private onChannel(ch: BurstChannel, env: Int16Array, fm: Int16Array, n: number, iq?: Int8Array): void {
     const s = this.slots[ch.slot];
     this.cur = ch.slot;
     if (ch.fresh) {
-      s.n = 0; s.hz = ch.hz; s.rate = ch.rate; s.matches.clear();
+      s.n = 0; s.hz = ch.hz; s.rate = ch.rate; s.found = newFound();
       s.t = this.offsetS + this.channels.startOf(ch.slot) / this.rate;
       s.pd.setSampleRate(ch.rate); s.pd.reset(); s.keys.slicer.reset(ch.rate); s.keys.slicer.flush(); s.keys.reset();
     }
@@ -252,40 +310,70 @@ export class AnalyzerCapture implements IqProcessor {
     this.cur = ch.slot;
     s.pd.flush(this.sink);
     s.keys.slicer.flush();
-    if (this.exact) for (const m of this.exact(s.t, this.offsetS + this.channels.samples / this.rate)) s.matches.add(m);
+    if (this.exact) for (const m of this.exact(s.t, this.now())) s.found.keys.push([this.said++, m]);
     if (this.paused || s.n < 16) return;
-    const n = s.n;
-    for (const f of zwMatches(s.iq, n, s.rate)) s.matches.add(`Z-Wave: ${f.home} ${f.src}→${f.dst} ${zwDescribe(f).text}`);
-    const noise = noiseOf(s.env, n, s.rate);
-    const on = carrierOf(s.env, n, noise);
+    const e: EndOf = { env: s.env, fm: s.fm, iq: s.iq, n: s.n, t: s.t, hz: s.hz, rate: s.rate, found: s.found, keys: [...s.found.keys], end: this.now(), wall: Date.now() };
+    if (!this.worker) { this.measure(e, true); return; }
+    // the arrays go to the worker as they are; the slot starts fresh ones for its next burst
+    s.env = new Int16Array(0); s.fm = new Int16Array(0); s.iq = new Int8Array(0);
+    this.waiting++;
+    this.worker(() => { if (!this.measure(e, false)) this.waiting--; });
+  }
+
+  /**
+   * Z-Wave over the whole burst, then how long, how strong and how far apart its tones are; a burst long enough is
+   * held (see release). Inline the slot's arrays are copied to size (the slot keeps them); handed over, they are this
+   * burst's own and are trimmed to size here. Returns whether it was held.
+   */
+  private measure(e: EndOf, copy: boolean): boolean {
+    const n = e.n;
+    // the labels in the order they were heard (rtl_433's, run on the worker, are all in by now: it runs in order)
+    const matches = new Set<string>([...e.keys, ...e.found.rtl].sort((x, y) => x[0] - y[0]).map(x => x[1]));
+    for (const f of zwMatches(e.iq, n, e.rate)) matches.add(`Z-Wave: ${f.home} ${f.src}→${f.dst} ${zwDescribe(f).text}`);
+    const noise = noiseOf(e.env, n, e.rate);
+    const on = carrierOf(e.env, n, noise);
     let a = 0, b = n, peak = 0;
     while (a < n && !on[a]) a++;
     while (b > a && !on[b - 1]) b--;
     const fmOn: number[] = [];
-    for (let i = a; i < b; i++) { if (s.env[i] > peak) peak = s.env[i]; if (on[i]) fmOn.push(s.fm[i]); }
+    for (let i = a; i < b; i++) { if (e.env[i] > peak) peak = e.env[i]; if (on[i]) fmOn.push(e.fm[i]); }
     const tones = twoMeans(fmOn);
-    const ms = (b - a) / s.rate * 1000;
-    if (ms < MIN_BURST_MS) return;
-    const end = this.offsetS + this.channels.samples / this.rate;
-    this.held.push({ end, spread: tones.b - tones.a, b: {
-      id: nextId++, t: s.t, wall: Date.now(), hz: s.hz, rate: s.rate, n,
-      env: s.env.slice(0, n), fm: s.fm.slice(0, n), iq: s.iq.slice(0, n * 2), ms,
-      dbfs: 20 * Math.log10(Math.max(1, peak) / ENV_FULL), snr: 20 * Math.log10(Math.max(1, peak) / noise),
-      matches: uniqueLabels([...s.matches]), src: this.src,
+    const ms = (b - a) / e.rate * 1000;
+    if (ms < MIN_BURST_MS) return false;
+    const sized = <T extends Int16Array | Int8Array>(x: T, len: number): T => (copy || x.length !== len ? x.slice(0, len) as T : x);
+    this.held.push({ end: e.end, spread: tones.b - tones.a, b: {
+      id: nextId++, t: e.t, wall: e.wall, hz: e.hz, rate: e.rate, n,
+      env: sized(e.env, n), fm: sized(e.fm, n), iq: sized(e.iq, n * 2), ms,
+      dbfs: dbfsOf(peak), snr: 20 * Math.log10(Math.max(1, peak) / noise),
+      matches: uniqueLabels([...matches]), src: this.src,
     } });
+    return true;
   }
 }
 
 /**
  * The capture as a worker processor: each burst goes to the interface, its arrays handed over rather than copied,
- * and once a second a status line.
+ * and once a second a status line. The work a burst's end takes (see AnalyzerCapture) is queued and run between
+ * buffers, in order, so the buffer a burst ends in costs what its neighbors do (the worker is one thread: the work
+ * is the same, it just no longer sits inside a buffer).
  */
 export class AnalyzerProcessor implements IqProcessor {
   readonly capture: AnalyzerCapture;
   private lastStats = 0;
   private captured = 0;
+  private readonly jobs: (() => void)[] = [];
+  private armed = false;
   constructor(private readonly emit: Emit) {
-    this.capture = new AnalyzerCapture(b => { this.captured++; emit({ type: 'anburst', burst: b }, [b.env.buffer, b.fm.buffer, b.iq.buffer]); });
+    const later: Runner = job => {
+      this.jobs.push(job);
+      if (!this.armed) { this.armed = true; setTimeout(() => this.drain(), 0); }
+    };
+    this.capture = new AnalyzerCapture(b => { this.captured++; emit({ type: 'anburst', burst: b }, [b.env.buffer, b.fm.buffer, b.iq.buffer]); }, later);
+  }
+  private drain(): void {
+    this.armed = false;
+    for (let i = 0; i < this.jobs.length; i++) this.jobs[i]();
+    this.jobs.length = 0;
   }
   reset(rate: number): void { this.capture.reset(rate); }
   onIq(iq: Int8Array, rate: number): void {
@@ -442,6 +530,8 @@ export interface CaptureFilter {
   unknownOnly: boolean;
   /** Keep only bursts that carry data (see hasData): on by default, so spurs and blips don't flood the list. */
   dataOnly: boolean;
+  /** Channels the person hid (HIDE on a card), absolute Hz: bursts within HIDE_HZ of one are dropped as they arrive. */
+  hidden?: number[];
 }
 export const NO_FILTER: CaptureFilter = { loHz: 0, hiHz: 0, minSnr: 0, minMs: 0, maxMs: 0, unknownOnly: false, dataOnly: false };
 export const DEFAULT_FILTER: CaptureFilter = { ...NO_FILTER, dataOnly: true };
@@ -515,8 +605,30 @@ export function passes(f: CaptureFilter, b: { hz: number; snr: number; ms: numbe
   if (f.minMs && b.ms < f.minMs) return false;
   if (f.maxMs && b.ms > f.maxMs) return false;
   if (f.unknownOnly && b.matches.length) return false;
+  if (center && hiddenAt(f, hz)) return false;
   return true;
 }
+
+/** How close to a hidden channel a burst is hidden with it: 10 kHz either side. */
+export const HIDE_HZ = 10_000;
+
+/** Whether the absolute frequency `hz` is on a channel the person hid. Twin of Capture.kt hiddenAt. */
+export function hiddenAt(f: CaptureFilter, hz: number): boolean { return (f.hidden ?? []).some(h => Math.abs(h - hz) <= HIDE_HZ); }
+
+/**
+ * The filter with the channel at `hz` hidden: rounded to the kHz, kept in order, and unchanged when that channel is
+ * already hidden. Twin of Capture.kt hideChannel.
+ */
+export function hideChannel(f: CaptureFilter, hz: number): CaptureFilter {
+  if (!(hz > 0) || hiddenAt(f, hz)) return f;
+  return { ...f, hidden: [...(f.hidden ?? []), Math.round(hz / 1000) * 1000].sort((a, b) => a - b) };
+}
+
+/** The filter with the hidden channel `hz` shown again. Twin of Capture.kt showChannel. */
+export function showChannel(f: CaptureFilter, hz: number): CaptureFilter { return { ...f, hidden: (f.hidden ?? []).filter(h => h !== hz) }; }
+
+/** A channel as HIDE and the FILTER chips name it: "434.400". */
+export function channelText(hz: number): string { return (hz / 1e6).toFixed(3); }
 
 /**
  * A recording too big to hold, run through a fresh capture a window at a time: the same blocks a radio delivers
@@ -595,6 +707,6 @@ export function burstOf(iq: Int8Array, rate: number, hz: number, t: number, src:
   const matches = uniqueLabels([...found]);
   return {
     id: nextId++, t, wall: Date.now(), hz, rate: crate, n, env, fm, iq: ciq, ms: (b - a) / crate * 1000,
-    dbfs: 20 * Math.log10(Math.max(1, peak) / ENV_FULL), snr: 20 * Math.log10(Math.max(1, peak) / noise), matches, src,
+    dbfs: dbfsOf(peak), snr: 20 * Math.log10(Math.max(1, peak) / noise), matches, src,
   };
 }

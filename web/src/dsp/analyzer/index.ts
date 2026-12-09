@@ -1,20 +1,20 @@
 /** The Analyzer: capture every burst, read it to bits, line repeats up, and hand it to the Devices decoders or a file. */
-export { AnalyzerCapture, AnalyzerProcessor, captureFile, captureSource, burstOf, REGION_LEAD_S, matchLabel, deviceLabel, familyOf, labelKey, normalizeLabel, uniqueLabels, quietIq, passes, MAX_BURST_S, NO_FILTER, DEFAULT_FILTER, hasData, type Burst, type CaptureFilter } from './capture.js';
+export { AnalyzerCapture, AnalyzerProcessor, dbfsOf, captureFile, captureSource, burstOf, REGION_LEAD_S, matchLabel, deviceLabel, familyOf, labelKey, normalizeLabel, uniqueLabels, quietIq, passes, hiddenAt, hideChannel, showChannel, channelText, HIDE_HZ, MAX_BURST_S, NO_FILTER, DEFAULT_FILTER, hasData, type Burst, type CaptureFilter } from './capture.js';
 export { analyze, steadyCarrier, fitFrames, longGap, fitTol, FIT_TOL_MAX, FIT_FRAME, REST_GAPS, STEADY_ON_SHARE, STEADY_GAP_OVER, syncTrim, bitsToAscii, bitsToHex, decodeSpans, histogram, pulsesUs, signalOf, fourLevels, isFm, FM_SCALE, MODS, CODINGS, HALF_BIT_CODINGS, type Analysis, type Coding, type Frame, type Mod, type Overrides, type Run } from './demod.js';
 export { align, bestShift, similar, type Alignment, type AlignedRow, type Segment } from './align.js';
-export { BUNDLE_MAGIC, decodeBundle, encodeBundle, exportName, freqFromName, fromIqFile, parseSub, rateFromName, subPreset, synthesize, toCs8, toCu8, toSub, type BundleArrays, type SubFile } from './files.js';
+export { BUNDLE_MAGIC, closedNote, decodeBundle, encodeBundle, exportName, freqFromName, fromIqFile, parseSub, rateFromName, subPreset, synthesize, toCs8, toCu8, toSub, type BundleArrays, type SubFile } from './files.js';
 export { bytesOf, checkHolds, checkOf, checkSpecs, dataStart, fieldValue, findCheck, findCounter, fromStart, recognize, specName, suggest, FIELD_KINDS, type CheckFound, type CheckSpec, type Field, type FieldKind, type Protocol } from './fields.js';
-export { groupPresses, sameFrame, type GroupIn, type Transmission } from './group.js';
+export { groupPresses, newestFirst, trimKept, sameFrame, MAX_KEPT, MAX_KEPT_SAMPLES, type GroupIn, type Transmission } from './group.js';
 export { classCsv, classify, clockDrift, edgesOf, eyeStarts, frameSegments, framesCsv, levels, pulseCsv, pulseTable, samplesCsv, selectionCsv, symbolFit, type FrameSeg, type Levels, type Pulse, type PulseClass, type PulseTable } from './measure.js';
 export { decodeF, decodeI8, decodeValues, encodeF, formatFromName, gainForPeak, i8ToF, kindFromName, nameWith, parseSigmfMeta, parseWav, peakOf, sampleBytes, sigmfDatatype, sigmfMeta, sniffFormat, tarEntries, tarHead, tarHeader, tarSplit, tarOf, tarPad, toWav, vagueName, valueBytes, wavHeader, wavSamples, FORMAT_EXT, FORMAT_LABEL, RAW_FORMATS, type Annotation, type FileKind, type IqFormat, type SigmfInfo, type Sniff, type WavInfo } from './formats.js';
 export { AudioDemod, analytic, demodToAudio, hilbertTaps, leftOf, resample, upFactor, upsample, AUDIO_RATE, CAPTURE_RATE, HILBERT_DELAY, HILBERT_TAPS, INTERP_HALF } from './audio.js';
 export { Source, blobReader, openFile, openPcm, openRaw, openSigmf, openSigmfArchive, openWav, type ByteReader, type From, type OpenOpts, type SourceInfo } from './source.js';
 export { flexMod, flexSpec, timingOf, type Timing } from './flex.js';
 export { dewhiten, pn9Bytes, whitenBits, whitenStart, whitenStarts, WHITENINGS, type Whitening } from './whiten.js';
-export { crcAny, lfsrDigest8, lfsrDigest16, singleFrameCrc16, solveCheck, solvedValue, type Solved } from './solve.js';
+export { crcAny, lfsrDigest8, lfsrDigest16, singleFrameCrc16, solveCheck, solvedValue, sameFramesNote, solverNote, solverLine, solverFlash, type Solved } from './solve.js';
 export { costas, differential, pskDetect, COSTAS_BW, COSTAS_ZETA } from './psk.js';
-export { encodeBurst, encodeFrame, setField, synthIq, GEN_RATE, type GenTiming } from './generate.js';
-export { frameRows, rowsCsv, rowsJson, type FrameRow, type RowIn } from './table.js';
+export { encodeBurst, encodeFrame, genGapUs, genGapIqUs, setField, synthIq, GEN_RATE, type GenTiming } from './generate.js';
+export { cutLast, wholeFrames, frameRows, offsetText, rowsCsv, rowsJson, type FrameRow, type RowIn } from './table.js';
 export { diffProtocols, hexDiff, pairBursts, type DiffRow, type SessionBurst } from './diff.js';
-export { fftLength, renderView, traceLevel, TRACE_OVER_NOISE, type ViewReq, type ViewTile } from './fileview.js';
+export { fftLength, fileViewHelp, renderView, traceLevel, TRACE_OVER_NOISE, type ViewReq, type ViewTile } from './fileview.js';
 export { convert, targetFits, targetName, TARGETS, TARGET_LABEL, type Target } from './convert.js';

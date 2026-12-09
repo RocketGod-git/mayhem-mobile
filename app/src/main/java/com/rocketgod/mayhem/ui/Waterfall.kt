@@ -532,6 +532,9 @@ fun WaterfallView(
     /** The app's own labels over the spectrum in place of the classifier's: span fraction, height (0..1 of the trace
      *  band) and text each (Mesh names the channels it listens to). */
     namedMarks: List<Triple<Float, Float, String>>? = null,
+    /** Inside a page that scrolls (the Analyzer on a phone): a one-finger drag that goes up or down past the touch
+     *  slop before it goes sideways is left to the page, and does not tune. Off: every drag is the waterfall's. */
+    inScroll: Boolean = false,
     onTapFrac: ((Float) -> Unit)? = null,
 ) {
     val engineLo by SdrEngine.freqHz.collectAsState()
@@ -690,7 +693,9 @@ fun WaterfallView(
                 } else 0f
                 if (onBar && grab == 0f && barW > 0) onSlide?.invoke((barLo + (down.position.x / w) * barW).roundToLong())
                 if (!onBar && edge == null && onTapFrac != null) { dragFrac = fullFrac(down.position.x); onPreviewFrac?.invoke(dragFrac) }
-                down.consume()
+                // in a scrolling page the press is not claimed until it is known to be sideways (or a pinch, or a tap)
+                var undecided = inScroll
+                if (!inScroll) down.consume()
                 while (true) {
                     val ev = awaitPointerEvent()
                     gestureAt[0] = SystemClock.uptimeMillis()
@@ -718,6 +723,13 @@ fun WaterfallView(
                     }
                     if (multi) { ev.changes.forEach { it.consume() }; continue }
                     val ch = pressed[0]
+                    if (undecided) {
+                        val dx = abs(ch.position.x - down.position.x); val dy = abs(ch.position.y - down.position.y)
+                        val slop = viewConfiguration.touchSlop
+                        if (dy > slop && dy > dx) { dragFrac = null; onPreviewFrac?.invoke(null); break }
+                        if (dx <= slop) continue
+                        undecided = false
+                    }
                     when {
                         onBar && barW > 0 -> onSlide?.invoke((barLo + (ch.position.x / w - grab) * barW).roundToLong())
                         edge != null && channelNow.value != null -> {

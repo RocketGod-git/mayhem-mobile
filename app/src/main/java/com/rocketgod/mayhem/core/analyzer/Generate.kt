@@ -38,7 +38,18 @@ data class GenTiming(
     /** Times the frame is sent, and the gap between, µs. */
     val repeats: Int,
     val gapUs: Double,
+    /**
+     * The gap is the burst's own (measured between its frames): sent exactly, so the copies sit as far apart as on
+     * the air and read as one burst again. Otherwise (a guess) it is kept at least 21 symbols, so frames never merge.
+     */
+    val gapExact: Boolean = false,
 )
+
+/** The quiet between the frames the generator sends, µs (see GenTiming.gapExact). Twin of generate.ts. */
+fun genGapUs(t: GenTiming): Double = if (t.gapExact) t.gapUs else max(t.gapUs, 21 * max(t.symUs, max(t.period, t.spaceLong)))
+
+/** The same for 4FSK and phase keying (synthIq), whose symbol is the only timing. */
+fun genGapIqUs(symUs: Double, gapUs: Double, gapExact: Boolean): Double = if (gapExact) gapUs else max(gapUs, 21 * symUs)
 
 /** Levels (true high) of `n` half bits each, from bits. */
 private fun halves(bits: String, coding: Coding): BooleanArray {
@@ -86,10 +97,10 @@ fun encodeFrame(bits: String, coding: Coding, t: GenTiming): List<Int> {
     return out
 }
 
-/** The frame sent `repeats` times with `gapUs` between (a gap shorter than 20 symbols would merge them: kept at least that). */
+/** The frame sent `repeats` times with genGapUs(t) of quiet between. */
 fun encodeBurst(bits: String, coding: Coding, t: GenTiming): List<Int> {
     val one = encodeFrame(bits, coding, t)
-    val gap = max(t.gapUs, 21 * max(t.symUs, max(t.period, t.spaceLong)))
+    val gap = genGapUs(t)
     val out = ArrayList<Int>()
     for (r in 0 until max(1, t.repeats)) {
         if (r != 0) out.add(-Math.round(gap).toInt())
@@ -133,7 +144,7 @@ const val GEN_RATE = 1_000_000
  *  - BPSK: each bit a symbol of `symUs`, 1 at phase 0 and 0 at phase pi, on a carrier at +100 kHz.
  *  - DBPSK: each bit flips the phase (1) or holds it (0), after a first reference symbol.
  */
-fun synthIq(bits: String, mod: Mod, symUs: Double, repeats: Int, gapUs: Double, tonesHz: DoubleArray? = null): ByteArray {
+fun synthIq(bits: String, mod: Mod, symUs: Double, repeats: Int, gapUs: Double, tonesHz: DoubleArray? = null, gapExact: Boolean = false): ByteArray {
     val rate = GEN_RATE.toDouble(); val sym = max(1L, Math.round(symUs * rate / 1e6)).toInt()
     val out = java.io.ByteArrayOutputStream()
     var seed = 7L; var ph = 0.0
@@ -149,7 +160,7 @@ fun synthIq(bits: String, mod: Mod, symUs: Double, repeats: Int, gapUs: Double, 
     val mid = (tones[0] + tones[3]) / 2
     quiet(100_000.0)
     for (r in 0 until max(1, repeats)) {
-        if (r != 0) quiet(max(gapUs, 21 * symUs))
+        if (r != 0) quiet(genGapIqUs(symUs, gapUs, gapExact))
         if (mod == Mod.FSK4) {
             var i = 0
             while (i + 1 < bits.length) { val f = 100_000 + tones[bits.substring(i, i + 2).toInt(2)] - mid; for (k in 0 until sym) put(100.0, f, 0.0); i += 2 }

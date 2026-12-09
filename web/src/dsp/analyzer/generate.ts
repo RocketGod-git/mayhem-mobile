@@ -32,7 +32,18 @@ export interface GenTiming {
   /** Times the frame is sent, and the gap between, µs. */
   repeats: number;
   gapUs: number;
+  /**
+   * The gap is the burst's own (measured between its frames): sent exactly, so the copies sit as far apart as on the
+   * air and read as one burst again. Otherwise (a guess) it is kept at least 21 symbols, so frames never merge.
+   */
+  gapExact?: boolean;
 }
+
+/** The quiet between the frames the generator sends, µs (see GenTiming.gapExact). Twin of Generate.kt. */
+export const genGapUs = (t: GenTiming): number => (t.gapExact ? t.gapUs : Math.max(t.gapUs, 21 * Math.max(t.symUs, t.period || 0, t.spaceLong || 0)));
+
+/** The same for 4FSK and phase keying (synthIq), whose symbol is the only timing. */
+export const genGapIqUs = (symUs: number, gapUs: number, gapExact = false): number => (gapExact ? gapUs : Math.max(gapUs, 21 * symUs));
 
 /** Levels (true high) of `n` half bits each, from bits. */
 function halves(bits: string, coding: Coding): boolean[] {
@@ -82,10 +93,10 @@ export function encodeFrame(bits: string, coding: Coding, t: GenTiming): number[
   return out;
 }
 
-/** The frame sent `repeats` times with `gapUs` between (a gap shorter than 20 symbols would merge them: kept at least that). */
+/** The frame sent `repeats` times with genGapUs(t) of quiet between. */
 export function encodeBurst(bits: string, coding: Coding, t: GenTiming): number[] {
   const one = encodeFrame(bits, coding, t);
-  const gap = Math.max(t.gapUs, 21 * Math.max(t.symUs, t.period || 0, t.spaceLong || 0));
+  const gap = genGapUs(t);
   const out: number[] = [];
   for (let r = 0; r < Math.max(1, t.repeats); r++) {
     if (r) out.push(-Math.round(gap));
@@ -124,7 +135,7 @@ export const GEN_RATE = 1_000_000;
  *  - BPSK: each bit a symbol of `symUs`, 1 at phase 0 and 0 at phase pi, on a carrier at +100 kHz.
  *  - DBPSK: each bit flips the phase (1) or holds it (0), after a first reference symbol.
  */
-export function synthIq(bits: string, mod: '4FSK' | 'BPSK' | 'DBPSK', t: { symUs: number; repeats: number; gapUs: number; tonesHz?: number[] }): Int8Array {
+export function synthIq(bits: string, mod: '4FSK' | 'BPSK' | 'DBPSK', t: { symUs: number; repeats: number; gapUs: number; tonesHz?: number[]; gapExact?: boolean }): Int8Array {
   const rate = GEN_RATE, sym = Math.max(1, Math.round(t.symUs * rate / 1e6));
   const out: number[] = [];
   let seed = 7, ph = 0;
@@ -139,7 +150,7 @@ export function synthIq(bits: string, mod: '4FSK' | 'BPSK' | 'DBPSK', t: { symUs
   const mid = (tones[0] + tones[3]) / 2;
   quiet(100_000);
   for (let r = 0; r < Math.max(1, t.repeats); r++) {
-    if (r) quiet(Math.max(t.gapUs, 21 * t.symUs));
+    if (r) quiet(genGapIqUs(t.symUs, t.gapUs, t.gapExact));
     if (mod === '4FSK') {
       for (let i = 0; i + 1 < bits.length; i += 2) { const f = 100_000 + tones[parseInt(bits.slice(i, i + 2), 2)] - mid; for (let k = 0; k < sym; k++) put(100, f, 0); }
     } else {

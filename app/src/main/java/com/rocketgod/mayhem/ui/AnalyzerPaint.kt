@@ -536,7 +536,10 @@ internal fun WaveCanvas(x: AnBurst, a: Analysis, meas: Measured, ts: TraceState,
                 if (sliced && a.runs.isNotEmpty()) drawLine(accent2, Offset(0f, yOf(a.cut)), Offset(W, yOf(a.cut)), 1.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())))
                 val note = (if (view == 1) fmt("±%.0f kHz", hi / FM_SCALE * b.rate / (2 * PI) / 1e3) else fmt("%.0f dBFS top", 20 * log10(max(1.0, hi) / 16384))) + if (yz > 1) " · Y ×$yz" else ""
-                drawText(measurer, note, Offset(4.dp.toPx(), top), label)
+                // on a solid box, so the trace under it never runs through the words
+                val nl = measurer.measure(note, label)
+                drawRect(Palette.paper.copy(alpha = 0.85f), Offset(2.dp.toPx(), top), androidx.compose.ui.geometry.Size(nl.size.width + 4.dp.toPx(), nl.size.height.toFloat()))
+                drawText(nl, topLeft = Offset(4.dp.toPx(), top))
                 valueAtY = { y ->
                     val v = lo + (top + plotH - y) / plotH * (hi - lo)
                     if (view == 1) fmt("%+.1f kHz", v / FM_SCALE * b.rate / (2 * PI) / 1e3) else fmt("%.1f dBFS", 20 * log10(max(1.0, v) / 16384))

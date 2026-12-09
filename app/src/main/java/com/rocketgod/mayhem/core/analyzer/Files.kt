@@ -187,3 +187,10 @@ fun decodeBundle(bytes: ByteArray): Bundle? {
     }
     return Bundle(meta, arrays)
 }
+
+/**
+ * The status line when a file's card is closed: it replaces the file's own line ("108 BURSTS IN …"), and says its
+ * bursts stay (they were imported; CLEAR or the list removes them). Twin of files.ts.
+ */
+fun closedNote(name: String, bursts: Int): String =
+    if (bursts > 0) "$name CLOSED, ITS $bursts BURST${if (bursts == 1) "" else "S"} STAY IN THE LIST" else "$name CLOSED"

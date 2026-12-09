@@ -252,6 +252,12 @@ export function keyProtocols(): { kind: 'key' | 'remote' | 'weather'; name: stri
   return [...out.values()];
 }
 
+/**
+ * Sliced frequency levels shorter than this (us) are discriminator glitches: the shortest FM car-key symbol any
+ * decoder accepts is 26 us (65 us less its 39 us tolerance). Twin of Keys.kt.
+ */
+const GLITCH_US = 26;
+
 export class KeyDecoders {
   readonly slicer: KeySlicer;
   private readonly protos: FProto[];
@@ -265,7 +271,24 @@ export class KeyDecoders {
     const pp = ppAll();
     this.pirAm = pp.am; this.pirFm = pp.fm; this.pirFmInv = ppAll().fm;
     for (const p of [...this.pirAm, ...this.pirFm, ...this.pirFmInv]) p.onHit = (h) => this.onPirate(h);
-    this.slicer = new KeySlicer((l, us) => this.ook(l, us), (l, us) => this.fsk(l, us));
+    this.slicer = new KeySlicer((l, us) => this.ook(l, us), (l, us) => this.fskSliced(l, us));
+  }
+
+  /** The sliced frequency level waiting to go to the decoders, held until the next level proves it was not a glitch. */
+  private fskLvl = false;
+  private fskUs = 0;
+
+  /**
+   * One frequency level from the slicer. A level shorter than GLITCH_US is a click of the discriminator (a strong
+   * key near the antenna, a clipped sample): no FM car key's shortest symbol is that short, so it is folded into the
+   * level it interrupts instead of splitting that symbol in two. Twin of Keys.kt fskSliced.
+   */
+  private fskSliced(l: boolean, us: number): void {
+    // a long silence (the slicer's flush) goes on at once, after what is held, so every decoder finishes its frame
+    if (us >= 20_000) { if (this.fskUs > 0) this.fsk(this.fskLvl, this.fskUs); this.fskUs = 0; this.fsk(l, us); return; }
+    if (this.fskUs > 0 && (l === this.fskLvl || us < GLITCH_US)) { this.fskUs += us; return; }
+    if (this.fskUs > 0) this.fsk(this.fskLvl, this.fskUs);
+    this.fskLvl = l; this.fskUs = us;
   }
 
   /** One on-off level and how long it lasted. */
@@ -295,7 +318,7 @@ export class KeyDecoders {
    * A new burst on a fresh channel: every car-key decoder starts clean. ProtoPirate's own "same frame as last
    * time" filter is for repeats within one transmission; across bursts, repeats are merged by the receiver.
    */
-  reset(): void { for (const p of [...this.pirAm, ...this.pirFm, ...this.pirFmInv]) p.reset(); }
+  reset(): void { this.fskUs = 0; for (const p of [...this.pirAm, ...this.pirFm, ...this.pirFmInv]) p.reset(); }
 
   private onPirate(h: PPHit): void {
     const fields: [string, string][] = [];

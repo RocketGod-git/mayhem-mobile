@@ -1788,6 +1788,11 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .an-filter[hidden] { display: none; }
 .an-filter .txin { width: 78px; padding: 6px; }
 .an-filter .tog { padding: 6px 10px; font-size: 11px; }
+/* the channels HIDE took out of the list, as chips that bring them back, and the filter's help line, each on its own line */
+.an-filter .an-hidden { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.an-filter .an-fhelp { flex-basis: 100%; font-size: 10px; color: var(--muted); line-height: 1.4; }
+/* a card's HIDE <MHz>: hides that channel from the list (10 kHz either side) */
+.an-open .an-hide { flex: none; padding: 3px 8px; font-size: 10px; letter-spacing: 1px; }
 
 /* the opened burst: over the whole app, everything that matters on one screen */
 .an-modal { position: fixed; inset: 0; z-index: 900; background: rgba(4, 6, 10, 0.72); display: flex; padding: 14px; }
@@ -3768,6 +3773,8 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .an-file { display: flex; flex-direction: column; gap: 5px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); min-width: 0; }
 .an-filehead { display: flex; gap: 8px; align-items: center; min-width: 0; flex-wrap: wrap; }
 .an-filehead b { color: var(--accent); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
+.an-filehead b.an-fileopen { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 62%; overflow-wrap: normal; }
+.an-filehead { flex-wrap: nowrap; }
 .an-filehead span { font-size: 10px; letter-spacing: 1px; color: var(--muted); flex: 1; min-width: 80px; }
 .an-filehead .chip { padding: 4px 9px; font-size: 10px; flex: none; }
 .an-filefacts { font-size: 10px; letter-spacing: .5px; color: var(--ink); line-height: 1.5; overflow-wrap: anywhere; }
@@ -3804,7 +3811,7 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .an-solved .chip { padding: 2px 8px; font-size: 10px; }
 .an-wseg { flex: none !important; min-width: 0 !important; }
 .an-head .an-wseg > button { padding: 4px 6px; font-size: 10px; }
-.an-flex code { font-family: ui-monospace, monospace; color: var(--accent2); overflow-wrap: anywhere; }
+.an-flex code { font-family: ui-monospace, monospace; color: var(--accent2); overflow-wrap: normal; word-break: normal; }
 .an-flex .chip, .an-check .chip { padding: 2px 8px; font-size: 10px; }
 #an-genhex { font-family: ui-monospace, monospace; resize: vertical; }
 .an-ctl select.txin { padding: 5px; font-size: 11px; width: auto; flex: none; }

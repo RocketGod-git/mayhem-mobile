@@ -14,7 +14,8 @@ import { fmtTime, ticks } from './analyzer-paint.js';
 import { FORMAT_LABEL, RAW_FORMATS, kindFromName, type IqFormat } from './dsp/analyzer/formats.js';
 import { TARGETS, TARGET_LABEL, targetFits, type Target } from './dsp/analyzer/convert.js';
 import type { SourceInfo } from './dsp/analyzer/source.js';
-import { traceLevel, type ViewTile } from './dsp/analyzer/fileview.js';
+import { closedNote } from './dsp/analyzer/files.js';
+import { fileViewHelp, traceLevel, type ViewTile } from './dsp/analyzer/fileview.js';
 
 export interface FilesHost {
   post(msg: Record<string, unknown>, transfer?: Transferable[]): void;
@@ -24,6 +25,8 @@ export interface FilesHost {
   openNext(): void;
   /** Drop the bursts that came from a file (before it is read again). */
   dropFrom(name: string): void;
+  /** How many kept bursts came from a file. */
+  burstsFrom(name: string): number;
 }
 
 interface OpenFile {
@@ -36,6 +39,8 @@ interface OpenFile {
   /** What the person set by hand. */
   opts: { fmt?: IqFormat; rate?: number; centerHz?: number; wavAudio?: boolean };
   scan: { done: number; total: number; on: boolean };
+  /** Its card shows the facts and settings (tap its name); folded, it is one line, so the burst list keeps the screen. */
+  open?: boolean;
   conv: { done: number; total: number; on: boolean; to: Target };
 }
 
@@ -194,10 +199,11 @@ export class AnalyzerFiles {
         ? `<span class="an-rates"><button class="chip ${i.rateFrom === 'guess' ? 'an-guessbtn' : ''}" data-anrate="${f.fid}" title="the sample rate">RATE ${rateText(i.rate)}</button>${RATE_PRESETS.map(([l, v]) => `<button class="chip ${Math.abs(i.rate - v) < 1 ? 'on' : ''}" data-anrp="${f.fid}:${v}">${l}</button>`).join('')}</span>` : '';
       const wavSound = i && i.container.startsWith('WAV') && (i.container === 'WAV I/Q' || f.opts.wavAudio) ? `<button class="tog ${f.opts.wavAudio ? 'on' : ''}" data-anwavs="${f.fid}" title="a two-channel WAV of sound rather than I/Q">STEREO IS SOUND</button>` : '';
       const conv = i ? `<select class="txin" data-anct="${f.fid}">${TARGETS.filter(t => targetFits(t, i.kind)).map(t => `<option value="${t}" ${f.conv.to === t ? 'selected' : ''}>${TARGET_LABEL[t]}</option>`).join('')}</select><button class="chip" data-anfdo="convert:${f.fid}" ${f.conv.on ? 'disabled' : ''}>CONVERT</button>` : '';
-      return `<div class="an-file" data-anfile="${f.fid}"><div class="an-filehead"><b>${esc(f.name)}</b><span>${status}</span>`
+      const guess = i?.rateFrom === 'guess' && !f.open ? ' · <b class="an-guess">RATE GUESSED</b>' : '';
+      return `<div class="an-file" data-anfile="${f.fid}"><div class="an-filehead"><b class="an-fileopen" data-anfopen="${f.fid}" title="show or fold the facts and settings">${f.open ? '▾' : '▸'} ${esc(f.name)}</b><span>${status}${guess}</span>`
         + `<button class="chip" data-anfdo="view:${f.fid}" ${i ? '' : 'disabled'}>VIEW</button>${f.scan.on || f.conv.on ? `<button class="chip" data-anfdo="stop:${f.fid}">STOP</button>` : ''}<button class="chip" data-anfdo="close:${f.fid}" title="close the file (its bursts stay)">✕</button></div>`
-        + (facts ? `<div class="an-filefacts">${facts}</div>` : '')
-        + (i ? `<div class="an-ctl">${fmtSel}${rate}<button class="chip" data-anfreq="${f.fid}">FREQ ${i.centerHz ? hzText(i.centerHz) : 'SET'}</button>${wavSound}<button class="chip" data-anfdo="reread:${f.fid}">READ AGAIN</button>${conv}</div>` : '')
+        + (facts && f.open ? `<div class="an-filefacts">${facts}</div>` : '')
+        + (i && f.open ? `<div class="an-ctl">${fmtSel}${rate}<button class="chip" data-anfreq="${f.fid}">FREQ ${i.centerHz ? hzText(i.centerHz) : 'SET'}</button>${wavSound}<button class="chip" data-anfdo="reread:${f.fid}">READ AGAIN</button>${conv}</div>` : '')
         + (f.scan.on && f.scan.total ? `<div class="an-prog"><i style="width:${pct(f.scan)}%"></i></div>` : f.conv.on && f.conv.total ? `<div class="an-prog"><i style="width:${pct(f.conv)}%"></i></div>` : '')
         + `</div>`;
     }).join('');
@@ -221,12 +227,18 @@ export class AnalyzerFiles {
     }
     el.innerHTML = this.panelHtml();
     const byId = (id: number) => this.files.find(x => x.fid === id)!;
+    el.querySelectorAll<HTMLElement>('[data-anfopen]').forEach(b => b.onclick = () => { const f = byId(+b.dataset.anfopen!); if (f) { f.open = !f.open; this.drawPanel(); } });
     el.querySelectorAll<HTMLButtonElement>('[data-anfdo]').forEach(b => b.onclick = () => {
       const [what, id] = b.dataset.anfdo!.split(':'); const f = byId(+id);
       if (!f) return;
       if (what === 'view') this.openView(f.fid);
       else if (what === 'stop') this.host.post({ type: 'analyzer', cmd: 'stop', fid: f.fid });
-      else if (what === 'close') { this.host.post({ type: 'analyzer', cmd: 'close', fid: f.fid }); this.files.splice(this.files.indexOf(f), 1); if (this.fv === f.fid) this.closeView(); this.drawPanel(); }
+      else if (what === 'close') {
+        this.host.post({ type: 'analyzer', cmd: 'close', fid: f.fid }); this.files.splice(this.files.indexOf(f), 1); if (this.fv === f.fid) this.closeView(); this.drawPanel();
+        // the file's line goes with it; its bursts stay, and the line says so
+        const name = f.info?.name ?? f.name;
+        this.host.flash(closedNote(name, this.host.burstsFrom(name)));
+      }
       else if (what === 'reread') this.reread(f);
       else if (what === 'convert') { f.conv = { ...f.conv, on: true, done: 0, total: f.info?.nSamples ?? 0 }; this.host.post({ type: 'analyzer', cmd: 'convert', fid: f.fid, to: f.conv.to }); this.drawPanel(); }
     });
@@ -294,7 +306,7 @@ export class AnalyzerFiles {
       + `<canvas id="an-fvwave" class="an-fvwave"></canvas>`
       + `<div class="an-cur" id="an-fvread"></div>`
       + (anns ? `<div class="an-sub">MARKED IN THE FILE · TAP ONE TO SELECT IT</div><div class="an-inout">${anns}</div>` : '')
-      + `<div class="an-why">SELECT, drag a box over a signal, then ANALYZE reads it as a burst · MEASURE, tap for cursor A, again for B · GRID, drag across one symbol, then drag a line to fit · + and − zoom time, F+ and F− frequency (or pinch, the wheel, Alt+wheel, Shift+wheel to pan) · PAN, drag, or two fingers</div>`;
+      + `<div class="an-why">${fileViewHelp(matchMedia('(pointer: coarse)').matches)}</div>`;
   }
 
   drawView(): void {

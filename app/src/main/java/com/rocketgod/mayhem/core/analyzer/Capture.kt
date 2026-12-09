@@ -8,6 +8,7 @@ import com.rocketgod.mayhem.core.r433.BurstFn
 import com.rocketgod.mayhem.core.r433.KeyDecoders
 import com.rocketgod.mayhem.core.r433.KeyReading
 import com.rocketgod.mayhem.core.r433.MAX_CHANNELS
+import com.rocketgod.mayhem.core.r433.PulseData
 import com.rocketgod.mayhem.core.r433.PulseDetect
 import com.rocketgod.mayhem.core.r433.R433
 import com.rocketgod.mayhem.core.r433.R433Registry
@@ -74,6 +75,12 @@ const val MAX_BURST_S = 1.0
 private const val MIN_BURST_MS = 0.5
 /** Full scale of the envelope (see Baseband). */
 private const val ENV_FULL = 16384.0
+/**
+ * A peak envelope level in dB below full scale, never above 0: the envelope is |I + jQ|, which reaches 3 dB over
+ * full scale when I and Q are both at the top (a sound file turned into I/Q does that, as does a radio clipping).
+ * Twin of capture.ts dbfsOf.
+ */
+fun dbfsOf(peak: Int): Double = min(0.0, 20 * log10(max(1, peak) / ENV_FULL))
 
 /**
  * Two bursts at the same time within 150 kHz are one signal followed twice: an FSK packet's tones and sidebands can
@@ -137,25 +144,43 @@ fun labelKey(label: String): String = label.replaceFirst(LABEL_FAMILY, "").lower
 
 /**
  * Labels with each device once: two decoders that name the same device ("weather: Acurite 606TX 28" and rtl_433's
- * "weather: Acurite-606TX 28") read the same once case, spaces and punctuation are set aside. The first is kept.
+ * "weather: Acurite-606TX 28") read the same once case, spaces and punctuation are set aside. Each device keeps the
+ * place of its first label and, of its labels, the one first in plain character order (a space before a hyphen), so
+ * the same device reads the same name whichever decoder heard it first (a sound file and its I/Q did not). Twin of
+ * capture.ts.
  */
 fun uniqueLabels(labels: Collection<String>): List<String> {
-    val seen = HashSet<String>(); val out = ArrayList<String>()
-    for (l in labels) { if (seen.add(labelKey(l))) out.add(l) }
-    return out
+    val at = LinkedHashMap<String, String>()
+    for (l in labels) { val k = labelKey(l); val had = at[k]; if (had == null || l < had) at[k] = l }
+    return at.values.toList()
 }
 
 /**
- * The capture as a baseband processor: offset-128 samples in from the radio, [onBurst] with each burst kept, on the
- * thread that feeds it (the DSP thread, or an import's own thread).
+ * The capture as a baseband processor: offset-128 samples in from the radio, [onBurst] with each burst kept.
+ *
+ * With no [worker] everything runs on the thread that feeds it (an import's own thread, a test), exactly as always.
+ * With one (live, on the radio's DSP thread), the DSP thread keeps only the channels: finding, tuning, the decoders
+ * that read pulses as they come, and the channel's bookkeeping. When a channel lets go, its arrays are handed to
+ * [worker] as they are (the slot starts fresh ones), and everything else runs there in order: Z-Wave over the whole
+ * burst, the measurements, the copies to size, holding and releasing (the splatter, image and mirror checks) and
+ * [onBurst]. Each release is handed over with the sample time it was asked at, so the bursts and their order are the
+ * same either way (test). A burst up to a second long cost the DSP thread tens of milliseconds at its end on a phone,
+ * past the eight buffers SdrEngine queues, so the radio's buffers were dropped right after every key press.
  */
-class AnalyzerCapture(private val onBurst: (Burst) -> Unit) : IqProcessor {
+class AnalyzerCapture(private val worker: java.util.concurrent.Executor? = null, private val onBurst: (Burst) -> Unit) : IqProcessor {
     private class Slot {
         var env = ShortArray(0); var fm = ShortArray(0); var iq = ByteArray(0); var n = 0; var t = 0.0; var hz = 0.0; var rate = 0.0
         val pd = PulseDetect(250_000.0)
         lateinit var keys: KeyDecoders
-        val matches = LinkedHashSet<String>()
+        var found = Found()
     }
+    /**
+     * What the decoders said of one burst, each label with when it was said (a count kept on the feeding thread), so
+     * labels the worker adds later still read in the order they were heard. [keys] is written on the feeding thread
+     * (the key decoders, a file's exact pulses), [rtl] by whoever runs rtl_433 (the worker, when there is one).
+     */
+    private class Found { val keys = ArrayList<Pair<Int, String>>(); val rtl = ArrayList<Pair<Int, String>>() }
+    private var said = 0
     private class Held(val b: Burst, val end: Double, val spread: Double)
     private class Recent(val t0: Double, val t1: Double, val hz: Double, val snr: Double, val spread: Double)
 
@@ -185,7 +210,7 @@ class AnalyzerCapture(private val onBurst: (Burst) -> Unit) : IqProcessor {
         channels.keepIq = true
         for (i in 0 until MAX_CHANNELS) {
             val slot = Slot()
-            slot.keys = KeyDecoders { r -> slot.matches.add(matchLabel(r)) }
+            slot.keys = KeyDecoders { r -> slot.found.keys.add(said++ to matchLabel(r)) }
             slots.add(slot)
         }
     }
@@ -199,11 +224,23 @@ class AnalyzerCapture(private val onBurst: (Burst) -> Unit) : IqProcessor {
     override fun onIq(iq: ByteArray, len: Int, rate: Int) {
         if (rate != this.rate) reset(rate)
         channels.process(iq, len)
-        release(false)
+        val w = worker
+        if (w == null) release(false, now())
+        else if (waiting.get() > 0) { val t = now(); w.execute { release(false, t) } }
     }
 
     /** Let every open channel go and pass on everything held: the end of an imported file. */
-    fun finish() { channels.reset(rate); release(true) }
+    fun finish() {
+        channels.reset(rate)
+        val w = worker
+        if (w == null) release(true, now()) else { val t = now(); w.execute { release(true, t) } }
+    }
+
+    /** The sample clock, seconds: where the capture is in the recording (or since the radio started). */
+    private fun now(): Double = offsetS + channels.samples.toDouble() / rate
+
+    /** Ended channels handed to the worker and not yet released, so a quiet band hands it nothing. */
+    private val waiting = AtomicInteger(0)
 
     /** The seconds a burst spans, for telling which overlap. */
     private fun span(b: Burst): Pair<Double, Double> = b.t to b.t + b.n / b.rate
@@ -213,8 +250,7 @@ class AnalyzerCapture(private val onBurst: (Burst) -> Unit) : IqProcessor {
      * same frequency was far stronger: then this one is that one's splatter (an FSK packet's sidebands open a
      * channel of their own beside it), not a signal.
      */
-    private fun release(all: Boolean) {
-        val now = offsetS + channels.samples.toDouble() / rate
+    private fun release(all: Boolean, now: Double) {
         fun beats(snr: Double, spread: Double, b: Burst, bSpread: Double) = snr > b.snr + SHADOW_DB || (snr > b.snr - SHADOW_DB && spread > bSpread)
         fun shadowed(b: Burst, bSpread: Double): Boolean {
             val (a0, a1) = span(b)
@@ -248,22 +284,36 @@ class AnalyzerCapture(private val onBurst: (Burst) -> Unit) : IqProcessor {
                 onBurst(h.b)
             }
             held.removeAt(i)
+            if (worker != null) waiting.decrementAndGet()
         }
     }
 
     /**
-     * A completed rtl_433 burst of the channel being read. Decoded right here, as the web's worker does it, so the
-     * burst's matches are complete when the channel closes (the Devices app decodes on a worker instead).
+     * A completed rtl_433 burst of the channel being read. Without a worker it is decoded right here, so the burst's
+     * matches are complete when the channel closes. With one, the pulses are copied and every rtl_433 decoder runs on
+     * the worker, ahead of the burst's end there (it runs in order), so the matches are just as complete.
      */
     private val sink: BurstFn = { fsk, pulses ->
-        for (r in radio.run(fsk, pulses)) if (!r.dev.disabled) slots[cur].matches.add(deviceLabel(r))
+        val f = slots[cur].found; val at = said++
+        val w = worker
+        if (w == null) decodeInto(f, at, fsk, pulses)
+        else {
+            val p = PulseData(pulses.pulse.size, pulses.sampleRate, pulses.fsk)
+            System.arraycopy(pulses.pulse, 0, p.pulse, 0, pulses.pulse.size); System.arraycopy(pulses.gap, 0, p.gap, 0, pulses.gap.size)
+            p.numPulses = pulses.numPulses
+            w.execute { decodeInto(f, at, fsk, p) }
+        }
+    }
+
+    private fun decodeInto(f: Found, at: Int, fsk: Boolean, pulses: PulseData) {
+        for (r in radio.run(fsk, pulses)) if (!r.dev.disabled) f.rtl.add(at to deviceLabel(r))
     }
 
     private fun onChannel(ch: BurstChannel, env: ShortArray, fm: ShortArray, n: Int, iq: ByteArray?) {
         val s = slots[ch.slot]
         cur = ch.slot
         if (ch.fresh) {
-            s.n = 0; s.hz = ch.hz; s.rate = ch.rate; s.matches.clear()
+            s.n = 0; s.hz = ch.hz; s.rate = ch.rate; s.found = Found()
             s.t = offsetS + channels.startOf(ch.slot).toDouble() / rate
             s.pd.setSampleRate(ch.rate); s.pd.reset(); s.keys.slicer.reset(ch.rate); s.keys.slicer.flush(); s.keys.reset()
         }
@@ -291,27 +341,51 @@ class AnalyzerCapture(private val onBurst: (Burst) -> Unit) : IqProcessor {
         cur = ch.slot
         s.pd.flush(sink)
         s.keys.slicer.flush()
-        exact?.let { for (m in it(s.t, offsetS + channels.samples.toDouble() / rate)) s.matches.add(m) }
+        exact?.let { for (m in it(s.t, now())) s.found.keys.add(said++ to m) }
         if (paused || s.n < 16) return
-        val n = s.n
-        for (f in zwMatches(s.iq, n, s.rate)) s.matches.add("Z-Wave: ${f.home} ${f.src}→${f.dst} ${zwDescribe(f).text}")
-        val noise = noiseOf(s.env, n, s.rate)
-        val on = carrierOf(s.env, n, noise)
+        val end = EndOf(s.env, s.fm, s.iq, s.n, s.t, s.hz, s.rate, s.found, ArrayList(s.found.keys), now(), System.currentTimeMillis())
+        val w = worker
+        if (w == null) { measure(end, copy = true); return }
+        // the arrays go to the worker as they are; the slot starts fresh ones for its next burst
+        s.env = ShortArray(0); s.fm = ShortArray(0); s.iq = ByteArray(0)
+        waiting.incrementAndGet()
+        w.execute { if (!measure(end, copy = false)) waiting.decrementAndGet() }
+    }
+
+    /** One ended channel: its samples (the first [n] count), where and when it was, and what the decoders said of it so far. */
+    private class EndOf(val env: ShortArray, val fm: ShortArray, val iq: ByteArray, val n: Int, val t: Double, val hz: Double, val rate: Double,
+                        val found: Found, val keys: List<Pair<Int, String>>, val end: Double, val wall: Long)
+
+    /**
+     * Z-Wave over the whole burst, then how long, how strong and how far apart its tones are; a burst long enough is
+     * held (see release). Inline the slot's arrays are copied to size (the slot keeps them); handed over, they are
+     * this burst's own and are trimmed to size here. Returns whether it was held.
+     */
+    private fun measure(e: EndOf, copy: Boolean): Boolean {
+        val n = e.n
+        // the labels in the order they were heard (rtl_433's, run on the worker, are all in by now: it runs in order)
+        val matches = LinkedHashSet<String>()
+        for (l in (e.keys + e.found.rtl).sortedBy { it.first }) matches.add(l.second)
+        for (f in zwMatches(e.iq, n, e.rate)) matches.add("Z-Wave: ${f.home} ${f.src}→${f.dst} ${zwDescribe(f).text}")
+        val noise = noiseOf(e.env, n, e.rate)
+        val on = carrierOf(e.env, n, noise)
         var a = 0; var b = n; var peak = 0
         while (a < n && !on[a]) a++
         while (b > a && !on[b - 1]) b--
         val fmOn = DoubleBuf(b - a)
-        for (i in a until b) { if (s.env[i] > peak) peak = s.env[i].toInt(); if (on[i]) fmOn.add(s.fm[i].toDouble()) }
+        for (i in a until b) { if (e.env[i] > peak) peak = e.env[i].toInt(); if (on[i]) fmOn.add(e.fm[i].toDouble()) }
         val tones = twoMeans(fmOn.a, fmOn.size)
-        val ms = (b - a) / s.rate * 1000
-        if (ms < MIN_BURST_MS) return
-        val end = offsetS + channels.samples.toDouble() / rate
+        val ms = (b - a) / e.rate * 1000
+        if (ms < MIN_BURST_MS) return false
+        fun <T> sized(x: T, size: Int, len: Int, cp: (T, Int) -> T): T = if (copy || size != len) cp(x, len) else x
         held.add(Held(Burst(
-            nextId.getAndIncrement(), s.t, System.currentTimeMillis(), s.hz, s.rate, n,
-            s.env.copyOf(n), s.fm.copyOf(n), s.iq.copyOf(n * 2), ms,
-            20 * log10(max(1, peak) / ENV_FULL), 20 * log10(max(1, peak) / noise),
-            uniqueLabels(s.matches), src,
-        ), end, tones.b - tones.a))
+            nextId.getAndIncrement(), e.t, e.wall, e.hz, e.rate, n,
+            sized(e.env, e.env.size, n) { x, l -> x.copyOf(l) }, sized(e.fm, e.fm.size, n) { x, l -> x.copyOf(l) },
+            sized(e.iq, e.iq.size, n * 2) { x, l -> x.copyOf(l) }, ms,
+            dbfsOf(peak), 20 * log10(max(1, peak) / noise),
+            uniqueLabels(matches), src,
+        ), e.end, tones.b - tones.a))
+        return true
     }
 }
 
@@ -356,13 +430,14 @@ fun exactMatches(pulses: List<Int>, fsk: Boolean): List<ExactSeg> {
 data class AnalyzerStats(val channels: Int = 0, val followed: Int = 0, val captured: Int = 0, val span: Int = 0)
 
 /**
- * The capture as the radio's processor: each burst goes to [onBurst] (on the DSP thread), and once a second a
- * status line to [onStats].
+ * The capture as the radio's processor: each burst goes to [onBurst], and once a second a status line to [onStats].
+ * With a [worker], the work a burst's end takes runs there and [onBurst] is called there (see AnalyzerCapture);
+ * without one, on the DSP thread.
  */
-class AnalyzerProcessor(onBurst: (Burst) -> Unit, private val onStats: (AnalyzerStats) -> Unit) : IqProcessor {
+class AnalyzerProcessor(onBurst: (Burst) -> Unit, private val onStats: (AnalyzerStats) -> Unit, worker: java.util.concurrent.Executor? = null) : IqProcessor {
     private var lastStats = 0L
     @Volatile private var captured = 0
-    val capture = AnalyzerCapture { b -> captured++; onBurst(b) }
+    val capture = AnalyzerCapture(worker) { b -> captured++; onBurst(b) }
     override fun reset(rate: Int) { capture.reset(rate) }
     override fun onIq(iq: ByteArray, len: Int, rate: Int) {
         capture.onIq(iq, len, rate)
@@ -509,6 +584,8 @@ data class CaptureFilter(
     val unknownOnly: Boolean = false,
     /** Keep only bursts that carry data (see [hasData]): on by default, so spurs and blips don't flood the list. */
     val dataOnly: Boolean = false,
+    /** Channels the person hid (HIDE on a card), absolute Hz: bursts within [HIDE_HZ] of one are dropped as they arrive. */
+    val hidden: List<Double> = emptyList(),
 )
 val NO_FILTER = CaptureFilter()
 val DEFAULT_FILTER = CaptureFilter(dataOnly = true)
@@ -587,9 +664,31 @@ fun passes(f: CaptureFilter, hz: Double, snr: Double, ms: Double, matches: List<
     if (f.minMs != 0.0 && ms < f.minMs) return false
     if (f.maxMs != 0.0 && ms > f.maxMs) return false
     if (f.unknownOnly && matches.isNotEmpty()) return false
+    if (center != 0L && hiddenAt(f, abs)) return false
     return true
 }
 fun passes(f: CaptureFilter, b: Burst, center: Long): Boolean = passes(f, b.hz, b.snr, b.ms, b.matches, center)
+
+/** How close to a hidden channel a burst is hidden with it: 10 kHz either side. */
+const val HIDE_HZ = 10_000.0
+
+/** Whether the absolute frequency [hz] is on a channel the person hid. Twin of capture.ts hiddenAt. */
+fun hiddenAt(f: CaptureFilter, hz: Double): Boolean = f.hidden.any { kotlin.math.abs(it - hz) <= HIDE_HZ }
+
+/**
+ * The filter with the channel at [hz] hidden: rounded to the kHz, kept in order, and unchanged when that channel is
+ * already hidden. Twin of capture.ts hideChannel.
+ */
+fun hideChannel(f: CaptureFilter, hz: Double): CaptureFilter {
+    if (hz <= 0 || hiddenAt(f, hz)) return f
+    return f.copy(hidden = (f.hidden + Math.round(hz / 1000.0) * 1000.0).sorted())
+}
+
+/** The filter with the hidden channel [hz] shown again. Twin of capture.ts showChannel. */
+fun showChannel(f: CaptureFilter, hz: Double): CaptureFilter = f.copy(hidden = f.hidden.filter { it != hz })
+
+/** A channel as HIDE and the FILTER chips name it: "434.400". */
+fun channelText(hz: Double): String = String.format(java.util.Locale.US, "%.3f", hz / 1e6)
 
 /**
  * A recording too big to hold, run through a fresh capture a window at a time: the same blocks a radio delivers
@@ -672,7 +771,7 @@ fun burstOf(iq: ByteArray, rate: Double, hz: Double, t: Double, src: String): Bu
     pd.flush(sink); keys.slicer.flush()
     for (f in zwMatches(ciq, n, crate)) found.add("Z-Wave: ${f.home} ${f.src}→${f.dst} ${zwDescribe(f).text}")
     return Burst(nextId.getAndIncrement(), t, System.currentTimeMillis(), hz, crate, n, env, fm, ciq, (b - a) / crate * 1000,
-        20 * log10(max(1, peak) / ENV_FULL), 20 * log10(max(1, peak) / noise), uniqueLabels(found), src)
+        dbfsOf(peak), 20 * log10(max(1, peak) / noise), uniqueLabels(found), src)
 }
 
 /** The same burst moved by `dh` Hz: a sound's or a narrow file's bursts are moved back to its own frequencies. */

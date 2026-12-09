@@ -176,3 +176,13 @@ fun renderView(read: (Long, Int) -> FloatArray, rate: Double, q: ViewReq, emit: 
         if (colSpan <= nF) return
     }
 }
+
+/**
+ * The file view's help line: touch wording on a touch screen (pinch, two fingers), the mouse's (wheel, Alt and Shift)
+ * otherwise. Android and iPhone/iPad always take the touch one; the web and the Mac ask the pointer. Twin of fileview.ts.
+ */
+fun fileViewHelp(touch: Boolean): String {
+    val head = "SELECT, drag a box over a signal, then ANALYZE reads it as a burst · MEASURE, tap for cursor A, again for B · GRID, drag across one symbol, then drag a line to fit · "
+    return head + if (touch) "+ and − zoom time, F+ and F− frequency, or pinch with two fingers · PAN, drag, or move two fingers together"
+    else "+ and − zoom time, F+ and F− frequency (or the wheel, Alt+wheel, Shift+wheel to pan) · PAN, drag"
+}

@@ -25,12 +25,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -106,6 +110,11 @@ import com.rocketgod.mayhem.core.analyzer.Frame
 import com.rocketgod.mayhem.core.analyzer.GroupIn
 import com.rocketgod.mayhem.core.analyzer.Transmission
 import com.rocketgod.mayhem.core.analyzer.groupPresses
+import com.rocketgod.mayhem.core.analyzer.newestFirst
+import com.rocketgod.mayhem.core.analyzer.channelText
+import com.rocketgod.mayhem.core.analyzer.offsetText
+import com.rocketgod.mayhem.core.analyzer.cutLast
+import com.rocketgod.mayhem.core.analyzer.wholeFrames
 import com.rocketgod.mayhem.core.analyzer.sameFrame
 import com.rocketgod.mayhem.core.analyzer.MODS
 import com.rocketgod.mayhem.core.analyzer.Mod
@@ -147,6 +156,8 @@ import com.rocketgod.mayhem.core.analyzer.demodToAudio
 import com.rocketgod.mayhem.core.analyzer.dewhiten
 import com.rocketgod.mayhem.core.analyzer.diffProtocols
 import com.rocketgod.mayhem.core.analyzer.encodeBurst
+import com.rocketgod.mayhem.core.analyzer.genGapIqUs
+import com.rocketgod.mayhem.core.analyzer.genGapUs
 import com.rocketgod.mayhem.core.analyzer.encodeF
 import com.rocketgod.mayhem.core.analyzer.exportName
 import com.rocketgod.mayhem.core.analyzer.flexSpec
@@ -160,6 +171,10 @@ import com.rocketgod.mayhem.core.analyzer.setField
 import com.rocketgod.mayhem.core.analyzer.sigmfMeta
 import com.rocketgod.mayhem.core.analyzer.singleFrameCrc16
 import com.rocketgod.mayhem.core.analyzer.solveCheck
+import com.rocketgod.mayhem.core.analyzer.solverFlash
+import com.rocketgod.mayhem.core.analyzer.solverLine
+import com.rocketgod.mayhem.core.analyzer.solverNote
+import com.rocketgod.mayhem.core.analyzer.sameFramesNote
 import com.rocketgod.mayhem.core.analyzer.synthIq
 import com.rocketgod.mayhem.core.analyzer.synthesize
 import com.rocketgod.mayhem.core.analyzer.tarOf
@@ -194,6 +209,9 @@ import com.rocketgod.mayhem.core.analyzer.selectionCsv
 import com.rocketgod.mayhem.core.analyzer.signalOf
 import com.rocketgod.mayhem.core.analyzer.symbolFit
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.produceState
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -233,7 +251,7 @@ private var wavePath: Path? = null
 /** Where the burst was: its absolute frequency, or its offset from center when the center is not known. */
 private fun whereOf(a: AnBurst): String =
     if (a.center != 0L) mhzOf(Analyzer.freqOf(a)) else fmt("%s%.0f kHz", if (a.b.hz >= 0) "+" else "", a.b.hz / 1e3)
-private fun whenOf(a: AnBurst): String = if (a.b.src != null) fmt("+%.3f s", a.b.t) else Devices.clock(a.b.wall)
+private fun whenOf(a: AnBurst): String = if (a.b.src != null) offsetText(a.b.t) else Devices.clock(a.b.wall)
 
 /** The longest frame of a reading. */
 private fun bestOf(a: Analysis): Frame? = a.frames.filter { informative(it.bits) }.maxByOrNull { it.bits.length } ?: a.frames.maxByOrNull { it.bits.length }
@@ -264,6 +282,8 @@ internal object UiState {
     var table by mutableStateOf(false)
     /** DIFF, full screen. */
     var diff by mutableStateOf(false)
+    /** The last grouping of the list, shown while the next is worked out. */
+    var txs: List<Transmission> = emptyList()
 }
 
 @Composable
@@ -280,13 +300,22 @@ fun AnalyzerScreen(accent: Color) {
     val capturing by Analyzer.capturing.collectAsState()
     val note by Analyzer.note.collectAsState()
     val filtered by Analyzer.filtered.collectAsState()
+    val filter by Analyzer.filter.collectAsState()
     var sel by rememberSaveable { mutableStateOf(0) }
     var comparing by rememberSaveable { mutableStateOf(false) }
     /** The transmission open in the sheet (its first burst's id), 0 for none. */
     var openTx by rememberSaveable { mutableStateOf(0) }
     val picked = bursts.firstOrNull { it.b.id == sel }
+    // a hidden channel's bursts leave the list (a starred one stays); they are still kept, so its chip in FILTER
+    // brings them back
+    val listed = remember(bursts, meta, filter.hidden) { if (filter.hidden.isEmpty()) bursts else bursts.filter { meta[it.b.id]?.star == true || !Analyzer.hiddenNow(it, filter) } }
     // one press is many bursts: the list shows transmissions
-    val txs = remember(bursts) { groupPresses(bursts.map { groupInOf(it) }) }
+    // grouped off the main thread (200 bursts compared frame to frame took it most of a second on every arrival); the
+    // last grouping stands in until the new one is ready
+    val txs by produceState(UiState.txs, listed) {
+        val got = withContext(Dispatchers.Default) { groupPresses(listed.map { groupInOf(it) }) }
+        UiState.txs = got; value = got
+    }
     val byId = remember(bursts) { bursts.associateBy { it.b.id } }
     val opened = txs.firstOrNull { it.id == openTx }
     // a press opens straight on its best frame's full view; its other frames are a strip along the top of it
@@ -308,7 +337,8 @@ fun AnalyzerScreen(accent: Color) {
     }
     // the burst ANALYZE asked for opens as it arrives
     val openReq = AnFiles.openReq
-    LaunchedEffect(openReq) { if (openReq != 0) { comparing = false; openTx = 0; sel = openReq } }
+    // taken once: left standing, it opened the burst again every time the Analyzer was opened, after it was closed
+    LaunchedEffect(openReq) { if (openReq != 0) { comparing = false; openTx = 0; sel = openReq; AnFiles.openReq = 0 } }
     var pending by remember { mutableStateOf<PendingSave?>(null) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val p = pending; pending = null
@@ -322,11 +352,11 @@ fun AnalyzerScreen(accent: Color) {
     // each live frame as a box on the waterfall at its time and frequency (imports have no place in its history),
     // labeled with where it was and what it is, fading over 30 s; tapping one opens its transmission
     val rate = SdrEngine.currentRate()
-    val boxes = remember(bursts, txs, sel, openTx, freq, rate) {
+    val boxes = remember(listed, txs, sel, openTx, freq, rate) {
         // one label per press, on its strongest frame: what it is, or (unnamed) where it is; the rest are boxed only,
         // so a key heard on three channels does not stack six copies of its name
-        val top = txs.associate { t -> t.id to (bursts.filter { it.b.id in t.ids }.maxByOrNull { it.b.snr }?.b?.id ?: -1) }
-        if (rate <= 0) emptyList() else bursts.filter { it.b.src == null && it.center != 0L }.map { x ->
+        val top = txs.associate { t -> t.id to (listed.filter { it.b.id in t.ids }.maxByOrNull { it.b.snr }?.b?.id ?: -1) }
+        if (rate <= 0) emptyList() else listed.filter { it.b.src == null && it.center != 0L }.map { x ->
             // the capture stamps a burst when its channel lets go, about 60 ms after the carrier ends
             val t1 = x.b.wall - 60
             val t0 = t1 - Math.round(max(max(x.b.n / x.b.rate * 1000 - 70, x.b.ms), 4.0))
@@ -338,36 +368,37 @@ fun AnalyzerScreen(accent: Color) {
                 label = if (!lead) "" else name.ifEmpty { fmt("%.3f", Analyzer.freqOf(x) / 1e6) }, fadeMs = 30_000L)
         }
     }
-    AdaptivePane(
-        share = true,
-        noVisual = UiState.listFull,
-        face = if (UiState.listFull) null else ({
-            FreqCard(accent, tag = "ANALYZER", title = "CAPTURE · DEMOD · COMPARE", freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level),
-                right = "${txs.size} transmission${if (txs.size == 1) "" else "s"}",
-                lamp = {
-                    when {
-                        !capturing -> Lamp("CAPTURE OFF", Palette.muted)
-                        (stats?.channels ?: 0) > 0 -> Lamp("CAPTURING", Palette.ok, blink = true)
-                        else -> Lamp("WATCHING", Palette.accent2, blink = true)
-                    }
-                })
-        }),
-        visual = { m ->
-            Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) {
-                WaterfallView(spec, SdrEngine.SPEC_BINS, accent, Modifier.fillMaxSize(),
-                    rows = if (d.wide) 160 else 80, traceFrac = 0.26f, labels = centredLabels(freq, SdrEngine.currentRate()),
-                    onPreviewFrac = onPreview, onTapFrac = onTune, boxes = boxes, onBox = { id -> txs.firstOrNull { it.id == id }?.let { openTransmission(it) } })
-            }
+    val face: @Composable () -> Unit = {
+        FreqCard(accent, tag = "ANALYZER", title = "CAPTURE · DEMOD · COMPARE", freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level),
+            right = "${txs.size} transmission${if (txs.size == 1) "" else "s"}",
+            lamp = {
+                when {
+                    !capturing -> Lamp("CAPTURE OFF", Palette.muted)
+                    (stats?.channels ?: 0) > 0 -> Lamp("CAPTURING", Palette.ok, blink = true)
+                    else -> Lamp("WATCHING", Palette.accent2, blink = true)
+                }
+            })
+    }
+    val visual: @Composable (Modifier) -> Unit = { m ->
+        Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) {
+            WaterfallView(spec, SdrEngine.SPEC_BINS, accent, Modifier.fillMaxSize(),
+                rows = if (d.wide) 160 else 80, traceFrac = 0.26f, labels = centredLabels(freq, SdrEngine.currentRate()),
+                onPreviewFrac = onPreview, onTapFrac = onTune, boxes = boxes, onBox = { id -> txs.firstOrNull { it.id == id }?.let { openTransmission(it) } },
+                // on a phone the waterfall is an item of the one scrolling column: an up or down swipe scrolls it
+                inScroll = !d.wide)
         }
-    ) {
+    }
+    // the band presets, the buttons, FILTER and the other pop-up panels, the files and the status lines
+    val head: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().padding(top = d.dp(6f), bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             if (!UiState.listFull) TileRow(Analyzer.BANDS.map { (label, hz) -> Tile(label, "MHz", freq == hz) }, accent, width = 84.dp) { Analyzer.pickFreq(Analyzer.BANDS[it].second) }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            // wraps onto a second line on a phone, so FRAMES TABLE, DIFF and the rest are never off the edge
+            WrapRow(gap = d.dp(6f)) {
                 // first in the row, so it is always in reach: the list full screen, and back to the waterfall
                 ToggleBox("FULL LIST", UiState.listFull, accent, Modifier.fillMaxHeight()) { UiState.listFull = !UiState.listFull }
                 ToggleBox("CAPTURE", capturing, accent, Modifier.fillMaxHeight()) { Analyzer.setCapturing(!capturing) }
                 ToggleBox("IMPORT", false, accent, Modifier.fillMaxHeight()) { runCatching { importer.launch(IMPORT_TYPES) } }
-                ToggleBox("FILTER", UiState.showFilter, accent, Modifier.fillMaxHeight()) { UiState.showFilter = !UiState.showFilter }
+                ToggleBox(if (filter.hidden.isEmpty()) "FILTER" else "FILTER · ${filter.hidden.size} HIDDEN", UiState.showFilter, accent, Modifier.fillMaxHeight()) { UiState.showFilter = !UiState.showFilter }
                 ToggleBox("★ STARRED", UiState.starredOnly, accent, Modifier.fillMaxHeight()) { UiState.starredOnly = !UiState.starredOnly }
                 ToggleBox("PROTOCOLS${if (protocols.isNotEmpty()) " ${protocols.size}" else ""}", UiState.showProtocols, accent, Modifier.fillMaxHeight()) { UiState.showProtocols = !UiState.showProtocols }
                 ToggleBox("EXPORT SESSION", false, accent, Modifier.fillMaxHeight(), dim = bursts.isEmpty() && protocols.isEmpty()) {
@@ -381,11 +412,39 @@ fun AnalyzerScreen(accent: Color) {
             if (UiState.table) FramesTableRow(bursts, protocols, accent, save)
             FilesPanel(accent, Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.34f).dp))
             if (UiState.showProtocols) ProtocolList(protocols, accent)
-            StatusLines(stats, freq, capturing, bursts, txs.size, note, filtered)
+            StatusLines(stats, freq, capturing, listed, txs.size, note, filtered, bursts.size - listed.size)
         }
-        val shown = if (UiState.starredOnly) txs.filter { t -> t.ids.any { meta[it]?.star == true } } else txs
+    }
+    val shown = if (UiState.starredOnly) txs.filter { t -> t.ids.any { meta[it]?.star == true } } else txs
+    val onHide: (Double) -> Unit = { hz -> Analyzer.hide(hz) }
+    if (d.wide) AdaptivePane(
+        share = true,
+        noVisual = UiState.listFull,
+        face = if (UiState.listFull) null else face,
+        visual = visual
+    ) {
+        head()
         Box(Modifier.fillMaxWidth().weight(1f)) {
-            TransmissionCards(shown, byId, meta, protocols, if (openTx != 0) openTx else sel, UiState.starredOnly, Modifier.fillMaxSize()) { openTransmission(it) }
+            TransmissionCards(shown, listed, byId, meta, protocols, if (openTx != 0) openTx else sel, UiState.starredOnly, Modifier.fillMaxSize(), onHide) { openTransmission(it) }
+        }
+    } else {
+        // a phone: one scrolling column, as every app is on the web at phone width. The readout, the waterfall and the
+        // buttons are the first items and scroll away, so the cards get the screen (they were a strip under it all)
+        val order = remember(shown, listed) { val at = listed.withIndex().associate { (i, x) -> x.b.id to i }; newestFirst(shown) { at[it] ?: -1 } }
+        val wfH = (LocalConfiguration.current.screenHeightDp * 0.3f).coerceIn(170f, 320f).dp
+        LazyVerticalGrid(GridCells.Adaptive(d.dp(230f)), Modifier.fillMaxSize(), state = rememberLazyGridState(),
+            horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            if (!UiState.listFull) {
+                item(key = "face", span = { GridItemSpan(maxLineSpan) }) { face() }
+                item(key = "waterfall", span = { GridItemSpan(maxLineSpan) }) { visual(Modifier.fillMaxWidth().height(wfH)) }
+            }
+            item(key = "head", span = { GridItemSpan(maxLineSpan) }) { head() }
+            if (order.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                if (UiState.starredOnly) EmptyState("analyzer", Modifier.fillMaxWidth().panel(), title = "Nothing starred yet", tips = listOf("Open a burst and tap ☆ to keep it here"))
+                else EmptyState("analyzer", Modifier.fillMaxWidth().panel())
+            }
+            else cardItems(order, byId, meta, protocols, if (openTx != 0) openTx else sel, onHide) { openTransmission(it) }
+            item(key = "end", span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(d.dp(6f))) }
         }
     }
     if (AnFiles.fv != 0) FileViewDialog(accent)
@@ -426,7 +485,7 @@ fun AnalyzerScreen(accent: Color) {
 /** What grouping needs of a kept burst: when (file time, or wall clock less its length), how long, where, and its bits. */
 private fun groupInOf(x: AnBurst): GroupIn {
     val dur = x.b.n / x.b.rate
-    return GroupIn(x.b.id, if (x.b.src != null) x.b.t else x.b.wall / 1000.0 - dur, dur, Analyzer.freqOf(x), x.b.matches, x.best, x.b.src)
+    return GroupIn(x.b.id, if (x.b.src != null) x.b.t else x.b.wall / 1000.0 - dur, dur, Analyzer.freqOf(x), x.b.matches, x.best, x.b.src, x.auto.mod.label)
 }
 
 /** A decoder's reading without its family ("car key: Land Rover FSK A824" → "Land Rover FSK A824"). */
@@ -452,14 +511,14 @@ private fun similarTo(sel: AnBurst, bursts: List<AnBurst>): List<AnBurst> {
 private fun Double.roundToLong(): Long = Math.round(this)
 
 @Composable
-private fun StatusLines(s: com.rocketgod.mayhem.core.analyzer.AnalyzerStats?, center: Long, capturing: Boolean, bursts: List<AnBurst>, nTx: Int, note: String, filtered: Int) {
+private fun StatusLines(s: com.rocketgod.mayhem.core.analyzer.AnalyzerStats?, center: Long, capturing: Boolean, bursts: List<AnBurst>, nTx: Int, note: String, filtered: Int, hidden: Int = 0) {
     val d = rememberDims()
     val matched = bursts.count { it.b.matches.isNotEmpty() }
     val top = if (s != null) fmt("WATCHING %.2f–%.2f MHz", (center - s.span / 2) / 1e6, (center + s.span / 2) / 1e6) +
         (if (s.channels > 0) " · TUNED TO ${s.channels} BURST${if (s.channels == 1) "" else "S"} NOW" else "") + (if (capturing) "" else " · CAPTURE OFF")
         else if (capturing) "listening…" else "CAPTURE OFF"
     Text(top, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    Text("$nTx transmission${if (nTx == 1) "" else "s"} (${bursts.size} frame${if (bursts.size == 1) "" else "s"}) · $matched matched a Devices decoder" + (if (filtered > 0) " · $filtered filtered out" else "") +
+    Text("$nTx transmission${if (nTx == 1) "" else "s"} (${bursts.size} frame${if (bursts.size == 1) "" else "s"}) · $matched matched a Devices decoder" + (if (filtered > 0) " · $filtered filtered out" else "") + (if (hidden > 0) " · $hidden on hidden channels" else "") +
         (if (s != null) " · ${s.followed} bursts followed" else "") +
         (if (note.isNotEmpty()) " · $note" else ""), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
@@ -480,29 +539,83 @@ private fun FilterRow(accent: Color) {
     var minMs by remember { mutableStateOf(numText(f.minMs)) }
     var maxMs by remember { mutableStateOf(numText(f.maxMs)) }
     fun apply(g: (CaptureFilter) -> CaptureFilter) = Analyzer.setFilter(g(Analyzer.filter.value))
-    Column(Modifier.fillMaxWidth().panel(accent.copy(alpha = 0.5f)).padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+    Column(Modifier.fillMaxWidth().panel(accent.copy(alpha = 0.5f)).padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             KeypadField("FROM", if (f.loHz > 0) numText(f.loHz, 1e6) + " MHz" else null, accent, Modifier.weight(1f).fillMaxHeight(),
                 onClear = { apply { x -> x.copy(loHz = 0.0) } }) { edge = "lo" }
             KeypadField("TO", if (f.hiHz > 0) numText(f.hiHz, 1e6) + " MHz" else null, accent, Modifier.weight(1f).fillMaxHeight(),
                 onClear = { apply { x -> x.copy(hiHz = 0.0) } }) { edge = "hi" }
-            TxField(snr, accent, "MIN SNR dB", Modifier.weight(1f), kb = Kb.DECIMAL) { snr = decimalOf(it); apply { x -> x.copy(minSnr = numOf(snr)) } }
         }
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
+        // three fields of a third each: beside the two toggles they were squeezed to a caret with no label
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            TxField(snr, accent, "MIN SNR dB", Modifier.weight(1f), kb = Kb.DECIMAL) { snr = decimalOf(it); apply { x -> x.copy(minSnr = numOf(snr)) } }
             TxField(minMs, accent, "MIN ms", Modifier.weight(1f), kb = Kb.DECIMAL) { minMs = decimalOf(it); apply { x -> x.copy(minMs = numOf(minMs)) } }
             TxField(maxMs, accent, "MAX ms", Modifier.weight(1f), kb = Kb.DECIMAL) { maxMs = decimalOf(it); apply { x -> x.copy(maxMs = numOf(maxMs)) } }
-            ToggleBox("WITH DATA", f.dataOnly, accent) { apply { x -> x.copy(dataOnly = !x.dataOnly) } }
-            ToggleBox("ONLY UNKNOWN", f.unknownOnly, accent) { apply { x -> x.copy(unknownOnly = !x.unknownOnly) } }
         }
-        edge?.let { e ->
-            FreqKeypad(if (e == "lo") "FROM" else "TO", (if (e == "lo") f.loHz else f.hiHz).toLong().takeIf { it > 0 }, accent) { hz ->
-                edge = null
-                if (hz != null) apply { x -> if (e == "lo") x.copy(loHz = hz.toDouble()) else x.copy(hiHz = hz.toDouble()) }
+        WrapRow(gap = d.dp(6f)) {
+            ToggleBox("WITH DATA", f.dataOnly, accent, Modifier.fillMaxHeight()) { apply { x -> x.copy(dataOnly = !x.dataOnly) } }
+            ToggleBox("ONLY UNKNOWN", f.unknownOnly, accent, Modifier.fillMaxHeight()) { apply { x -> x.copy(unknownOnly = !x.unknownOnly) } }
+        }
+        if (f.hidden.isNotEmpty()) {
+            Text(HIDDEN_HEAD, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
+            WrapRow(gap = d.dp(6f)) {
+                for (h in f.hidden) ToggleBox("${channelText(h)} MHz ✕", true, accent, Modifier.fillMaxHeight()) { Analyzer.show(h) }
             }
         }
-        Text("kept bursts must pass every limit set; blank is no limit. WITH DATA skips spurs, plain carriers and blips with no bits. A recording with no frequency in its name skips the MHz test.",
-            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+        edge?.let { e -> EdgeKeypad(e, f, accent, onSet = { which, hz -> apply { x -> if (which == "lo") x.copy(loHz = hz) else x.copy(hiHz = hz) } }) { edge = null } }
+        Text(FILTER_HELP, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
     }
+}
+
+/** FILTER's help line (twin of the web's). */
+internal const val FILTER_HELP = "Kept bursts must pass every limit set, and a blank field is no limit. WITH DATA skips spurs, plain carriers and blips with no bits. " +
+    "A recording with no frequency in its name skips the MHz test. HIDE on a card hides its channel, 10 kHz either side, until its chip here is removed."
+internal const val HIDDEN_HEAD = "HIDDEN CHANNELS, TAP ONE TO SHOW IT AGAIN"
+
+/**
+ * The keypad for FILTER's band edges, with FROM and TO on a switch at its top: tapping the other edge keeps what was
+ * typed (in MHz) and moves the keypad there, so a value meant for TO never lands in FROM. A unit key enters the edge;
+ * after FROM it moves on to TO while TO is still open, otherwise it closes.
+ */
+@Composable
+private fun EdgeKeypad(start: String, f: CaptureFilter, accent: Color, onSet: (String, Double) -> Unit, onClose: () -> Unit) {
+    val d = rememberDims()
+    var e by remember { mutableStateOf(start) }
+    var text by remember { mutableStateOf("") }
+    // what each edge holds now, with what was typed into this one so far
+    var lo by remember { mutableStateOf(f.loHz) }
+    var hi by remember { mutableStateOf(f.hiHz) }
+    fun typed(mult: Double): Double? = text.toDoubleOrNull()?.let { it * mult }?.takeIf { it.isFinite() && it > 0 }?.let { Math.round(it).toDouble() }
+    fun commit(mult: Double): Boolean {
+        val hz = typed(mult) ?: return false
+        if (e == "lo") lo = hz else hi = hz
+        onSet(e, hz)
+        return true
+    }
+    fun move(to: String) { if (to == e) return; commit(1e6); e = to; text = "" }
+    fun enter(mult: Double) {
+        val ok = commit(mult)
+        if (ok && e == "lo" && hi <= 0) { e = "hi"; text = ""; return }
+        onClose()
+    }
+    val cur = if (e == "lo") lo else hi
+    KeypadDialog(if (e == "lo") "FROM" else "TO", text, hint = if (cur > 0) keypadMhz(cur.toLong()) else "any", units = FREQ_UNITS, signed = false, accent = accent,
+        onKey = { text = keypadEdit(text, it) }, onUnit = { enter(it) },
+        onHardKey = { k ->
+            when {
+                k == "esc" -> { onClose(); true }
+                k == "enter" -> { enter(if ((text.toDoubleOrNull() ?: 0.0) >= 1e5) 1.0 else 1e6); true }
+                k == "bs" -> { text = keypadEdit(text, "bs"); true }
+                k == "," || k == "." -> { text = keypadEdit(text, "."); true }
+                k.length == 1 && k[0].isDigit() -> { text = keypadEdit(text, k); true }
+                else -> FREQ_UNITS.firstOrNull { it.first[0].lowercaseChar().toString() == k }?.let { enter(it.second); true } ?: false
+            }
+        },
+        onClose = onClose,
+        header = {
+            fun label(name: String, hz: Double) = if (hz > 0) "$name ${numText(hz, 1e6)}" else "$name any"
+            SegBar(listOf(label("FROM", lo), label("TO", hi)), if (e == "lo") 0 else 1, accent, Modifier.fillMaxWidth().height(d.dp(40f))) { move(if (it == 0) "lo" else "hi") }
+        })
 }
 
 /** The saved protocols: rename or delete. */
@@ -537,26 +650,35 @@ private fun ProtocolList(protocols: List<Protocol>, accent: Color) {
 // ---- the cards ------------------------------------------------------------------------------------------------
 
 @Composable
-private fun TransmissionCards(txs: List<Transmission>, byId: Map<Int, AnBurst>, meta: Map<Int, BurstMeta>, protocols: List<Protocol>, sel: Int, starredOnly: Boolean,
-                              modifier: Modifier, onOpen: (Transmission) -> Unit) {
+private fun TransmissionCards(txs: List<Transmission>, bursts: List<AnBurst>, byId: Map<Int, AnBurst>, meta: Map<Int, BurstMeta>, protocols: List<Protocol>, sel: Int, starredOnly: Boolean,
+                              modifier: Modifier, onHide: (Double) -> Unit, onOpen: (Transmission) -> Unit) {
     val d = rememberDims()
     Box(modifier) {
         if (txs.isEmpty()) {
             if (starredOnly) EmptyState("analyzer", Modifier.fillMaxSize().panel(), title = "Nothing starred yet", tips = listOf("Open a burst and tap ☆ to keep it here"))
             else EmptyState("analyzer", Modifier.fillMaxSize().panel())
         } else {
-            val shown = remember(txs) { txs.asReversed().toList() }
+            // newest arrival on top, live or from a file (see newestFirst)
+            val shown = remember(txs, bursts) { val at = bursts.withIndex().associate { (i, x) -> x.b.id to i }; newestFirst(txs) { at[it] ?: -1 } }
             LazyVerticalGrid(GridCells.Adaptive(d.dp(230f)), Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                // unkeyed on purpose: keyed, the grid keeps the card on screen anchored while newer ones are added above
-                // it, so a fresh import opened scrolled to its oldest burst instead of its newest
-                items(shown) { t ->
-                    val ms = t.ids.mapNotNull { byId[it] }
-                    if (ms.size == 1) BurstCard(ms[0], meta[ms[0].b.id] ?: BurstMeta(), protocols, sel == t.id) { onOpen(t) }
-                    else if (ms.isNotEmpty()) TxCard(t, ms, meta, protocols, sel == t.id) { onOpen(t) }
-                }
+                cardItems(shown, byId, meta, protocols, sel, onHide, onOpen)
             }
         }
+    }
+}
+
+/**
+ * The cards, newest first, as grid items: the wide list and the phone's one scrolling column share them. Unkeyed on
+ * purpose: keyed, the grid keeps the card on screen anchored while newer ones are added above it, so a fresh import
+ * opened scrolled to its oldest burst instead of its newest.
+ */
+private fun LazyGridScope.cardItems(shown: List<Transmission>, byId: Map<Int, AnBurst>, meta: Map<Int, BurstMeta>, protocols: List<Protocol>, sel: Int,
+                                    onHide: (Double) -> Unit, onOpen: (Transmission) -> Unit) {
+    items(shown) { t ->
+        val ms = t.ids.mapNotNull { byId[it] }
+        if (ms.size == 1) BurstCard(ms[0], meta[ms[0].b.id] ?: BurstMeta(), protocols, sel == t.id, onHide) { onOpen(t) }
+        else if (ms.isNotEmpty()) TxCard(t, ms, meta, protocols, sel == t.id, onHide) { onOpen(t) }
     }
 }
 
@@ -566,7 +688,7 @@ private fun channelsText(t: Transmission, first: AnBurst): String =
 
 /** One press heard as several frames: what it is, how many frames on how many channels, and where. */
 @Composable
-private fun TxCard(t: Transmission, ms: List<AnBurst>, meta: Map<Int, BurstMeta>, protocols: List<Protocol>, selected: Boolean, onClick: () -> Unit) {
+private fun TxCard(t: Transmission, ms: List<AnBurst>, meta: Map<Int, BurstMeta>, protocols: List<Protocol>, selected: Boolean, onHide: (Double) -> Unit, onClick: () -> Unit) {
     val d = rememberDims()
     val x = remember(ms) { repOf(ms) }
     val a = x.auto
@@ -604,7 +726,7 @@ private fun TxCard(t: Transmission, ms: List<AnBurst>, meta: Map<Int, BurstMeta>
             Text(fmt("%.0f ms in all", (t.end - t.t) * 1000), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
             Text(fmt("%.0f dB SNR best", ms.maxOf { it.b.snr }), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
         }
-        OpenFoot(c, "${ms.size} FRAMES · ")
+        OpenFoot(c, "${ms.size} FRAMES · ", if (x.center != 0L) Analyzer.freqOf(x) else null, onHide)
     }
 }
 
@@ -664,7 +786,7 @@ private fun WaveGlyph(c: Color) {
 
 /** One captured burst: where and when, how it reads in big type, its bits as hex, its name, star and protocol. */
 @Composable
-private fun BurstCard(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, selected: Boolean, onClick: () -> Unit) {
+private fun BurstCard(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, selected: Boolean, onHide: (Double) -> Unit, onClick: () -> Unit) {
     val d = rememberDims()
     val a = x.auto
     val c = modColor(a.mod)
@@ -698,7 +820,7 @@ private fun BurstCard(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, selec
             Text(fmt("%.1f ms", x.b.ms), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
             Text(fmt("%.0f dBFS · %.0f dB SNR", x.b.dbfs, x.b.snr), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
         }
-        OpenFoot(c, "")
+        OpenFoot(c, "", if (x.center != 0L) Analyzer.freqOf(x) else null, onHide)
     }
 }
 
@@ -734,12 +856,18 @@ private fun EnvThumb(x: AnBurst, c: Color) {
     }
 }
 
-/** What a tap on a card opens, said on the card: a summary that looks finished does not get tapped. */
+/**
+ * What a tap on a card opens, said on the card: a summary that looks finished does not get tapped. [hideHz] (the
+ * card's channel, absolute; null when it is not known) adds HIDE <MHz>, which hides that channel from the list.
+ */
 @Composable
-private fun OpenFoot(c: Color, lead: String) {
+private fun OpenFoot(c: Color, lead: String, hideHz: Double? = null, onHide: (Double) -> Unit = {}) {
     val d = rememberDims()
     Box(Modifier.fillMaxWidth().height(1.dp).background(c.copy(alpha = 0.3f)))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+        if (hideHz != null) Text("HIDE ${channelText(hideHz)}", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), letterSpacing = 1.sp, maxLines = 1,
+            modifier = Modifier.clip(RoundedCornerShape(d.dp(8f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(8f))).clickable { onHide(hideHz) }
+                .padding(horizontal = d.dp(8f), vertical = d.dp(5f)))
         Text("${lead}WAVEFORM · BITS · DEMOD · COMPARE", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Text("OPEN ›", color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10.5f), letterSpacing = 1.5.sp)
@@ -803,7 +931,10 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
     }
     fun setOver(f: (Overrides) -> Overrides) = Analyzer.setOver(b.id, f(o))
     val hlSpan = hl?.let { h -> a.frames.getOrNull(h.frame)?.let { spanOf(it, h.b0, h.b1) } }
-    val meas = remember(a, b.id) { Measured(a, b) }
+    // measured off the main thread (pulse table, levels, eye, drift): opening a long burst stalled the screen
+    // (the first time; a change made by hand after that is measured right away, so the trace never pairs a new reading
+    // with the old one's measurements)
+    val measured by produceState<Pair<Analysis, Measured>?>(null, b.id) { value = withContext(Dispatchers.Default) { a to Measured(a, b) } }
     val screenH = LocalConfiguration.current.screenHeightDp
     val traceH = max(200f, screenH * 0.30f).coerceAtMost(screenH * 0.45f)
     // the symbol for counting a selection: the hand setting, else the whole burst's own (not the selection's)
@@ -820,6 +951,8 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
             ToggleBox(if (m.star) "★" else "☆", m.star, Palette.accent2, Modifier.fillMaxHeight()) { Analyzer.setMeta(b.id) { it.copy(star = !it.star) } }
             ToggleBox("✕", false, c, Modifier.fillMaxHeight()) { onClose() }
         }
+        val first = measured ?: run { Text("reading…", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f)); return@Column }
+        val meas = if (first.first === a) first.second else remember(a, b.id) { Measured(a, b) }
         val txKind by com.rocketgod.mayhem.core.Radio.kind.collectAsState()
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             ToggleBox("COMPARE", false, c, Modifier.weight(1f).fillMaxHeight()) { onCompare() }
@@ -839,8 +972,9 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
         val split = d.wide && LocalConfiguration.current.screenWidthDp >= 1000
         val tracePart: @Composable ColumnScope.(Boolean) -> Unit = { fill ->
         // the views, and the tools and zoom (rows that scroll sideways on a narrow screen)
-        ChipRow { (if (d.wide) VIEWS else VIEWS_SHORT).forEachIndexed { i, v -> ToggleBox(v, UiState.view == i, c, Modifier.fillMaxHeight()) { UiState.view = i } } }
-        ChipRow {
+        // the views as one bar across the width: all six fit a phone (a row of boxes cut I×Q off)
+        SegBar(if (d.wide) VIEWS else VIEWS_SHORT, UiState.view, c) { UiState.view = it }
+        WrapRow(gap = d.dp(6f)) {
             SegBar(listOf("SELECT", "MEASURE", "PAN"), UiState.tool, c, Modifier.width(d.dp(270f))) { UiState.tool = it }
             ToggleBox("−", false, c, Modifier.fillMaxHeight()) { ts.zoomBy(1 / 1.25 / 1.25, 0.5) }
             ToggleBox("+", false, c, Modifier.fillMaxHeight()) { ts.zoomBy(1.25 * 1.25, 0.5) }
@@ -858,10 +992,12 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
         Box(Modifier.fillMaxWidth().heightIn(max = d.dp(96f)).panel().padding(d.dp(6f))) {
             if (a.frames.isEmpty()) Text("no frames: set the modulation, symbol or cut by hand, or select the part that carries data", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
             else Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+                // a last repeat cut short (the recording ends inside it) is marked, and not counted as a repeat
+                val cut = if (cutLast(a.frames)) a.frames.size - 1 else -1
                 a.frames.forEachIndexed { i, f ->
                     Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                         Text("${i + 1}", color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(18f)))
-                        Text("${f.bits.length}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(30f)))
+                        Text("${f.bits.length}${if (i == cut) " CUT" else ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.widthIn(min = d.dp(30f)))
                         FrameText(i, f, UiState.fmt, hl, Modifier.weight(1f), onHl = { hl = it }, onPick = { pick = it })
                     }
                 }
@@ -878,7 +1014,7 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
                     2 -> "PAN: drag to move along; pinch to zoom; two fingers pan in any mode"
                     else -> "SELECT: drag across the trace to select; tap to light a bit; tap the sliced row for the lengths at an edge"
                 }, color = if (r != null) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2)
-            ChipRow {
+            WrapRow(gap = d.dp(6f)) {
                 SegBar(listOf("TIME", "SAMPLES"), if (UiState.samplesAxis) 1 else 0, c, Modifier.width(d.dp(190f))) { UiState.samplesAxis = it == 1 }
                 ToggleBox("DURATIONS", UiState.durations, c, Modifier.fillMaxHeight()) { UiState.durations = !UiState.durations }
                 ToggleBox("CLOCK", UiState.clock, c, Modifier.fillMaxHeight()) { UiState.clock = !UiState.clock }
@@ -940,7 +1076,8 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 Text("RTL_433 FLEX", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
                 if (flex != null) {
-                    SelectionContainer(Modifier.weight(1f)) { Text(flex, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f)) }
+                    // breaks only after a comma, never inside a number (the line is one long word otherwise)
+                    SelectionContainer(Modifier.weight(1f)) { Text(flex.replace(",", ",\u200B"), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f)) }
                     Text("COPY", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f),
                         modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { copy(flex) }.padding(horizontal = d.dp(8f), vertical = d.dp(2f)))
                 } else Text("no flex equivalent for ${a.mod.label} ${CODING_LABEL.getValue(a.coding)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
@@ -972,13 +1109,12 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
             var noteText by remember(b.id) { mutableStateOf(m.note) }
             TxField(name, c, "NAME") { name = it.take(48); Analyzer.setMeta(b.id) { mm -> mm.copy(name = name.trim()) } }
             TxField(noteText, c, "NOTE", lines = 2) { noteText = it.take(500); Analyzer.setMeta(b.id) { mm -> mm.copy(note = noteText) } }
-            CtlRow("EXPORT") {
+            WrapRow(gap = d.dp(6f)) {
+                Box(Modifier.width(d.dp(74f)), contentAlignment = Alignment.CenterStart) { RowLabel("EXPORT") }
                 ToggleBox(".CU8", false, c, Modifier.fillMaxHeight()) { save(Analyzer.nameFor(x, "cu8"), Analyzer.cu8(x)) }
                 ToggleBox(".CS8", false, c, Modifier.fillMaxHeight()) { save(Analyzer.nameFor(x, "cs8"), Analyzer.cs8(x)) }
                 ToggleBox(".SUB", false, c, Modifier.fillMaxHeight(), dim = a.runs.isEmpty()) { if (a.runs.isNotEmpty()) save(Analyzer.nameFor(x, "sub"), Analyzer.sub(x, a)) }
-            }
-            // the further formats: raw layouts, WAV I/Q, SigMF, or sound
-            CtlRow("") {
+                // the further formats: raw layouts, WAV I/Q, SigMF, or sound
                 var more by remember { mutableStateOf(MORE_EXPORTS[0]) }
                 PickBox(more.second, c, MORE_EXPORTS.map { it.second }, Modifier.fillMaxHeight()) { more = MORE_EXPORTS[it] }
                 ToggleBox("SAVE", false, c, Modifier.fillMaxHeight()) { exportMore(x, a, m, more.first, save) }
@@ -992,8 +1128,12 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
                     verticalArrangement = Arrangement.spacedBy(d.dp(6f))) { readings() }
             }
         } else {
-            tracePart(false)
-            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) { readings() }
+            // a phone: the trace scrolls away with the readings under it, so the readings (and a field being typed in,
+            // with the keyboard up) get the whole height instead of what a pinned trace left
+            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                tracePart(false)
+                readings()
+            }
         }
     }
 }
@@ -1007,6 +1147,34 @@ private fun ChipRow(content: @Composable RowScope.() -> Unit) {
     val d = rememberDims()
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
         verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+/**
+ * Controls in a row that wraps onto more lines when the screen is too narrow, so every one stays in view (a row that
+ * scrolls sideways hid FRAMES TABLE, DIFF, CLOCK and I×Q off the edge of a phone). Each keeps its own width (a wide one
+ * is held to the row's), and each line takes the height of its tallest, as a Row of IntrinsicSize.Min does, so a
+ * child's fillMaxHeight still lines the boxes up. Twin of the web's wrapping .an-ctl rows.
+ */
+@Composable
+internal fun WrapRow(modifier: Modifier = Modifier, gap: androidx.compose.ui.unit.Dp = 6.dp, content: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(content, modifier.fillMaxWidth()) { ms, cs ->
+        val g = gap.roundToPx(); val maxW = cs.maxWidth
+        val w = ms.map { min(it.maxIntrinsicWidth(androidx.compose.ui.unit.Constraints.Infinity), maxW) }
+        // greedy lines
+        val lines = ArrayList<IntRange>(); var start = 0; var x = 0
+        for (i in ms.indices) {
+            val need = if (i == start) w[i] else x + g + w[i]
+            if (i > start && need > maxW) { lines.add(start until i); start = i; x = w[i] } else x = need
+        }
+        if (ms.isNotEmpty()) lines.add(start until ms.size)
+        val hs = lines.map { r -> r.maxOf { ms[it].maxIntrinsicHeight(w[it]) } }
+        val ps = ms.indices.map { i -> val li = lines.indexOfFirst { i in it }; ms[i].measure(androidx.compose.ui.unit.Constraints.fixed(w[i], hs[li])) }
+        val height = hs.sum() + g * max(0, lines.size - 1)
+        layout(maxW, height) {
+            var y = 0
+            lines.forEachIndexed { li, r -> var xx = 0; for (i in r) { ps[i].place(xx, y); xx += w[i] + g }; y += hs[li] + g }
+        }
+    }
 }
 
 /** A collapsible panel with an optional COPY. */
@@ -1271,6 +1439,9 @@ private object CompareState {
     val whitenAt = mutableStateMapOf<Int, Int>()
     /** The models the checksum solver found. */
     val solved = mutableStateMapOf<Int, List<Solved>?>()
+    /** Why the solver could not work on these frames (see solverNote), and the solver's last word, shown under its button. */
+    val solveNote = mutableStateMapOf<Int, String?>()
+    val solveMsg = mutableStateMapOf<Int, String>()
 }
 
 /** A frame as COMPARE lines it up: its bits, dewhitened when a whitening is picked. */
@@ -1310,7 +1481,7 @@ private fun ComparePanel(sel: AnBurst, group: List<AnBurst>, protocols: List<Pro
         if (rows.size < 2) {
             Text("capture the same button a few more times: frames that read alike are lined up here", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
         } else {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            WrapRow(gap = d.dp(6f)) {
                 ToggleBox("SUGGEST", false, c, Modifier.fillMaxHeight()) {
                     var sg = suggest(al)
                     // nothing holds on the raw bits: try them dewhitened, and keep the whitening that makes a check hold
@@ -1325,33 +1496,49 @@ private fun ComparePanel(sel: AnBurst, group: List<AnBurst>, protocols: List<Pro
                             }
                         }
                     }
-                    CompareState.fields[id] = sg.fields; CompareState.checks[id] = sg.check; CompareState.solved[id] = null
+                    CompareState.fields[id] = sg.fields; CompareState.checks[id] = sg.check; CompareState.solved[id] = null; CompareState.solveMsg.remove(id)
                 }
                 ToggleBox("SOLVE CHECK", false, c, Modifier.fillMaxHeight()) {
                     val f = fields.firstOrNull { it.kind == FieldKind.Crc }
                     val w = if (f != null) f.to - f.from else 0
-                    if (f == null || (w != 8 && w != 16) || f.from % 8 != 0) {
-                        Toast.makeText(ctx, "Mark the checksum first, drag across its 8 or 16 bits (on a byte boundary from the data start) and name it with kind crc.", Toast.LENGTH_LONG).show()
+                    // frames that are all the same carry nothing to solve from, whatever is marked: say that first
+                    val all = fromStart(al, dataStart(al)).map { bytesOf(it) }
+                    val same = sameFramesNote(all)
+                    if (same != null) {
+                        CompareState.solveNote[id] = same; CompareState.solved[id] = emptyList()
+                        CompareState.solveMsg[id] = solverFlash(emptyList(), same)
+                        Toast.makeText(ctx, CompareState.solveMsg[id], Toast.LENGTH_LONG).show()
+                    } else if (f == null || (w != 8 && w != 16) || f.from % 8 != 0) {
+                        val why = "Mark the checksum first, drag across its 8 or 16 bits (on a byte boundary from the data start) and name it with kind crc."
+                        CompareState.solveMsg[id] = why
+                        Toast.makeText(ctx, why, Toast.LENGTH_LONG).show()
                     } else {
-                        Toast.makeText(ctx, "SOLVING…", Toast.LENGTH_SHORT).show()
+                        CompareState.solveMsg[id] = "SOLVING…"
                         val byteRows = fromStart(al, dataStart(al)).map { bytesOf(it) }
                         kotlin.concurrent.thread(isDaemon = true, name = "analyzer-solve") {
-                            val got = solveCheck(byteRows, f.from / 8, w)
+                            // identical frames (or too few reaching the check) carry nothing to solve from: say so
+                            val note = solverNote(byteRows, f.from / 8, w)
+                            val got = runCatching { if (note != null) emptyList() else solveCheck(byteRows, f.from / 8, w) }
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                CompareState.solved[id] = got
-                                Toast.makeText(ctx, if (got.isNotEmpty()) (if (got.size == 1) "1 MODEL HOLDS" else "${got.size} MODELS HOLD") else "NOTHING HOLDS, check the field or capture more frames", Toast.LENGTH_LONG).show()
+                                val list = got.getOrDefault(emptyList())
+                                CompareState.solveNote[id] = note
+                                CompareState.solved[id] = list
+                                val msg = if (got.isFailure) "the solver stopped, ${got.exceptionOrNull()?.message ?: "an error"}" else solverFlash(list, note)
+                                CompareState.solveMsg[id] = msg
+                                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
                             }
                         }
                     }
                 }
                 ToggleBox("CLEAR FIELDS", false, c, Modifier.fillMaxHeight(), dim = fields.isEmpty()) { CompareState.fields[id] = emptyList(); CompareState.checks[id] = null }
             }
+            CompareState.solveMsg[id]?.let { Text(it, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(10f)) }
             // take whitening off every frame
             val wopts = listOf<Whitening?>(null) + WHITENINGS
-            SegBar(wopts.map { if (it == null) "RAW" else whitenLabel(it) }, wopts.indexOf(cw), c) { i -> CompareState.whiten[id] = wopts[i]; CompareState.whitenAt[id] = 0; CompareState.solved[id] = null }
+            SegBar(wopts.map { if (it == null) "RAW" else whitenLabel(it) }, wopts.indexOf(cw), c) { i -> CompareState.whiten[id] = wopts[i]; CompareState.whitenAt[id] = 0; CompareState.solved[id] = null; CompareState.solveMsg.remove(id) }
             AlignedRows(al, rows, sel.b.id, c, fields, check, extra = {
                 if (cw != null) Text("BITS SHOWN DEWHITENED (${whitenLabel(cw)}) after the training run and a ${if (cwAt < 2) 16 else 32}-bit sync", color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
-                if (solved != null) SolverBlock(solved, rows.size, c) { m -> CompareState.checks[id] = CheckFound(m.name, CheckSpec(CheckKind.Crc, m.width, m.poly, m.init, m.refl, m.xorout), m.from, m.to, m.at, m.little) }
+                if (solved != null) SolverBlock(solved, rows.size, c, CompareState.solveNote[id]) { m -> CompareState.checks[id] = CheckFound(m.name, CheckSpec(CheckKind.Crc, m.width, m.poly, m.init, m.refl, m.xorout), m.from, m.to, m.at, m.little) }
             }) { CompareState.fields[id] = it }
             SaveProtocol(sel, al, fields, check, protocols, c)
         }
@@ -1599,7 +1786,7 @@ private fun WhitenRows(x: AnBurst, a: Analysis, o: Overrides, edited: String?, c
 /** The timings the generator sends with, from the burst's own reading. */
 private fun genTiming(x: AnBurst, a: Analysis): GenTiming {
     val t = timingOf(a, x.b.rate, x.b.env)
-    return GenTiming(a.symUs, t.markShort, t.markLong, (t.markShort + t.spaceLong + t.markLong + t.spaceShort) / 2, t.spaceShort, t.spaceLong, max(1, a.frames.size), if (t.frameGap != 0.0) t.frameGap else 10_000.0)
+    return GenTiming(a.symUs, t.markShort, t.markLong, (t.markShort + t.spaceLong + t.markLong + t.spaceShort) / 2, t.spaceShort, t.spaceLong, max(1, wholeFrames(a.frames)), if (t.frameGap != 0.0) t.frameGap else 10_000.0, gapExact = t.frameGap > 0)
 }
 
 /** The generator's frame put back the way it was on the air: whitened again, inverted again. */
@@ -1620,13 +1807,17 @@ private fun genIq(x: AnBurst, a: Analysis, o: Overrides, bits: String): ByteArra
     if (isKeyed(a.mod)) return synthesize(genPulses(x, a, o, bits), a.mod == Mod.FSK)
     val t = genTiming(x, a)
     // 4FSK: the symbol carries two bits, and the reading's symbol is its length
-    return synthIq(genAir(bits, a, o), a.mod, a.symUs, t.repeats, t.gapUs, a.levels4?.let { lv -> DoubleArray(lv.size) { lv[it] / FM_SCALE * x.b.rate / (2 * PI) } })
+    return synthIq(genAir(bits, a, o), a.mod, a.symUs, t.repeats, t.gapUs, a.levels4?.let { lv -> DoubleArray(lv.size) { lv[it] / FM_SCALE * x.b.rate / (2 * PI) } }, t.gapExact)
 }
+
+/** Under the generator when FIX CHECK has no check to write. */
+private const val FIX_CHECK_NEEDS = "FIX CHECK needs a saved protocol with its check, mark the check in COMPARE and save the protocol"
 
 /** GENERATOR · EDIT AND SEND: the frame (by field, or as hex), sent as a .sub, as I/Q, or to Transmit. */
 @Composable
 private fun GeneratorPanel(x: AnBurst, a: Analysis, m: BurstMeta, protocols: List<Protocol>, c: Color, save: (String, ByteArray) -> Unit, onTx: (Analysis, List<Int>?) -> Unit) {
     val d = rememberDims()
+    val ctx = LocalContext.current
     val b = x.b
     val o = Analyzer.over.collectAsState().value[b.id] ?: Overrides()
     if (a.frames.isEmpty()) { Text("no frames to edit, read the burst to bits first", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f)); return }
@@ -1637,8 +1828,10 @@ private fun GeneratorPanel(x: AnBurst, a: Analysis, m: BurstMeta, protocols: Lis
     val p = hit?.protocol
     val chk = if (p?.check != null) checkHolds(p, bits, hit.start) else null
     fun edit(next: String) = Analyzer.setMeta(b.id) { it.copy(edited = next) }
+    // the spacing shown is the spacing sent (see genGapUs)
+    val gap = if (keyed) genGapUs(t) else genGapIqUs(a.symUs, t.gapUs, t.gapExact)
     Text("SENT AS ${a.mod.label} · ${CODING_LABEL.getValue(a.coding)} · ${fmt("%.1f", a.symUs)} µs · ${t.repeats} time${if (t.repeats == 1) "" else "s"}" +
-        (if (t.repeats > 1) fmt(", %.1f ms apart", t.gapUs / 1000) else "") + (if (m.edited != null) " · EDITED" else "") + when (chk) { null -> ""; true -> " · CHECK ✓"; false -> " · CHECK ✗" },
+        (if (t.repeats > 1) fmt(", %.1f ms apart", gap / 1000) else "") + (if (m.edited != null) " · EDITED" else "") + when (chk) { null -> ""; true -> " · CHECK ✓"; false -> " · CHECK ✗" },
         color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
     if (p != null) for (f in p.fields.filter { it.kind != FieldKind.Preamble }) {
         var text by remember(b.id, f.name, m.edited == null) { mutableStateOf(fieldValue(bits, hit.start, f).split(' ')[0]) }
@@ -1670,10 +1863,11 @@ private fun GeneratorPanel(x: AnBurst, a: Analysis, m: BurstMeta, protocols: Lis
     }
     val txKind by com.rocketgod.mayhem.core.Radio.kind.collectAsState()
     val txShown = !com.rocketgod.mayhem.core.AppVisibility.hidden(com.rocketgod.mayhem.core.MayhemApp.TRANSMIT, txKind)
-    ChipRow {
-        Box(Modifier.width(d.dp(74f))) { RowLabel("SEND") }
-        if (p?.check != null) ToggleBox("FIX CHECK", false, c, Modifier.fillMaxHeight()) {
-            val ck = p.check
+    WrapRow(gap = d.dp(6f)) {
+        Box(Modifier.width(d.dp(74f)), contentAlignment = Alignment.CenterStart) { RowLabel("SEND") }
+        ToggleBox("FIX CHECK", false, c, Modifier.fillMaxHeight(), dim = p?.check == null) {
+            val ck = p?.check
+            if (ck == null) { Toast.makeText(ctx, FIX_CHECK_NEEDS, Toast.LENGTH_LONG).show(); return@ToggleBox }
             val bytes = bytesOf(bits.substring(min(bits.length, hit.start)))
             if (ck.at + (ck.spec.width shr 3) <= bytes.size) {
                 val v = checkOf(ck.spec, bytes, ck.from, ck.to)
@@ -1690,6 +1884,7 @@ private fun GeneratorPanel(x: AnBurst, a: Analysis, m: BurstMeta, protocols: Lis
         ToggleBox(".CS8", false, c, Modifier.fillMaxHeight()) { save(exportName(Analyzer.freqOf(x), 1e6, b.id, "cs8").replace(".cs8", "_gen.cs8"), toCs8(genIq(x, a, o, bits))) }
         if (keyed && txShown) ToggleBox("SEND TO TX", false, Palette.danger, Modifier.fillMaxHeight()) { onTx(a, genPulses(x, a, o, bits)) }
     }
+    if (p?.check == null) Text(FIX_CHECK_NEEDS, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
     if (!keyed) Text("${a.mod.label} goes out as I/Q only, a Flipper .sub and Transmit's replay key a carrier on and off or between two tones",
         color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
 }
@@ -1865,10 +2060,10 @@ private fun DiffDialog(protocols: List<Protocol>, bursts: List<AnBurst>, accent:
 
 /** The checksum solver's answer: every model that holds on all the frames, a CRC usable as the compare's check. */
 @Composable
-private fun SolverBlock(solved: List<Solved>, rows: Int, c: Color, onUse: (Solved) -> Unit) {
+private fun SolverBlock(solved: List<Solved>, rows: Int, c: Color, note: String?, onUse: (Solved) -> Unit) {
     val d = rememberDims()
     Column(Modifier.fillMaxWidth().panel(Palette.accent2.copy(alpha = 0.6f)).padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-        Text("SOLVER · " + if (solved.isNotEmpty()) "${if (solved.size == 1) "1 model holds" else "${solved.size} models hold"} on all $rows frames${if (solved.size > 3) ", capture more frames to narrow them" else ""}" else "nothing holds on every frame",
+        Text(solverLine(solved, rows, note),
             color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
         for (m in solved) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             Text(m.name + (if (m.kind == "crc") " over bytes ${m.from}–${m.to - 1}" else "") + (if (m.width == 16) (if (m.little) ", low byte first" else ", high byte first") else ""),

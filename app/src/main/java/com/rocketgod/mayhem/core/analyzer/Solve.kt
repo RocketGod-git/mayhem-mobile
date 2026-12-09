@@ -308,3 +308,43 @@ fun singleFrameCrc16(bytes: IntArray, specs: List<CheckSpec>): SingleCheck? {
     }
     return null
 }
+
+/**
+ * Why the solver cannot work on these frames, or null when it can: fewer than two frames reach the check, or every
+ * frame that does is the same over the data and the check (a check is solved from how frames differ, so identical
+ * frames carry nothing to solve from). Shown as the SOLVER line, and in capitals as the flash. Twin of solve.ts.
+ */
+fun solverNote(rows: List<IntArray>, at: Int, width: Int): String? {
+    val end = at + width / 8
+    val reach = rows.filter { it.size >= end }
+    if (reach.size < 2) return "fewer than two frames reach the check, capture more frames"
+    val r0 = reach[0]
+    if (reach.all { r -> (0 until end).all { r[it] == r0[it] } }) return "the frames are the same, capture frames that differ"
+    return null
+}
+
+/** The SOLVER line under COMPARE for what the solver found over [rows] frames. Twin of solve.ts. */
+fun solverLine(solved: List<Solved>, rows: Int, note: String? = null): String = "SOLVER · " + when {
+    note != null -> note
+    solved.isNotEmpty() -> "${if (solved.size == 1) "1 model holds" else "${solved.size} models hold"} on all $rows frames${if (solved.size > 3) ", capture more frames to narrow them" else ""}"
+    else -> "nothing holds on every frame"
+}
+
+/** The flash after SOLVE CHECK. Twin of solve.ts. */
+fun solverFlash(solved: List<Solved>, note: String? = null): String = when {
+    note != null -> note.uppercase(java.util.Locale.US)
+    solved.isEmpty() -> "NOTHING HOLDS, check the field or capture more frames"
+    solved.size == 1 -> "1 MODEL HOLDS"
+    else -> "${solved.size} MODELS HOLD"
+}
+
+/**
+ * The same-frames note for frames compared whole (before any check is marked): every frame the same over the bytes
+ * they all hold (and at least two frames), else null. SOLVE CHECK says this before asking for a check field. Twin of solve.ts.
+ */
+fun sameFramesNote(rows: List<IntArray>): String? {
+    if (rows.size < 2) return null
+    val len = rows.minOf { it.size }
+    if (len == 0) return null
+    return solverNote(rows, 0, 8 * len)?.takeIf { it.startsWith("the frames are the same") }
+}

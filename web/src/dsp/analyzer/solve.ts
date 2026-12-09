@@ -294,3 +294,42 @@ export function singleFrameCrc16(bytes: Uint8Array, specs: { kind: string; width
   }
   return null;
 }
+
+/**
+ * Why the solver cannot work on these frames, or null when it can: fewer than two frames reach the check, or every
+ * frame that does is the same over the data and the check (a check is solved from how frames differ, so identical
+ * frames carry nothing to solve from). Shown as the SOLVER line, and in capitals as the flash. Twin of Solve.kt.
+ */
+export function solverNote(rows: Uint8Array[], at: number, width: number): string | null {
+  const end = at + width / 8;
+  const reach = rows.filter(r => r.length >= end);
+  if (reach.length < 2) return 'fewer than two frames reach the check, capture more frames';
+  const r0 = reach[0];
+  if (reach.every(r => { for (let i = 0; i < end; i++) if (r[i] !== r0[i]) return false; return true; })) return 'the frames are the same, capture frames that differ';
+  return null;
+}
+
+/** The SOLVER line under COMPARE for what the solver found over `rows` frames. Twin of Solve.kt. */
+export function solverLine(solved: Solved[], rows: number, note: string | null = null): string {
+  return 'SOLVER · ' + (note ?? (solved.length
+    ? `${solved.length === 1 ? '1 model holds' : `${solved.length} models hold`} on all ${rows} frames${solved.length > 3 ? ', capture more frames to narrow them' : ''}`
+    : 'nothing holds on every frame'));
+}
+
+/** The flash after SOLVE CHECK. Twin of Solve.kt. */
+export function solverFlash(solved: Solved[], note: string | null = null): string {
+  if (note) return note.toUpperCase();
+  return !solved.length ? 'NOTHING HOLDS, check the field or capture more frames' : solved.length === 1 ? '1 MODEL HOLDS' : `${solved.length} MODELS HOLD`;
+}
+
+/**
+ * The same-frames note for frames compared whole (before any check is marked): every frame the same over the bytes
+ * they all hold (and at least two frames), else null. SOLVE CHECK says this before asking for a check field. Twin of Solve.kt.
+ */
+export function sameFramesNote(rows: Uint8Array[]): string | null {
+  if (rows.length < 2) return null;
+  const len = Math.min(...rows.map(r => r.length));
+  if (!len) return null;
+  const n = solverNote(rows, 0, 8 * len);
+  return n && n.startsWith('the frames are the same') ? n : null;
+}

@@ -79,10 +79,12 @@ fun keypadHardKey(e: KeyEvent): String? {
  * app's. Digits count 1 2 3 from the top, then 0, '.', and C (± for a [signed] value), ⌫, and a column of [units]: a
  * unit key enters the number in that unit. [text] is what has been typed; [hint] shows dim while it is empty.
  * [onHardKey] takes a hardware keyboard's keys first (digits, '.', '-', Backspace, Esc, Enter, a unit's first letter).
+ * [header], when given, sits between the title and the typed value (the Analyzer's FROM / TO switch).
  */
 @Composable
 fun KeypadDialog(label: String, text: String, hint: String, units: List<Pair<String, Double>>, signed: Boolean, accent: Color,
-                 onKey: (String) -> Unit, onUnit: (Double) -> Unit, onHardKey: (String) -> Boolean, onClose: () -> Unit) {
+                 onKey: (String) -> Unit, onUnit: (Double) -> Unit, onHardKey: (String) -> Boolean, onClose: () -> Unit,
+                 header: (@Composable () -> Unit)? = null) {
     val d = rememberDims()
     val focus = remember { FocusRequester() }
     val blink by rememberInfiniteTransition(label = "caret").animateFloat(1f, 0f, infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse), label = "caret")
@@ -95,6 +97,7 @@ fun KeypadDialog(label: String, text: String, hint: String, units: List<Pair<Str
                 Text(label, color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(12f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
                 Text("✕", color = Palette.muted, fontSize = d.sp(18f), modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onClose() }.padding(horizontal = 8.dp))
             }
+            header?.invoke()
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Palette.paper).border(1.dp, Palette.line, RoundedCornerShape(10.dp)).padding(horizontal = d.dp(12f), vertical = d.dp(8f)),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (text.isEmpty()) {

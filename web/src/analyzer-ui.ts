@@ -15,8 +15,8 @@ import { analyze, carrierOf, noiseOf, FM_SCALE, bitsToAscii, bitsToHex, pulsesUs
 import { align, similar, type Alignment } from './dsp/analyzer/align.js';
 import { decodeBundle, encodeBundle, exportName, freqFromName, toCs8, toCu8, toSub } from './dsp/analyzer/files.js';
 import { checkHolds, dataStart, fieldValue, recognize, suggest, FIELD_KINDS, type CheckFound, type Field, type FieldKind, type Protocol } from './dsp/analyzer/fields.js';
-import { DEFAULT_FILTER, NO_FILTER, hasData, normalizeLabel, passes, uniqueLabels, type Burst, type CaptureFilter } from './dsp/analyzer/capture.js';
-import { groupPresses, informative, sameFrame, type Transmission } from './dsp/analyzer/group.js';
+import { DEFAULT_FILTER, NO_FILTER, channelText, hasData, hiddenAt, hideChannel, normalizeLabel, passes, showChannel, uniqueLabels, type Burst, type CaptureFilter } from './dsp/analyzer/capture.js';
+import { groupPresses, informative, newestFirst, sameFrame, trimKept, type Transmission } from './dsp/analyzer/group.js';
 import { store, type StoredBurst } from './analyzer-store.js';
 import { classCsv, clockDrift, frameSegments, framesCsv, levels, pulseCsv, pulseTable, samplesCsv, selectionCsv, symbolFit, type FrameSeg, type Levels, type PulseClass, type PulseTable } from './dsp/analyzer/measure.js';
 import { fmtTime, innerMask, paintHistogram, paintMini, paintTrace, valueAt, type View } from './analyzer-paint.js';
@@ -25,9 +25,9 @@ import { encodeF, i8ToF, sigmfMeta, tarOf, toWav, FORMAT_EXT, type IqFormat } fr
 import { demodToAudio, AUDIO_RATE } from './dsp/analyzer/audio.js';
 import { flexSpec, timingOf } from './dsp/analyzer/flex.js';
 import { dewhiten, whitenStart, whitenStarts, WHITENINGS, type Whitening } from './dsp/analyzer/whiten.js';
-import { singleFrameCrc16, solveCheck, type Solved } from './dsp/analyzer/solve.js';
-import { encodeBurst, setField, synthIq } from './dsp/analyzer/generate.js';
-import { frameRows, rowsCsv, rowsJson, type RowIn } from './dsp/analyzer/table.js';
+import { sameFramesNote, singleFrameCrc16, solveCheck, solverFlash, solverLine, solverNote, type Solved } from './dsp/analyzer/solve.js';
+import { encodeBurst, genGapIqUs, genGapUs, setField, synthIq } from './dsp/analyzer/generate.js';
+import { cutLast, frameRows, offsetText, rowsCsv, wholeFrames, rowsJson, type RowIn } from './dsp/analyzer/table.js';
 import { diffProtocols, hexDiff, pairBursts, type SessionBurst } from './dsp/analyzer/diff.js';
 import { bytesOf, checkOf, checkSpecs, fromStart } from './dsp/analyzer/fields.js';
 import { synthesize } from './dsp/analyzer/files.js';
@@ -84,10 +84,10 @@ type Tx = Transmission & { members: AnBurst[] };
 const shortLabel = (l: string) => l.replace(/^(car key|remote|weather|tire|sensor): /, '');
 /** Waterfall boxes fade out over this long after their burst. */
 const MARK_FADE_MS = 30_000;
+/** Under the generator when FIX CHECK has no check to write. */
+const FIX_CHECK_NEEDS = 'FIX CHECK needs a saved protocol with its check, mark the check in COMPARE and save the protocol';
 type Fmt = 'bits' | 'hex' | 'ascii';
 
-/** Bursts kept: the oldest unstarred go first. */
-const MAX_KEPT = 200;
 /** Field colors, by kind. */
 const KIND_COLOR: Record<FieldKind, string> = { preamble: '#8d97ab', sync: '#4c8dff', id: '#3fd07a', counter: '#ffaf00', crc: '#ff5d5d', data: '#b48cff' };
 const MOD_COLOR: Record<Mod, string> = { OOK: '#ffb020', ASK: '#b48cff', FSK: '#3fd0c9', '4FSK': '#3fd0c9', BPSK: '#ff6fae', DBPSK: '#ff6fae' };
@@ -167,6 +167,8 @@ export class AnalyzerUi {
   private diff: { mode: 'protocols' | 'sessions'; a: number; b: number; other: { name: string; a: DiffSession; b: DiffSession | null } | null } | null = null;
   /** COMPARE: models the checksum solver found, and the whitening taken off every row. */
   private solved: Solved[] | null = null;
+  /** Why the solver could not work on these frames (identical, or too few reaching the check), shown as its line. */
+  private solveNote: string | null = null;
   private cmpWhiten: Whitening | null = null;
   /** Which of the places the whitening may start (see whitenStarts) COMPARE takes it off from. */
   private cmpWhitenAt = 0;
@@ -175,6 +177,7 @@ export class AnalyzerUi {
     this.files = new AnalyzerFiles({
       post: (m, t) => this.host.post(m, t), flash: s => this.flash(s), log: l => this.host.log(l),
       openNext: () => { this.openNextAt = Date.now(); },
+      burstsFrom: name => this.bursts.filter(b => b.src === name).length,
       dropFrom: name => { for (let i = this.bursts.length - 1; i >= 0; i--) if (this.bursts[i].src === name && !this.bursts[i].star) { void store.deleteBurst(this.bursts[i].id); this.bursts.splice(i, 1); } this.draw(); },
     });
     void this.restore();
@@ -227,14 +230,16 @@ export class AnalyzerUi {
   onStats(m: { channels: number; followed: number; captured: number; span: number }): void { this.stats = m; this.refresh(); }
   onImport(m: { name: string; count: number; note: string }): void { this.host.log(`Analyzer: ${m.count} burst${m.count === 1 ? '' : 's'} in ${m.name}${m.note ? ` (${m.note})` : ''}`); this.flash(`${m.count} BURST${m.count === 1 ? '' : 'S'} IN ${m.name}`); }
 
-  /** Past the limit, the oldest unstarred bursts go. */
+  /**
+   * Past MAX_KEPT bursts or MAX_KEPT_SAMPLES samples (a burst up to a second long holds 1.5 MB), the oldest unstarred
+   * bursts go, the unnamed ones before the named (see trimKept). Starred bursts always stay.
+   */
   private trim(): void {
-    while (this.bursts.length > MAX_KEPT) {
-      const i = this.bursts.findIndex(x => !x.star);
-      if (i < 0) break;
-      const gone = this.bursts.splice(i, 1)[0];
-      this.left.delete(gone.id); void store.deleteBurst(gone.id);
-    }
+    // a burst a decoder or a saved protocol names stays past the unnamed ones (see trimKept)
+    const gone = new Set(trimKept(this.bursts.map(b => b.n), this.bursts.map(b => b.star), this.bursts.map(b => b.matches.length > 0 || !!b.proto)).map(i => this.bursts[i].id));
+    if (!gone.size) return;
+    for (let i = this.bursts.length - 1; i >= 0; i--) if (gone.has(this.bursts[i].id)) this.bursts.splice(i, 1);
+    for (const id of gone) { this.left.delete(id); void store.deleteBurst(id); }
   }
 
   /** CLEAR keeps starred bursts; a second CLEAR within 3 s clears them too. */
@@ -304,6 +309,9 @@ export class AnalyzerUi {
     $('an-sess').onclick = () => this.exportSession();
     $('an-clear').onclick = () => this.clear();
     $('an-list').onclick = (e) => {
+      // HIDE on a card hides its channel, without opening the card
+      const hb = (e.target as HTMLElement).closest<HTMLElement>('[data-anhide]');
+      if (hb) { e.stopPropagation(); this.hide(+hb.dataset.anhide!); return; }
       // the card's star stars it where it is (every frame of a press), without opening it
       const st = (e.target as HTMLElement).closest<HTMLElement>('[data-anstar]');
       if (st) {
@@ -363,12 +371,32 @@ export class AnalyzerUi {
   }
   private close(): void { this.opened = false; this.comparing = false; this.txOpen = 0; this.txBurst = false; this.colPick = null; this.draw(); }
 
+  /**
+   * The kept bursts the list shows: a hidden channel's leave it (a starred one stays). They are still kept, so its chip
+   * in FILTER brings them back.
+   */
+  private listed(): AnBurst[] {
+    const f = this.filter;
+    return f.hidden?.length ? this.bursts.filter(b => b.star || !(b.center && hiddenAt(f, b.center + b.hz))) : this.bursts;
+  }
+
+  /** HIDE on a card: the channel at `hz` (absolute) leaves the list, and its new bursts are dropped as they arrive. */
+  private hide(hz: number): void {
+    this.filter = hideChannel(this.filter, hz); void store.set('filter', this.filter);
+    this.draw();
+    this.flash(`${channelText(hz)} MHz HIDDEN, ITS CHIP IN FILTER SHOWS IT AGAIN`);
+  }
+
   /** The kept bursts as transmissions: each press once, its copies and channels together. */
   private txs(): Tx[] {
-    const byId = new Map(this.bursts.map(b => [b.id, b]));
-    return groupPresses(this.bursts.map(b => ({ id: b.id, t: b.src ? b.t : b.wall / 1000 - b.n / b.rate, dur: b.n / b.rate, hz: b.center ? b.center + b.hz : b.hz, matches: b.matches, bits: b.best, src: b.src })))
+    const listed = this.listed();
+    const byId = new Map(listed.map(b => [b.id, b]));
+    return groupPresses(listed.map(b => ({ id: b.id, t: b.src ? b.t : b.wall / 1000 - b.n / b.rate, dur: b.n / b.rate, hz: b.center ? b.center + b.hz : b.hz, matches: b.matches, bits: b.best, src: b.src, mod: b.auto.mod })))
       .map(t => ({ ...t, members: t.ids.map(i => byId.get(i)!) }));
   }
+
+  /** Each burst's place in the kept list (arrival order: captured, read from a file or loaded), for newestFirst. */
+  private arrival(): (id: number) => number { const at = new Map(this.listed().map((b, i) => [b.id, i])); return id => at.get(id) ?? -1; }
 
   private flash(s: string): void { const st = this.root?.querySelector('#an-stats'); if (st) st.innerHTML = `<div>${esc(s)}</div>`; }
 
@@ -406,7 +434,8 @@ export class AnalyzerUi {
     const out: ScopeMark[] = [];
     // one label per press: on its strongest frame, naming what it is (or, unnamed, where it is); its other frames are
     // boxed but unlabeled, so a key heard on three channels does not stack six copies of its name
-    const live = this.bursts.filter(b => b.seenAt && b.center === c && now - b.seenAt < MARK_FADE_MS);
+    const shownNow = this.listed();
+    const live = shownNow.filter(b => b.seenAt && b.center === c && now - b.seenAt < MARK_FADE_MS);
     const labelOf = new Map<number, string>();
     if (live.length) {
       for (const t of this.txs()) {
@@ -418,7 +447,7 @@ export class AnalyzerUi {
         labelOf.set(top.id, name || `${((c + top.hz) / 1e6).toFixed(3)}`);
       }
     }
-    for (const b of this.bursts) {
+    for (const b of shownNow) {
       if (!b.seenAt || b.center !== c) continue;
       const alpha = 1 - (now - b.seenAt) / MARK_FADE_MS;
       if (alpha <= 0) continue;
@@ -436,13 +465,16 @@ export class AnalyzerUi {
     if (!root || !root.isConnected) return;
     const $ = (id: string) => root.querySelector<HTMLElement>('#' + id);
     $('an-filt')?.classList.toggle('on', this.showFilter || !sameFilter(this.filter, DEFAULT_FILTER));
+    const nh = this.filter.hidden?.length ?? 0;
+    const fb = $('an-filt'); if (fb) fb.textContent = nh ? `FILTER · ${nh} HIDDEN` : 'FILTER';
     $('an-star')?.classList.toggle('on', this.starredOnly);
     const st = $('an-stats');
     if (st) {
       const s = this.stats, c = this.host.center();
       const txs = this.txs(), matched = txs.filter(t => t.label).length, protos = txs.filter(t => t.members.some(m => m.proto)).length;
+      const nListed = this.listed().length, hiddenN = this.bursts.length - nListed;
       st.innerHTML = (s ? `<div>WATCHING ${((c - s.span / 2) / 1e6).toFixed(2)}–${((c + s.span / 2) / 1e6).toFixed(2)} MHz${s.channels ? ` · TUNED TO ${s.channels} BURST${s.channels === 1 ? '' : 'S'} NOW` : ''}${this.capturing ? '' : ' · CAPTURE OFF'}</div>` : `<div>${this.capturing ? 'listening…' : 'CAPTURE OFF'}</div>`)
-        + `<div class="muted">${txs.length} transmission${txs.length === 1 ? '' : 's'} (${this.bursts.length} frame${this.bursts.length === 1 ? '' : 's'}) · ${matched} matched a Devices decoder${protos ? ` · ${protos} a saved protocol` : ''}${this.filtered ? ` · ${this.filtered} filtered out` : ''}${s ? ` · ${s.followed} bursts followed` : ''}</div>`;
+        + `<div class="muted">${txs.length} transmission${txs.length === 1 ? '' : 's'} (${nListed} frame${nListed === 1 ? '' : 's'}) · ${matched} matched a Devices decoder${protos ? ` · ${protos} a saved protocol` : ''}${this.filtered ? ` · ${this.filtered} filtered out` : ''}${hiddenN ? ` · ${hiddenN} on hidden channels` : ''}${s ? ` · ${s.followed} bursts followed` : ''}</div>`;
     }
     const pop = $('an-pop');
     if (pop) { pop.hidden = !this.pop; if (this.pop && full) { pop.innerHTML = this.popHtml(); this.wirePop(pop); } }
@@ -454,7 +486,7 @@ export class AnalyzerUi {
       const top = list.scrollTop;
       const shown = this.txs().filter(t => !this.starredOnly || t.members.some(m => m.star));
       const html = shown.length
-        ? [...shown].reverse().map(t => (t.members.length === 1 ? this.card(t.members[0]) : this.txCard(t))).join('')
+        ? newestFirst(shown, this.arrival()).map(t => (t.members.length === 1 ? this.card(t.members[0]) : this.txCard(t))).join('')
         : (this.starredOnly ? this.host.empty('Nothing starred yet', ['Open a burst and tap ☆ to keep it here']) : this.host.empty());
       // the stats tick several times a second; rebuilding an unchanged list each time is work the waterfall pays for
       if (html !== this.listHtml || !list.childElementCount) { this.listHtml = html; list.innerHTML = html; list.scrollTop = top; }
@@ -480,7 +512,7 @@ export class AnalyzerUi {
   private card(b: AnBurst): string {
     const a = b.auto;
     const hz = b.center ? mhz(b.center + b.hz) : `${b.hz >= 0 ? '+' : ''}${(b.hz / 1e3).toFixed(0)} kHz`;
-    const when = b.src ? `+${b.t.toFixed(3)} s` : clock(b.wall);
+    const when = b.src ? offsetText(b.t) : clock(b.wall);
     const big = a.frames.length ? `${a.mod} · ${a.coding.toUpperCase()}` : a.mod === 'OOK' && a.why.startsWith('a plain') ? 'CARRIER' : a.mod;
     const sub = a.frames.length ? `${rateLabel(a.baud)} · ${b.best.length} bits${a.frames.length > 1 ? ` · ${a.frames.length} frames` : ''}` : a.why;
     const pills = (b.proto ? `<span class="p">PROTOCOL: ${esc(b.proto.protocol.name)}</span>` : '') + b.matches.slice(0, 2).map(m => `<span>${esc(m)}</span>`).join('');
@@ -492,7 +524,7 @@ export class AnalyzerUi {
       + (pills ? `<div class="an-match">${pills}</div>` : '')
       + (b.note ? `<div class="an-note">${esc(b.note)}</div>` : '')
       + `<div class="dv-foot"><span>${b.ms.toFixed(1)} ms</span><span>${b.dbfs.toFixed(0)} dBFS · ${b.snr.toFixed(0)} dB SNR</span></div>`
-      + `<div class="an-open"><span>WAVEFORM · BITS · DEMOD · COMPARE</span><b>OPEN ›</b></div></div>`;
+      + `<div class="an-open">${hideBtn(b.center ? b.center + b.hz : 0)}<span>WAVEFORM · BITS · DEMOD · COMPARE</span><b>OPEN ›</b></div></div>`;
   }
 
   /** A press sent several times: what it is, how many frames on how many channels and where, and what decoded it. */
@@ -501,7 +533,7 @@ export class AnalyzerUi {
     const name = t.members.find(x => x.name)?.name ?? '';
     const proto = t.members.find(x => x.proto)?.proto?.protocol.name ?? '';
     const big = t.label ? shortLabel(t.label) : proto || (a.frames.length ? `${a.mod} · ${a.coding.toUpperCase()}` : a.mod);
-    const when = m0.src ? `+${m0.t.toFixed(3)} s` : clock(m0.wall);
+    const when = m0.src ? offsetText(m0.t) : clock(m0.wall);
     const where = rep.center ? `${t.freqs.map(f => (f / 1e6).toFixed(3)).join(' / ')} MHz` : `${t.freqs.map(f => `${f >= 0 ? '+' : ''}${(f / 1e3).toFixed(0)}`).join(' / ')} kHz`;
     const chans = `${t.freqs.length} channel${t.freqs.length === 1 ? '' : 's'}`;
     const snr = Math.max(...t.members.map(x => x.snr));
@@ -514,7 +546,7 @@ export class AnalyzerUi {
       + (rep.best ? `<div class="mt-hex">${esc(bitsToHex(rep.best))}</div>` : '')
       + (pills ? `<div class="an-match">${pills}</div>` : '')
       + `<div class="dv-foot"><span>${((t.end - t.t) * 1000).toFixed(0)} ms in all</span><span>${snr.toFixed(0)} dB SNR best</span></div>`
-      + `<div class="an-open"><span>${t.ids.length} FRAMES · WAVEFORM · BITS · DEMOD · COMPARE</span><b>OPEN ›</b></div></div>`;
+      + `<div class="an-open">${hideBtn(rep.center ? rep.center + rep.hz : 0)}<span>${t.ids.length} FRAMES · WAVEFORM · BITS · DEMOD · COMPARE</span><b>OPEN ›</b></div></div>`;
   }
 
   /** The transmission view: one press, each frame it was sent as, and a COMPARE across them. */
@@ -522,7 +554,7 @@ export class AnalyzerUi {
     const m0 = t.members[0];
     const rows = t.members.map(m => {
       const hz = m.center ? mhz(m.center + m.hz) : `${(m.hz / 1e3).toFixed(1)} kHz`;
-      const off = m.src ? `+${m.t.toFixed(3)} s` : `+${((m.wall - m0.wall) / 1000).toFixed(3)} s`;
+      const off = m.src ? offsetText(m.t) : offsetText((m.wall - m0.wall) / 1000);
       return `<div class="an-txrow ${m.id === this.sel ? 'me' : ''}" data-anf="${m.id}"><b>${esc(hz)}</b><span>${off} · ${m.auto.mod} · ${m.auto.coding} · ${m.ms.toFixed(1)} ms · ${m.snr.toFixed(0)} dB</span><code>${esc(bitsToHex(m.best)) || '—'}</code></div>`;
     }).join('');
     return `<div class="an-head"><b>${esc(t.label ? shortLabel(t.label) : 'TRANSMISSION')}</b><span>${t.ids.length} frames on ${t.freqs.length} channel${t.freqs.length === 1 ? '' : 's'} · ${t.freqs.map(f => (f / 1e6).toFixed(3)).join(' / ')} MHz · ${m0.src ? esc(m0.src) : clock(m0.wall)}</span>`
@@ -546,7 +578,7 @@ export class AnalyzerUi {
     const chips = t.members.map((m, i) => {
       const hz = m.center ? ((m.center + m.hz) / 1e6).toFixed(3) : `${(m.hz / 1e3).toFixed(1)}k`;
       const off = m.src ? m.t - m0.t : (m.wall - m0.wall) / 1000;
-      return `<button class="chip an-fchip ${m.id === b.id ? 'on' : ''}" data-anf="${m.id}" title="+${off.toFixed(3)} s · ${m.auto.mod} · ${m.ms.toFixed(1)} ms"><b>F${i + 1}</b> ${hz} · ${m.snr.toFixed(0)} dB</button>`;
+      return `<button class="chip an-fchip ${m.id === b.id ? 'on' : ''}" data-anf="${m.id}" title="${offsetText(off)} · ${m.auto.mod} · ${m.ms.toFixed(1)} ms"><b>F${i + 1}</b> ${hz} · ${m.snr.toFixed(0)} dB</button>`;
     }).join('');
     return `<div class="an-fstrip"><span class="an-dim">${t.members.length} FRAMES OF THIS PRESS</span>${chips}<button class="chip" data-ando="txcompare">COMPARE ALL ${t.members.length}</button></div>`;
   }
@@ -561,20 +593,28 @@ export class AnalyzerUi {
     return `<span class="rl">FREQ</span>${fq('anf-lo', f.loHz, 'from')}${fq('anf-hi', f.hiHz, 'to')}`
       + `<span class="rl">SNR ≥ dB</span>${num('anf-snr', f.minSnr ? String(f.minSnr) : '', 'any')}`
       + `<span class="rl">LENGTH ms</span>${num('anf-min', f.minMs ? String(f.minMs) : '', 'min')}${num('anf-max', f.maxMs ? String(f.maxMs) : '', 'max')}`
-      + `<button class="tog ${f.dataOnly ? 'on' : ''}" id="anf-data" title="skip spurs, plain carriers and blips with no bits">ONLY WITH DATA</button><button class="tog ${f.unknownOnly ? 'on' : ''}" id="anf-unk">ONLY UNKNOWN</button><button class="tog" id="anf-reset">NO FILTER</button>`;
+      + `<button class="tog ${f.dataOnly ? 'on' : ''}" id="anf-data" title="skip spurs, plain carriers and blips with no bits">ONLY WITH DATA</button><button class="tog ${f.unknownOnly ? 'on' : ''}" id="anf-unk">ONLY UNKNOWN</button><button class="tog" id="anf-reset">NO FILTER</button>`
+      + (f.hidden?.length ? `<div class="an-hidden"><span class="rl">${HIDDEN_HEAD}</span>${f.hidden.map(h => `<button class="tog on" data-anshow="${h}">${channelText(h)} MHz ✕</button>`).join('')}</div>` : '')
+      + `<div class="an-fhelp">${FILTER_HELP}</div>`;
   }
   private wireFilter(el: HTMLElement): void {
     const v = (id: string) => parseFloat((el.querySelector<HTMLInputElement>('#' + id)!.value || '').replace(',', '.')) || 0;
     const apply = () => {
-      this.filter = { loHz: this.filter.loHz, hiHz: this.filter.hiHz, minSnr: v('anf-snr'), minMs: v('anf-min'), maxMs: v('anf-max'), unknownOnly: this.filter.unknownOnly, dataOnly: this.filter.dataOnly };
+      this.filter = { ...this.filter, minSnr: v('anf-snr'), minMs: v('anf-min'), maxMs: v('anf-max') };
       void store.set('filter', this.filter); this.draw(false);
     };
     el.querySelectorAll<HTMLInputElement>('input').forEach(i => i.onchange = apply);
-    const edge = (id: string, label: string, key: 'loHz' | 'hiHz') => el.querySelector<HTMLElement>('#' + id)!.onclick = () => openKeypad({
+    const pad = (label: string, key: 'loHz' | 'hiHz'): void => openKeypad({
       label, units: FREQ_UNITS, auto: freqAuto, hint: this.filter[key] ? `${+(this.filter[key] / 1e6).toFixed(6)} MHz` : 'any',
-      onEnter: hz => { this.filter = { ...this.filter, [key]: Math.round(hz) }; void store.set('filter', this.filter); this.draw(); },
+      onEnter: hz => {
+        this.filter = { ...this.filter, [key]: Math.round(hz) }; void store.set('filter', this.filter); this.draw();
+        // FROM entered while TO is open: the keypad moves on to TO (as on Android)
+        if (key === 'loHz' && !this.filter.hiHz) setTimeout(() => pad('TO', 'hiHz'), 0);
+      },
     });
-    edge('anf-lo', 'FROM', 'loHz'); edge('anf-hi', 'TO', 'hiHz');
+    el.querySelector<HTMLElement>('#anf-lo')!.onclick = () => pad('FROM', 'loHz');
+    el.querySelector<HTMLElement>('#anf-hi')!.onclick = () => pad('TO', 'hiHz');
+    el.querySelectorAll<HTMLElement>('[data-anshow]').forEach(b => b.onclick = () => { this.filter = showChannel(this.filter, +b.dataset.anshow!); void store.set('filter', this.filter); this.draw(); });
     el.querySelector<HTMLElement>('#anf-data')!.onclick = () => { this.filter = { ...this.filter, dataOnly: !this.filter.dataOnly }; void store.set('filter', this.filter); this.draw(); };
     el.querySelector<HTMLElement>('#anf-unk')!.onclick = () => { this.filter = { ...this.filter, unknownOnly: !this.filter.unknownOnly }; void store.set('filter', this.filter); this.draw(); };
     el.querySelector<HTMLElement>('#anf-reset')!.onclick = () => { this.filter = { ...NO_FILTER }; void store.set('filter', this.filter); this.draw(); };
@@ -598,7 +638,7 @@ export class AnalyzerUi {
     const pt = this.pulsesOf(b, a), segs = frameSegments(a, b.rate), lv = levels(a, b.env, b.fm, b.rate);
     const sec = (id: string, title: string, body: string, copy = true) => `<details class="an-sec" data-ansec="${id}" ${this.openSec.has(id) ? 'open' : ''}><summary><b>${title}</b>${copy ? `<button class="chip" data-ancopy="${id}">COPY</button>` : ''}</summary>${body}</details>`;
     const histHtml = `<div class="an-sub">PULSE LENGTHS <i class="mk">marks</i> <i class="sp">gaps</i> · dashed: the threshold between classes</div><canvas id="an-hist" class="an-hist"></canvas>`;
-    return `<div class="an-head"><b>${esc(hz)}</b><span>${b.name ? `<em class="an-name">${esc(b.name)}</em> · ` : ''}${b.src ? esc(b.src) + ' · +' + b.t.toFixed(3) + ' s' : clock(b.wall)} · ${b.ms.toFixed(1)} ms · ${b.snr.toFixed(0)} dB SNR</span>`
+    return `<div class="an-head"><b>${esc(hz)}</b><span>${b.name ? `<em class="an-name">${esc(b.name)}</em> · ` : ''}${b.src ? esc(b.src) + ' · ' + offsetText(b.t) : clock(b.wall)} · ${b.ms.toFixed(1)} ms · ${b.snr.toFixed(0)} dB SNR</span>`
       + `<button class="chip an-starbtn ${b.star ? 'on' : ''}" data-ando="star" title="star: kept through CLEAR">${b.star ? '★' : '☆'}</button><button class="chip" data-ando="compare">COMPARE</button>${this.host.txShown() ? `<button class="chip" data-ando="tx" ${a.runs.length ? '' : 'disabled'}>SEND TO TX</button>` : ''}<button class="chip" data-ando="close" title="close (Esc)">✕</button></div>`
       + this.frameStrip(b)
       // on a wide screen the trace and its bits take the left and the readings sit beside them (no scrolling down to
@@ -624,7 +664,7 @@ export class AnalyzerUi {
         + `<div class="an-ctl"><span class="rl">WHITEN</span>${seg('whiten', ['OFF', ...WHITENINGS], o.whiten ?? 'OFF', v => ({ OFF: 'OFF', pn9: 'PN9', ccitt7: 'CCITT 7' }[v] ?? v))}<div class="stepper an-step"><button data-ando="wf-" ${o.whiten ? '' : 'disabled'}>−</button><b>${o.whitenFrom !== undefined ? `from bit ${o.whitenFrom}` : 'after the sync'}</b><button data-ando="wf+" ${o.whiten ? '' : 'disabled'}>+</button></div><button class="tog ${o.whitenFrom === undefined ? 'on' : ''}" data-ando="wfauto" ${o.whiten ? '' : 'disabled'}>AUTO</button></div>`
         + (wf ? `<div class="an-why an-check">${wf.kind === 'pn9' ? 'PN9' : 'CCITT 7'} WHITENING · once dewhitened, ${esc(wf.name)} holds <button class="chip" data-ando="wfapply">APPLY</button></div>` : '')
         + `<div class="an-why">${why}</div>`
-        + `<div class="an-why an-flex">RTL_433 FLEX ${flex ? `<code>${esc(flex)}</code> <button class="chip" data-ancopy="flex">COPY</button>` : `<span class="an-dim">no flex equivalent for ${a.mod} ${CODING_LABEL[a.coding]}</span>`}</div>`
+        + `<div class="an-why an-flex">RTL_433 FLEX ${flex ? `<code>${esc(flex).replace(/,/g, ',<wbr>')}</code> <button class="chip" data-ancopy="flex">COPY</button>` : `<span class="an-dim">no flex equivalent for ${a.mod} ${CODING_LABEL[a.coding]}</span>`}</div>`
         + `<div class="an-why">SYMBOL ${fit.symUs.toFixed(1)} µs ± ${fit.errPct.toFixed(1)}% over ${fit.runs} runs · ${rateLabel(fit.baud)}${drift.length ? ` · CLOCK DRIFT worst ${Math.max(...drift.map(d => d.worstPct)).toFixed(0)}%, mean ${(drift.reduce((s, d) => s + d.meanPct, 0) / drift.length).toFixed(0)}% of a symbol` : ''}</div>`)
       + sec('pulses', `PULSES · ${pt.pulses.length}`, histHtml + this.pulsesHtml(pt))
       + sec('frames', `FRAMES · ${segs.length}`, this.framesHtml(segs))
@@ -868,11 +908,13 @@ export class AnalyzerUi {
   private outHtml(a: Analysis): string {
     if (!a.frames.length) return '<div class="mt-wait">no frames: set the modulation, symbol or cut by hand, or select the part that carries data</div>';
     const per = this.fmt === 'bits' ? 1 : this.fmt === 'hex' ? 4 : 8;
+    const cut = cutLast(a.frames) ? a.frames.length - 1 : -1;
     return a.frames.slice(0, 60).map((f, i) => {
       const text = this.fmt === 'bits' ? f.bits : this.fmt === 'hex' ? bitsToHex(f.bits) : bitsToAscii(f.bits);
       let body = '';
       for (let j = 0; j < text.length; j++) body += `<i data-c="${i}:${j * per}:${Math.min(f.bits.length, (j + 1) * per)}">${esc(text[j])}</i>${this.fmt === 'bits' && j % 8 === 7 ? ' ' : this.fmt === 'hex' && j % 2 === 1 ? ' ' : ''}`;
-      return `<div class="an-frame"><b>${i + 1}</b><em>${f.bits.length}</em><span>${body}</span></div>`;
+      // a last repeat cut short (the recording ends inside it) is marked, and not counted as a repeat
+      return `<div class="an-frame"><b>${i + 1}</b><em${i === cut ? ' title="cut short, not a whole repeat"' : ''}>${f.bits.length}${i === cut ? ' CUT' : ''}</em><span>${body}</span></div>`;
     }).join('');
   }
 
@@ -1108,7 +1150,7 @@ export class AnalyzerUi {
       : this.colPick ? `<div class="an-ctl an-newf"><span class="rl">NEW FIELD</span><span class="an-dim">bits ${this.colPick[0] - start}–${this.colPick[1] - start} from the data start (${this.colPick[1] - this.colPick[0]})</span><input id="an-fname" class="txin" maxlength="32" placeholder="name"><select id="an-fkind" class="txin">${kinds('data' as FieldKind)}</select><button class="chip primary" data-ando="addfield">ADD FIELD</button><button class="chip" data-ando="nopick">CANCEL</button></div>` : '';
     const chk = (this.check ? `<div class="an-why an-check">CHECK: ${esc(this.check.name)} over bytes ${this.check.from}–${this.check.to - 1}, stored at byte ${this.check.at}${this.check.spec.width === 16 ? (this.check.little ? ' (low byte first)' : ' (high byte first)') : ''} ✓ on every frame</div>` : '')
       + (this.cmpWhiten ? `<div class="an-why">BITS SHOWN DEWHITENED (${this.cmpWhiten === 'pn9' ? 'PN9' : 'CCITT 7'}) after the training run and a ${this.cmpWhitenAt < 2 ? 16 : 32}-bit sync</div>` : '')
-      + (this.solved ? `<div class="an-solved"><div class="an-sub">SOLVER · ${this.solved.length ? `${this.solved.length === 1 ? '1 model holds' : `${this.solved.length} models hold`} on all ${rows.length} frames${this.solved.length > 3 ? ', capture more frames to narrow them' : ''}` : 'nothing holds on every frame'}</div>${this.solved.map((m, i) => `<div><span>${esc(m.name)}${m.kind === 'crc' ? ` over bytes ${m.from}–${m.to - 1}` : ''}${m.width === 16 ? (m.little ? ', low byte first' : ', high byte first') : ''}</span>${m.kind === 'crc' ? `<button class="chip" data-anuse="${i}">USE</button>` : ''}</div>`).join('')}</div>` : '');
+      + (this.solved ? `<div class="an-solved"><div class="an-sub">${esc(solverLine(this.solved, rows.length, this.solveNote))}</div>${this.solved.map((m, i) => `<div><span>${esc(m.name)}${m.kind === 'crc' ? ` over bytes ${m.from}–${m.to - 1}` : ''}${m.width === 16 ? (m.little ? ', low byte first' : ', high byte first') : ''}</span>${m.kind === 'crc' ? `<button class="chip" data-anuse="${i}">USE</button>` : ''}</div>`).join('')}</div>` : '');
     return `<div class="an-why">${esc(sum)}</div><div class="an-segbar">${bar}</div>`
       + `<div class="an-bytes"><b>BYTES FROM THE ${sync ? 'SYNC WORD' : pre ? 'END OF THE PREAMBLE' : 'FIRST SHARED BIT'}</b>${bytes}</div>${chk}`
       + `<div class="an-fchips">${chips || '<span class="an-dim">no fields yet: SUGGEST, or drag across the bits below to mark one</span>'}</div>${form}`
@@ -1154,12 +1196,17 @@ export class AnalyzerUi {
           if (!al) break;
           const f = this.fields.find(x => x.kind === 'crc');
           const w = f ? f.to - f.from : 0;
+          // frames that are all the same carry nothing to solve from, whatever is marked: say that first
+          const same = sameFramesNote(fromStart(al, dataStart(al)).map(bytesOf));
+          if (same) { this.solveNote = same; this.solved = []; this.flash(solverFlash([], same)); this.draw(); break; }
           if (!f || (w !== 8 && w !== 16) || f.from % 8) { alert('Mark the checksum first, drag across its 8 or 16 bits (on a byte boundary from the data start) and name it with kind crc.'); break; }
           this.flash('SOLVING…');
           setTimeout(() => {
             const byteRows = fromStart(al, dataStart(al)).map(bytesOf);
-            this.solved = solveCheck(byteRows, f.from / 8, w as 8 | 16);
-            this.flash(this.solved.length ? (this.solved.length === 1 ? '1 MODEL HOLDS' : `${this.solved.length} MODELS HOLD`) : 'NOTHING HOLDS, check the field or capture more frames');
+            // identical frames (or too few reaching the check) carry nothing to solve from: say so
+            this.solveNote = solverNote(byteRows, f.from / 8, w);
+            this.solved = this.solveNote ? [] : solveCheck(byteRows, f.from / 8, w as 8 | 16);
+            this.flash(solverFlash(this.solved, this.solveNote));
             this.draw();
           }, 30);
           break;
@@ -1387,7 +1434,7 @@ export class AnalyzerUi {
   /** The timings the generator sends with, from the burst's own reading. */
   private genTiming(b: AnBurst, a: Analysis) {
     const t = timingOf(a, b.rate, b.env);
-    return { symUs: a.symUs, markShort: t.markShort, markLong: t.markLong, period: (t.markShort + t.spaceLong + t.markLong + t.spaceShort) / 2, spaceShort: t.spaceShort, spaceLong: t.spaceLong, repeats: Math.max(1, a.frames.length), gapUs: t.frameGap || 10_000 };
+    return { symUs: a.symUs, markShort: t.markShort, markLong: t.markLong, period: (t.markShort + t.spaceLong + t.markLong + t.spaceShort) / 2, spaceShort: t.spaceShort, spaceLong: t.spaceLong, repeats: Math.max(1, wholeFrames(a.frames)), gapUs: t.frameGap || 10_000, gapExact: t.frameGap > 0 };
   }
 
   /** The generator's frame for a burst: what the person edited, else the burst's own. */
@@ -1401,7 +1448,7 @@ export class AnalyzerUi {
     if (a.invert) bits = bits.replace(/[01]/g, c => (c === '0' ? '1' : '0'));
     const t = this.genTiming(b, a), hz = (v: number) => v / FM_SCALE * b.rate / (2 * Math.PI);
     // 4FSK: the symbol carries two bits, and the reading's symbol is its length
-    return synthIq(bits, a.mod as '4FSK' | 'BPSK' | 'DBPSK', { symUs: a.symUs, repeats: t.repeats, gapUs: t.gapUs, tonesHz: a.levels4?.map(hz) });
+    return synthIq(bits, a.mod as '4FSK' | 'BPSK' | 'DBPSK', { symUs: a.symUs, repeats: t.repeats, gapUs: t.gapUs, gapExact: t.gapExact, tonesHz: a.levels4?.map(hz) });
   }
 
   /** The generator's frame as pulses, put back the way it was on the air (whitened again, inverted again). */
@@ -1418,10 +1465,13 @@ export class AnalyzerUi {
     const bits = this.genBits(b, a), t = this.genTiming(b, a), p = b.proto;
     const fields = p ? p.protocol.fields.filter(f => f.kind !== 'preamble').map((f, i) => `<div class="an-ctl"><span class="rl" title="${esc(f.kind)}">${esc(f.name.toUpperCase().slice(0, 10))}</span><input class="txin an-grow" data-angf="${i}" value="${esc(fieldValue(bits, p.start, f).split(' ')[0])}"><span class="an-dim">${f.to - f.from} bit${f.to - f.from === 1 ? '' : 's'}</span></div>`).join('') : '';
     const chk = p && p.protocol.check ? checkHolds(p.protocol, bits, p.start) : null;
-    return `<div class="an-why">SENT AS ${a.mod} · ${CODING_LABEL[a.coding]} · ${a.symUs.toFixed(1)} µs · ${t.repeats} time${t.repeats === 1 ? '' : 's'}${t.repeats > 1 ? `, ${(t.gapUs / 1000).toFixed(1)} ms apart` : ''}${b.edited ? ' · EDITED' : ''}${chk === null ? '' : chk ? ' · CHECK ✓' : ' · CHECK ✗'}</div>`
+    // the spacing shown is the spacing sent (see genGapUs)
+    const gap = keyed ? genGapUs(t) : genGapIqUs(a.symUs, t.gapUs, t.gapExact);
+    return `<div class="an-why">SENT AS ${a.mod} · ${CODING_LABEL[a.coding]} · ${a.symUs.toFixed(1)} µs · ${t.repeats} time${t.repeats === 1 ? '' : 's'}${t.repeats > 1 ? `, ${(gap / 1000).toFixed(1)} ms apart` : ''}${b.edited ? ' · EDITED' : ''}${chk === null ? '' : chk ? ' · CHECK ✓' : ' · CHECK ✗'}</div>`
       + fields
       + `<div class="an-ctl"><span class="rl">FRAME</span><textarea id="an-genhex" class="txin an-grow" rows="2" spellcheck="false">${esc(bitsToHex(bits))}</textarea><span class="an-dim">${bits.length} bits, as hex</span></div>`
-      + `<div class="an-ctl"><span class="rl">SEND</span>${p?.protocol.check ? '<button class="chip" data-ando="genfix">FIX CHECK</button>' : ''}<button class="chip" data-ando="genreset" ${b.edited ? '' : 'disabled'}>RESET</button>${keyed ? '<button class="chip" data-ando="gensub">.SUB</button>' : ''}<button class="chip" data-ando="geniq">.CS8</button>${keyed && this.host.txShown() ? '<button class="chip primary" data-ando="gentx">SEND TO TX</button>' : ''}</div>`
+      + `<div class="an-ctl"><span class="rl">SEND</span><button class="chip" data-ando="genfix" ${p?.protocol.check ? '' : `disabled title="${FIX_CHECK_NEEDS}"`}>FIX CHECK</button><button class="chip" data-ando="genreset" ${b.edited ? '' : 'disabled'}>RESET</button>${keyed ? '<button class="chip" data-ando="gensub">.SUB</button>' : ''}<button class="chip" data-ando="geniq">.CS8</button>${keyed && this.host.txShown() ? '<button class="chip primary" data-ando="gentx">SEND TO TX</button>' : ''}</div>`
+      + (p?.protocol.check ? '' : `<div class="an-why">${FIX_CHECK_NEEDS}</div>`)
       + (keyed ? '' : `<div class="an-why">${a.mod} goes out as I/Q only, a Flipper .sub and Transmit's replay key a carrier on and off or between two tones</div>`);
   }
 
@@ -1529,7 +1579,18 @@ function bestOf(a: Analysis): string {
   for (const f of fs) { const n = fs.filter(g => g === f).length; if (n > bestN || (n === bestN && f.length > best.length)) { best = f; bestN = n; } }
   return best;
 }
-function sameFilter(a: CaptureFilter, b: CaptureFilter): boolean { return (Object.keys(a) as (keyof CaptureFilter)[]).every(k => a[k] === b[k]); }
+function sameFilter(a: CaptureFilter, b: CaptureFilter): boolean {
+  const flat = (f: CaptureFilter) => ({ ...f, hidden: (f.hidden ?? []).join(',') });
+  const x = flat(a), y = flat(b);
+  return (Object.keys({ ...x, ...y }) as (keyof typeof x)[]).every(k => x[k] === y[k]);
+}
+
+/** FILTER's help line (twin of Android's FILTER_HELP). */
+const FILTER_HELP = 'Kept bursts must pass every limit set, and a blank field is no limit. WITH DATA skips spurs, plain carriers and blips with no bits. '
+  + 'A recording with no frequency in its name skips the MHz test. HIDE on a card hides its channel, 10 kHz either side, until its chip here is removed.';
+const HIDDEN_HEAD = 'HIDDEN CHANNELS, TAP ONE TO SHOW IT AGAIN';
+/** A card's HIDE button for its channel (absolute Hz), none when the channel is not known. */
+function hideBtn(hz: number): string { return hz > 0 ? `<button class="chip an-hide" data-anhide="${hz}" title="hide this channel, 10 kHz either side">HIDE ${channelText(hz)}</button>` : ''; }
 
 
 /** The card colors by modulation (the --kind of .an-card.k-*). */

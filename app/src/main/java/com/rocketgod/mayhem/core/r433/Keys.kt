@@ -245,6 +245,12 @@ class KeySlicer(private val onOok: (Boolean, Int) -> Unit, private val onFsk: (B
     }
 }
 
+/**
+ * Sliced frequency levels shorter than this (us) are discriminator glitches: the shortest FM car-key symbol any
+ * decoder accepts is 26 us (65 us less its 39 us tolerance). Twin of keys.ts.
+ */
+private const val GLITCH_US = 26
+
 /** One full set of decoders, fed by one slicer. */
 class KeyDecoders(private val onReading: (KeyReading) -> Unit) {
     private val protos: List<FProto> = IsmProtos.all()
@@ -258,13 +264,30 @@ class KeyDecoders(private val onReading: (KeyReading) -> Unit) {
         val pp = PPProtos.all()
         pirAm = pp.first; pirFm = pp.second; pirFmInv = PPProtos.all().second
         for (p in pirAm + pirFm + pirFmInv) p.onHit = { h -> onPirate(h) }
-        slicer = KeySlicer({ l, us -> ook(l, us) }, { l, us -> fsk(l, us) })
+        slicer = KeySlicer({ l, us -> ook(l, us) }, { l, us -> fskSliced(l, us) })
     }
 
     /** One on-off level and how long it lasted. */
     fun ook(l: Boolean, us: Int) { for (p in protos) p.feed(l, us); for (p in pirAm) p.feed(l, us) }
     /** One frequency level and how long it lasted. */
     fun fsk(l: Boolean, us: Int) { for (p in pirFm) p.feed(l, us); for (p in pirFmInv) p.feed(!l, us) }
+
+    /** The sliced frequency level waiting to go to the decoders, held until the next level proves it was not a glitch. */
+    private var fskLvl = false
+    private var fskUs = 0
+
+    /**
+     * One frequency level from the slicer. A level shorter than [GLITCH_US] is a click of the discriminator (a strong
+     * key near the antenna, a clipped sample): no FM car key's shortest symbol is that short, so it is folded into the
+     * level it interrupts instead of splitting that symbol in two. Twin of keys.ts fskSliced.
+     */
+    private fun fskSliced(l: Boolean, us: Int) {
+        // a long silence (the slicer's flush) goes on at once, after what is held, so every decoder finishes its frame
+        if (us >= 20_000) { if (fskUs > 0) fsk(fskLvl, fskUs); fskUs = 0; fsk(l, us); return }
+        if (fskUs > 0 && (l == fskLvl || us < GLITCH_US)) { fskUs += us; return }
+        if (fskUs > 0) fsk(fskLvl, fskUs)
+        fskLvl = l; fskUs = us
+    }
 
     /**
      * Known pulse widths (signed us, positive high, as a Flipper `.sub` holds them), straight to the decoders, as
@@ -288,7 +311,7 @@ class KeyDecoders(private val onReading: (KeyReading) -> Unit) {
      * A new burst on a fresh channel: every car-key decoder starts clean. ProtoPirate's own "same frame as last
      * time" filter is for repeats within one transmission; across bursts, repeats are merged by the receiver.
      */
-    fun reset() { for (p in pirAm) p.reset(); for (p in pirFm) p.reset(); for (p in pirFmInv) p.reset() }
+    fun reset() { fskUs = 0; for (p in pirAm) p.reset(); for (p in pirFm) p.reset(); for (p in pirFmInv) p.reset() }
 
     private fun onPirate(h: PPHit) {
         val fields = ArrayList<Pair<String, String>>()

@@ -163,3 +163,14 @@ export async function renderView(read: (start: number, count: number) => Promise
     if (colSpan <= N) return;
   }
 }
+
+/**
+ * The file view's help line: touch wording on a touch screen (pinch, two fingers), the mouse's (wheel, Alt and Shift)
+ * otherwise. Android and iPhone/iPad always take the touch one; the web and the Mac ask the pointer. Twin of FileView.kt.
+ */
+export function fileViewHelp(touch: boolean): string {
+  const head = 'SELECT, drag a box over a signal, then ANALYZE reads it as a burst · MEASURE, tap for cursor A, again for B · GRID, drag across one symbol, then drag a line to fit · ';
+  return head + (touch
+    ? '+ and − zoom time, F+ and F− frequency, or pinch with two fingers · PAN, drag, or move two fingers together'
+    : '+ and − zoom time, F+ and F− frequency (or the wheel, Alt+wheel, Shift+wheel to pan) · PAN, drag');
+}

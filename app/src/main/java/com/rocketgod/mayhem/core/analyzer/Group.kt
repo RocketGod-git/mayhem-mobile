@@ -9,7 +9,9 @@ import kotlin.math.min
  * A key sends each press several times, often on several frequencies (the Land Rover sends 6 frames on 3 channels
  * for one press), and the front end captures each as its own burst. Here bursts that follow each other closely
  * (each starting within `gapS` of the last one's end) and belong together become one transmission: the same
- * Devices decoder reading with the same identity, or the same frame (near enough bit for bit). Twin of
+ * Devices decoder reading with the same identity, or the same frame (near enough bit for bit). A burst with neither
+ * (a key's bare wake-up carrier) joins on time alone only when it is read with the same modulation as a burst already
+ * in it, so unrelated chatter on another channel is never pulled into a key press. Twin of
  * web/src/dsp/analyzer/group.ts and Group.swift.
  */
 
@@ -27,6 +29,8 @@ class GroupIn(
     val bits: String,
     /** The file it came from; bursts from different files (or a file and the air) never group. */
     val src: String? = null,
+    /** How it was read ("OOK", "FSK" …): a burst joins on time alone only with the same modulation. */
+    val mod: String = "",
 )
 
 class Transmission(
@@ -73,7 +77,8 @@ fun groupPresses(bursts: List<GroupIn>, gapS: Double = 0.5): List<Transmission> 
             val byFrame = unclaimed && b.bits.isNotEmpty() && tx.members.any { sameFrame(it.bits, b.bits) }
             // a wake-up preamble with no decoder's name on it carries no identity: it goes with the press it is heard in
             fun blank(x: GroupIn) = x.matches.isEmpty() && !informative(x.bits)
-            val preamble = blank(b) || tx.members.all { blank(it) }
+            // never on time alone across modulations: OOK chatter beside an FSK key is not part of its press
+            val preamble = (blank(b) || tx.members.all { blank(it) }) && tx.members.any { it.mod == b.mod }
             if (byDecoder || byFrame || preamble) {
                 tx.members.add(b); tx.ids.add(b.id)
                 tx.end = max(tx.end, b.t + b.dur)
@@ -101,3 +106,37 @@ fun groupPresses(bursts: List<GroupIn>, gapS: Double = 0.5): List<Transmission> 
  * FSK"): copies of one press go together even when a decoder reads one of them a bit differently.
  */
 fun protocolOf(label: String): String = label.replace(Regex("\\s+\\S*\\d\\S*$"), "")
+
+/**
+ * Transmissions newest arrival first, for the list: by the latest-arriving of their bursts, where [arrival] gives each
+ * burst's place in the order kept (captured off the air, read from a file or loaded from a session: the kept list is
+ * in arrival order). So a file read now sits above the bursts heard before it, whatever times the file holds, and a
+ * press that gains a burst moves up. Twin of group.ts newestFirst.
+ */
+fun newestFirst(txs: List<Transmission>, arrival: (Int) -> Int): List<Transmission> =
+    txs.sortedByDescending { t -> t.ids.maxOf { arrival(it) } }
+
+/** Bursts kept at most, and their samples at most (each sample holds envelope, frequency and I/Q: 6 bytes, so 60 MB). */
+const val MAX_KEPT = 200
+const val MAX_KEPT_SAMPLES = 10_000_000
+
+/**
+ * Which kept bursts go (indices, oldest first) when [n] (each burst's sample count, oldest first) is past MAX_KEPT
+ * bursts or MAX_KEPT_SAMPLES samples: the oldest unnamed unstarred bursts first, then (only when that is not enough)
+ * the oldest named ones, until both hold. Named is a Devices decoder match or a saved protocol ([named], all false
+ * when left out), so a steady chatterer can not push a key press out. Starred bursts always stay, even over the
+ * limits. Twin of group.ts trimKept.
+ */
+fun trimKept(n: List<Int>, star: List<Boolean>, named: List<Boolean>? = null): List<Int> {
+    var count = n.size; var total = n.fold(0L) { s, x -> s + x }
+    val out = ArrayList<Int>()
+    for (pass in 0..1) {
+        for (i in n.indices) {
+            if (count <= MAX_KEPT && total <= MAX_KEPT_SAMPLES) break
+            if (star[i] || (named?.get(i) == true) != (pass == 1)) continue
+            out.add(i); count--; total -= n[i]
+        }
+    }
+    out.sort()
+    return out
+}

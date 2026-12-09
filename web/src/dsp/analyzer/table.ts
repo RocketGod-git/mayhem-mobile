@@ -70,3 +70,23 @@ export function rowsCsv(rows: FrameRow[]): string {
 }
 
 export function rowsJson(rows: FrameRow[]): string { return JSON.stringify(rows, null, 1); }
+
+/** A time offset in seconds as the cards show it: "+0.010 s", "-0.010 s" (never "+-"), and "+0.000 s" for nothing. Twin of Table.kt. */
+export function offsetText(s: number): string {
+  const v = s.toFixed(3);
+  return /^-0\.000$/.test(v) || !v.startsWith('-') ? `+${v.replace(/^-/, '')} s` : `${v} s`;
+}
+
+/**
+ * Whether the last frame is a repeat cut short (a recording that ends inside it, or a capture that hit its limit):
+ * the frames before it all hold the same number of bits and it holds fewer. It is still shown, marked CUT, but not
+ * counted as a repeat (the generator sends the whole ones). Twin of Table.kt.
+ */
+export function cutLast(frames: { bits: string }[]): boolean {
+  if (frames.length < 2) return false;
+  const len = frames[0].bits.length;
+  return frames.slice(0, -1).every(f => f.bits.length === len) && frames[frames.length - 1].bits.length < len;
+}
+
+/** The repeats a burst holds: its frames, less a last one cut short. Twin of Table.kt. */
+export const wholeFrames = (frames: { bits: string }[]): number => frames.length - (cutLast(frames) ? 1 : 0);

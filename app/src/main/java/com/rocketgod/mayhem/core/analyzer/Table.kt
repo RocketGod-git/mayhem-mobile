@@ -101,3 +101,23 @@ fun rowsJson(rows: List<FrameRow>): String {
     }
     return a.toString(1).replace("\\/", "/")
 }
+
+/** A time offset in seconds as the cards show it: "+0.010 s", "-0.010 s" (never "+-"), and "+0.000 s" for nothing. Twin of table.ts. */
+fun offsetText(s: Double): String {
+    val v = String.format(java.util.Locale.US, "%.3f", s)
+    return if (v == "-0.000" || !v.startsWith("-")) "+${v.removePrefix("-")} s" else "$v s"
+}
+
+/**
+ * Whether the last frame is a repeat cut short (a recording that ends inside it, or a capture that hit its limit):
+ * the frames before it all hold the same number of bits and it holds fewer. It is still shown, marked CUT, but not
+ * counted as a repeat (the generator sends the whole ones). Twin of table.ts.
+ */
+fun cutLast(frames: List<Frame>): Boolean {
+    if (frames.size < 2) return false
+    val len = frames[0].bits.length
+    return frames.dropLast(1).all { it.bits.length == len } && frames.last().bits.length < len
+}
+
+/** The repeats a burst holds: its frames, less a last one cut short. Twin of table.ts. */
+fun wholeFrames(frames: List<Frame>): Int = frames.size - if (cutLast(frames)) 1 else 0

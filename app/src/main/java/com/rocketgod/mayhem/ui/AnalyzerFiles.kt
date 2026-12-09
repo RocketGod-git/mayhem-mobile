@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -78,6 +79,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.rocketgod.mayhem.Diag
+import com.rocketgod.mayhem.core.analyzer.closedNote
+import com.rocketgod.mayhem.core.analyzer.fileViewHelp
 import com.rocketgod.mayhem.core.analyzer.Analyzer
 import com.rocketgod.mayhem.core.analyzer.ByteReader
 import com.rocketgod.mayhem.core.analyzer.FileIn
@@ -303,6 +306,8 @@ internal class OpenFile(val fid: Int, val name: String, val uris: List<Uri>, val
     var scan by mutableStateOf(Prog(on = true))
     var conv by mutableStateOf(Prog())
     var convTo by mutableStateOf(Target.CS16)
+    /** Its card shows the facts and settings (tap its name); folded, it is one line, so the burst list keeps the screen. */
+    var open by mutableStateOf(false)
     @Volatile var src: Source? = null
     val readers = ArrayList<SafReader>()
     /** Bumped to stop the running scan or convert; the view's job, likewise. */
@@ -421,6 +426,9 @@ internal object AnFiles {
     fun close(f: OpenFile) {
         stop(f)
         files.remove(f)
+        // the file's line on the status goes with it; its bursts stay, and the line says so
+        val name = f.info?.name ?: f.name
+        Analyzer.fileNote(closedNote(name, Analyzer.bursts.value.count { it.b.src == name }), "closed $name")
         if (fv == f.fid) closeView()
         jobs.execute { synchronized(f.readers) { f.readers.forEach { it.close() }; f.readers.clear() } }
     }
@@ -475,14 +483,17 @@ internal object AnFiles {
     var grid by mutableStateOf<Grid?>(null)
     var sel by mutableStateOf<Win?>(null)
     var hideSpec by mutableStateOf(false)
-    /** The picture as it arrives: dB per column and row, and the waveform's extremes per column. */
-    private var db = FloatArray(0)
-    var amp = FloatArray(0); private set
-    var fq = FloatArray(0); private set
+    /**
+     * The picture as it arrives, for one request: dB per column and row, and the waveform's extremes per column. Built
+     * up on the viewer thread (the floor's sort and the painting took the main thread over a second for a whole file);
+     * only the finished picture and the waveform's copy are handed to the screen.
+     */
+    private class Pic(val cols: Int, val rows: Int) {
+        val db = FloatArray(cols * rows) { -200f }; val amp = FloatArray(2 * cols); val fq = FloatArray(2 * cols) { Float.NaN }
+        var dbMax = -200f; var dbFloor = 0f
+    }
     var cols = 0; private set
     var rows = 0; private set
-    private var dbMax = -200f
-    private var dbFloor = 0f
     var reqWin = Win(0.0, 1.0, -1.0, 1.0); private set
     /** The spectrogram as a picture, remade as tiles arrive; [tick] bumps to redraw. */
     var image by mutableStateOf<ImageBitmap?>(null); private set
@@ -536,38 +547,43 @@ internal object AnFiles {
         val c = max(64, min(1200, canvasW)); val r = 256
         val my = viewJob.incrementAndGet()
         cols = c; rows = r
-        db = FloatArray(c * r) { -200f }; amp = FloatArray(2 * c); fq = FloatArray(2 * c) { Float.NaN }
-        dbMax = -200f; dbFloor = 0f
+        val pic = Pic(c, r)
         reqWin = win
         image = null
-        wave = Wave(c, amp.copyOf(), fq.copyOf())
+        wave = Wave(c, pic.amp.copyOf(), pic.fq.copyOf())
         val s = sel
         val q = ViewReq(floor(win.t0).toLong(), ceil(win.t1).toLong(), win.f0, win.f1, c, r, s?.let { it.f0 to it.f1 })
         tick++
         viewer.execute {
             if (viewJob.get() != my) return@execute
             runCatching {
-                renderView({ st, ct -> src.readF(st, ct) }, i.rate, q, { t -> ui { if (viewJob.get() == my && fv == f.fid) onTile(t) } }, { viewJob.get() != my })
+                renderView({ st, ct -> src.readF(st, ct) }, i.rate, q, { t ->
+                    if (viewJob.get() == my) {
+                        val img = onTile(pic, t); val wv = Wave(pic.cols, pic.amp.copyOf(), pic.fq.copyOf())
+                        ui { if (viewJob.get() == my && fv == f.fid) { image = img; wave = wv; tick++ } }
+                    }
+                }, { viewJob.get() != my })
             }.onFailure { Diag.log("Analyzer: file view: ${it.message}") }
         }
     }
 
-    private fun onTile(t: ViewTile) {
-        if (t.c1 > cols) return
-        val r = rows
-        System.arraycopy(t.db, 0, db, t.c0 * r, t.db.size)
-        System.arraycopy(t.amp, 0, amp, 2 * t.c0, t.amp.size); System.arraycopy(t.fq, 0, fq, 2 * t.c0, t.fq.size)
-        for (v in t.db) if (v > dbMax) dbMax = v
+    /** A tile into the picture, on the viewer thread; returns the picture painted so far. */
+    private fun onTile(p: Pic, t: ViewTile): ImageBitmap? {
+        if (t.c1 > p.cols) return null
+        val r = p.rows
+        System.arraycopy(t.db, 0, p.db, t.c0 * r, t.db.size)
+        System.arraycopy(t.amp, 0, p.amp, 2 * t.c0, t.amp.size); System.arraycopy(t.fq, 0, p.fq, 2 * t.c0, t.fq.size)
+        for (v in t.db) if (v > p.dbMax) p.dbMax = v
         // the floor: the median of what has arrived, so noise sits dark and signals stand out
-        val s = db.copyOfRange(0, t.c1 * r).filter { it > -199 }.sorted()
-        if (s.isNotEmpty()) dbFloor = s[s.size shr 1]
-        image = paint()
-        wave = Wave(cols, amp.copyOf(), fq.copyOf())
-        tick++
+        val got = FloatArray(t.c1 * r); var k = 0
+        for (i in 0 until t.c1 * r) { val v = p.db[i]; if (v > -199) got[k++] = v }
+        if (k > 0) { java.util.Arrays.sort(got, 0, k); p.dbFloor = got[k shr 1] }
+        return paint(p)
     }
 
     /** The spectrogram picture: paper to the accent (60%) to the second accent, as the web paints it. */
-    private fun paint(): ImageBitmap? {
+    private fun paint(p: Pic): ImageBitmap? {
+        val cols = p.cols; val rows = p.rows; val db = p.db; val dbFloor = p.dbFloor; val dbMax = p.dbMax
         if (cols == 0 || rows == 0) return null
         val px = IntArray(cols * rows)
         val floorV = dbFloor; val span = max(10f, dbMax - floorV)
@@ -650,7 +666,7 @@ internal fun FilesPanel(accent: Color, modifier: Modifier = Modifier) {
         val p = convFor; convFor = null
         if (uri != null && p != null) AnFiles.convertTo(ctx, p.first, p.second, uri)
     }
-    Column(modifier.fillMaxWidth().panel(accent.copy(alpha = 0.5f)).verticalScroll(rememberScrollState()).padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+    Column(modifier.fillMaxWidth().panel(accent.copy(alpha = 0.5f)).verticalScroll(rememberScrollState()).padding(horizontal = d.dp(8f), vertical = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         for (f in AnFiles.files.toList()) FileBlock(f, accent, onRate = { rateFor = f }, onFreq = { freqFor = f }, onConvert = { t ->
             val src = f.src ?: return@FileBlock
             convFor = f to t
@@ -670,15 +686,20 @@ private fun FileBlock(f: OpenFile, accent: Color, onRate: () -> Unit, onFreq: ()
     val status = when { f.error.isNotEmpty() -> f.error; i == null -> "opening…"; f.scan.on -> "reading ${pct(f.scan)}%"; f.conv.on -> "converting ${pct(f.conv)}%"; else -> "read" }
     Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            Column(Modifier.weight(1f)) {
-                Text(f.name, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(status, color = if (f.error.isNotEmpty()) Palette.danger else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+            // one line: tap it to show or fold the facts and settings
+            val guess = i != null && i.rateFrom == From.GUESS
+            Text(buildAnnotatedString {
+                withStyle(SpanStyle(color = Palette.muted)) { append(if (f.open) "▾ " else "▸ ") }
+                withStyle(SpanStyle(color = accent, fontWeight = FontWeight.Bold)) { append(f.name) }
+                withStyle(SpanStyle(color = if (f.error.isNotEmpty()) Palette.danger else Palette.muted)) { append(" · $status") }
+                if (guess && !f.open) withStyle(SpanStyle(color = Palette.accent2, fontWeight = FontWeight.Bold)) { append(" · RATE GUESSED") }
+            }, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).clickable { f.open = !f.open }.padding(vertical = d.dp(4f)))
             ToggleBox("VIEW", false, accent, Modifier.fillMaxHeight(), dim = i == null) { if (i != null) AnFiles.openView(f.fid) }
             if (f.scan.on || f.conv.on) ToggleBox("STOP", false, accent, Modifier.fillMaxHeight()) { AnFiles.stop(f) }
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { AnFiles.close(f) }
         }
-        if (i != null) {
+        if (i != null && f.open) {
             // the facts, each with where it came from; a guessed rate stands out
             val facts = buildAnnotatedString {
                 val dim = SpanStyle(color = Palette.muted)
@@ -691,7 +712,7 @@ private fun FileBlock(f: OpenFile, accent: Color, onRate: () -> Unit, onFreq: ()
                 append(" · " + fmtTime(i.nSamples / i.rate) + if (i.annotations.isNotEmpty()) " · ${i.annotations.size} marked" else "")
             }
             Text(facts, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f))
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
+            WrapRow(gap = d.dp(6f)) {
                 if (i.kind == SourceKind.IQ && i.container != "SigMF" && !i.container.startsWith("WAV")) {
                     val opts = listOf("LAYOUT: AUTO") + RAW_FORMATS.map { it.label.uppercase(Locale.US) }
                     PickBox(f.opts.fmt?.label?.uppercase(Locale.US) ?: "LAYOUT: AUTO", accent, opts, Modifier.fillMaxHeight()) { k ->
@@ -746,8 +767,9 @@ internal fun FileViewDialog(accent: Color) {
                 ToggleBox("ANALYZE", AnFiles.sel != null, accent, Modifier.fillMaxHeight(), dim = AnFiles.sel == null) { if (AnFiles.sel != null) AnFiles.analyze(ctx) }
                 ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { AnFiles.closeView() }
             }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
-                SegBar(FV_TOOLS, AnFiles.tool, accent, Modifier.weight(1f)) { AnFiles.tool = it }
+            // the four tools at a width that fits MEASURE; on a phone CLEAR wraps under them
+            WrapRow(gap = d.dp(6f)) {
+                SegBar(FV_TOOLS, AnFiles.tool, accent, Modifier.width(d.dp(400f))) { AnFiles.tool = it }
                 ToggleBox("CLEAR", false, accent, Modifier.fillMaxHeight()) { AnFiles.curA = null; AnFiles.curB = null; AnFiles.grid = null; AnFiles.sel = null; AnFiles.request(0) }
             }
             // the spectrogram, its hide button and its zoom row on it
@@ -785,7 +807,7 @@ internal fun FileViewDialog(accent: Color) {
                     }
                 }
             }
-            Text("SELECT, drag a box over a signal, then ANALYZE reads it as a burst · MEASURE, tap for cursor A, again for B · GRID, drag across one symbol, then drag a line to fit · + and − zoom time, F+ and F− frequency (or pinch, the wheel, Alt+wheel, Shift+wheel to pan) · PAN, drag, or two fingers",
+            Text(fileViewHelp(touch = true),
                 color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
     }
