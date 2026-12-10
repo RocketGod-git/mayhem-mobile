@@ -12701,7 +12701,7 @@ function initShell(): void {
   bindHs($('appbar').parentElement!);
   $('nav-home').onclick = () => { closeSettings(); if (state.app) open(null); };
   $('nav-settings').onclick = () => (settingsOpen() ? closeSettings() : openSettings());
-  $('nav-radio').onclick = () => (radioPanelOpen() ? closeRadioPanel() : openRadioPanel());
+  $('nav-chat').onclick = toggleChatPanel;
   $('radio-close').onclick = closeRadioPanel;
   $('radiomodal').onclick = (e) => { if (e.target === $('radiomodal')) closeRadioPanel(); };
   $('bar-gear').onclick = () => (settingsOpen() ? closeSettings() : openSettings());
@@ -12885,6 +12885,9 @@ async function drawRadioList(): Promise<void> {
     setTimeout(() => { if (radioPanelOpen()) void drawRadioList(); }, 300);
   };
 }
+/** Chat (header CHAT) is its own module, loaded on first use. RADIO stays in Settings and on the gain pill. */
+const chatUi = () => import('./chat-ui.js');
+function toggleChatPanel(): void { closeSettings(); closeRadioPanel(); void chatUi().then(m => m.toggleChat()); }
 function openRadioPanel(): void {
   closeSettings();
   $('radiomodal').hidden = false;
@@ -13114,8 +13117,6 @@ function refreshShell(): void {
   placeFill(true);
   $('nav-home').classList.toggle('on', state.app === null && !setOn);
   $('nav-settings').classList.toggle('on', setOn);
-  $('nav-radio').classList.toggle('on', radioPanelOpen());
-  $('radio-btn').classList.toggle('on', radioPanelOpen());
   syncRadioPanel();
   $('home').classList.toggle('on', state.app === null && !setOn);
   $('settings-btn').classList.toggle('on', setOn);
@@ -13169,7 +13170,8 @@ function init(): void {
   $('brand').onclick = () => { closeSettings(); if (state.app) open(null); };
   $('faves-btn').onclick = () => showFaves(true);
   $('settings-btn').onclick = () => (settingsOpen() ? closeSettings() : openSettings());
-  $('radio-btn').onclick = () => (radioPanelOpen() ? closeRadioPanel() : openRadioPanel());
+  $('chat-btn').onclick = toggleChatPanel;
+  void chatUi().then(m => m.watchUnread()).catch(() => {});
   initShell();
   $('hint').onclick = () => hideHint();
   bindDesktop();

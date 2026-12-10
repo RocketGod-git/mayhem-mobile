@@ -50,6 +50,21 @@
                 android:resource="@xml/usb_device_filter" />
         </activity>
 
+        <!-- Chat: Sign in with Apple returns here (mayhemchat://apple#...) from the callback page in a Custom Tab. -->
+        <activity
+            android:name=".ChatAppleReturn"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mayhemchat" android:host="apple" />
+            </intent-filter>
+        </activity>
+
         <!-- Hands the shared log file to whichever app the user picks, without making it world-readable. -->
         <provider
             android:name="androidx.core.content.FileProvider"

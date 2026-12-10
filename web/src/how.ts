@@ -50,7 +50,7 @@ export const TIPS: [string, string][] = [
   ['Faves', 'Tap ☆ beside the digits to keep a frequency; FAVES in the top bar brings it back in its own app, as it was heard.'],
   ['Tuning', 'Press the waterfall and slide left or right: the guide and readout follow your finger, and the radio retunes when you lift it. Tap-and-release on a signal does the same.'],
   ['Mute', 'MUTE in the top bar silences Mayhem from any screen.'],
-  ['Gain', 'AGC sets the gain for you. To set it by hand, tap RADIO in the top bar from any app: gain, bias tee and everything else the radio can do. A HackRF starts at LNA 24 / VGA 24 with the amp off (the amp overloads strong FM); ADS-B uses Mayhem\'s LNA 32 / VGA 32 with the amp on.'],
+  ['Gain', 'AGC sets the gain for you. To set it by hand, tap the gain pill on any app\'s card, or RADIO in Settings: gain, bias tee and everything else the radio can do. A HackRF starts at LNA 24 / VGA 24 with the amp off (the amp overloads strong FM); ADS-B uses Mayhem\'s LNA 32 / VGA 32 with the amp on.'],
   ['Maps', 'ADS-B, AIS and APRS plot on OpenStreetMap; each map follows the traffic until you drag, and ⌖ re-arms it. Allow location so the map centers on you.'],
   ['Squelch and scan', 'Squelch gates audio against a tracked noise floor; SCAN in Audio hops your FAVES and holds where the squelch opens.'],
   ['Captures', 'Capture records signed 8-bit IQ with a .txt sidecar; download both for SDR#, GNU Radio or a drive.'],
