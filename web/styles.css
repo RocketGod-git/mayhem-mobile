@@ -3854,6 +3854,9 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .fw-act.warn { border-color: var(--accent2); }
 .fw-act:disabled { opacity: 0.4; cursor: default; }
 .fw-act:not(:disabled):hover { border-color: var(--accent); }
+.fw-netrf { border: 1px solid color-mix(in srgb, #ff3fd0 55%, var(--line)); border-radius: var(--r); padding: 10px 12px 12px; background: color-mix(in srgb, #ff3fd0 6%, var(--surface)); }
+.fw-netrf .sset-h { color: #ff6be0; }
+.fw-netrf .fw-act.primary { background: color-mix(in srgb, #ff3fd0 18%, var(--surface)); border-color: #ff3fd0; }
 .fw-stage { display: grid; grid-template-columns: 130px 1fr 46px; align-items: center; gap: 10px; padding: 6px 2px; font-size: 11px; letter-spacing: 1px; color: var(--muted); }
 .fw-stage i { display: block; height: 8px; border-radius: 4px; background: var(--panel); overflow: hidden; }
 .fw-stage em { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }

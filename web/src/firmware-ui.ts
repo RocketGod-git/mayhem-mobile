@@ -131,19 +131,23 @@ export class FirmwareUi {
     const ver = (c: Channel) => v ? v[c].version : '';
     const netrf = b && netrfOffered(b.kind);
     const act = (id: string, title: string, sub: string, dis = off, cls = '') => `<button class="fw-act ${cls}" data-fw="${id}" ${dis}><b>${title}</b><small>${sub}</small></button>`;
+    const netrfNote = !b ? 'Connect a HackRF to see what it can take.'
+      : netrf ? 'Our HackRF mode for iPhone over USB-C. Only the HackRF mode inside Mayhem changes; your Mayhem apps, settings and files stay as they are. Computers still see a normal HackRF.'
+      : 'NetRF supports the HackRF Pro today. HackRF One support is on the way.';
     return `${this.deviceHtml()}
-      <div class="sset"><div class="sset-h">VERSIONS</div><div class="panel about">
+      <div class="sset fw-netrf"><div class="sset-h">NETRF</div><div class="sset-note">${netrfNote}</div><div class="fw-acts">
+        ${act('netrf', 'INSTALL NETRF', 'into the Mayhem already on this HackRF', netrf ? off : 'disabled', 'primary')}
+        ${act('stable-netrf', `NETRF + MAYHEM STABLE${v ? ' ' + esc(ver('stable')) : ''}`, b?.kind === 'one' ? 'a HackRF One has 1 MB: stable plus NetRF may not fit, nightly does' : 'update Mayhem and add NetRF in one write', netrf ? off || (v ? '' : 'disabled') : 'disabled')}
+        ${act('nightly-netrf', `NETRF + MAYHEM NIGHTLY${v ? ' ' + esc(ver('nightly')) : ''}`, 'newest Mayhem with NetRF in one write', netrf ? off || (v ? '' : 'disabled') : 'disabled')}
+      </div></div>
+      <div class="sset"><div class="sset-h">MAYHEM FIRMWARE</div><div class="panel about">
         <div class="kv"><span>On the HackRF</span><span>${this.ident ? verLink(this.ident.version) : 'connect to see'}</span></div>
         <div class="kv"><span>Latest stable</span><span>${v ? verLink(v.stable.version) : esc(this.versionsErr || 'checking...')}</span></div>
         <div class="kv"><span>Latest nightly</span><span>${v ? verLink(v.nightly.version) : esc(this.versionsErr ? '' : 'checking...')}</span></div>
         ${this.versionsErr ? `<div class="fw-row"><button class="chip" data-fw="versions">TRY AGAIN</button><a class="chip" href="${RELEASES_URL}" target="_blank" rel="noopener">MAYHEM RELEASES</a></div>` : ''}
-      </div></div>
-      <div class="sset"><div class="sset-h">UPDATE</div><div class="fw-acts">
-        ${act('stable', `UPDATE TO STABLE${v ? ' ' + esc(ver('stable')) : ''}`, 'the latest Mayhem release', off || (v ? '' : 'disabled'), 'primary')}
+      </div><div class="sset-note">Official PortaPack Mayhem, as released. These do not add NetRF.</div><div class="fw-acts">
+        ${act('stable', `UPDATE TO STABLE${v ? ' ' + esc(ver('stable')) : ''}`, 'the latest Mayhem release', off || (v ? '' : 'disabled'))}
         ${act('nightly', `UPDATE TO NIGHTLY${v ? ' ' + esc(ver('nightly')) : ''}`, 'newest features, less tested', off || (v ? '' : 'disabled'))}
-        ${netrf ? act('netrf', 'INSTALL NETRF', 'into the Mayhem already on it: only HackRF mode changes') : ''}
-        ${netrf ? act('stable-netrf', 'STABLE WITH NETRF', 'update and NetRF in one write', off || (v ? '' : 'disabled')) : ''}
-        ${netrf ? act('nightly-netrf', 'NIGHTLY WITH NETRF', 'update and NetRF in one write', off || (v ? '' : 'disabled')) : ''}
         ${act('file', 'FLASH A FILE', 'a Mayhem .bin or .ppfw.tar from the releases page')}
       </div></div>
       <div class="sset"><div class="sset-h">BACKUP</div><div class="fw-acts">

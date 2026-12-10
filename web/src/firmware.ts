@@ -42,7 +42,7 @@ export const PRO_FPGA_OFFSET = 0x380000;
 
 // ---- NetRF per board ------------------------------------------------------------------------------------------------
 /** The HackRF One build of NetRF exists but has not been tested on hardware yet. */
-export const NETRF_ONE_ENABLED = false;
+export const NETRF_ONE_ENABLED = true; // bench-verified 2026-12-10 on a HackRF One R10 (H4M): boots, stock HackRF to a PC, 9.7 Msps
 /** The NetRF HRF1 chunk for each board, under assets/firmware/. */
 export const NETRF_CHUNK: Readonly<Record<BoardKind, string>> = { pro: 'netrf_hrf1_pro.chunk', one: 'netrf_hrf1_one.chunk' };
 export const netrfOffered = (kind: BoardKind): boolean => kind === 'pro' || (kind === 'one' && NETRF_ONE_ENABLED);
@@ -184,12 +184,19 @@ export async function identify(f: HackRfFlasher, usb?: { deviceVersionMajor?: nu
   if (!board) return { boardId, board: null, version, netrfRunning, reason: `Board id ${boardId} is not a HackRF One or HackRF Pro, so this tool will not write to it. PortaRF owners, please use hackrf.app.` };
   if (!(await f.answersAt(board.flash))) return { boardId, board: null, version, netrfRunning, reason: `The flash did not answer at ${board.flash / MB} MB, which a ${board.name} should. Nothing will be written. Unplug it, plug it back in and try again.` };
   if (board.kind === 'one' && PROBE_BEYOND_ONE) {
-    let beyond = false;
-    try { beyond = await f.answersAt(2 * MB); }
-    catch { return { boardId, board: null, version, netrfRunning, reason: 'The board stopped answering while its flash size was checked. Unplug it, plug it back in and try again. Nothing was written.' }; }
-    // the refused read must not have upset it
+    // A 1 MB chip answers past 1 MB too: its addresses wrap, so 0x100000 reads the same bytes as 0x0 (measured on a
+    // HackRF One with Mayhem n_260609). Only a second megabyte that differs from the first means a bigger flash.
+    let bigger = false;
+    try {
+      for (const at of [0, 0x10000, 0x80000]) {
+        const lo = await f.read(at, 255);
+        let hi: Uint8Array;
+        try { hi = await f.read(MB + at, 255); } catch (e) { if (e instanceof UsbTimeout) throw e; break; }
+        if (lo.some((x, i) => x !== hi[i])) { bigger = true; break; }
+      }
+    } catch { return { boardId, board: null, version, netrfRunning, reason: 'The board stopped answering while its flash size was checked. Unplug it, plug it back in and try again. Nothing was written.' }; }
     await f.boardId();
-    if (beyond) return { boardId, board: null, version, netrfRunning, reason: 'This board has more than 1 MB of flash, so it is not a plain HackRF One (a PortaRF, perhaps). Nothing will be written. PortaRF owners, please use hackrf.app.' };
+    if (bigger) return { boardId, board: null, version, netrfRunning, reason: 'This board has more than 1 MB of flash, so it is not a plain HackRF One (a PortaRF, perhaps). Nothing will be written. PortaRF owners, please use hackrf.app.' };
   }
   return { boardId, board, version, netrfRunning };
 }
