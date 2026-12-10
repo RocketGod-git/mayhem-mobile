@@ -65,6 +65,8 @@ export interface TgPrefs {
   desKey?: string; desKid?: number;
 }
 export const AUDIO_CAP_S = 120;
+/** While REC is on a call's audio is kept up to this long (30 minutes), not cut at the replay cap. */
+export const REC_CAP_S = 1_800;
 /** Frames held while a call's security is not yet known (360 ms); past that a call nothing marked encrypted plays. */
 export const HOLD_FRAMES = 18;
 /**
@@ -77,11 +79,12 @@ export const quietRank = (c: Pick<CallRow, 'encrypted' | 'sec'>) => c.encrypted 
 const CALLS_KEPT = 200, AUDIO_CALLS = 30;
 const QUIET_HEARD_MS = 1_200, QUIET_GRANT_MS = 3_000, TRAIL_MS = 2_000, ID_AFTER_MS = 15_000;
 /**
- * How long the call heard keeps the audio with no speech frame: P25 Phase 1 hands over nine frames an LDU (180 ms), so
- * one lost LDU must not cost it; Phase 2 and DMR bring frames every 60 ms. Past this a call with speech takes over, so
- * a call that holds the channel with silence, or frames that all fail, never keeps NOW PLAYING quiet.
+ * How long the call heard keeps the audio with no frame at all: P25 Phase 1 hands over nine frames an LDU (180 ms), so
+ * a fade of several LDUs on weak simulcast must not cost it; Phase 2 and DMR bring frames every 60 ms. Any frame of the
+ * call heard keeps it, speech, silence between words or a frame past its codes alike: a pause or a weak stretch never
+ * hands the audio to another call. Past this with no frame a call with speech takes over.
  */
-export const liveMs = (c: { proto: string; tdma: boolean }) => c.proto === 'P25' && !c.tdma ? 600 : 360;
+export const liveMs = (c: { proto: string; tdma: boolean }) => c.proto === 'P25' && !c.tdma ? 1_500 : 1_200;
 /**
  * The P25 Phase 1 message-indicator update LFSR (TIA-102.AAAD; matches OP25 cycle_p25_mi and DSD-FME LFSRP):
  * C(x) = x^64 + x^62 + x^46 + x^38 + x^27 + x^15 + 1, clocked 64 times. Advances the 64-bit DES-OFB IV (the first 8
@@ -118,6 +121,12 @@ export class CallTracker {
   onAudio: ((pcm: Float32Array, call: CallRow) => void) | null = null;
   /** The call being heard went off the air or out of hearing (so its audio can fade out instead of stopping dead). */
   onEnd: ((call: CallRow) => void) | null = null;
+  /**
+   * REC: every call is handed to [onDone] when it ends, with its whole audio (8 kHz, up to [REC_CAP_S]) or null. Calls
+   * outside the lock are not. Its audio kept in memory for replay goes back to [AUDIO_CAP_S] once handed over.
+   */
+  rec = false;
+  onDone: ((call: CallRow, pcm: Float32Array | null) => void) | null = null;
   constructor(private readonly now: () => number) {}
 
   tgKey = (c: { sys: string; tg: number; group: boolean; src?: number }) => c.group ? `${c.sys}/${c.tg}` : `${c.sys}/u${c.tg}`;
@@ -148,7 +157,8 @@ export class CallTracker {
     let ended = 0;
     for (let i = 0; i < this.calls.length; i++) if (!this.calls[i].onAir && ++ended > CALLS_KEPT) { this.calls.splice(i, 1); i--; }
     let withAudio = 0;
-    for (const c of this.calls) if (c.pcmN && ++withAudio > AUDIO_CALLS) { c.pcm = []; c.pcmN = 0; }
+    // a call still on the air keeps its audio while REC is on: it is recorded when it ends
+    for (const c of this.calls) if (c.pcmN && ++withAudio > AUDIO_CALLS && !(this.rec && c.onAir)) { c.pcm = []; c.pcmN = 0; }
   }
 
   /** A voice grant (or grant update) on the control channel. */
@@ -164,8 +174,9 @@ export class CallTracker {
         c = v;
       }
     }
-    // grant updates trail a call for a moment after its terminator: they do not open it again
-    if (!c && this.calls.some(x => x.kind === 'call' && !x.onAir && x.end === 'terminator' && now - x.endMs < TRAIL_MS && x.sys === g.sys && x.tg === g.tg && (!g.hz || !x.hz || gridKey(x.hz) === gridKey(g.hz)))) return null;
+    // grant updates trail a call for a moment after its terminator: they do not open it again. A grant naming another
+    // talker is the reply, often on the same channel: it opens a new call
+    if (!c && this.calls.some(x => x.kind === 'call' && !x.onAir && x.end === 'terminator' && now - x.endMs < TRAIL_MS && x.sys === g.sys && x.tg === g.tg && (!g.src || !x.src || x.src === g.src) && (!g.hz || !x.hz || gridKey(x.hz) === gridKey(g.hz)))) return null;
     const codec = codecOf(g.proto, g.tdma, g.efr, g.provoice);
     if (!c) c = this.create({ ...g, codec }, now);
     c.tg = g.tg || c.tg; c.group = g.group; c.sys = g.sys || c.sys; if (g.hz) { c.hz = g.hz; c.slot = g.slot; } c.tdma = g.tdma; c.codec = codec;
@@ -214,13 +225,13 @@ export class CallTracker {
    * them. A call is ENCRYPTED only when the radio says so positively:
    *  - P25: an encryption sync (LDU2) or header that passed its Reed-Solomon check with an ALGID other than 0x80.
    *    ALGID 0x80 is clear, whatever else was said. A grant or link control marked protected, with no sync to
-   *    confirm it, is only "protected?": the call plays, and goes quiet the moment a sync says encrypted.
+   *    confirm it, is only "protected?": its frames wait for the sync, and play from the start if it says clear.
    *  - DMR: the link control's privacy bit (Reed-Solomon checked), the privacy indicator header (CRC checked) or the
    *    EMB privacy bit (its (16,7) check).
    * Frames that fail their codes, or a call with nothing readable, never make a call encrypted.
    */
   security(c: Call, s: { enc: boolean; from: string; algId?: number; keyId?: number; mi?: string; pi?: string }): void {
-    const said = c.said, sync = s.from === 'LDU2' || s.from === 'HDU' || s.from === 'MAC' || s.from === 'ESS';
+    const said = c.said, sync = s.from === 'LDU2' || s.from === 'HDU' || s.from === 'MAC' || s.from === 'ESS', hinted = c.protectedHint;
     if (c.tdma && c.tg && !said.history && this.encTgs.has(this.tgKey(c))) said.history = true;
     if (sync && s.algId !== undefined && s.algId >= 0) { said.syncs.push(s.algId); if (said.syncs.length > 2) said.syncs.shift(); c.algId = s.algId; c.keyId = s.keyId ?? c.keyId; if (s.mi !== undefined) c.mi = s.mi; said.from = s.from; }
     else if (s.from === 'grant') said.grant = s.enc ? 1 : (said.grant === 1 ? 1 : 0);
@@ -267,7 +278,7 @@ export class CallTracker {
     if (sec === 'enc' && sync && c.tg) this.encTgs.set(this.tgKey(c), this.now());
     c.sec = sec; c.secFrom = sec === 'unknown' ? c.secFrom : from; c.encrypted = sec === 'enc';
     if (sec === 'enc') { c.held = []; c.wait = []; if (this.playing === c.key) { this.playing = ''; this.onEnd?.(c); } }
-    else if (sec === 'clear' && was !== 'clear') this.release(c);
+    else if (sec === 'clear' && (was !== 'clear' || (hinted && !c.protectedHint))) this.release(c);
   }
   /** The call's vocoder, before any of its frames were decoded (an NXDN call that turns out to be EFR). */
   setCodec(c: CallRow, codec: CodecId): void { const x = c as Call; if (x.codec !== codec && !x.codecInst) { x.codec = codec; x.held = []; } }
@@ -292,11 +303,12 @@ export class CallTracker {
   place(c: CallRow, pos: CallPos | null): void { if (pos) (c as Call).pos = pos; }
   /**
    * Vocoder frames of a call: decoded where a codec is registered and the call is in the clear. Until something on
-   * the air says whether the call is encrypted its frames wait (at most [HOLD_FRAMES]).
+   * the air says whether the call is encrypted its frames wait (at most [HOLD_FRAMES]). A call marked protected with no
+   * encryption sync yet waits the same way: its frames play once a sync says clear, never as encrypted babble.
    */
   frames(c: Call, frames: Uint8Array[]): void {
     if (c.encrypted || c.muted || c.outside) return;
-    if (c.sec === 'unknown') {
+    if (c.sec === 'unknown' || c.protectedHint) {
       c.held.push(...frames);
       // nothing checked on the air has named the call yet (no grant, no link control, no EMB that passed its check):
       // it waits, its oldest frames going first. A false DMR detection or a channel of noise never takes the audio.
@@ -322,8 +334,8 @@ export class CallTracker {
       }
       const pcm = k.decode(f); if (!pcm) continue;
       if (k.bad) c.badFrames++;
-      // only a frame that came through its codes and carries speech counts as audio: a weak call's muted and repeated
-      // frames, and a keyed radio's silence frames, neither take the audio nor keep it
+      // only a frame that came through its codes and carries speech takes the audio: a weak call's muted and repeated
+      // frames, and a keyed radio's silence frames, never do (the call heard is kept by any frame of its own)
       this.play(c, pcm, !k.bad && !k.silent, now);
     }
   }
@@ -356,11 +368,11 @@ export class CallTracker {
   /** 20 ms of decoded audio of a call: kept with it, and heard when the call is the one playing. */
   private play(c: Call, pcm: Float32Array, good: boolean, now: number): void {
     c.decoded++;
-    if (c.pcmN < AUDIO_CAP_S * 8000) { c.pcm.push(pcm); c.pcmN += pcm.length; c.audioMs = Math.round(c.pcmN / 8); }
+    if (c.pcmN < (this.rec ? REC_CAP_S : AUDIO_CAP_S) * 8000) { c.pcm.push(pcm); c.pcmN += pcm.length; c.audioMs = Math.round(c.pcmN / 8); }
     let e = 0; for (let i = 0; i < pcm.length; i++) e += pcm[i] * pcm[i];
     const db = 10 * Math.log10(e / pcm.length + 1e-9);
     c.audioDb = c.audioDb ? c.audioDb + 0.3 * (db - c.audioDb) : db;
-    if (good) c.audioAt = now;
+    if (good || this.playing === c.key) c.audioAt = now;
     if (this.playing === c.key) { this.onAudio?.(pcm, c); return; }
     const r = good ? this.choose(c, now) : c.wait.length ? 'wait' : 'no';
     if (r === 'yes') { for (const w of c.wait) this.onAudio?.(w, c); c.wait = []; this.onAudio?.(pcm, c); }
@@ -382,7 +394,8 @@ export class CallTracker {
   /**
    * Whether [c] is the call heard: it is when nothing else is, and it takes over for priority or emergency. The call
    * heard keeps the audio while it is on the air (its terminator, or 1.2 s with no voice frame, ends it) and has
-   * brought speech within [liveMs]: a lost LDU or a frame that failed its codes does not hand it to another call.
+   * brought a frame within [liveMs]: lost LDUs, frames that failed their codes and silence between words do not hand it
+   * to another call.
    */
   private choose(c: Call, now: number): 'yes' | 'no' | 'wait' {
     if (this.playing === c.key) return 'yes';
@@ -425,6 +438,7 @@ export class CallTracker {
     c.onAir = false; c.endMs = now; c.end = why; c.codecInst = null; c.held = [];
     // the conversation's window runs from the call's last voice (a call that went quiet ends 1.2 s after it)
     if (this.playing === c.key) { this.playing = ''; this.lastHeard = { sys: c.sys, tg: c.tg, group: c.group, ms: Math.min(now, c.voiceAt || now) }; this.onEnd?.(c); }
+    if (this.rec && this.onDone && c.kind === 'call' && !c.outside && (c.tg || c.pcmN)) this.recDone(c);
     this.trim();
   }
   /** Calls go off the air when nothing has kept them alive. [level] reads the carrier level for a frequency. */
@@ -452,18 +466,37 @@ export class CallTracker {
   ranked(): Call[] {
     return this.calls.filter(c => c.onAir).sort((a, b) => Number(a.outside) - Number(b.outside) || Number(a.muted) - Number(b.muted) || Number(a.encrypted) - Number(b.encrypted) || Number(b.prio) - Number(a.prio) || Number(b.emergency) - Number(a.emergency) || b.startMs - a.startMs);
   }
-  /** The call a single-channel receiver should go to: the best one outside [inSpan] that is not muted or locked out. */
-  followTarget(inSpan: (hz: number) => boolean, worth: (c: CallRow) => boolean = () => true): Call | null {
-    return this.ranked().find(c => !c.muted && !c.outside && !c.encrypted && c.hz > 0 && !inSpan(c.hz) && worth(c)) ?? null;
+  /**
+   * The call a single-channel receiver should go to: the best one outside [inSpan] that is not muted or locked out.
+   * None while the call heard is on the air inside the span (a scanner never retunes away from a conversation), and
+   * for [CONVERSATION_MS] after it ended none but its own talkgroup's next call (the reply).
+   */
+  followTarget(inSpan: (hz: number) => boolean, worth: (c: CallRow) => boolean = () => true, now = this.now()): Call | null {
+    const cur = this.playing ? this.calls.find(x => x.key === this.playing) : undefined;
+    if (cur?.onAir && cur.hz > 0 && inSpan(cur.hz)) return null;
+    const h = this.lastHeard, hang = !cur?.onAir && !!h && now - h.ms < CONVERSATION_MS;
+    return this.ranked().find(c => !c.muted && !c.outside && !c.encrypted && c.hz > 0 && !inSpan(c.hz) && worth(c)
+      && (!hang || (c.tg === h!.tg && c.group === h!.group && (!c.sys || !h!.sys || c.sys === h!.sys)))) ?? null;
   }
   audioOf(key: string): Float32Array | null {
     const c = this.calls.find(x => x.key === key); if (!c || !c.pcmN) return null;
     const out = new Float32Array(c.pcmN); let p = 0; for (const b of c.pcm) { out.set(b, p); p += b.length; }
     return out;
   }
+  /** A call as the page sees it: its fields without the receiver's working state. */
+  private row({ grantMs: _g, voiceAt: _v, audioAt: _a, pcm: _p, pcmN: _n, codecInst: _k, held: _h, hint: _t, said: _s, wait: _w, ...r }: Call): CallRow {
+    return { ...r, srcs: [...r.srcs], pos: r.pos ? { ...r.pos } : null };
+  }
   rows(n = 80): CallRow[] {
     const on = this.ranked(), off = this.calls.filter(c => !c.onAir).slice(0, n);
-    return [...on, ...off].map(({ grantMs: _g, voiceAt: _v, audioAt: _a, pcm: _p, pcmN: _n, codecInst: _k, held: _h, hint: _t, said: _s, wait: _w, ...r }) => ({ ...r, srcs: [...r.srcs], pos: r.pos ? { ...r.pos } : null }));
+    return [...on, ...off].map(c => this.row(c));
+  }
+  /** A call that ended while REC is on: handed over with its audio, then its audio in memory cut back to the replay cap. */
+  private recDone(c: Call): void {
+    const pcm = c.encrypted ? null : this.audioOf(c.key);
+    this.onDone?.(this.row(c), pcm);
+    const cap = AUDIO_CAP_S * 8000;
+    if (c.pcmN > cap) { let n = 0, i = 0; while (i < c.pcm.length && n + c.pcm[i].length <= cap) n += c.pcm[i++].length; c.pcm.length = i; c.pcmN = n; c.audioMs = Math.round(n / 8); }
   }
   clear(): void { this.calls.length = 0; this.playing = ''; }
 }

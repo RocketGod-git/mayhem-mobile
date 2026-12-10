@@ -6,7 +6,8 @@
  * band is judged by how much clear voice it carries a minute, and a short look can show a busier one. Encrypted calls, calls with no talkgroup and calls with no audio
  * count for nothing, and so does a control channel by itself.
  *  - A fresh start surveys every window once (25 s where something decodes, 6 s where nothing does, a clear call heard
- *    to its end up to 40 s), with the scores held still, then holds the best window.
+ *    to its end), with the scores held still, then holds the best window.
+ *  - It never leaves a window while a clear call plays there, nor within [AUTO_HANG_MS] after one ended (the reply).
  *  - Scores are saved with the systems and come back decayed by their age: a reload with a known best window starts
  *    on it and skips the survey.
  *  - While holding, it steps away for a short look only when nothing clear has played for a while, and comes back.
@@ -29,8 +30,10 @@ export const AUTO_QUIET_MS = 15_000;
 /** A look at another window lasts this long (longer while clear speech plays there). */
 export const AUTO_LOOK_MS = 6_000;
 /** Looks are this far apart: rarely once many systems are known. */
-/** Survey dwell: where nothing decodes, where something does, and the most a clear call can keep it. */
+/** Survey dwell: where nothing decodes, where something does; the third (40 s) no longer cuts a clear call that plays on. */
 export const AUTO_SURVEY_MS = [6_000, 25_000, 40_000] as const;
+/** After the clear call heard ends, the window is kept this long for the reply (the calls' conversation window). */
+export const AUTO_HANG_MS = 2_000;
 /** A window takes over the held one when its score is this many times the held score. */
 export const AUTO_SWITCH = 1.5;
 /** Saved scores: what [FleetAuto.save] gives and the constructor takes back. */
@@ -38,6 +41,20 @@ export interface AutoSaved { scores: number[]; listen?: number[]; ms: number }
 /** Listening time a window's density is taken over, at the least (seconds): a short look cannot look too good. */
 export const AUTO_MIN_LISTEN_S = 20;
 export const autoLookEvery = (systems: number) => systems >= 5 ? 300_000 : systems >= 2 ? 120_000 : 60_000;
+/**
+ * One receiver following a call outside the span: its channel this long with nothing on the air, and the radio goes
+ * home. A fade that ends the call row, or the gap before a reply, does not.
+ */
+export const FOLLOW_QUIET_MS = 3_000;
+/**
+ * Whether the radio stays on a followed voice channel: while any call is on the air on it, and for [FOLLOW_QUIET_MS]
+ * after it went quiet (a fade that ended the call row, or the gap before a reply). [f.quietAt] keeps when it went quiet.
+ */
+export function followStays(f: { hz: number; quietAt: number }, calls: { onAir: boolean; hz: number }[], now: number): boolean {
+  if (calls.some(x => x.onAir && x.hz > 0 && Math.abs(x.hz - f.hz) < 3_200)) { f.quietAt = 0; return true; }
+  if (!f.quietAt) f.quietAt = now;
+  return now - f.quietAt <= FOLLOW_QUIET_MS;
+}
 
 export class FleetAuto {
   idx = 0;
@@ -139,12 +156,14 @@ export class FleetAuto {
     if (this.counted.size > 400) for (const k of [...this.counted].slice(0, 200)) this.counted.delete(k);
     const clear = this.clearPlaying(v);
     if (clear) this.lastClear = now;
+    // a clear call playing, or just ended with its reply maybe to come: the receiver does not leave this window
+    const busy = clear || (this.lastClear > 0 && now - this.lastClear < AUTO_HANG_MS);
     if (this.windows < 2) return null;
     const go = (i: number): number | null => { this.enter = now; this.found = false; if (i === this.idx) return null; this.idx = i; return i; };
     if (this.mode === 'survey') {
       if ((v.controlLive || gained) && !this.found) { this.found = true; this.until = Math.max(this.until, this.enter + AUTO_SURVEY_MS[1]); }
-      if (clear) this.until = Math.min(Math.max(this.until, now + 1_000), this.enter + AUTO_SURVEY_MS[2]);
-      if (now < this.until) return null;
+      if (clear) this.until = Math.max(this.until, now + 1_000);
+      if (now < this.until || busy) return null;
       this.surveyed.add(this.idx);
       const next = [...Array(this.windows).keys()].map(k => (this.idx + 1 + k) % this.windows).find(i => !this.surveyed.has(i));
       if (next !== undefined) { this.until = now + AUTO_SURVEY_MS[0]; return go(next); }
@@ -156,7 +175,7 @@ export class FleetAuto {
     }
     if (this.mode === 'look') {
       if (clear) { this.until = Math.max(this.until, now + 1_000); return null; }
-      if (now < this.until) return null;
+      if (now < this.until || busy) return null;
       this.mode = 'hold'; this.lastLook = now;
       const b = this.choose(); if (b >= 0) this.held = b;
       return this.held >= 0 ? go(this.held) : null;
@@ -165,8 +184,8 @@ export class FleetAuto {
     if (want >= 0) {
       this.mode = 'hold';
       if (this.idx !== want) {
-        // the call being heard finishes first
-        if (clear) return null;
+        // the call being heard finishes first, and its reply
+        if (busy) return null;
         this.held = want; return go(want);
       }
       this.held = want;
@@ -183,7 +202,7 @@ export class FleetAuto {
     this.mode = 'scan';
     if (v.controlLive && !this.found) { this.found = true; this.until = Math.max(this.until, now + 25_000); }
     if (clear) this.until = Math.max(this.until, now + 1_000);
-    if (now < this.until) return null;
+    if (now < this.until || busy) return null;
     this.until = now + AUTO_SURVEY_MS[0];
     return go((this.idx + 1) % this.windows);
   }

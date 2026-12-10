@@ -554,9 +554,18 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
     /** Plays a call's kept audio again (through its own fader), on [out]. */
     fun replay(key: String, out: (FloatArray) -> Unit) {
         val pcm = synchronized(this) { calls.audioOf(key) } ?: return
-        val f = AudioFader(); var i = 0
-        while (i < pcm.size) { for (b in f.push(pcm.copyOfRange(i, min(pcm.size, i + 1600)), "replay", audioGain)) out(b); i += 1600 }
-        f.tail()?.let(out)
+        replayPcm(pcm) { out(it); true }
+    }
+    /** Plays 8 kHz audio (a kept call, a recorded one) through its own fader on [out]; [out] returning false stops it. */
+    fun replayPcm(pcm: FloatArray, out: (FloatArray) -> Boolean) = replayBlocks(sequenceOf(pcm), out)
+    /** The same, for audio read a block at a time (a long recording is never held whole), through one fader. */
+    fun replayBlocks(blocks: Sequence<FloatArray>, out: (FloatArray) -> Boolean) {
+        val f = AudioFader()
+        for (pcm in blocks) {
+            var i = 0
+            while (i < pcm.size) { for (b in f.push(pcm.copyOfRange(i, min(pcm.size, i + 1600)), "replay", audioGain)) if (!out(b)) return; i += 1600 }
+        }
+        f.tail()?.let { out(it) }
     }
 
     @Synchronized override fun reset(rate: Int) {

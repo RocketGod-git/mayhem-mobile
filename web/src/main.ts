@@ -41,7 +41,7 @@ import { classifyNotable, NOTABLE_CAT, type NotableHit, type NotableCat } from '
 import type { Vessel } from './dsp/ais.js';
 import type { AprsStation } from './dsp/aprs.js';
 import { aprsSymbolName } from './aprs-info.js';
-import { FleetAuto, type AutoSaved } from './dsp/fleet/auto.js';
+import { FleetAuto, AUTO_HANG_MS, followStays, type AutoSaved } from './dsp/fleet/auto.js';
 import { hpWindows } from './dsp/hamplus/plan.js';
 import { fleetBandsFor, fleetBandAt, inHamBand, FLEET_BANDS_NA, type FleetBand } from './dsp/fleet/bands.js';
 import { HP_CAP_MS, HpScan } from './dsp/hamplus/scan.js';
@@ -58,6 +58,9 @@ import { GMRS_RATE, MURS_RATE, NARROW_RATE, centerOf as gmrsCenter, type GmrsBan
 import { GMRS_NAMER, gmrsBandsHtml, gmrsBoardHtml, gmrsCallsHtml, gmrsCardHtml, gmrsChanTitle, gmrsHeadHtml, gmrsHeatHtml, gmrsListenHtml, gmrsLogHtml, gmrsTilesHtml } from './gmrs-ui.js';
 import { secText, SEC_FROM, posText, onAirOrder, nowPlaying, callWho, unnamedQuiet, trackStats, sparkSvg, tgTiles, followTap, listenText, protoLabel, activityBuckets, encShare, agoShort, distBearing as flDistBearing, distText, tgText, chanWord } from './dsp/fleet/view.js';
 import { enteredPlan } from './dsp/fleet/smartnet.js';
+import { NAMES_KEY, mergeNames, namesFrom, parseTgCsv, setTgName, tgLabel, tgName as tgNameOf, type TgNames } from './dsp/fleet/names.js';
+import { REC_KEY, crc32, recCsv, recFileNames, recFloat, recHeader, recNoAudio, recPcm16, recRow, recStamp, wavBytes, wavPcm, zipParts, type RecRow, type ZipFile } from './dsp/fleet/rec.js';
+import { RecFull, recRows, recSave, recWav, recWavBlob, recWipe } from './dispatch-rec.js';
 import { clampPpm, measurePlan, ppmAfter, PPM_MAX } from './dsp/ppm.js';
 import type { FleetSnap, CallRow as FleetCall, Lock as DispatchLock, TgPrefs, UnitReport as FleetUnitReport, SystemRow as FleetSystem, SiteRow as FleetSite, CarrierRow as FleetCarrier, GrantRow as FleetGrant } from './dsp/fleet/fleet.js';
 import { tea1InitKeyRegister } from './tea1.js';
@@ -3238,7 +3241,7 @@ function logEdit(id: string): void {
   renderLogForm();
 }
 function logDelete(id: string): void { const h = state.ham; h.log.entries = h.log.entries.filter(e => e.id !== id); saveLog(); if (h.log.editing === id) { h.log.editing = ''; renderLogForm(); } logRefreshList(); }
-function download(name: string, text: string, type = 'text/plain'): void { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+function download(name: string, text: BlobPart | BlobPart[], type = 'text/plain'): void { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(Array.isArray(text) ? text : [text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
 function logRefreshList(): void {
   const h = state.ham, list = q('#log-list'), stats = q('#log-stats'); if (!list) return;
   const e = h.log.entries;
@@ -5893,23 +5896,181 @@ function loadFleetForce(): { hz: number; proto: string } | null {
 }
 /** One color per system, used on the cards, the map, the feed and the frequency list. */
 const FLEET_COLORS = ['#4c8dff', '#ffaf00', '#3ddc84', '#ff5bd2', '#00d5ff', '#ff7a45', '#b18cff', '#e8e14a', '#ff5b52', '#52ffb8'];
-type FleetView = 'tgs' | 'systems' | 'calls' | 'map' | 'grants' | 'freqs' | 'log';
-type FleetSel = { kind: 'unit' | 'tg' | 'sys' | 'car'; key: string } | null;
+type FleetView = 'tgs' | 'systems' | 'calls' | 'map' | 'grants' | 'freqs' | 'log' | 'rec';
+type FleetSel = { kind: 'unit' | 'tg' | 'sys' | 'car' | 'rec'; key: string } | null;
 const fleetUi = {
   snap: null as FleetSnap | null, view: 'tgs' as FleetView, band: loadFleetBands(), span: 8_000_000, sel: null as FleetSel,
   unit: null as { key: string; reports: FleetUnitReport[]; trail: [number, number, number][]; offArea: number } | null,
   windows: [] as { band: string; hz: number }[], idx: 0, dwellEnd: 0, found: false, timer: 0, scanTimer: 0, drawn: 0, pending: 0, full: false, hold: false, wired: false,
-  prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(), audioOn: true, gain: 0.8, following: null as { key: string; home: number; until: number } | null,
+  prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(), audioOn: true, gain: 0.8, following: null as { key: string; hz: number; home: number; until: number; quietAt: number } | null,
   lock: loadDispatchLock(), force: loadFleetForce() as { hz: number; proto: string } | null, vu: { key: '', db: -90 },
   ...loadFleetKeys(),
   /** Captured encrypted TETRA slots ready for the manual TEA1 key sieve, and the live sieve run. */
   tea1Ready: null as Tea1Slot[] | null,
   tea1: null as { running: boolean; pct: number; etaSec: number; cores: number; found: number; failed: boolean } | null,
   /** A short look at a band where a position-reporting system lives, and when the last one was. */
-  visit: null as { home: number; until: number; sys: string } | null, lastVisit: Date.now() - 60_000, knownAt: 0,
+  visit: null as { home: number; until: number; sys: string; heardAt: number } | null, lastVisit: Date.now() - 60_000, knownAt: 0,
   /** The scan is paused by hand (the ‹ ❚❚ › buttons): the receiver stays on the window you put it on. */
   paused: false,
+  /** REC: every call kept when it ends (remembered on the device), the calls kept (newest first), and a note for the RECORDED header. */
+  rec: loadDispatchRec(), recRows: [] as RecRow[], recLoaded: false, recNote: '',
+  /** A short note in the now bar's status line while nothing plays (a names import, REC turning itself off): label, text, until. */
+  note: { label: '', text: '', until: 0 },
+  /** Talkgroup names, per system key (dsp/fleet/names.ts). */
+  names: loadTgNames(),
 };
+// ---- Dispatch REC and talkgroup names (dsp/fleet/rec.ts, dsp/fleet/names.ts, dispatch-rec.ts) ----------------------
+function loadDispatchRec(): boolean { try { return localStorage.getItem(REC_KEY) === '1'; } catch { return false; } }
+function loadTgNames(): TgNames { try { return namesFrom(JSON.parse(localStorage.getItem(NAMES_KEY) ?? 'null')); } catch { return {}; } }
+function saveTgNames(): void { try { localStorage.setItem(NAMES_KEY, JSON.stringify(fleetUi.names)); } catch { log('talkgroup names could not be saved, the device storage is full or blocked'); } }
+/** The name of a talkgroup (a group call's), or ''. */
+const flTgName = (sys: string, tg: number) => tgNameOf(fleetUi.names, sys, tg);
+/** A talkgroup as everything shows it: 'NAME · TG 1234' when it has a name, else 'TG 1234'. */
+const flTgLabel = (sys: string, tg: number) => tgLabel(flTgName(sys, tg), tgText(sys, tg));
+/** An attribute value: quotes too. */
+const escAttr = (v: string) => esc(v).replace(/"/g, '&quot;');
+/** REC on or off: remembered on the device, and the worker hands every call that ends to [dispatchRecCall]. */
+function dispatchRec(on: boolean): void {
+  fleetUi.rec = on;
+  try { localStorage.setItem(REC_KEY, on ? '1' : '0'); } catch { /* storage blocked */ }
+  worker?.postMessage({ type: 'fleet', cmd: 'rec', on });
+  if (on) fleetUi.recNote = '';
+  refreshFleet(true);
+}
+/** The recorded calls, read from storage once (the RECORDED tab shows when there are any). */
+function dispatchRecLoad(): void {
+  if (fleetUi.recLoaded) return;
+  fleetUi.recLoaded = true;
+  recRows().then(rows => { fleetUi.recRows = [...rows, ...fleetUi.recRows.filter(r => !rows.some(x => x.id === r.id))].sort((a, b) => b.startMs - a.startMs); refreshFleet(true); })
+    .catch(e => { fleetUi.recLoaded = false; dispatchNote('REC', `the recorded calls could not be read (${(e as Error)?.message ?? e})`); });
+}
+/** A note in Dispatch's status line (the now bar, while nothing plays) for a few seconds, and in the log. */
+function dispatchNote(label: string, text: string, ms = 5_000): void {
+  fleetUi.note = { label, text, until: Date.now() + ms };
+  log(`${label}: ${text}`);
+  refreshFleet(true);
+}
+/** The RECORDED list as last drawn: it is redrawn only when it changes. */
+let recDrawn = '';
+/** Writes are queued one after another, so a burst of calls ending together never races. */
+let recQueue: Promise<void> = Promise.resolve();
+/** A call that ended while REC is on: its row (with the names known now) and its audio as a WAV, kept in storage. */
+function dispatchRecCall(call: FleetCall, pcm: Float32Array | null): void {
+  const s = fleetUi.snap, sys = s?.systems.find(x => x.key === call.sys);
+  const unitAlias = call.src ? s?.units.find(u => u.key === `${call.sys}/${call.src}`)?.alias ?? '' : '';
+  const p16 = pcm && pcm.length && !call.encrypted ? recPcm16(pcm) : null, wav = p16 ? wavBytes(p16) : null;
+  const row = recRow(call, { system: sys ? fleetSysTitle(sys) : call.sys, tgName: call.group ? flTgName(call.sys, call.tg) : '', unitAlias, audioMs: p16 ? Math.round(p16.length / 8) : 0, bytes: wav?.length ?? 0 });
+  if (wav) row.crc = crc32(wav);
+  recQueue = recQueue.then(() => recSave(row, wav)).then(() => {
+    fleetUi.recRows = [row, ...fleetUi.recRows.filter(r => r.id !== row.id)];
+    refreshFleet();
+  }).catch(e => {
+    if (e instanceof RecFull) {
+      if (fleetUi.rec) dispatchRec(false);
+      fleetUi.recNote = 'REC turned off, this device is out of storage space. Export and clear to make room.';
+      dispatchNote('REC', 'turned off, this device is out of storage space', 15_000);
+    } else dispatchNote('REC', `a call could not be saved (${(e as Error)?.message ?? e})`);
+    refreshFleet(true);
+  });
+}
+/** The RECORDED tab shows only while REC is on or calls are kept. */
+const dispatchRecShown = () => fleetUi.rec || fleetUi.recRows.length > 0;
+/** A recorded call's time: the clock today, the date with it on other days. */
+function dispatchRecWhen(ms: number): string {
+  const d = new Date(ms), today = new Date().toDateString() === d.toDateString();
+  return today ? fleetClock(ms) : `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${fleetClock(ms).slice(0, 5)}`;
+}
+/** Who a recorded call was to: the talkgroup with the name it had then (or has now), or the unit called. */
+const dispatchRecWho = (r: RecRow) => !r.tg ? 'UNKNOWN TALKGROUP' : r.group ? tgLabel(r.tgName || flTgName(r.sys, r.tg), tgText(r.sys, r.tg)) : `UNIT ${tgText(r.sys, r.tg)}`;
+/** One recorded call in the RECORDED list: time, talkgroup, unit, system and site, length, ▶ when it has audio. */
+function dispatchRecRow(r: RecRow): string {
+  const sel = fleetUi.sel?.kind === 'rec' && fleetUi.sel.key === r.id, why = recNoAudio(r);
+  return `<div class="fl-call fl-recrow ${r.emergency ? 'emerg' : ''} ${sel ? 'sel' : ''}" data-flsel="rec:${escAttr(r.id)}" style="--sys:${r.sys ? fleetColor(r.sys) : 'var(--muted)'}"><i></i><span class="fl-gt">${dispatchRecWhen(r.startMs)}</span><span class="fl-proto">${protoLabel(r.proto as FleetCall['proto'], r.tdma)}</span><b class="fl-tg">${esc(dispatchRecWho(r))}</b>`
+    + `<span class="fl-src">${r.unit ? `← ${esc(r.unitAlias || String(r.unit))}` : ''}</span><span class="fl-rsys">${esc([r.system, r.site ? `SITE ${r.site}` : ''].filter(Boolean).join(' · '))}</span><span class="fl-cd">${flDur(r.ms)}</span>`
+    + `<span class="fl-gf">${r.emergency ? flPill('EMERG', 'red') : ''}${why ? flPill(why, r.encrypted ? 'acc' : '') : ''}${r.audioMs ? `<button class="chip" data-flrecplay="${escAttr(r.id)}" title="play">▶</button>` : ''}</span></div>`;
+}
+/** The RECORDED section: the header line with EXPORT and CLEAR, then every recorded call, newest first. */
+function dispatchRecHtml(): string {
+  const rows = fleetUi.recRows, max = 300;
+  const head = `<div class="fl-rech"><span>${esc(recHeader(rows))}</span><button class="chip" data-flrecdo="export">EXPORT</button><button class="chip" data-flrecdo="clear">CLEAR</button></div>`;
+  const note = fleetUi.recNote ? `<div class="fl-recnote">${esc(fleetUi.recNote)}</div>` : '';
+  if (!rows.length) return head + note + `<div class="fl-dim">${fleetUi.rec ? 'REC is on, every call heard is kept here when it ends, with its audio when it is clear' : 'nothing recorded'}</div>`;
+  return head + note + rows.slice(0, max).map(dispatchRecRow).join('') + (rows.length > max ? `<div class="fl-dim">${rows.length - max} more, all of them in the export</div>` : '');
+}
+/** The detail card of a recorded call: every field kept, and ▶ PLAY. */
+function dispatchRecDetail(r: RecRow, kv: (f: [string, string | number | null | undefined | false][]) => string, head: (id: string, kind: string, label: string, color: string, chips: string, extra?: string) => string): string {
+  const why = recNoAudio(r), chips = (r.emergency ? `<span class="flc-chip red">EMERGENCY</span>` : '') + `<span class="flc-chip ${r.encrypted ? 'acc' : why ? '' : 'ok'}">${esc(why || 'AUDIO KEPT')}</span>`;
+  const play = r.audioMs ? `<button class="chip" data-flrecplay="${escAttr(r.id)}">▶ PLAY</button>` : '';
+  const d = new Date(r.startMs);
+  return `<div class="flc">${head(dispatchRecWho(r), 'RECORDED CALL', [r.system, r.site ? `SITE ${r.site}` : ''].filter(Boolean).join(' · ') || r.proto, r.sys ? fleetColor(r.sys) : 'var(--muted)', chips, play)}<div class="flc-grid"><section class="flc-sec wide"><h4>CALL</h4>`
+    + kv([['STARTED', `${d.toLocaleDateString()} ${fleetClock(r.startMs)} · ${d.toISOString().slice(0, 19).replace('T', ' ')} UTC`], ['ENDED', fleetClock(r.endMs)], ['LENGTH', flDur(r.ms)],
+      ['PROTOCOL', protoLabel(r.proto as FleetCall['proto'], r.tdma)], ['SYSTEM', r.system], ['SYSTEM KEY', r.sys], ['SITE', r.site], ['FREQUENCY', r.hz ? `${fleetMhz(r.hz)} MHz` : ''],
+      [r.group ? 'TALKGROUP' : 'UNIT CALLED', r.tg ? `${tgText(r.sys, r.tg)} · 0x${r.tg.toString(16).toUpperCase()}` : ''], ['TALKGROUP NAME', r.tgName || (r.group ? flTgName(r.sys, r.tg) : '')],
+      ['UNIT', r.unit ? `${r.unit}` : ''], ['UNIT ALIAS', r.unitAlias], ['EMERGENCY', r.emergency && 'yes'], ['ENCRYPTED', r.encrypted && 'yes'],
+      ['AUDIO', r.audioMs ? `${flDur(r.audioMs)} · ${r.audio}` : why]]) + `</section></div></div>`;
+}
+/** Replays a recorded call through the usual replay path, a few seconds at a time so a long call never floods the output. */
+let recPlay = { token: 0, timer: 0 };
+async function dispatchRecPlay(id: string): Promise<void> {
+  const token = ++recPlay.token; clearTimeout(recPlay.timer);
+  void ensureAudio();
+  let pcm: Int16Array | null = null;
+  try { const w = await recWav(id); pcm = w ? wavPcm(w) : null; } catch { pcm = null; }
+  if (!pcm || token !== recPlay.token) { if (!pcm) dispatchNote('REC', 'that call has no audio kept'); return; }
+  const PART = 80_000, all = recFloat(pcm);
+  const send = (part: number) => {
+    if (token !== recPlay.token) return;
+    const a = all.slice(part * PART, (part + 1) * PART), more = (part + 1) * PART < all.length;
+    worker?.postMessage({ type: 'fleet', cmd: 'replay', key: id, pcm: a, part, more }, [a.buffer]);
+    if (more) recPlay.timer = window.setTimeout(() => send(part + 1), PART / 8 - 600);
+  };
+  send(0);
+}
+/** EXPORT: one .zip with calls.csv (every row, every field) and the WAVs, named by start time, talkgroup and unit. */
+async function dispatchRecExport(): Promise<void> {
+  // a call recorded before its talkgroup was named takes the name it has now
+  const rows = fleetUi.recRows.map(r => r.tgName || !r.group ? r : { ...r, tgName: flTgName(r.sys, r.tg) });
+  if (!rows.length) { dispatchNote('REC', 'nothing recorded to export yet'); return; }
+  const names = recFileNames(rows), enc = new TextEncoder();
+  const files: ZipFile[] = [{ name: 'calls.csv', data: enc.encode(recCsv(rows, r => names.get(r.id) ?? '')) }];
+  dispatchNote('REC', `exporting ${rows.length} ${rows.length === 1 ? 'call' : 'calls'}`);
+  try {
+    for (const r of [...rows].sort((a, b) => a.startMs - b.startMs)) {
+      const n = names.get(r.id); if (!n) continue;
+      // the WAV goes into the ZIP as the Blob it is kept as: a large export is never read whole into memory
+      const w = await recWavBlob(r.id); if (!w) continue;
+      files.push(r.crc !== undefined ? { name: n, blob: w, crc: r.crc, ms: r.startMs } : { name: n, data: new Uint8Array(await w.arrayBuffer()), ms: r.startMs });
+    }
+  } catch (e) { dispatchNote('REC', `the export could not read the audio (${(e as Error)?.message ?? e})`); return; }
+  download(`dispatch-recorded-${recStamp(Date.now())}.zip`, zipParts(files), 'application/zip');
+}
+/** CLEAR: after a confirm, every recorded call and its audio is deleted. */
+function dispatchRecClear(): void {
+  const n = fleetUi.recRows.length; if (!n) return;
+  if (!confirm(`Delete all ${n} recorded calls? Export first to keep them.`)) return;
+  ++recPlay.token; clearTimeout(recPlay.timer);
+  recQueue = recQueue.then(() => recWipe()).then(() => { fleetUi.recRows = []; fleetUi.recNote = ''; if (fleetUi.sel?.kind === 'rec') fleetUi.sel = null; refreshFleet(true); })
+    .catch(e => dispatchNote('REC', `the recorded calls could not be deleted (${(e as Error)?.message ?? e})`));
+}
+/** A talkgroup's NAME field changed: kept under its system (an empty field clears the name). */
+function dispatchSetName(sys: string, tg: number, name: string): void {
+  if (!tg) return;
+  setTgName(fleetUi.names, sys, tg, name); saveTgNames(); refreshFleet(true);
+}
+/** IMPORT NAMES on a system's card: a CSV file of talkgroup names (RadioReference, Uniden, Trunk-Recorder, SDRTrunk, number,name). */
+function dispatchImportNames(sys: string): void {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.csv,.txt,.tsv,text/csv,text/plain';
+  inp.onchange = async () => {
+    const f = inp.files?.[0]; if (!f) return;
+    let text = '';
+    try { text = await f.text(); } catch { dispatchNote('NAMES', 'that file could not be read'); return; }
+    const n = mergeNames(fleetUi.names, sys, parseTgCsv(text));
+    if (!n) { dispatchNote('NAMES', 'no talkgroup names found in that file, it needs a number column and a name column'); return; }
+    saveTgNames(); dispatchNote('NAMES', `named ${n} ${n === 1 ? 'talkgroup' : 'talkgroups'}`);
+  };
+  inp.click();
+}
 /** Systems and unit positions are kept on the device: every position ever decoded stays on the map. */
 const KNOWN_KEY = 'mm.fleet.known';
 function dispatchSaveKnown(k: unknown): void {
@@ -5957,7 +6118,7 @@ function dispatchVisitDue(s: FleetSnap, now: number): boolean {
   const target = s.systems.filter(x => x.positions && x.heardHz.length && x.heardHz.every(out)).sort((a, b) => a.lastMs - b.lastMs)[0];
   if (!target) { fleetUi.lastVisit = now; return false; }
   const hz = target.heardHz[0], span = s.spanHi - s.spanLo;
-  fleetUi.visit = { home: s.centerHz, until: now + 18_000, sys: target.key };
+  fleetUi.visit = { home: s.centerHz, until: now + 18_000, sys: target.key, heardAt: 0 };
   tune(Math.round(hz + span * 0.2));
   refreshFleet(true);
   return true;
@@ -6024,7 +6185,7 @@ function fleetTgTilesHtml(s: FleetSnap, now: number): string {
     const sys = s.systems.find(x => x.key === t.sys), col = flMapColor(fleetColor(t.sys));
     const when = t.live ? 'ON THE AIR' : t.lastMs ? (agoShort(now - t.lastMs) === 'now' ? 'now' : `${agoShort(now - t.lastMs)} ago`) : 'not heard yet';
     return `<div class="fl-tile ${t.followed ? 'fol' : ''} ${t.live ? 'live' : ''} ${t.emergency ? 'emerg' : ''} ${t.muted ? 'muted' : ''}" role="button" style="--sys:${col}" data-flfollow="${esc(t.key)}">`
-      + `<b>TG ${tgText(t.sys, t.tg)}</b><small>${sys ? `<span class="fl-proto">${protoLabel(sys.proto)}</span>` : ''}${esc(sys ? fleetSysTitle(sys) : t.sys)}</small>`
+      + `<b>${esc(flTgLabel(t.sys, t.tg))}</b><small>${sys ? `<span class="fl-proto">${protoLabel(sys.proto)}</span>` : ''}${esc(sys ? fleetSysTitle(sys) : t.sys)}</small>`
       + `<span><i></i>${esc(when)}</span>${t.sec ? `<em class="${t.sec === 'CLEAR' ? 'ok' : 'enc'}">${esc(t.sec)}</em>` : ''}`
       + `${t.followed ? '<u>FOLLOWING</u>' : t.muted ? '<u>MUTED</u>' : ''}<button class="fl-ti" data-flsel="tg:${esc(t.key)}" title="details" aria-label="details">i</button></div>`;
   }).join('')}</div>${tiles.length ? '' : '<div class="fl-dim">talkgroups show here as the control channels grant them and their calls are heard</div>'}`;
@@ -6089,6 +6250,8 @@ function fleetOpen(): void {
   if (lk?.hz) { const half = fleetRate() * 0.4, i = fleetUi.windows.findIndex(x => Math.abs(x.hz - lk.hz) < half); if (i > 0) { fleetUi.idx = i; tune(fleetUi.windows[i].hz); } }
   try { const a = JSON.parse(localStorage.getItem('mm.fleet.audio.v2') ?? 'null'); if (a) { fleetUi.audioOn = !!a.on; fleetUi.gain = Number(a.gain) || 0.8; } } catch { /* storage blocked */ }
   worker?.postMessage({ type: 'fleet', cmd: 'audio', on: fleetUi.audioOn, gain: fleetUi.gain });
+  worker?.postMessage({ type: 'fleet', cmd: 'rec', on: fleetUi.rec });
+  dispatchRecLoad();
   const pos = state.home ?? lastKnownPos();
   if (pos) worker?.postMessage({ type: 'geo', lat: pos.lat, lon: pos.lon });
   else { const z = zoneGuess(); if (z) worker?.postMessage({ type: 'fleetRef', lat: z.lat, lon: z.lon }); }
@@ -6126,8 +6289,9 @@ function fleetDwell(): void {
     // manual control holds the receiver until the listener releases it: a pinned frequency (ONE FREQ) or a hand pause
     // (the ‹ ❚❚ › control, or a frequency keyed or nudged in). It never leaves for a position look or the band scan.
     if (fleetUi.force || fleetUi.paused) { if (fleetUi.visit) { fleetUi.visit = null; fleetUi.lastVisit = now; } fleetUi.found = true; fleetUi.dwellEnd = now + 6_000; fleetUi.scanTimer = window.setTimeout(check, 500); return; }
-    // a look at a band where units report positions: back home when it is over
-    if (fleetUi.visit) { if (now >= fleetUi.visit.until) { tune(fleetUi.visit.home); fleetUi.visit = null; fleetUi.lastVisit = now; fleetUi.dwellEnd = Math.max(fleetUi.dwellEnd, now + 6_000); refreshFleet(true); } fleetUi.scanTimer = window.setTimeout(check, 500); return; }
+    // a look at a band where units report positions: back home when it is over, never under a call being heard or
+    // within its hang (the reply)
+    if (fleetUi.visit) { if (s && fleetUi.audioOn && s.calls.some(c => c.key === s.playing && c.onAir)) fleetUi.visit.heardAt = now; if (now >= fleetUi.visit.until && now - fleetUi.visit.heardAt >= AUTO_HANG_MS) { tune(fleetUi.visit.home); fleetUi.visit = null; fleetUi.lastVisit = now; fleetUi.dwellEnd = Math.max(fleetUi.dwellEnd, now + 6_000); refreshFleet(true); } fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     if (s && dispatchVisitDue(s, now)) { fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     // locked: the receiver stays with the locked system (and goes back to it if something moved it)
     if (fleetUi.lock) { fleetUi.found = true; fleetUi.dwellEnd = now + 6_000; if (s && fleetUi.lock.hz && (fleetUi.lock.hz < s.spanLo || fleetUi.lock.hz > s.spanHi)) dispatchTuneLock(); fleetUi.scanTimer = window.setTimeout(check, 500); return; }
@@ -6189,21 +6353,23 @@ let flSpy: (() => void) | null = null;
  * what they show in one scroll. A card opens over the calls and the tabs. Calls starting and stopping move nothing.
  */
 function fleetWideGrid(): void {
-  const mode = $('fl-mode'), audio = $('fl-audio'), now = $('fl-now'), air = $('fl-onair'), tabs = q<HTMLElement>('.fl-tabs'), stage = $('fl-stage'), log = $('fl-log'), det = $('fl-detail');
+  const mode = $('fl-mode'), audio = $('fl-audio'), now = $('fl-now'), air = $('fl-onair'), tabs = q<HTMLElement>('.fl-tabs'), stage = $('fl-stage'), log = $('fl-log'), rec = $('fl-recbox'), det = $('fl-detail');
   if (!tabs) return;
   const box = (cls: string) => { const d = document.createElement('div'); d.className = cls; return d; };
   const acts = box('ctlrow fl-acts'), lower = box('fl-lower'), bottom = box('fl-bottom'), scroll = box('fl-scroll');
   acts.append(audio, ...[...tabs.children].filter(c => !c.classList.contains('seg')));
   det.classList.add('fl-over');
-  scroll.append(stage, log); bottom.append(tabs, scroll); lower.append(air, bottom, det);
+  scroll.append(stage, log, rec); bottom.append(tabs, scroll); lower.append(air, bottom, det);
   mode.after(acts); acts.after(now); now.after(lower);
 }
 function renderFleet(view: HTMLElement): void {
   const hack = !radio || radio.kind !== 'rtlsdr', wide = FLEET_WIDE.matches;
   if (wide) { if (fleetUi.view === 'map') fleetUi.view = 'tgs'; fleetUi.full = false; }
   view.classList.toggle('flwide', wide);
-  const tabs = (wide ? ['tgs', 'systems', 'calls', 'grants', 'freqs', 'log'] : ['map', 'tgs', 'systems', 'calls', 'grants', 'freqs', 'log']) as FleetView[];
-  const tabName = (v: FleetView) => v === 'tgs' ? 'TALKGROUPS' : v === 'freqs' ? 'FREQS' : v.toUpperCase();
+  // RECORDED sits after the others, shown only while REC is on or calls are kept (refreshFleet hides it otherwise)
+  const tabs = (wide ? ['tgs', 'systems', 'calls', 'grants', 'freqs', 'log', 'rec'] : ['map', 'tgs', 'systems', 'calls', 'grants', 'freqs', 'log', 'rec']) as FleetView[];
+  const tabName = (v: FleetView) => v === 'tgs' ? 'TALKGROUPS' : v === 'freqs' ? 'FREQS' : v === 'rec' ? 'RECORDED' : v.toUpperCase();
+  dispatchRecLoad();
   const mapHtml = '<div id="fl-map" class="panel map"></div><div id="fl-nopos" class="mt-nopos"></div>';
   view.innerHTML = `
     <section class="${visCls('fleet')}">${readoutHtml()}${wide ? `<div class="fl-mapbox">${mapHtml}</div>` : ''}<div id="scope" class="panel short"></div></section>
@@ -6218,6 +6384,7 @@ function renderFleet(view: HTMLElement): void {
       ${wide ? '' : `<nav class="fl-jump">${tabs.map(v => `<button data-flview="${v}"><span>${tabName(v)}</span><b></b></button>`).join('')}</nav>`}<div class="ctlrow fl-tabs">${wide ? segHtml(tabs.map(v => `<button data-flview="${v}">${tabName(v)}</button>`)) : ''}${wide ? '' : `<button id="fl-full" class="ib" title="full screen" aria-label="full screen">${fleetUi.full ? EXIT_SVG : FULL_SVG}</button>`}<button id="fl-export" class="ib" title="export the log (CSV) and the tables (JSON)" aria-label="export"><svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zm7-18-5.5 5.5 1.4 1.4L11 5.8V16h2V5.8l3.1 3.1 1.4-1.4L12 2z"/></svg></button>${pauseClearHtml('fleet')}</div>
       <div id="fl-stage" class="mt-stage fl-stage"><div id="fl-detail" class="mt-detail" hidden></div>${wide ? '' : `<div class="fl-sech" data-flsec="map">MAP</div><div class="fl-mapwrap">${mapHtml}</div>`}${wide ? '' : '<div class="fl-sech" data-flsec="tgs">TALKGROUPS</div>'}<div id="fl-tgs" class="fl-tgs"></div>${wide ? '' : '<div class="fl-sech" data-flsec="systems">SYSTEMS</div>'}<div id="fl-cards" class="fl-cards"></div>${wide ? '' : '<div class="fl-sech" data-flsec="calls">CALLS</div>'}<div id="fl-calls" class="fl-calls"></div>${wide ? '' : '<div class="fl-sech" data-flsec="grants">GRANTS</div>'}<div id="fl-grants" class="fl-grants"></div>${wide ? '' : '<div class="fl-sech" data-flsec="freqs">FREQUENCIES</div>'}<div id="fl-freqs" class="fl-freqs"></div></div>
       <div id="fl-log"><div class="countrow"><span id="count-fleet" class="count">0 DECODED</span></div>${listHtml('fleet', 'watching for control channels…')}</div>
+      <div id="fl-recbox" hidden>${wide ? '' : '<div class="fl-sech" data-flsec="rec">RECORDED</div>'}<div id="fl-rec" class="fl-calls fl-rec"></div></div>
       <div class="note about">Trunked radio systems and their calls, receive only, for P25 Phase 1 (C4FM and CQPSK simulcast), P25 Phase 2, DMR, NXDN, TETRA and Motorola Type II (SmartNet, SmartZone). Every carrier in the span is found and the live ones decoded at once, and systems are named by what they send (WACN, system, RFSS, site, NAC; the DMR color code and network; the NXDN system and site; the TETRA network and cell; the CW ID callsign). Grants resolve to MHz through the channel tables on the air, and Phase 2 voice channels are marked TDMA. Each call granted jumps to the top while it is on the air, and its voice channel is followed when it is inside the span, with P25 voice frames and terminators and DMR voice bursts and their link control (talkgroup, unit, emergency, privacy). Encrypted means the call itself says so. Clear calls play through the app\'s own vocoders, and the last calls replay from memory; a receiver that cannot cover the call's channel goes to it and comes back. P25 Phase 2 TDMA calls play too, each timeslot its own call. The channel is descrambled with the system's WACN, system and NAC, and its MAC messages name the talkgroup, the unit and the encryption and end the call. The first call to bring audio is heard until it ends, and a priority talkgroup (then an emergency) takes over; calls fade in and out. ALL hears every system; LOCK stays on one system or site, from its card or a call, and keeps the band scan from moving on. Encryption is shown as the air states it, with the P25 algorithm and key from the encryption sync or the call header, the DMR privacy bit and header, the NXDN cipher type and the TETRA encryption flags; an encrypted call never plays. DMR logical channels are placed on their carriers by matching each grant to the voice that follows it. A call shows where its unit, or a unit in its talkgroup, last reported from, with the distance and direction from you; tap it to see it on the map. Mute, follow and priority are per talkgroup; a tap on a talkgroup tile follows it, so only it is heard, and ALL hears every talkgroup again. DMR unit positions are resolved against your own position (within about 300 km). ALL BANDS steps through the bands until it hears clear voice, then stays on that band and looks at the others only now and then, when nothing clear is playing. Tap bands to scan only those (tap again to drop one); ALL BANDS scans them all. ± RANGES adds your own low-to-high MHz ranges, scanned alongside the bands and pickable the same way, including inside the ham bands AUTO otherwise skips. 1 FREQ pins one frequency to one decoder (P25, P25 Phase 2, DMR, NXDN or TETRA) and holds there instead of scanning, for a channel that will not classify itself; AUTO goes back to the scan. Calls with no talkgroup and no audio fold into one line under the stack, like the encrypted ones. NXDN48 and NXDN96 are read on control, traffic and conventional channels. A Type-C control channel names its system and site, its grants are followed to their traffic channels, and each call's VCALL names the talkgroup or unit and says whether it is ciphered (scramble, DES or AES are encrypted and never play); conventional channels are their own systems by RAN, and Type-D repeaters by their site. A Motorola Type II control channel names its system and its own channel, each grant names the unit and talkgroup and is followed to its voice channel, and that voice is analog FM. NXDN carries no channel plan on the air, so channel numbers become frequencies as they are heard, from the control channel's own number and each grant matched to the voice that follows it. Clear NXDN voice plays through the same AMBE+2 vocoder as DMR, and the 9600 bps full-rate mode through the P25 one. TETRA (EN 300 392-2) is read from the cell's synchronization and broadcast bursts on, giving the network (MCC, MNC), the cell (location area, color code, main carrier) and what it offers, call set-up and transmission grants (group, unit, the carrier and timeslot of the call), releases, registrations and SDS text and status messages. TETRA speech is followed onto its timeslot and carrier and played through the app's own TETRA ACELP decoder, written from EN 300 395-2 and checked against the standard's test sequences. A TETRA call set up end-to-end encrypted is marked encrypted and never plays; a cell that encrypts its air interface (TEA) says so on its card, and its traffic is marked encrypted, not decoded. Tap anything for all it carried.</div>
     </section>`;
   if (wide) fleetWideGrid();
@@ -6242,9 +6409,9 @@ function renderFleet(view: HTMLElement): void {
     if (state.app !== 'fleet' || FLEET_WIDE.matches) return;
     const top = sc.getBoundingClientRect().top + 120;
     let cur = 'map';
-    for (const v of ['map', 'tgs', 'systems', 'calls', 'grants', 'freqs', 'log']) {
+    for (const v of ['map', 'tgs', 'systems', 'calls', 'grants', 'freqs', 'log', 'rec']) {
       const el = v === 'log' ? q('#fl-log') : q(`[data-flsec="${v}"]`);
-      if (el && el.getBoundingClientRect().top <= top) cur = v;
+      if (el && el.offsetParent && el.getBoundingClientRect().top <= top) cur = v;
     }
     qa<HTMLButtonElement>('.fl-jump [data-flview]').forEach(b => b.classList.toggle('on', b.dataset.flview === cur));
   };
@@ -6292,19 +6459,35 @@ function renderFleet(view: HTMLElement): void {
     pick(e);
   };
   $('fl-onair').onclick = callClick; $('fl-calls').onclick = callClick;
-  $('fl-audio').onclick = (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-flaudio]'); if (b) { dispatchAudio(!fleetUi.audioOn); refreshFleet(true); } };
+  $('fl-rec').onclick = (e) => {
+    const t = e.target as HTMLElement;
+    const pl = t.closest<HTMLElement>('[data-flrecplay]'); if (pl) { void dispatchRecPlay(pl.dataset.flrecplay!); return; }
+    const d = t.closest<HTMLElement>('[data-flrecdo]'); if (d) { if (d.dataset.flrecdo === 'export') void dispatchRecExport(); else dispatchRecClear(); return; }
+    pick(e);
+  };
+  $('fl-audio').onclick = (e) => {
+    const t = e.target as HTMLElement;
+    if (t.closest('[data-flrec]')) { dispatchRec(!fleetUi.rec); return; }
+    const b = t.closest<HTMLElement>('[data-flaudio]'); if (b) { dispatchAudio(!fleetUi.audioOn); refreshFleet(true); }
+  };
   $('fl-audio').oninput = (e) => { const r = e.target as HTMLInputElement; if (r.type === 'range') dispatchAudio(fleetUi.audioOn, Number(r.value) / 100); };
   // A redraw between press and release would swap the element under the pointer and lose the click.
   const hold = () => { fleetUi.hold = true; };
   const release = () => { if (!fleetUi.hold) return; setTimeout(() => { fleetUi.hold = false; refreshFleet(true); }, 0); };
-  for (const id of ['fl-tgs', 'fl-cards', 'fl-calls', 'fl-onair', 'fl-grants', 'fl-freqs', 'fl-detail', 'fl-audio', 'fl-mode', 'fl-now']) $(id).onpointerdown = hold;
+  for (const id of ['fl-tgs', 'fl-cards', 'fl-calls', 'fl-onair', 'fl-grants', 'fl-freqs', 'fl-detail', 'fl-audio', 'fl-mode', 'fl-now', 'fl-rec']) $(id).onpointerdown = hold;
   if (!fleetUi.wired) { fleetUi.wired = true; window.addEventListener('pointerup', release); window.addEventListener('pointercancel', release); }
   $('fl-detail').onclick = (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-fldo]'); if (b) { if (b.dataset.fldo === 'close') fleetUi.sel = null; else if (b.dataset.fldo === 'map') { if (!FLEET_WIDE.matches) fleetUi.view = 'map'; const u = fleetUi.snap?.units.find(x => x.key === fleetUi.sel?.key); refreshFleet(true); if (u && u.lat !== null && u.lon !== null) geo?.center(u.lat, u.lon, 15); return; } refreshFleet(true); return; }
     const pref = (e.target as HTMLElement).closest<HTMLElement>('[data-fltg]'); if (pref) { const [kind, ...rest] = pref.dataset.fltg!.split(':'); dispatchPref(kind as 'mute' | 'hold' | 'prio', rest.join(':')); return; }
     const play = (e.target as HTMLElement).closest<HTMLElement>('[data-flplay]'); if (play) { void ensureAudio(); worker?.postMessage({ type: 'fleet', cmd: 'replay', key: play.dataset.flplay }); return; }
+    const rp = (e.target as HTMLElement).closest<HTMLElement>('[data-flrecplay]'); if (rp) { void dispatchRecPlay(rp.dataset.flrecplay!); return; }
+    const im = (e.target as HTMLElement).closest<HTMLElement>('[data-flimport]'); if (im) { dispatchImportNames(im.dataset.flimport ?? ''); return; }
+    if ((e.target as HTMLElement).closest('[data-flname]')) return;
     pick(e);
   };
+  // a talkgroup's NAME field: kept when it changes (Enter or leaving the field), an empty field clears the name
+  $('fl-detail').onchange = (e) => { const i = (e.target as HTMLElement).closest<HTMLInputElement>('[data-flname]'); if (i) { const [sys, tg] = i.dataset.flname!.split('|'); dispatchSetName(sys, Number(tg), i.value); } };
+  $('fl-detail').onkeydown = (e) => { const i = (e.target as HTMLElement).closest<HTMLInputElement>('[data-flname]'); if (i && e.key === 'Enter') i.blur(); };
   view.classList.toggle('fleetfull', fleetUi.full);
   // Unit reports carry only the low bits of a position: with no position of our own, the region on the map resolves them.
   const dragged = (lat: number, lon: number) => { if (!state.home && !lastKnownPos()) worker?.postMessage({ type: 'fleetRef', lat, lon }); };
@@ -6657,7 +6840,7 @@ function fleetSystemCard(sys: FleetSystem, now: number): string {
 }
 function fleetGrantRow(g: FleetGrant, now: number): string {
   const col = fleetColor(g.sys), flash = Math.max(0, 1 - (now - g.ms) / 1200);
-  const who = g.group ? `<span class="fl-tg" data-flsel="tg:${esc(g.sys)}/${g.tg}">TG ${tgText(g.sys, g.tg)}</span>` : `<span class="fl-tg">UNIT ${tgText(g.sys, g.tg)}</span>`;
+  const who = g.group ? `<span class="fl-tg" data-flsel="tg:${esc(g.sys)}/${g.tg}">${esc(flTgLabel(g.sys, g.tg))}</span>` : `<span class="fl-tg">UNIT ${tgText(g.sys, g.tg)}</span>`;
   const nx = g.sys.startsWith('NXDN') || g.sys.startsWith('SMARTNET') || g.sys.startsWith('MPT1327') || g.sys.startsWith('EDACS') || g.sys.startsWith('LTR') || g.ch.startsWith('LSN');
   const ch = g.hz > 0 ? `${fleetMhz(g.hz)}${g.tdma ? ` · TDMA S${g.slot + 1}` : nx ? ` · ${esc(g.ch)}` : g.lpcn !== undefined && g.lpcn >= 0 ? ` · TS${g.slot + 1} · LPCN ${g.lpcn}` : g.sys.startsWith('TETRA') ? ` · TS${g.slot + 1}` : ''}` : `${esc(g.ch)}${nx ? '' : g.lpcn !== undefined && g.lpcn >= 0 ? ` · TS${g.slot + 1}` : g.tdma && g.slot >= 0 ? ` · TS${g.slot + 1}` : ''}`;
   return `<div class="fl-grant ${g.emergency ? 'emerg' : ''}" style="--sys:${col};--flash:${flash.toFixed(2)}"><i></i><span class="fl-gt">${fleetClock(g.ms)}</span>${who}<span class="fl-src">${g.src ? `← ${g.src}` : ''}</span><span class="fl-gch">${ch}</span><span class="fl-gf">${g.emergency ? flPill('EMERG', 'red') : ''}${g.encrypted ? flPill('ENC', 'acc') : ''}${g.kind === 'datagrant' ? flPill('DATA') : g.kind === 'u2u' ? flPill('PRIVATE') : ''}</span></div>`;
@@ -6665,7 +6848,7 @@ function fleetGrantRow(g: FleetGrant, now: number): string {
 function fleetGrantsHtml(s: FleetSnap, now: number): string {
   const tgs = s.tgs.filter(t => t.recent.length > 0).sort((a, b) => b.recent.length - a.recent.length || b.lastMs - a.lastMs).slice(0, 14);
   const max = Math.max(1, ...tgs.map(t => t.recent.length));
-  const bars = tgs.length ? `<div class="fl-bars">${tgs.map(t => `<div class="fl-bar" data-flsel="tg:${esc(t.key)}" style="--sys:${fleetColor(t.sys)}"><b>TG ${tgText(t.sys, t.tg)}</b><span><i style="width:${(100 * t.recent.length / max).toFixed(1)}%"></i></span><small>${t.recent.length} · ${fleetAgo(now - t.lastMs)}</small></div>`).join('')}</div>` : '';
+  const bars = tgs.length ? `<div class="fl-bars">${tgs.map(t => `<div class="fl-bar" data-flsel="tg:${esc(t.key)}" style="--sys:${fleetColor(t.sys)}"><b>${esc(flTgLabel(t.sys, t.tg))}</b><span><i style="width:${(100 * t.recent.length / max).toFixed(1)}%"></i></span><small>${t.recent.length} · ${fleetAgo(now - t.lastMs)}</small></div>`).join('')}</div>` : '';
   return (bars || '<div class="fl-dim">talkgroup activity over the last 10 minutes shows here</div>') + (s.grants.length ? s.grants.map(g => fleetGrantRow(g, now)).join('') : '<div class="empty">no grants yet · a quiet system may go minutes between calls</div>');
 }
 function fleetFreqsHtml(s: FleetSnap, now: number): string {
@@ -6698,7 +6881,8 @@ function dispatchAudioNote(c: FleetCall, codecs: string[]): string {
   if (!codecs.includes(c.codec)) return c.codec === 'imbe' ? 'no audio yet, the P25 full-rate vocoder is not built' : c.codec === 'tetra' ? 'no audio yet, the TETRA codec is not built' : `no audio yet, the half-rate vocoder for ${c.proto === 'DMR' ? 'DMR' : 'Phase 2'} is not built`;
   return c.voiceMs ? '' : 'voice channel not heard';
 }
-const dispatchWho = callWho;
+/** Who a call is to, with the talkgroup's name when it has one. */
+const dispatchWho = (c: FleetCall) => callWho(c, c.group ? flTgName(c.sys, c.tg) : '');
 /** Security as the call itself states it: the grant's service options, the link control, the encryption sync, the privacy bit. */
 const dispatchSec = (c: FleetCall) => { const t = secText(c); return c.protectedHint && !c.encrypted ? flPill('PROTECTED?', '') : t ? flPill(t, c.encrypted ? 'acc' : 'ok') : ''; };
 /** Where a P25 key and message indicator or a DMR privacy header were read, for the card's security line. */
@@ -6762,17 +6946,18 @@ function dispatchCallsHtml(s: FleetSnap, now: number): string {
 function dispatchFollow(s: FleetSnap, now: number): void {
   const f = fleetUi.following;
   if (f) {
-    const c = s.calls.find(x => x.key === f.key);
-    if (!c || !c.onAir || now > f.until) { fleetUi.following = null; tune(f.home); }
+    // the voice channel is followed, not the call row: a fade that ends the row, or the gap before a reply, keeps the
+    // radio there; 3 s with nothing on the air on it (FOLLOW_QUIET_MS) brings it home
+    if (!followStays(f, s.calls, now) || now > f.until) { fleetUi.following = null; tune(f.home); }
     return;
   }
   if (!s.follow || !fleetUi.audioOn) return;
   const span = s.spanHi - s.spanLo, home = s.centerHz;
   const cc = s.carriers.find(c => c.role === 'control' && c.hz > s.spanLo && c.hz < s.spanHi && (!fleetUi.lock || c.sys === fleetUi.lock.sys));
   const center = cc && Math.abs(s.follow.hz - cc.hz) < span * 0.8 ? Math.round((s.follow.hz + cc.hz) / 2) : Math.round(s.follow.hz + span * 0.2);
-  // the radio stays with the call as long as it is on the air (its own end of transmission brings it back), with ten
+  // the radio stays with the call's channel while anything is on the air there and through its quiet hang, with ten
   // minutes as a last resort
-  fleetUi.following = { key: s.follow.key, home, until: now + 600_000 };
+  fleetUi.following = { key: s.follow.key, hz: s.follow.hz, home, until: now + 600_000, quietAt: 0 };
   tune(center);
 }
 /** The map in the open detail card: what fleetDetail put on it, mounted into its slot after each redraw. */
@@ -6808,7 +6993,7 @@ function fleetCardMapMount(det: HTMLElement): void {
     g.fitTo([...(m.fit ?? m.items.map(i => [i.lat, i.lon] as [number, number])), ...(m.me ? [[m.me.lat, m.me.lon] as [number, number]] : [])]);
   }
 }
-function fleetDetail(s: FleetSnap, now: number): string {
+function fleetDetail(snap: FleetSnap | null, now: number): string {
   fleetCardMap = null;
   const sel = fleetUi.sel; if (!sel) return '';
   const me = state.home ?? lastKnownPos() ?? null;
@@ -6832,6 +7017,9 @@ function fleetDetail(s: FleetSnap, now: number): string {
     return (inHour ? `<div class="flc-spk"><small>LAST HOUR · ${inHour}</small>${sparkSvg(hr)}</div>` : '') + (inDay > inHour ? `<div class="flc-spk"><small>LAST DAY · ${inDay}</small>${sparkSvg(day)}</div>` : '');
   };
   const callList = (cs: FleetCall[], n = 10) => cs.length ? `<div class="flc-calls">${cs.slice(0, n).map(c => dispatchCallRow(c, now)).join('')}${cs.length > n ? `<div class="fl-dim">${cs.length - n} more</div>` : ''}</div>` : '';
+  if (sel.kind === 'rec') { const r = fleetUi.recRows.find(x => x.id === sel.key); return r ? dispatchRecDetail(r, kv, head) : ''; }
+  if (!snap) return '';
+  const s = snap;
 
   if (sel.kind === 'unit') {
     const u = s.units.find(x => x.key === sel.key); if (!u) return '';
@@ -6867,7 +7055,7 @@ function fleetDetail(s: FleetSnap, now: number): string {
     if (off) where += `<div class="flc-note">${off} position ${off === 1 ? 'report' : 'reports'} outside the system's area, not placed</div>`;
     if (!where && u.posMs) where = `<div class="flc-note">${s.ref ? 'position reports outside the system\'s area, not placed' : 'position reports waiting for your location to resolve'}</div>`;
     // what it said
-    const tgs = u.tgCounts.length ? `<div class="flc-tags">${u.tgCounts.slice(0, 16).map(([tg, n]) => `<span data-flsel="tg:${esc(u.sys)}/${tg}"><b>TG ${tgText(u.sys, tg)}</b><i>${n}</i></span>`).join('')}</div>` : '';
+    const tgs = u.tgCounts.length ? `<div class="flc-tags">${u.tgCounts.slice(0, 16).map(([tg, n]) => `<span data-flsel="tg:${esc(u.sys)}/${tg}"><b>${esc(flTgLabel(u.sys, tg))}</b><i>${n}</i></span>`).join('')}</div>` : '';
     // radio facts
     const site = u.site || calls.find(c => c.site)?.site || '';
     const slots = [...new Set(calls.filter(c => c.proto === 'DMR' || c.proto === 'TETRA' || c.tdma).map(c => c.slot + 1))];
@@ -6902,7 +7090,8 @@ function fleetDetail(s: FleetSnap, now: number): string {
     const map = placed.length ? fleetCardUnits(`tg:${t.key}`, placed, col, me) : '';
     const stats = `<div class="flc-stats">${big(`${t.grants}`, 'GRANTS')}${big(`${t.recent.length}`, 'IN 10 MIN')}${big(`${calls.length}`, 'CALLS KEPT')}${big(`${units.length}`, 'UNITS')}</div>`;
     const times = [...t.history.map(g => g.ms), ...t.recent, ...calls.map(c => c.startMs)];
-    return `<div class="flc">${head(`TG ${tgText(t.sys, t.tg)}`, 'TALKGROUP', sys ? fleetSysTitle(sys) : t.sys, col, chips)}<div class="pc-m fl-prefs">${dispatchPrefButtons(t.key)}</div><div class="flc-grid">`
+    return `<div class="flc">${head(flTgLabel(t.sys, t.tg), 'TALKGROUP', sys ? fleetSysTitle(sys) : t.sys, col, chips)}<div class="pc-m fl-prefs">${dispatchPrefButtons(t.key)}</div>`
+      + `<div class="ctlrow fl-name"><span class="rl">NAME</span><input class="txin" data-flname="${escAttr(t.sys)}|${t.tg}" value="${escAttr(flTgName(t.sys, t.tg))}" placeholder="name this talkgroup" maxlength="80" enterkeyhint="done" aria-label="talkgroup name"></div><div class="flc-grid">`
       + sec('NOW', stats + kv([['TALKGROUP', `${t.tg} · 0x${t.tg.toString(16).toUpperCase()}`], ['SYSTEM', sys ? `${fleetSysTitle(sys)} · ${fleetSysType(sys, s)}` : ''], ['FIRST HEARD', fleetClock(t.firstMs)], ['LAST HEARD', `${fleetClock(t.lastMs)} · ${agoShort(now - t.lastMs)} ago`]]), true)
       + sec('RECENT CALLS', callList(calls, 14)) + sec(`UNITS · ${units.length}`, map + unitTags) + sec('ACTIVITY', spark(times))
       + sec('GRANTS', t.history.length ? `<div class="fl-hist">${t.history.map(g => fleetGrantRow(g, now)).join('')}</div>` : '', true) + `</div></div>`;
@@ -6917,7 +7106,7 @@ function fleetDetail(s: FleetSnap, now: number): string {
     const tgs = s.tgs.filter(t => t.sys === x.key).sort((a, b) => b.grants - a.grants || b.lastMs - a.lastMs);
     const callTg = new Map<number, number>(); for (const c of calls) if (c.group && c.tg) callTg.set(c.tg, (callTg.get(c.tg) ?? 0) + 1);
     const busiest: [number, number][] = tgs.length ? tgs.slice(0, 12).map(t => [t.tg, t.grants]) : [...callTg].sort((a, b) => b[1] - a[1]).slice(0, 12);
-    const tgTags = busiest.length ? `<div class="flc-tags">${busiest.map(([tg, n]) => `<span data-flsel="tg:${esc(x.key)}/${tg}"><b>TG ${tgText(x.key, tg)}</b><i>${n}</i></span>`).join('')}</div>` : '';
+    const tgTags = busiest.length ? `<div class="flc-tags">${busiest.map(([tg, n]) => `<span data-flsel="tg:${esc(x.key)}/${tg}"><b>${esc(flTgLabel(x.key, tg))}</b><i>${n}</i></span>`).join('')}</div>` : '';
     const sites = x.sites.length ? `<div class="flc-sites">${x.sites.map(st => `<div class="flc-site"><b>${esc(x.proto === 'P25' ? `SITE ${st.label}` : st.label.toUpperCase())}</b>`
       + `<span>${st.ccHz.map(h => `${fleetMhz(h)}`).join(' · ')}${st.callsign ? ` · ${esc(st.callsign)}` : ''}</span>`
       + (st.lcns.length ? `<span class="flc-lcn">${st.lcns.map(l => `<i class="${l.lcn === st.rest ? 'rest' : st.busy.includes(l.lcn) ? 'busy' : ''}">LCN ${l.lcn} ${fleetMhz(l.hz)}</i>`).join('')}</span>` : '')
@@ -6940,8 +7129,10 @@ function fleetDetail(s: FleetSnap, now: number): string {
     const facts = kv([['TYPE', fleetSysType(x, s)], ...ids, ['CW ID', x.callsign], ['FIRST HEARD', `${fleetClock(x.firstMs)} · ${agoShort(now - x.firstMs)} ago`], ['LAST HEARD', `${fleetClock(x.lastMs)} · ${agoShort(now - x.lastMs)} ago`], ['ENCRYPTION', n ? `${enc} of ${n} calls` : '']]);
     const lp = x.lpcns.length ? `<div class="fl-lcn">${x.lpcns.map(l => `<span><b>${x.proto === 'NXDN' ? (x.trunk === 'TYPE-D' ? 'REPEATER' : 'CH') : 'LPCN'} ${l.lpcn}</b><i>${fleetMhz(l.hz)} · ${l.votes} heard</i></span>`).join('')}</div>` : '';
     const times = [...s.grants.filter(g => g.sys === x.key).map(g => g.ms), ...calls.map(c => c.startMs)];
+    const named = Object.keys(fleetUi.names[x.key] ?? {}).length;
+    const imp = `<div class="ctlrow fl-import"><button class="chip" data-flimport="${escAttr(x.key)}" title="import talkgroup names from a CSV (RadioReference, Uniden, Trunk-Recorder, SDRTrunk, or number,name)">IMPORT NAMES</button><span>${named ? `${named} ${named === 1 ? 'talkgroup' : 'talkgroups'} named` : 'name the talkgroups from a CSV file'}</span></div>`;
     return `<div class="flc">${head(fleetSysTitle(x), 'SYSTEM', x.label, col, chips)}<div class="flc-grid">`
-      + sec('OVERVIEW', stats + facts, true) + sec('SITES AND CHANNELS', sites + lp) + sec('BUSIEST TALKGROUPS', tgTags) + sec('COVERAGE', area)
+      + sec('OVERVIEW', stats + facts + imp, true) + sec('SITES AND CHANNELS', sites + lp) + sec('BUSIEST TALKGROUPS', tgTags) + sec('COVERAGE', area)
       + sec(`UNITS · ${units.length}`, units.length ? `<div class="flc-tags">${[...units].sort((a, b) => b.lastMs - a.lastMs).slice(0, 40).map(u => `<span data-flsel="unit:${esc(u.key)}"><b>${u.id}</b><i>${agoShort(now - u.lastMs)}</i></span>`).join('')}${units.length > 40 ? `<span class="more"><i>${units.length - 40} more</i></span>` : ''}</div>` : '') + sec('ACTIVITY', spark(times))
       + sec('RECENT CALLS', callList(calls, 8)) + (x.proto === 'P25' && x.idens.length ? sec('CHANNEL TABLE', fleetIdenRows(x.idens), true) : '') + `</div></div>`;
   }
@@ -6979,6 +7170,9 @@ function refreshFleet(force = false): void {
   if (fleetUi.hold) return;
   if (!force && now - fleetUi.drawn < 240) { clearTimeout(fleetUi.pending); fleetUi.pending = window.setTimeout(() => refreshFleet(true), 250); return; }
   fleetUi.drawn = now;
+  const recShown = dispatchRecShown();
+  if (fleetUi.view === 'rec' && !recShown) fleetUi.view = 'tgs';
+  if (fleetUi.sel?.kind === 'rec' && !fleetUi.recRows.some(r => r.id === fleetUi.sel!.key)) fleetUi.sel = null;
   const s = fleetUi.snap, view = fleetUi.view;
   const headEl = q('#fl-head'); if (headEl) headEl.innerHTML = fleetHead(s, now);
   qa<HTMLButtonElement>('[data-flband]').forEach(b => b.classList.toggle('on', b.dataset.flband === 'AUTO' ? fleetUi.band === 'AUTO' : fleetPicked().includes(b.dataset.flband!)));
@@ -6988,14 +7182,15 @@ function refreshFleet(force = false): void {
   const pins: GeoItem[] = (s?.units ?? []).filter(u => u.lat !== null && u.lon !== null).map(u => ({ id: u.key, lat: u.lat!, lon: u.lon!, label: `${u.id}`, kind: 'station' as GeoItem['kind'], color: fleetColor(u.sys), cls: talking.has(u.key) ? 'talk' : now - u.posMs > 3_600_000 ? 'older' : now - u.posMs > 600_000 ? 'old' : '' }));
   qa<HTMLButtonElement>('[data-flview]').forEach(b => {
     const v = b.dataset.flview as FleetView; if (FLEET_WIDE.matches) b.classList.toggle('on', v === view);
-    const n = v === 'tgs' ? (s ? tgTiles(s.tgs, s.calls, fleetUi.prefs, now).length : 0) : v === 'systems' ? s?.systems.length ?? 0 : v === 'calls' ? s?.calls.length ?? 0 : v === 'map' ? pins.length : v === 'grants' ? s?.grants.length ?? 0 : v === 'freqs' ? (s ? s.carriers.filter(c => c.hz > s.spanLo && c.hz < s.spanHi && now - c.lastMs < 4_000).length : 0) : -1;
+    if (v === 'rec') b.style.display = recShown ? '' : 'none';
+    const n = v === 'rec' ? fleetUi.recRows.length : v === 'tgs' ? (s ? tgTiles(s.tgs, s.calls, fleetUi.prefs, now).length : 0) : v === 'systems' ? s?.systems.length ?? 0 : v === 'calls' ? s?.calls.length ?? 0 : v === 'map' ? pins.length : v === 'grants' ? s?.grants.length ?? 0 : v === 'freqs' ? (s ? s.carriers.filter(c => c.hz > s.spanLo && c.hz < s.spanHi && now - c.lastMs < 4_000).length : 0) : -1;
     const badge = b.querySelector('b');
     if (badge) { badge.textContent = n > 0 ? String(n) : ''; b.classList.toggle('has', n > 0); }
-    else b.textContent = n < 0 ? 'LOG' : `${v === 'freqs' ? 'FREQS' : v === 'tgs' ? 'TALKGROUPS' : v.toUpperCase()} ${n}`;
+    else b.textContent = n < 0 ? 'LOG' : `${v === 'freqs' ? 'FREQS' : v === 'tgs' ? 'TALKGROUPS' : v === 'rec' ? 'RECORDED' : v.toUpperCase()} ${n}`;
   });
   const cards = q('#fl-cards'), mapEl = q('#fl-map'), nopos = q('#fl-nopos'), grants = q('#fl-grants'), freqs = q('#fl-freqs'), det = q('#fl-detail'), stage = q('#fl-stage'), logEl = q('#fl-log');
-  const tgsEl = q('#fl-tgs'), callsEl = q('#fl-calls'), air = q('#fl-onair'), audio = q('#fl-audio'), mode = q('#fl-mode'), np = q('#fl-now');
-  if (!tgsEl || !cards || !mapEl || !nopos || !grants || !freqs || !det || !stage || !logEl || !callsEl || !air || !audio || !mode || !np) return;
+  const tgsEl = q('#fl-tgs'), callsEl = q('#fl-calls'), air = q('#fl-onair'), audio = q('#fl-audio'), mode = q('#fl-mode'), np = q('#fl-now'), recBox = q('#fl-recbox'), recEl = q('#fl-rec');
+  if (!tgsEl || !cards || !mapEl || !nopos || !grants || !freqs || !det || !stage || !logEl || !callsEl || !air || !audio || !mode || !np || !recBox || !recEl) return;
   if (s) dispatchFollow(s, now);
   const onAir = s ? s.calls.filter(c => c.onAir && c.kind === 'call' && !c.outside) : [];
   // emergencies are pinned on top (and stay a minute after they end), then the call being heard, then the rest;
@@ -7007,29 +7202,33 @@ function refreshFleet(force = false): void {
   const others = s ? s.calls.filter(c => c.onAir && c.kind === 'call' && c.outside).length : 0;
   const onMap = view === 'map' && !FLEET_WIDE.matches, max = onMap ? 2 : 4;
   const airEmpty = !stack.length && !others && !locked.length && !quiet.length;
-  air.hidden = FLEET_WIDE.matches ? false : airEmpty || view === 'log';
+  air.hidden = FLEET_WIDE.matches ? false : airEmpty || view === 'log' || view === 'rec';
   if (FLEET_WIDE.matches && airEmpty && !air.querySelector('.fl-idle')) air.innerHTML = '<div class="fl-idle">no calls on the air</div>';
   air.classList.toggle('onmap', onMap);
   if (!air.hidden && s && !airEmpty) flipRender(air, stack.slice(0, max).map(c => dispatchOnAirCard(c, s, now)).join('') + (stack.length > max ? `<div class="fl-dim">${stack.length - max} more on the air</div>` : '') + (locked.length ? `<div class="fl-encrow"><small>ENCRYPTED ON THE AIR</small>${locked.map(c => `<span data-flsel="${c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`}">${esc(dispatchWho(c))}<i>${esc(secText(c).replace(/^ENCRYPTED( · )?/, '') || 'encrypted')}</i></span>`).join('')}</div>` : '')
     + (quiet.length ? `<div class="fl-dim">${quiet.length} more with no talkgroup or audio yet (${[...new Set(quiet.map(c => c.proto))].join(', ')})</div>` : '')
     + (others ? `<div class="fl-dim">${others} on other systems, not heard while locked</div>` : ''));
   const hold = fleetUi.prefs.hold;
-  mode.innerHTML = `<div class="fl-listen ${hold ? 'on' : ''}"><small>${hold ? 'FOLLOWING' : 'HEARING'}</small><b>${hold ? `TG ${esc(hold.slice(hold.lastIndexOf('/') + 1))}` : 'ALL'}</b><span>${esc(listenText(hold, fleetUi.lock))}</span>${hold ? '<button class="chip" data-flfollow="">BACK TO ALL</button>' : ''}</div>`
+  const holdTg = hold.slice(hold.lastIndexOf('/') + 1), holdName = /^\d+$/.test(holdTg) ? flTgName(hold.slice(0, hold.lastIndexOf('/')), Number(holdTg)) : '';
+  mode.innerHTML = `<div class="fl-listen ${hold ? 'on' : ''}"><small>${hold ? 'FOLLOWING' : 'HEARING'}</small><b>${hold ? esc(tgLabel(holdName, holdTg)) : 'ALL'}</b><span>${esc(listenText(hold, fleetUi.lock))}</span>${hold ? '<button class="chip" data-flfollow="">BACK TO ALL</button>' : ''}</div>`
     + (fleetUi.lock ? `<button class="fl-lockbar" data-flunlock="1" title="tap to hear every system again"><small>LOCKED ON</small><b>${esc(fleetUi.lock.label)}</b><em>UNLOCK</em></button>` : '<button class="chip fl-lockbtn" data-flmode="lock" title="stay on one system">LOCK SYSTEM</button>');
   dispatchNowBar(np, s, now);
   audio.hidden = !s || !s.codecs.length;
-  if (!audio.hidden && !audio.querySelector('input')) audio.innerHTML = `<button class="chip" data-flaudio="1"></button><span class="rl">VOLUME</span><input type="range" min="0" max="150" value="${Math.round(fleetUi.gain * 100)}" aria-label="volume">`;
+  if (!audio.hidden && !audio.querySelector('input')) audio.innerHTML = `<button class="chip" data-flaudio="1"></button><span class="rl">VOLUME</span><input type="range" min="0" max="150" value="${Math.round(fleetUi.gain * 100)}" aria-label="volume"><button class="chip fl-recb" data-flrec="1" title="keep every call heard, with its audio" aria-pressed="false"><i></i>REC</button>`;
   const ab = audio.querySelector<HTMLButtonElement>('[data-flaudio]'); if (ab) { ab.textContent = fleetUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; ab.classList.toggle('on', fleetUi.audioOn); }
+  const rb = audio.querySelector<HTMLButtonElement>('[data-flrec]'); if (rb) { rb.classList.toggle('on', fleetUi.rec); rb.setAttribute('aria-pressed', String(fleetUi.rec)); rb.title = fleetUi.rec ? 'REC is on, every call is kept, tap to stop' : 'keep every call heard, with its audio'; }
   const wide = FLEET_WIDE.matches, showMap = wide || view === 'map';
   if (wide) {
     callsEl.hidden = view !== 'calls'; tgsEl.hidden = view !== 'tgs';
     cards.hidden = view !== 'systems'; mapEl.hidden = !showMap; grants.hidden = view !== 'grants'; freqs.hidden = view !== 'freqs';
-    stage.hidden = view === 'log'; logEl.hidden = view !== 'log';
+    // an open card stays over the stage on the RECORDED tab too (a recorded call's detail opens there)
+    stage.hidden = view === 'log'; logEl.hidden = view !== 'log'; recBox.hidden = view !== 'rec';
     nopos.hidden = !showMap || pins.length > 0;
   } else {
     // A phone scrolls easily, so nothing hides behind a tab: the map, systems, calls, grants, frequencies and the
     // log are one page, and the tabs jump to them. The map leads, and fills the screen once anything is on it.
     callsEl.hidden = cards.hidden = mapEl.hidden = grants.hidden = freqs.hidden = stage.hidden = logEl.hidden = tgsEl.hidden = false;
+    recBox.hidden = !recShown;
     nopos.hidden = pins.length > 0;
   }
   stage.closest('.view')?.classList.toggle('fl-mapbig', !wide && pins.length > 0);
@@ -7042,14 +7241,18 @@ function refreshFleet(force = false): void {
     else if (view === 'calls') keep(callsEl, dispatchCallsHtml(s, now));
     else if (view === 'freqs') keep(freqs, fleetFreqsHtml(s, now));
   } else if (!s && view === 'systems') cards.innerHTML = emptyState('fleet');
+  // RECORDED reads from what is kept on the device, radio or not
+  if (!recBox.hidden && !paused.has('fleet')) { const h = dispatchRecHtml(); if (h !== recDrawn || !recEl.firstChild) { const top = recEl.scrollTop; recEl.innerHTML = h; recDrawn = h; recEl.scrollTop = top; } }
   if (showMap) {
     geo?.invalidate();
     geo?.update(pins, fleetUi.sel?.kind === 'unit' ? fleetUi.sel.key : '');
     geo?.setShapes((s?.units ?? []).filter(u => u.trail.length > 1).map(u => ({ id: u.key, pts: u.trail.map(p => [p[0], p[1]] as [number, number]), line: true, color: fleetColor(u.sys), sel: fleetUi.sel?.key === u.key })));
   }
-  const html = s ? fleetDetail(s, now) : '';
+  const html = s || fleetUi.sel?.kind === 'rec' ? fleetDetail(s, now) : '';
+  // typing a talkgroup's name: the card is not redrawn under the field
+  const typing = !!html && det.contains(document.activeElement) && (document.activeElement as HTMLElement).matches('input[data-flname]');
   det.hidden = !html;
-  if (html) { const top = det.scrollTop; det.innerHTML = html; fleetCardMapMount(det); det.scrollTop = top; }
+  if (html && !typing) { const top = det.scrollTop; det.innerHTML = html; fleetCardMapMount(det); det.scrollTop = top; }
   if (onAir.some(c => c.emergency)) setLamp('EMERGENCY', 'red', true);
   else if (onAir.length) setLamp(`${onAir.length} ON AIR`, 'ok', true);
   else if (s && s.systems.length) setLamp(`${s.systems.length} SYSTEM${s.systems.length === 1 ? '' : 'S'}`, 'ok');
@@ -7063,7 +7266,8 @@ function dispatchNowBar(el: HTMLElement, s: FleetSnap | null, now: number): void
   el.classList.toggle('on', !!c); el.classList.toggle('emerg', !!c?.emergency);
   if (!c) {
     const what = !fleetUi.audioOn ? 'audio is off · the calls show below' : `nothing clear on the air · ${listenText(fleetUi.prefs.hold, fleetUi.lock)}`;
-    el.innerHTML = `<div class="fl-np-r1"><span class="fl-np-l">LISTENING</span></div><div class="fl-np-r2"><span class="fl-np-t">${esc(what)}</span></div>`;
+    const nt = now < fleetUi.note.until ? fleetUi.note : null;
+    el.innerHTML = `<div class="fl-np-r1"><span class="fl-np-l">${esc(nt ? nt.label : 'LISTENING')}</span></div><div class="fl-np-r2"><span class="fl-np-t">${esc(nt ? nt.text : what)}</span></div>`;
     return;
   }
   const sys = s!.systems.find(x => x.key === c.sys), sel = c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`, col = c.sys ? fleetColor(c.sys) : 'var(--accent)';
@@ -11876,6 +12080,7 @@ function ensureWorker(): Worker {
       case 'fleetUnit': fleetUi.unit = { key: m.key as string, reports: m.reports as FleetUnitReport[], trail: m.trail as [number, number, number][], offArea: Number(m.offArea) || 0 }; refreshFleet(true); break;
       case 'fleetExport': fleetExport(m.csv as string, m.json as string); break;
       case 'fleetVu': if (state.app === 'fleet') dispatchVu(m.key as string, Number(m.db)); break;
+      case 'fleetRec': dispatchRecCall(m.call as FleetCall, m.pcm instanceof Float32Array ? m.pcm : null); break;
       case 'fleetKnown': dispatchSaveKnown(m.known); break;
       case 'fleetKeyCracked': dispatchKeyCracked(m.proto as string, m.key as number); break;
       case 'fleetTea1Ready': dispatchTea1Ready(m.slots as Tea1Slot[]); break;

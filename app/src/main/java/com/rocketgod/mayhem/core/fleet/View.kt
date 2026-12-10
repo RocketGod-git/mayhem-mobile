@@ -88,8 +88,8 @@ object DispatchView {
     fun unnamedQuiet(c: CallRow, playing: String): Boolean = !c.encrypted && c.tg == 0 && c.audioMs <= 0 && c.key != playing && !c.emergency
     /** What the now-playing bar names, or null when nothing is heard. */
     fun nowPlaying(calls: List<CallRow>, playing: String): CallRow? = if (playing.isNotEmpty()) calls.firstOrNull { it.key == playing && it.onAir } else null
-    /** The talkgroup or unit a call is to, as the cards name it. */
-    fun callWho(c: CallRow): String = if (c.tg != 0) "${if (c.group) "TG" else "UNIT"} ${tgText(c.sys, c.tg)}" else "UNKNOWN TALKGROUP"
+    /** The talkgroup or unit a call is to, as the cards name it ("NAME · TG 1234" when the talkgroup has a name). */
+    fun callWho(c: CallRow): String = if (c.tg == 0) "UNKNOWN TALKGROUP" else if (c.group) TgNames.label(c.sys, c.tg) else "UNIT ${tgText(c.sys, c.tg)}"
     /**
      * A talkgroup or unit number as the system's radios show it: LTR area-home-group (0-05-004), MPT 1327 prefix and
      * ident (14-4176), an EDACS Standard group with its agency, fleet and subfleet (765 · 05-155); others as the number.
@@ -167,7 +167,8 @@ object DispatchView {
 
     /** A talkgroup as a tile on the Dispatch grid: who it is, how lately it was heard, whether it is encrypted, followed. */
     data class TgTile(val key: String, val sys: String, val tg: Int, val live: Boolean, val lastMs: Long, val sec: String, val calls: Int, val grants: Int,
-                      val followed: Boolean, val muted: Boolean, val emergency: Boolean)
+                      val followed: Boolean, val muted: Boolean, val emergency: Boolean,
+                      /** The talkgroup's name, "" when none is known. */ val name: String = "")
     /**
      * The talkgroup tiles, from the talkgroups the control channels granted and the group calls heard (a conventional DMR
      * or NXDN talkgroup has calls and no grants). The followed one leads, then emergencies, then the ones on the air,
@@ -192,7 +193,7 @@ object DispatchView {
         }
         val out = by.map { (k, t) ->
             val sec = if (t.calls == 0) "" else if (t.enc == 0) "CLEAR" else if (t.enc == t.calls) "ENCRYPTED" else "${(100.0 * t.enc / t.calls).roundToInt()}% ENCRYPTED"
-            TgTile(k, t.sys, t.tg, t.live, t.lastMs, sec, t.calls, t.grants, prefs.hold == k, k in prefs.mute, t.emergency)
+            TgTile(k, t.sys, t.tg, t.live, t.lastMs, sec, t.calls, t.grants, prefs.hold == k, k in prefs.mute, t.emergency, TgNames.name(t.sys, t.tg))
         }
         fun rank(t: TgTile) = if (t.followed) 0 else if (t.emergency) 1 else if (t.live) 2 else 3
         return out.sortedWith(compareBy<TgTile>({ rank(it) }, { -it.lastMs }, { it.key })).take(max)
@@ -202,8 +203,13 @@ object DispatchView {
     fun followTap(hold: String, key: String): String = if (key.isEmpty() || hold == key) "" else key
     /** What the listen line says: every talkgroup, or only the followed one (and on which system lock). */
     fun listenText(hold: String, lock: Lock?): String {
-        if (hold.isNotEmpty()) return "only TG ${hold.substring(hold.lastIndexOf('/') + 1)} is heard${if (lock != null) ", locked on ${lock.label}" else ""}"
+        if (hold.isNotEmpty()) return "only ${holdLabel(hold)} is heard${if (lock != null) ", locked on ${lock.label}" else ""}"
         return if (lock != null) "every talkgroup on ${lock.label}, first to talk is heard" else "every talkgroup, first to talk is heard"
+    }
+    /** The followed talkgroup ("sys/tg") as the screen names it: "NAME · TG 1234" or "TG 1234". */
+    fun holdLabel(hold: String): String {
+        val i = hold.lastIndexOf('/'); val tg = hold.substring(i + 1).toIntOrNull()
+        return if (i > 0 && tg != null) TgNames.label(hold.substring(0, i), tg) else "TG ${hold.substring(i + 1)}"
     }
     /** A call's or system's protocol as its badge says it: P25, P25 P2 (a Phase 2 TDMA call), DMR, NXDN, TETRA, TYPE II, MPT 1327, EDACS, LTR. */
     fun protoLabel(proto: String, tdma: Boolean = false): String = if (proto == "SMARTNET") "TYPE II" else if (proto == "MPT1327") "MPT 1327" else if (proto == "P25" && tdma) "P25 P2" else proto

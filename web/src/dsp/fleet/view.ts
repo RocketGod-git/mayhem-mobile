@@ -82,8 +82,8 @@ export const unnamedQuiet = (c: Pick<CallRow, 'tg' | 'audioMs' | 'key' | 'emerge
 export function nowPlaying(calls: CallRow[], playing: string): CallRow | null {
   return playing ? calls.find(c => c.key === playing && c.onAir) ?? null : null;
 }
-/** The talkgroup or unit a call is to, as the cards name it. */
-export const callWho = (c: Pick<CallRow, 'tg' | 'group'> & { sys?: string }) => c.tg ? `${c.group ? 'TG' : 'UNIT'} ${tgText(c.sys ?? '', c.tg)}` : 'UNKNOWN TALKGROUP';
+/** The talkgroup or unit a call is to, as the cards name it: 'NAME · TG 1234' when the talkgroup has a [name]. */
+export const callWho = (c: Pick<CallRow, 'tg' | 'group'> & { sys?: string }, name = '') => c.tg ? `${c.group && name ? `${name} · ` : ''}${c.group ? 'TG' : 'UNIT'} ${tgText(c.sys ?? '', c.tg)}` : 'UNKNOWN TALKGROUP';
 /**
  * A talkgroup or unit number as the system's radios show it: LTR area-home-group (0-05-004), MPT 1327 prefix and
  * ident (14-4176), an EDACS Standard group with its agency, fleet and subfleet (765 · 05-155); others as the number.

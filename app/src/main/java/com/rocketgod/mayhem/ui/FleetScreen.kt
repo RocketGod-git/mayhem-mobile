@@ -54,6 +54,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
 import com.rocketgod.mayhem.core.fleet.SmartNet
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
+import com.rocketgod.mayhem.core.DispatchRec
+import com.rocketgod.mayhem.core.fleet.DispatchRecs
+import com.rocketgod.mayhem.core.fleet.RecRow
+import com.rocketgod.mayhem.core.fleet.TgNames
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,7 +123,7 @@ import kotlin.math.max
 
 /** One color per system, used on the cards, the map, the feed and the frequency list. */
 private val FLEET_COLORS = listOf(0xFF4C8DFF, 0xFFFFAF00, 0xFF3DDC84, 0xFFFF5BD2, 0xFF00D5FF, 0xFFFF7A45, 0xFFB18CFF, 0xFFE8E14A, 0xFFFF5B52, 0xFF52FFB8).map { Color(it) }
-private val VIEWS = listOf("SYSTEMS", "CALLS", "MAP", "GRANTS", "FREQS", "LOG", "TALKGROUPS")
+private val VIEWS = listOf("SYSTEMS", "CALLS", "MAP", "GRANTS", "FREQS", "LOG", "TALKGROUPS", "RECORDED")
 private const val V_SYSTEMS = 0
 private const val V_CALLS = 1
 private const val V_MAP = 2
@@ -124,8 +132,10 @@ private const val V_FREQS = 4
 private const val V_LOG = 5
 /** The talkgroup grid: ALL, and a tile per talkgroup that a tap follows. The first view. */
 private const val V_TGS = 6
+/** The calls REC kept: shown only while REC is on or recordings exist, after the other tabs. */
+private const val V_REC = 7
 /** On a wide screen the map has the big pane, so it is not a tab. */
-private val WIDE_VIEWS = listOf(V_TGS, V_SYSTEMS, V_CALLS, V_GRANTS, V_FREQS, V_LOG)
+private val WIDE_VIEWS = listOf(V_TGS, V_SYSTEMS, V_CALLS, V_GRANTS, V_FREQS, V_LOG, V_REC)
 
 private fun mhz(hz: Long, d: Int = 5): String = if (hz > 0) "%.${d}f".format(java.util.Locale.US, hz / 1e6) else "-"
 private fun mhz(hz: Double, d: Int = 5): String = if (hz > 0) "%.${d}f".format(java.util.Locale.US, hz / 1e6) else "-"
@@ -137,6 +147,12 @@ private fun flAgo(ms: Long): String = when {
 }
 private fun flAgoText(ms: Long): String = flAgo(ms).let { if (it == "now") it else "$it ago" }
 private fun flClock(ms: Long): String = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(ms))
+/** A date and time on the device's clock, for recorded calls. */
+private fun flDate(ms: Long): String = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(ms))
+/** A time in UTC, for a recorded call's detail. */
+private fun flUtc(ms: Long): String = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(ms))
+/** A recorded call's time: the clock when it was today, else the date with it. */
+private fun flWhen(ms: Long, now: Long): String = if (flDate(ms).take(10) == flDate(now).take(10)) flClock(ms) else java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(ms))
 private fun liveCarriers(s: FleetSnap, now: Long) = s.carriers.filter { it.hz > s.spanLo && it.hz < s.spanHi && now - it.lastMs < 4_000 }
 /** A call's length as m:ss. */
 private fun flDur(ms: Long): String { val t = max(0L, Math.round(ms / 1000.0)); return "${t / 60}:${(t % 60).toString().padStart(2, '0')}" }
@@ -183,6 +199,12 @@ fun FleetScreen(accent: Color) {
     val gain by Dispatch.gain.collectAsState()
     val following by Dispatch.following.collectAsState()
     val vu by Apps.fleet.vu.collectAsState()
+    val recOn by DispatchRec.on.collectAsState()
+    val recRows by DispatchRec.rows.collectAsState()
+    val recStatus by DispatchRec.status.collectAsState()
+    // a name set or imported redraws every talkgroup
+    @Suppress("UNUSED_VARIABLE") val namesVersion by TgNames.version.collectAsState()
+    var confirmClear by remember { mutableStateOf(false) }
     var view by rememberSaveable { mutableIntStateOf(V_TGS) }
     /** What is open for its details: "unit:<key>", "tg:<key>", "sys:<key>" or "car:<key>". */
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
@@ -201,7 +223,7 @@ fun FleetScreen(accent: Color) {
     LaunchedEffect(Unit) { Geo.start(ctx) }
     LaunchedEffect(fix) { Apps.fleetRef(fix) }
     // the band scan, AUTO, the lock and the follow run while the screen is up
-    LaunchedEffect(Unit) { while (true) { delay(500); Apps.fleetTick(System.currentTimeMillis()) } }
+    LaunchedEffect(Unit) { while (true) { delay(500); Apps.fleetTick(System.currentTimeMillis()); DispatchRec.tick(System.currentTimeMillis()) } }
     // what was heard is kept on the phone when the screen goes
     DisposableEffect(Unit) { onDispose { Dispatch.saveKnown() } }
     val s = held ?: live
@@ -221,7 +243,14 @@ fun FleetScreen(accent: Color) {
     LaunchedEffect(wide) { if (wide) { if (view == V_MAP) view = V_TGS; full = false } }
     val tiles = s?.let { DispatchView.tgTiles(it.tgs, it.calls, prefs, now) } ?: emptyList()
     val flBottom = flWideBottom(LocalConfiguration.current.screenHeightDp)
-    val tabs = if (wide) WIDE_VIEWS else VIEWS.indices.toList()
+    // RECORDED only while REC is on or something was recorded: never clutter otherwise
+    val showRec = recOn || recRows.isNotEmpty()
+    val tabs = (if (wide) WIDE_VIEWS else VIEWS.indices.toList()).filter { it != V_REC || showRec }
+    LaunchedEffect(showRec) { if (!showRec && view == V_REC) view = V_TGS }
+    if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, containerColor = Palette.surface, textContentColor = Palette.ink,
+        text = { Text("Delete all ${recRows.size} recorded calls? Export first to keep them.", fontFamily = Mono) },
+        confirmButton = { TextButton(onClick = { DispatchRec.clear(); confirmClear = false; if (sel?.startsWith("rec:") == true) sel = null }) { Text("DELETE ALL", color = Palette.danger, fontFamily = Mono) } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("KEEP", color = Palette.muted, fontFamily = Mono) } })
 
     fun pick(k: String) { sel = if (sel == k) null else k }
     fun export() {
@@ -238,10 +267,32 @@ fun FleetScreen(accent: Color) {
     }
     fun lockFor(sys: String, site: String = "") { Dispatch.lockFor(sys, site)?.let { Dispatch.setLock(it) } }
     val acts = DispatchActs(::pick, { k, key -> Dispatch.pref(k, key) }, { Dispatch.replay(it) }, ::goTo, ::lockFor, { Dispatch.setLock(null) })
+    /** EXPORT of RECORDED: one zip (calls.csv and the .wav files) to the share sheet. */
+    fun exportRec() {
+        if (recRows.isEmpty()) { DispatchRec.note("nothing recorded to export yet"); return }
+        DispatchRec.export { f ->
+            if (f == null) return@export
+            runCatching {
+                val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".logs", f)
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "application/zip"; putExtra(android.content.Intent.EXTRA_STREAM, uri); putExtra(android.content.Intent.EXTRA_SUBJECT, f.name)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                ctx.startActivity(android.content.Intent.createChooser(send, "Export the recorded calls").apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) })
+            }.onFailure { DispatchRec.note("could not export") }
+        }
+    }
+    /** The RECORDED view as items of a scroll: the header with EXPORT and CLEAR, then the calls, newest first. */
+    fun LazyListScope.recItems(p: String) {
+        item(key = "$p:sum") { RecHead(recRows, accent, ::exportRec) { if (recRows.isNotEmpty()) confirmClear = true } }
+        if (recStatus.startsWith("REC turned off")) item(key = "$p:note") { RecStatus(recStatus) }
+        if (recRows.isEmpty()) item(key = "$p:none") { FlDim(if (recOn) "REC is on, every call heard is kept here when it ends, with its audio when it is clear" else "nothing recorded") }
+        else items(recRows, key = { "$p:${it.id}" }) { r -> RecLine(r, now, if (r.sys.isNotEmpty()) colorOf(r.sys) else Palette.muted, sel == "rec:${r.id}", acts) }
+    }
 
     @Composable
     fun switcher(withFull: Boolean, modifier: Modifier = Modifier, actions: Boolean = true, onTab: () -> Unit = {}) {
-        val counts = listOf("${s?.systems?.size ?: 0}", "${s?.calls?.size ?: 0}", "${pins.size}", "${s?.grants?.size ?: 0}", "${s?.let { liveCarriers(it, now).size } ?: 0}", "${logSnap.total}", "${tiles.size}")
+        val counts = listOf("${s?.systems?.size ?: 0}", "${s?.calls?.size ?: 0}", "${pins.size}", "${s?.grants?.size ?: 0}", "${s?.let { liveCarriers(it, now).size } ?: 0}", "${logSnap.total}", "${tiles.size}", "${recRows.size}")
         Row(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.Top) {
             FlSeg(tabs.map { if (it == V_LOG) VIEWS[it] else "${VIEWS[it]} ${counts[it]}" }, tabs.indexOf(view), accent, Modifier.weight(1f)) {
                 view = tabs[it]
@@ -310,6 +361,7 @@ fun FleetScreen(accent: Color) {
                     else LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
                         items(s.carriers.filter { now - it.lastMs < 600_000 }, key = { it.key }) { c -> FreqLine(c, s, now, sel == "car:${c.key}", if (c.sys.isNotEmpty()) colorOf(c.sys) else Color.Transparent, ::pick) }
                     }
+                V_REC -> LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) { recItems("rec") }
                 else -> LogList(logSnap.lines, Modifier.fillMaxSize(), empty = "watching for control channels…", total = logSnap.total, accent = accent)
             }
             if (!wide) detail(Modifier.align(Alignment.BottomCenter).padding(d.dp(6f)))
@@ -318,6 +370,7 @@ fun FleetScreen(accent: Color) {
 
     /** What the wide column's tab shows, as items of the column's one scroll. */
     fun LazyListScope.wideStage(s: FleetSnap?, view: Int, tiles: List<DispatchView.TgTile>, now: Long) {
+        if (view == V_REC) { recItems("rec"); return }
         if (s == null) { item(key = "none") { EmptyState("fleet", Modifier.fillMaxWidth().height(d.dp(280f)).panel(), accent) }; return }
         when (view) {
             V_TGS -> item(key = "tgs") { TgGrid(tiles, s, prefs.hold, colorOf, accent, acts) }
@@ -381,21 +434,22 @@ fun FleetScreen(accent: Color) {
                 val list = rememberLazyListState()
                 val scope = rememberCoroutineScope()
                 val starts = remember { IntArray(FL_SECTIONS.size) }
+                val sections = if (showRec) FL_SECTIONS.size else FL_SECTIONS.size - 1
                 val mapH = (LocalConfiguration.current.screenHeightDp * 0.7f).coerceIn(320f, 560f).dp
                 val th = with(LocalDensity.current) { d.dp(24f).roundToPx() }
                 val counts = listOf(pins.size, tiles.size, s?.systems?.size ?: 0, s?.calls?.count { it.kind == "call" } ?: 0, s?.grants?.size ?: 0,
-                    s?.let { liveCarriers(it, now).size } ?: 0, logSnap.total)
+                    s?.let { liveCarriers(it, now).size } ?: 0, logSnap.total, recRows.size)
                 LaunchedEffect(jumpMap) { if (jumpMap > 0) list.animateScrollToItem(starts[0]) }
                 // a card opens at the top of the page, under the controls
                 LaunchedEffect(sel) { if (sel != null) list.animateScrollToItem(1) }
-                val active by remember { derivedStateOf {
+                val active by remember(sections) { derivedStateOf {
                     val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > th }
                     val k = (first?.key as? String)?.substringBefore(':') ?: "map"
-                    if (!list.canScrollForward && list.canScrollBackward) FL_SECTIONS.size - 1 else FL_SECTIONS.indexOfFirst { it.first == k }.coerceAtLeast(0)
+                    if (!list.canScrollForward && list.canScrollBackward) sections - 1 else FL_SECTIONS.indexOfFirst { it.first == k }.coerceAtLeast(0)
                 } }
                 Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f))) {
                     Column(Modifier.fillMaxWidth().background(Palette.paper).padding(bottom = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        FlJump(counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } }
+                        FlJump(FL_CHIPS.take(sections), counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } }
                         // the live bar: always there, always one height
                         LiveBar(s, now, audioOn, prefs.hold, lock, me, vu, colorOf, acts)
                     }
@@ -406,7 +460,8 @@ fun FleetScreen(accent: Color) {
                                 Column(Modifier.fillMaxWidth().padding(top = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                                     FleetHead(s, scan, now, accent)
                                     modeRow()
-                                    if (s != null && s.codecs.isNotEmpty()) AudioRow(audioOn, gain, accent)
+                                    if (s != null && s.codecs.isNotEmpty()) AudioRow(audioOn, gain, recOn, accent)
+                                    RecStatus(recStatus)
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f), Alignment.End)) {
                                         ToggleBox("EXPORT", false, accent) { export() }
                                         ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent) { held = if (held == null) live else null }
@@ -443,7 +498,8 @@ fun FleetScreen(accent: Color) {
                             else { items(cars, key = { "freqs:${it.key}" }) { c -> FreqLine(c, s, now, sel == "car:${c.key}", if (c.sys.isNotEmpty()) colorOf(c.sys) else Color.Transparent, ::pick) }; idx += cars.size }
                             starts[6] = idx; item(key = "log:head") { FlSecHead(FL_SECTIONS[6].second) }; idx++
                             // the log is part of the page's one scroll; it keeps its own short line when empty
-                            logItems(logSnap.lines, logSnap.total, accent)
+                            logItems(logSnap.lines, logSnap.total, accent); idx += max(1, logSnap.lines.size)
+                            if (showRec) { starts[7] = idx; item(key = "rec:head") { FlSecHead(FL_SECTIONS[7].second) }; recItems("rec") }
                         }
                     }
                 }
@@ -456,11 +512,12 @@ fun FleetScreen(accent: Color) {
                 FleetHead(s, scan, now, accent)
                 modeRow()
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { if (s != null && s.codecs.isNotEmpty()) AudioRow(audioOn, gain, accent) }
+                    Box(Modifier.weight(1f)) { if (s != null && s.codecs.isNotEmpty()) AudioRow(audioOn, gain, recOn, accent) }
                     ToggleBox("EXPORT", false, accent) { export() }
                     ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent) { held = if (held == null) live else null }
                     IconBox(ClearIcon, "Clear") { Apps.fleet.clear(); Apps.fleetLog.clear(); Dispatch.forget(); held = null; sel = null }
                 }
+                RecStatus(recStatus)
                 LiveBar(s, now, audioOn, prefs.hold, lock, me, vu, colorOf, acts)
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
@@ -494,8 +551,8 @@ fun FleetScreen(accent: Color) {
 private fun flWideBottom(screenHeightDp: Int) = (screenHeightDp * 0.22f).coerceIn(120f, 230f)
 
 /** The phone page's sections: the key its rows carry and the header. */
-private val FL_SECTIONS = listOf("map" to "MAP", "tgs" to "TALKGROUPS", "sys" to "SYSTEMS", "calls" to "CALLS", "grants" to "GRANTS", "freqs" to "FREQUENCIES", "log" to "LOG")
-private val FL_CHIPS = listOf("MAP", "TALKGROUPS", "SYSTEMS", "CALLS", "GRANTS", "FREQS", "LOG")
+private val FL_SECTIONS = listOf("map" to "MAP", "tgs" to "TALKGROUPS", "sys" to "SYSTEMS", "calls" to "CALLS", "grants" to "GRANTS", "freqs" to "FREQUENCIES", "log" to "LOG", "rec" to "RECORDED")
+private val FL_CHIPS = listOf("MAP", "TALKGROUPS", "SYSTEMS", "CALLS", "GRANTS", "FREQS", "LOG", "RECORDED")
 
 /** The Dispatch log as items of a page's own scroll (no scroll inside it), newest first, with its short line when empty. */
 private fun LazyListScope.logItems(lines: List<String>, total: Int, accent: Color) {
@@ -523,7 +580,7 @@ private fun TgGrid(tiles: List<DispatchView.TgTile>, s: FleetSnap?, hold: String
                             false, false, Palette.muted, accent, null) { Dispatch.followTalkgroup("") }
                         else {
                             val sys = s?.systems?.firstOrNull { it.key == t.sys }
-                            TgTileBox(Modifier.weight(1f).fillMaxHeight(), "TG ${DispatchView.tgText(t.sys, t.tg)}", (sys?.let { DispatchView.protoLabel(it.proto) + "  " + Dispatch.sysTitle(it) }) ?: t.sys,
+                            TgTileBox(Modifier.weight(1f).fillMaxHeight(), TgNames.label(t.sys, t.tg), (sys?.let { DispatchView.protoLabel(it.proto) + "  " + Dispatch.sysTitle(it) }) ?: t.sys,
                                 if (t.live) "ON THE AIR" else if (t.lastMs > 0) DispatchView.agoShort(now - t.lastMs).let { if (it == "now") it else "$it ago" } else "not heard yet",
                                 t.live, t.sec, t.followed, t.muted, t.emergency, colorOf(t.sys), accent, { acts.pick("tg:${t.key}") }) { Dispatch.followTalkgroup(t.key) }
                         }
@@ -546,7 +603,7 @@ private fun TgTileBox(modifier: Modifier, title: String, sub: String, whenText: 
     Box(modifier.alpha(if (muted) 0.5f else 1f).clip(shape).background(if (followed) accent.copy(alpha = 0.16f) else Palette.surface).border(1.dp, border, shape)
         .drawBehind { drawRect(edge, size = Size(3.dp.toPx(), size.height)) }.clickable { onTap() }) {
         Column(Modifier.fillMaxWidth().padding(start = d.dp(11f), end = d.dp(9f), top = d.dp(7f), bottom = d.dp(7f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
-            Text(title, color = if (onInfo == null) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(14f), maxLines = 1,
+            Text(title, color = if (onInfo == null) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (title.length > 12) 12f else 14f), maxLines = 2,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = d.dp(18f)))
             Text(sub, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
@@ -574,7 +631,7 @@ private fun ListenRow(hold: String, lock: Lock?, accent: Color, onAll: () -> Uni
         Row(Modifier.weight(1f).clip(shape).background(if (on) accent.copy(alpha = 0.14f) else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)
             .padding(horizontal = d.dp(10f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text(if (on) "FOLLOWING" else "HEARING", color = if (on) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), letterSpacing = 1.5.sp)
-            Text(if (on) "TG ${hold.substringAfterLast('/')}" else "ALL", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
+            Text(if (on) DispatchView.holdLabel(hold) else "ALL", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
             Text(DispatchView.listenText(hold, lock), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, modifier = Modifier.weight(1f))
             if (on) ToggleBox("BACK TO ALL", false, accent) { onAll() }
         }
@@ -599,12 +656,12 @@ private fun FlSecHead(text: String) {
 
 /** The section chips: one row that scrolls sideways, a count on each (none at 0), the section on screen lit. */
 @Composable
-private fun FlJump(counts: List<Int>, active: Int, accent: Color, onPick: (Int) -> Unit) {
+private fun FlJump(chips: List<String>, counts: List<Int>, active: Int, accent: Color, onPick: (Int) -> Unit) {
     val d = rememberDims()
     val shape = RoundedCornerShape(50)
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = d.dp(4f), horizontal = d.dp(2f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
         verticalAlignment = Alignment.CenterVertically) {
-        FL_CHIPS.forEachIndexed { i, label ->
+        chips.forEachIndexed { i, label ->
             val on = i == active
             Row(Modifier.then(if (on) Modifier.shadow(d.dp(8f), shape, ambientColor = accent, spotColor = accent) else Modifier).clip(shape)
                 .background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape).clickable { onPick(i) }
@@ -705,7 +762,7 @@ private fun LiveBar(s: FleetSnap?, now: Long, audioOn: Boolean, hold: String, lo
 
 /** The audio switch and the volume (0 to 150 %). */
 @Composable
-private fun AudioRow(on: Boolean, gain: Double, accent: Color) {
+private fun AudioRow(on: Boolean, gain: Double, rec: Boolean, accent: Color) {
     val d = rememberDims()
     var dragging by remember { mutableStateOf<Float?>(null) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
@@ -714,6 +771,97 @@ private fun AudioRow(on: Boolean, gain: Double, accent: Color) {
         Slider(value = dragging ?: (gain * 100).toFloat(), onValueChange = { dragging = it; Dispatch.setAudio(on, it / 100.0) }, onValueChangeFinished = { dragging = null },
             valueRange = 0f..150f, colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = Palette.line), modifier = Modifier.weight(1f))
         Text("${((dragging ?: (gain * 100).toFloat())).toInt()}%", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+        RecToggle(rec, accent)
+    }
+}
+
+/** REC: off by default; on, a small red dot and every call is kept when it ends. */
+@Composable
+private fun RecToggle(on: Boolean, accent: Color) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(d.dp(8f))
+    val c = if (on) Palette.danger else Palette.line
+    Row(Modifier.clip(shape).background(if (on) Palette.danger.copy(alpha = 0.14f) else Palette.surface).border(1.dp, c, shape).clickable { DispatchRec.setOn(!on) }
+        .padding(horizontal = d.dp(9f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
+        if (on) Box(Modifier.size(d.dp(7f)).background(Palette.danger, CircleShape))
+        Text("REC", color = if (on) Palette.danger else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1)
+    }
+}
+
+/** The status line under the controls: the storage, an import, an export (nothing when there is nothing to say). */
+@Composable
+private fun RecStatus(text: String) {
+    if (text.isEmpty()) return
+    val d = rememberDims()
+    Text(text, color = if (text.startsWith("REC turned off") || text.startsWith("could not") || text.contains("could not be read")) Palette.danger else Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold,
+        fontSize = d.sp(10f), modifier = Modifier.padding(horizontal = d.dp(4f)))
+}
+
+/** The RECORDED header: how many calls, how much audio and space, then EXPORT and CLEAR. */
+@Composable
+private fun RecHead(rows: List<RecRow>, accent: Color, onExport: () -> Unit, onClear: () -> Unit) {
+    val d = rememberDims()
+    Row(Modifier.fillMaxWidth().padding(vertical = d.dp(2f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        Text(DispatchRecs.header(rows), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, modifier = Modifier.weight(1f).padding(start = d.dp(4f)))
+        ToggleBox("EXPORT", false, accent) { onExport() }
+        ToggleBox("CLEAR", false, accent) { onClear() }
+    }
+}
+
+/** One recorded call: time, talkgroup (its name), unit (its alias), system and site, length, and ▶ where it has audio. A tap opens all of it. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecLine(r: RecRow, now: Long, col: Color, selected: Boolean, acts: DispatchActs) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(d.dp(8f))
+    FlowRow(Modifier.fillMaxWidth().clip(shape).background(Brush.horizontalGradient(listOf(col.copy(alpha = if (selected) 0.22f else 0.06f), Palette.panel)))
+        .border(1.dp, if (r.emergency) Palette.danger else col.copy(alpha = if (selected) 0.9f else 0.35f), shape).clickable { acts.pick("rec:${r.id}") }
+        .padding(horizontal = d.dp(8f), vertical = d.dp(5f)),
+        horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f)), itemVerticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(d.dp(4f), d.dp(16f)).background(col, RoundedCornerShape(2.dp)))
+        Text(flWhen(r.startMs, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+        FlPill(DispatchView.protoLabel(r.proto, r.tdma), col)
+        Text(DispatchRecs.who(r), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+        DispatchRecs.talker(r).takeIf { it.isNotEmpty() }?.let { Text("← $it", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1) }
+        Text(listOf(r.sysLabel, if (r.site.isNotEmpty()) "SITE ${r.site}" else "").filter { it.isNotEmpty() }.joinToString(" · "), color = Palette.muted, fontFamily = Mono,
+            fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(flDur(r.lenMs), color = col, fontFamily = Mono, fontSize = d.sp(9.5f))
+        if (r.emergency) FlPill("EMERG", Palette.danger)
+        if (r.status.isNotEmpty()) FlPill(r.status, if (r.encrypted) Palette.accent2 else Palette.muted)
+        if (r.audio.isNotEmpty()) ToggleBox("▶", false, col) { DispatchRec.play(r) }
+    }
+}
+
+/** A talkgroup's NAME, edited in place: SAVE (or done on the keyboard) keeps it, an empty one clears it. */
+@Composable
+private fun TgNameField(sys: String, tg: Int, col: Color) {
+    val d = rememberDims()
+    val cur = TgNames.name(sys, tg)
+    var text by remember(sys, tg, cur) { mutableStateOf(cur) }
+    fun save() { TgNames.set(sys, tg, text) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+        OutlinedTextField(text, { text = it.take(TgNames.MAX_LEN) }, singleLine = true, modifier = Modifier.weight(1f),
+            placeholder = { Text("no name yet", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f)) },
+            textStyle = TextStyle(fontFamily = Mono, color = Palette.ink, fontSize = d.sp(13f)),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = col, unfocusedBorderColor = Palette.line, cursorColor = col))
+        if (text.trim() != cur) ToggleBox(if (text.isBlank()) "CLEAR" else "SAVE", false, col) { save() }
+    }
+}
+
+/** A system's talkgroup names: how many it has, and IMPORT NAMES (a talkgroup CSV from RadioReference, Uniden, Trunk-Recorder or SDRTrunk). */
+@Composable
+private fun ImportNames(sys: String, col: Color) {
+    val d = rememberDims()
+    val ctx = LocalContext.current
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) DispatchRec.importNames(sys) { ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }
+    }
+    val n = TgNames.count(sys)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+        CardNote(if (n > 0) "$n talkgroup${if (n == 1) "" else "s"} named" else "no names yet, import a talkgroup CSV (RadioReference, Uniden, Trunk-Recorder, SDRTrunk)")
+        Spacer(Modifier.weight(1f))
+        ToggleBox("IMPORT NAMES", false, col) { pick.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "application/octet-stream")) }
     }
 }
 
@@ -1221,7 +1369,7 @@ private fun TgBars(s: FleetSnap, now: Long, colorOf: (String) -> Color, pick: (S
     val top = tgs.maxOf { it.recent.size }.coerceAtLeast(1)
     Column(Modifier.fillMaxWidth().panel().padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
         for (t in tgs) Row(Modifier.fillMaxWidth().clickable { pick("tg:${t.key}") }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text("TG ${DispatchView.tgText(t.sys, t.tg)}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(84f)), maxLines = 1)
+            Text(TgNames.label(t.sys, t.tg), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(84f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
             FlBar(t.recent.size.toFloat() / top, colorOf(t.sys), Modifier.weight(1f).height(d.dp(7f)))
             Text("${t.recent.size} · ${flAgo(now - t.lastMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
         }
@@ -1244,7 +1392,7 @@ private fun GrantLine(g: GrantRow, now: Long, col: Color, pick: (String) -> Unit
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         Box(Modifier.size(d.dp(4f), d.dp(18f)).background(col, RoundedCornerShape(2.dp)))
         Text(flClock(g.ms), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
-        Text("${if (g.group) "TG" else "UNIT"} ${DispatchView.tgText(g.sys, g.tg)}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+        Text(if (g.group) TgNames.label(g.sys, g.tg) else "UNIT ${DispatchView.tgText(g.sys, g.tg)}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
         Text(if (g.src != 0) "← ${g.src}" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, modifier = Modifier.weight(1f))
         Text(ch, color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
         if (g.emergency) FlPill("EMERG", Palette.danger)
@@ -1361,7 +1509,7 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
                 else if (tr.isEmpty()) CardNote(if (s.ref) "position reports outside the system's area, not placed" else "position reports waiting for your location to resolve")
             })
             if (calls.isNotEmpty()) secs.add(CardSec("CALLS") { CardCalls(calls, 10, now, me, colorOf, acts) })
-            if (u.tgCounts.isNotEmpty()) secs.add(CardSec("TALKGROUPS") { CardTags(u.tgCounts.take(16).map { (tg, n) -> Triple("TG ${DispatchView.tgText(u.sys, tg)}", "$n", "tg:${u.sys}/$tg") }, col, acts) })
+            if (u.tgCounts.isNotEmpty()) secs.add(CardSec("TALKGROUPS") { CardTags(u.tgCounts.take(16).map { (tg, n) -> Triple(TgNames.label(u.sys, tg), "$n", "tg:${u.sys}/$tg") }, col, acts) })
             val site = u.site.ifEmpty { calls.firstOrNull { it.site.isNotEmpty() }?.site ?: "" }
             val slots = calls.filter { it.proto == "DMR" || it.proto == "TETRA" || it.tdma }.map { it.slot + 1 }.distinct()
             val freqs = (u.carriers.map { k -> s.carriers.firstOrNull { it.key == k }?.hz ?: k } + calls.map { it.hz }.filter { it > 0 }).distinct().sorted()
@@ -1387,13 +1535,14 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
             col = colorOf(sysKey); tgKey = key
             val calls = s.calls.filter { it.kind == "call" && it.group && it.sys == sysKey && it.tg == tg }
             val onAir = calls.firstOrNull { it.onAir }
-            id = "TG ${DispatchView.tgText(sysKey, tg)}"; kindLabel = "TALKGROUP"; label = sys?.let { Dispatch.sysTitle(it) } ?: sysKey
+            id = TgNames.label(sysKey, tg); kindLabel = "TALKGROUP"; label = sys?.let { Dispatch.sysTitle(it) } ?: sysKey
             chips.add(seenChip(max(t?.lastMs ?: 0L, calls.maxOfOrNull { if (it.onAir) now else it.endMs } ?: 0L), now))
             if (onAir != null) chips.add(CardChip(if (s.playing == onAir.key) "PLAYING" else "ON THE AIR", ChipTone.OK, true))
             if (calls.any { it.emergency }) chips.add(CardChip("EMERGENCY", ChipTone.RED))
             encChip(calls)?.let { chips.add(it) }
             val units = s.units.filter { it.sys == sysKey && (t?.members?.contains(it.id) == true || tg in it.groups) }.sortedByDescending { it.lastMs }
             val placed = units.filter { it.lat != null && it.lon != null }
+            secs.add(CardSec("NAME", true) { TgNameField(sysKey, tg, col) })
             secs.add(CardSec("NOW", true) {
                 StatTiles(listOf("${t?.grants ?: 0}" to "GRANTS", "${t?.recent?.size ?: 0}" to "IN 10 MIN", "${calls.size}" to "CALLS KEPT", "${units.size}" to "UNITS"))
                 CardKv(kvOf("TALKGROUP" to "$tg · 0x${hex(tg)}", "SYSTEM" to sys?.let { "${Dispatch.sysTitle(it)} · ${sysType(it, s)}" },
@@ -1449,7 +1598,8 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
                     else FlChips("LOGICAL CHANNELS", x.lpcns.map { "LPCN ${it.lpcn} ${mhz(it.hz)} · ${it.votes} calls" to true }, col)
                 }
             })
-            if (busiest.isNotEmpty()) secs.add(CardSec("BUSIEST TALKGROUPS") { CardTags(busiest.map { (tg, c) -> Triple("TG ${DispatchView.tgText(x.key, tg)}", "$c", "tg:${x.key}/$tg") }, col, acts) })
+            secs.add(CardSec("TALKGROUP NAMES") { ImportNames(x.key, col) })
+            if (busiest.isNotEmpty()) secs.add(CardSec("BUSIEST TALKGROUPS") { CardTags(busiest.map { (tg, c) -> Triple(TgNames.label(x.key, tg), "$c", "tg:${x.key}/$tg") }, col, acts) })
             if (placed.isNotEmpty()) secs.add(CardSec("COVERAGE") {
                 CardUnitsMap("sys:${x.key}", placed, col, me, acts)
                 val la0 = placed.minOf { it.lat!! }; val la1 = placed.maxOf { it.lat!! }; val lo0 = placed.minOf { it.lon!! }; val lo1 = placed.maxOf { it.lon!! }
@@ -1463,6 +1613,29 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
             activitySec(s.grants.filter { it.sys == x.key }.map { it.ms } + calls.map { it.startMs }, now, col)?.let { secs.add(it) }
             if (calls.isNotEmpty()) secs.add(CardSec("RECENT CALLS") { CardCalls(calls, 8, now, me, colorOf, acts) })
             if (x.proto == "P25" && x.idens.isNotEmpty()) secs.add(CardSec("CHANNEL TABLE", true) { IdenTable(x.idens) })
+        }
+        "rec" -> {
+            val r = DispatchRec.rows.value.firstOrNull { it.id == key } ?: return
+            col = if (r.sys.isNotEmpty()) colorOf(r.sys) else Palette.muted
+            id = DispatchRecs.who(r); kindLabel = "RECORDED CALL"; label = listOf(r.sysLabel, if (r.site.isNotEmpty()) "SITE ${r.site}" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+            if (r.emergency) chips.add(CardChip("EMERGENCY", ChipTone.RED))
+            chips.add(if (r.status.isNotEmpty()) CardChip(r.status, if (r.encrypted) ChipTone.ACC else ChipTone.PLAIN) else CardChip("AUDIO KEPT", ChipTone.OK))
+            if (r.audio.isNotEmpty()) secs.add(CardSec("AUDIO", true) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToggleBox("▶ PLAY", false, col) { DispatchRec.play(r) }
+                    CardNote("${flDur(r.audioMs)} · ${DispatchRecs.sizeText(r.bytes)} · ${r.audio}")
+                }
+            })
+            secs.add(CardSec("CALL", true) {
+                CardKv(kvOf("STARTED" to "${flDate(r.startMs)} · ${flUtc(r.startMs)} UTC", "ENDED" to flClock(r.endMs), "LENGTH" to flDur(r.lenMs), "PROTOCOL" to DispatchView.protoLabel(r.proto, r.tdma),
+                    "SYSTEM" to r.sysLabel, "SYSTEM KEY" to r.sys, "SITE" to r.site, "FREQUENCY" to (if (r.hz > 0) "${mhz(r.hz)} MHz" else null),
+                    (if (r.group) "TALKGROUP" else "UNIT CALLED") to (if (r.tg != 0) "${DispatchView.tgText(r.sys, r.tg)} · 0x${hex(r.tg)}" else null),
+                    "TALKGROUP NAME" to r.tgName.ifEmpty { if (r.group) TgNames.name(r.sys, r.tg) else "" },
+                    "UNIT" to (if (r.unit != 0) "${r.unit}" else null), "UNIT ALIAS" to r.unitAlias,
+                    "EMERGENCY" to (if (r.emergency) "yes" else null), "ENCRYPTED" to (if (r.encrypted) "yes" else null),
+                    "AUDIO" to (if (r.audioMs > 0) "${flDur(r.audioMs)} · ${r.audio}" else r.status)))
+            })
+            if (r.group && r.tg != 0) secs.add(CardSec("TALKGROUP") { CardTags(listOf(Triple(DispatchRecs.who(r), "", "tg:${r.sys}/${r.tg}")), col, acts) })
         }
         else -> {
             val c = s.carriers.firstOrNull { "${it.key}" == key } ?: return

@@ -106,6 +106,8 @@ data class LcIn(val group: Boolean, val dst: Int, val src: Int, val emergency: B
 data class SecIn(val enc: Boolean, val from: String, val algId: Int? = null, val keyId: Int? = null, val mi: String? = null, val pi: String? = null)
 
 const val AUDIO_CAP_S = 120
+/** While REC is on a call's audio is kept up to 30 minutes, so a long call is saved whole. */
+const val REC_CAP_S = 1800
 /** Frames held while a call's security is not yet known (360 ms); past that a call nothing marked encrypted plays. */
 const val HOLD_FRAMES = 18
 /**
@@ -122,12 +124,13 @@ private const val QUIET_GRANT_MS = 3_000L
 private const val TRAIL_MS = 2_000L
 private const val ID_AFTER_MS = 15_000L
 /**
- * How long the call heard keeps the audio with no speech frame: P25 Phase 1 hands over nine frames an LDU (180 ms), so
- * one lost LDU must not cost it; Phase 2 and DMR bring frames every 60 ms. Past this a call with speech takes over, so
- * a call that holds the channel with silence, or frames that all fail, never keeps NOW PLAYING quiet.
+ * How long the call heard keeps the audio with no frame at all: P25 Phase 1 hands over nine frames an LDU (180 ms), so
+ * a fade of several LDUs on weak simulcast must not cost it; Phase 2 and DMR bring frames every 60 ms. Any frame of the
+ * call heard keeps it, speech, silence between words or a frame past its codes alike: a pause or a weak stretch never
+ * hands the audio to another call. Past this with no frame a call with speech takes over.
  */
 /** The vocoder of a call: IMBE for P25 Phase 1, AMBE+2 for DMR and Phase 2, the TETRA ACELP codec for TETRA. */
-fun liveMs(proto: String, tdma: Boolean): Long = if (proto == "P25" && !tdma) 600L else 360L
+fun liveMs(proto: String, tdma: Boolean): Long = if (proto == "P25" && !tdma) 1_500L else 1_200L
 /** The protocols whose voice is analog FM on the channel (EDACS's ProVoice calls aside). */
 private val ANALOG = setOf("SMARTNET", "MPT1327", "EDACS", "LTR")
 /**
@@ -161,6 +164,12 @@ class CallTracker(private val now: () -> Long) {
     var onAudio: ((FloatArray, Call) -> Unit)? = null
     /** The call being heard went off the air or out of hearing (so its audio can fade out instead of stopping dead). */
     var onEnd: ((Call) -> Unit)? = null
+    /**
+     * REC: every call is handed to [onDone] when it ends, its audio kept up to [REC_CAP_S] (8 kHz) while it is on the
+     * air. Calls outside the lock are not. Its audio kept in memory for replay goes back to [AUDIO_CAP_S] once handed over.
+     */
+    @Volatile var rec = false
+    var onDone: ((Call) -> Unit)? = null
 
     fun tgKey(sys: String, tg: Int, group: Boolean): String = if (group) "$sys/$tg" else "$sys/u$tg"
     fun tgKey(c: Call) = tgKey(c.sys, c.tg, c.group)
@@ -189,7 +198,8 @@ class CallTracker(private val now: () -> Long) {
         val it = calls.iterator()
         while (it.hasNext()) { val c = it.next(); if (!c.onAir && ++ended > CALLS_KEPT) it.remove() }
         var withAudio = 0
-        for (c in calls) if (c.pcmN != 0 && ++withAudio > AUDIO_CALLS) { c.pcm.clear(); c.pcmN = 0 }
+        // a call still on the air keeps its audio while REC is on: it is recorded when it ends
+        for (c in calls) if (c.pcmN != 0 && ++withAudio > AUDIO_CALLS && !(rec && c.onAir)) { c.pcm.clear(); c.pcmN = 0 }
     }
 
     /** A voice grant (or grant update) on the control channel. */
@@ -205,8 +215,9 @@ class CallTracker(private val now: () -> Long) {
                 c = v
             }
         }
-        // grant updates trail a call for a moment after its terminator: they do not open it again
-        if (c == null && calls.any { x -> x.kind == "call" && !x.onAir && x.end == "terminator" && now - x.endMs < TRAIL_MS && x.sys == g.sys && x.tg == g.tg && (g.hz == 0L || x.hz == 0L || callGrid(x.hz) == callGrid(g.hz)) }) return null
+        // grant updates trail a call for a moment after its terminator: they do not open it again. A grant naming another
+        // talker is the reply, often on the same channel: it opens a new call
+        if (c == null && calls.any { x -> x.kind == "call" && !x.onAir && x.end == "terminator" && now - x.endMs < TRAIL_MS && x.sys == g.sys && x.tg == g.tg && (g.src == 0 || x.src == 0 || x.src == g.src) && (g.hz == 0L || x.hz == 0L || callGrid(x.hz) == callGrid(g.hz)) }) return null
         val codec = codecOf(g.proto, g.tdma, g.efr, g.provoice)
         if (c == null) c = create(g.sys, g.proto, g.hz, g.slot, codec, now, g.tg, g.group, g.src, g.tdma, g.emergency, g.site, g.lpcn ?: -1, g.chDerived ?: false)
         c.tg = if (g.tg != 0) g.tg else c.tg; c.group = g.group; c.sys = g.sys.ifEmpty { c.sys }; if (g.hz != 0L) { c.hz = g.hz; c.slot = g.slot }; c.tdma = g.tdma; c.codec = codec
@@ -260,7 +271,7 @@ class CallTracker(private val now: () -> Long) {
      * Frames that fail their codes, or a call with nothing readable, never make a call encrypted.
      */
     fun security(c: Call, s: SecIn) {
-        val said = c.said; val sync = s.from == "LDU2" || s.from == "HDU" || s.from == "MAC" || s.from == "ESS"
+        val said = c.said; val sync = s.from == "LDU2" || s.from == "HDU" || s.from == "MAC" || s.from == "ESS"; val hinted = c.protectedHint
         if (c.tdma && c.tg != 0 && !said.history && encTgs.containsKey(tgKey(c))) said.history = true
         if (sync && s.algId != null && s.algId >= 0) {
             said.syncs.add(s.algId); if (said.syncs.size > 2) said.syncs.removeAt(0); c.algId = s.algId; c.keyId = s.keyId ?: c.keyId; if (s.mi != null) c.mi = s.mi; said.from = s.from
@@ -308,7 +319,7 @@ class CallTracker(private val now: () -> Long) {
         if (sec == "enc" && sync && c.tg != 0) encTgs[tgKey(c)] = now()
         c.sec = sec; c.secFrom = if (sec == "unknown") c.secFrom else from; c.encrypted = sec == "enc"
         if (sec == "enc") { c.held = ArrayList(); c.wait = ArrayList(); if (playing == c.key) { playing = ""; onEnd?.invoke(c) } }
-        else if (sec == "clear" && was != "clear") release(c)
+        else if (sec == "clear" && (was != "clear" || (hinted && !c.protectedHint))) release(c)
     }
     /** The call's vocoder, before any of its frames were decoded (an NXDN call that turns out to be EFR). */
     fun setCodec(c: Call, codec: String) { if (c.codec != codec && c.codecInst == null) { c.codec = codec; c.held = ArrayList() } }
@@ -332,11 +343,12 @@ class CallTracker(private val now: () -> Long) {
     fun place(c: Call, pos: CallPos?) { if (pos != null) c.pos = pos }
     /**
      * Vocoder frames of a call: decoded where a codec is registered and the call is in the clear. Until something on
-     * the air says whether the call is encrypted its frames wait (at most [P25_HOLD_FRAMES]).
+     * the air says whether the call is encrypted its frames wait (at most [P25_HOLD_FRAMES]). A call marked protected with no
+     * encryption sync yet waits the same way: its frames play once a sync says clear, never as encrypted babble.
      */
     fun frames(c: Call, frames: List<IntArray>) {
         if (c.encrypted || c.muted || c.outside) return
-        if (c.sec == "unknown") {
+        if (c.sec == "unknown" || c.protectedHint) {
             c.held.addAll(frames)
             // nothing checked on the air has named the call yet (no grant, no link control, no EMB that passed its check):
             // it waits, its oldest frames going first. A false DMR detection or a channel of noise never takes the audio.
@@ -396,11 +408,11 @@ class CallTracker(private val now: () -> Long) {
     /** 20 ms of decoded audio of a call: kept with it, and heard when the call is the one playing. */
     private fun play(c: Call, pcm: FloatArray, good: Boolean, now: Long) {
         c.decoded++
-        if (c.pcmN < AUDIO_CAP_S * 8000) { c.pcm.add(pcm); c.pcmN += pcm.size; c.audioMs = (c.pcmN / 8.0).roundToLong() }
+        if (c.pcmN < (if (rec) REC_CAP_S else AUDIO_CAP_S) * 8000) { c.pcm.add(pcm); c.pcmN += pcm.size; c.audioMs = (c.pcmN / 8.0).roundToLong() }
         var e = 0.0; for (v in pcm) e += v * v
         val db = 10 * log10(e / pcm.size + 1e-9)
         c.audioDb = if (c.audioDb != 0.0) c.audioDb + 0.3 * (db - c.audioDb) else db
-        if (good) c.audioAt = now
+        if (good || playing == c.key) c.audioAt = now
         if (playing == c.key) { onAudio?.invoke(pcm, c); return }
         val r = if (good) choose(c, now) else if (c.wait.isNotEmpty()) "wait" else "no"
         when (r) {
@@ -423,7 +435,8 @@ class CallTracker(private val now: () -> Long) {
     /**
      * Whether [c] is the call heard: it is when nothing else is, and it takes over for priority or emergency. The call
      * heard keeps the audio while it is on the air (its terminator, or 1.2 s with no voice frame, ends it) and has
-     * brought speech within [liveMs]: a lost LDU or a frame that failed its codes does not hand it to another call.
+     * brought a frame within [liveMs]: lost LDUs, frames that failed their codes and silence between words do not hand it
+     * to another call.
      */
     private fun choose(c: Call, now: Long): String {
         if (playing == c.key) return "yes"
@@ -466,6 +479,7 @@ class CallTracker(private val now: () -> Long) {
         c.onAir = false; c.endMs = now; c.end = why; c.codecInst = null; c.held = ArrayList()
         // the conversation's window runs from the call's last voice (a call that went quiet ends 1.2 s after it)
         if (playing == c.key) { playing = ""; lastHeard = Heard(c.sys, c.tg, c.group, min(now, if (c.voiceAt != 0L) c.voiceAt else now)); onEnd?.invoke(c) }
+        if (rec && c.kind == "call" && !c.outside && (c.tg != 0 || c.pcmN != 0)) recDone(c)
         trim()
     }
     /** Calls go off the air when nothing has kept them alive. [level] reads the carrier level for a frequency. */
@@ -492,14 +506,33 @@ class CallTracker(private val now: () -> Long) {
     /** On-air calls in the order they are worth listening to: priority, emergency, then newest. Muted and locked-out ones last. */
     fun ranked(): List<Call> = calls.filter { it.onAir }.sortedWith(
         compareBy<Call> { it.outside }.thenBy { it.muted }.thenBy { it.encrypted }.thenByDescending { it.prio }.thenByDescending { it.emergency }.thenByDescending { it.startMs })
-    /** The call a single-channel receiver should go to: the best one outside [inSpan] that is not muted or locked out. */
-    fun followTarget(inSpan: (Long) -> Boolean, worth: (Call) -> Boolean = { true }): Call? =
-        ranked().firstOrNull { !it.muted && !it.outside && !it.encrypted && it.hz > 0 && !inSpan(it.hz) && worth(it) }
+    /**
+     * The call a single-channel receiver should go to: the best one outside [inSpan] that is not muted or locked out.
+     * None while the call heard is on the air inside the span (a scanner never retunes away from a conversation), and
+     * for [CONVERSATION_MS] after it ended none but its own talkgroup's next call (the reply).
+     */
+    fun followTarget(inSpan: (Long) -> Boolean, worth: (Call) -> Boolean = { true }, now: Long = this.now()): Call? {
+        val cur = if (playing.isNotEmpty()) calls.firstOrNull { it.key == playing } else null
+        if (cur != null && cur.onAir && cur.hz > 0 && inSpan(cur.hz)) return null
+        val h = lastHeard; val hang = !(cur?.onAir ?: false) && h != null && now - h.ms < CONVERSATION_MS
+        return ranked().firstOrNull { !it.muted && !it.outside && !it.encrypted && it.hz > 0 && !inSpan(it.hz) && worth(it)
+            && (!hang || (h != null && it.tg == h.tg && it.group == h.group && (it.sys.isEmpty() || h.sys.isEmpty() || it.sys == h.sys))) }
+    }
     fun audioOf(key: String): FloatArray? {
         val c = calls.firstOrNull { it.key == key } ?: return null
         if (c.pcmN == 0) return null
         val out = FloatArray(c.pcmN); var p = 0; for (b in c.pcm) { b.copyInto(out, p); p += b.size }
         return out
+    }
+    /** A call that ended while REC is on: handed over with its audio, then its audio in memory cut back to the replay cap. */
+    private fun recDone(c: Call) {
+        onDone?.invoke(c)
+        val cap = AUDIO_CAP_S * 8000
+        if (c.pcmN > cap) {
+            var n = 0; var i = 0
+            while (i < c.pcm.size && n + c.pcm[i].size <= cap) n += c.pcm[i++].size
+            c.pcm.subList(i, c.pcm.size).clear(); c.pcmN = n; c.audioMs = (n / 8.0).roundToLong()
+        }
     }
     fun rows(n: Int = 80): List<CallRow> = (ranked() + calls.filter { !it.onAir }.take(n)).map { it.row() }
     fun clear() { calls.clear(); playing = "" }

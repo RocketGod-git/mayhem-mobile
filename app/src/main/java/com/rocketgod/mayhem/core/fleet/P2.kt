@@ -237,7 +237,14 @@ class P2Rx(val fs: Double) {
         val pos = slotOf(at)
         if (pos >= 10) return
         val lch = pos and 1
-        if (stats.frames != v0) { missed[lch] = 0; return }
+        if (stats.frames != v0) {
+            missed[lch] = 0
+            // slots 0 to 7 carry a 4V: a burst read as a 2V there (a damaged DUID, or only its first two frames rescued)
+            // brought half its time, and the other 40 ms are filled with erasures so the audio keeps its timing
+            val short = 4 - (stats.frames - v0)
+            if (pos < 8 && short in 1..2) { stats.erased += short; for (k in 0 until short) onVoice(lch, IntArray(0)) }
+            return
+        }
         // while the call may still be on the air (the fill for a call that has ended is dropped), at most 5 s from its voice
         if (t - voiceT[lch] > 30_000) return
         missed[lch]++; stats.erased += 4

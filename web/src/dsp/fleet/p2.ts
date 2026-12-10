@@ -209,7 +209,14 @@ export class P2Rx {
     const pos = ((Math.round((at - this.sf0) / SLOT) % 12) + 12) % 12;
     if (pos >= 10) return;
     const lch = pos & 1;
-    if (this.stats.frames !== v0) { this.missed[lch] = 0; return; }
+    if (this.stats.frames !== v0) {
+      this.missed[lch] = 0;
+      // slots 0 to 7 carry a 4V: a burst read as a 2V there (a damaged DUID, or only its first two frames rescued)
+      // brought half its time, and the other 40 ms are filled with erasures so the audio keeps its timing
+      const short = 4 - (this.stats.frames - v0);
+      if (pos < 8 && short >= 1 && short <= 2) { this.stats.erased += short; for (let k = 0; k < short; k++) this.onVoice(lch, new Uint8Array(0)); }
+      return;
+    }
     // while the call may still be on the air (the fill for a call that has ended is dropped), at most 5 s from its voice
     if (this.t - this.voiceT[lch] > 30_000) return;
     this.missed[lch]++; this.stats.erased += 4;

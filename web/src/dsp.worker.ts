@@ -144,6 +144,8 @@ const trains = new TrainsProcessor(emit);
 const fleet = new FleetProcessor(emit);
 const fleetAudio = { on: false, gain: 0.8, vuAt: 0 };
 const fleetFader = new AudioFader();
+/** The fader of a recorded call replaying in parts (REC), between its parts. */
+let recReplay: AudioFader | null = null;
 /** Cell: LTE system information and emergency alerts (SI-RNTI only). What it heard is saved by the page. */
 const cell = new CellProcessor(emit);
 let cellSaved = -1;
@@ -225,6 +227,8 @@ fleet.calls.onAudio = (pcm, call) => {
   const t = Date.now();
   if (t - fleetAudio.vuAt > 80) { fleetAudio.vuAt = t; let e = 0; for (let i = 0; i < pcm.length; i++) e += pcm[i] * pcm[i]; emit({ type: 'fleetVu', key: call.key, db: Math.round(10 * Math.log10(MAKEUP * MAKEUP * e / Math.max(1, pcm.length) + 1e-9)) }); }
 };
+// REC: a call that ended goes to the page with its audio (moved, not copied), where it is written to storage
+fleet.calls.onDone = (call, pcm) => emit({ type: 'fleetRec', call, pcm }, pcm ? [pcm.buffer] : undefined);
 fleet.calls.onEnd = call => { if (fleetFader.current === call.key) { const t = fleetFader.tail(); if (t) toAudio(t); emit({ type: 'fleetVu', key: '', db: -90 }); } };
 const orbcomm = new OrbcommDecoder(emit);
 const satcom = new SatcomProcessor(emit);
@@ -478,9 +482,17 @@ self.onmessage = (e: MessageEvent) => {
       // a Type II channel plan entered (or forgotten) for a control channel: kept on the device at once
       else if (m.cmd === 'plan') { fleet.setOswPlan(Number(m.ccHz), (m.plan as OswCustom | null) ?? null); emit({ type: 'fleetKnown', known: fleet.known() }); }
       else if (m.cmd === 'audio') { if (!m.on && fleetAudio.on) { const t = fleetFader.tail(); if (t) toAudio(t); } fleetAudio.on = !!m.on; fleetAudio.gain = Math.max(0, Math.min(1.5, Number(m.gain ?? fleetAudio.gain))); }
+      else if (m.cmd === 'rec') fleet.calls.rec = !!m.on;
       else if (m.cmd === 'replay') {
-        const pcm = fleet.callAudio(m.key as string);
-        if (pcm) { const f = new AudioFader(); for (let i = 0; i < pcm.length; i += 1600) for (const b of f.push(pcm.subarray(i, i + 1600), 'replay', fleetAudio.gain)) toAudio(b); const t = f.tail(); if (t) toAudio(t); }
+        // a recorded call's audio comes from the page's storage in parts of a few seconds ([part] counts from 0, [more]
+        // while parts follow), through one fader so the joins never click; a recent call's audio is in memory
+        const pcm = m.pcm instanceof Float32Array ? m.pcm : fleet.callAudio(m.key as string);
+        if (pcm) {
+          const f = m.pcm instanceof Float32Array && Number(m.part) > 0 && recReplay ? recReplay : new AudioFader();
+          recReplay = m.more ? f : null;
+          for (let i = 0; i < pcm.length; i += 1600) for (const b of f.push(pcm.subarray(i, i + 1600), 'replay', fleetAudio.gain)) toAudio(b);
+          if (!m.more) { const t = f.tail(); if (t) toAudio(t); }
+        }
       }
       break;
     case 'btleChannel': btle.channel = m.ch as number; break;

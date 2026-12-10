@@ -3817,3 +3817,23 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .an-ctl select.txin { padding: 5px; font-size: 11px; width: auto; flex: none; }
 .an-fvtools .seg { min-width: 300px; }
 @media (max-width: 420px) { .an-fvtools .seg { min-width: 0; flex: 1 1 100%; } }
+
+/* Dispatch REC: the switch beside the volume (a red dot while on), the RECORDED list and its header, the NAME field */
+.fl-audio .fl-recb { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.fl-audio .fl-recb i { display: none; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 6px var(--danger); }
+.fl-audio .fl-recb.on { background: none; color: var(--danger); border-color: var(--danger); }
+.fl-audio .fl-recb.on i { display: inline-block; }
+#fl-recbox[hidden] { display: none; }
+.fl-rech { display: flex; align-items: center; gap: 8px; padding: 4px 2px 6px; font-size: 11px; color: var(--ink); font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.fl-rech > span { flex: 1; min-width: 0; }
+.fl-rech .chip { padding: 2px 10px; font-size: 10px; letter-spacing: 1px; }
+.fl-recnote { font-size: 11px; color: var(--danger); padding: 0 2px 6px; }
+.fl-recrow { cursor: pointer; }
+.fl-recrow.sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+.fl-rsys { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 120px; }
+.fl-rec { max-height: none; }
+.view.fleet.flwide .fl-rec { flex: none; }
+.fl-name { gap: 8px; align-items: center; margin: 0 0 8px; }
+.fl-name .txin { flex: 1; min-width: 0; padding: 6px 9px; }
+.fl-import { gap: 10px; align-items: center; margin-top: 8px; }
+.fl-import span { font-size: 10px; color: var(--muted); }
