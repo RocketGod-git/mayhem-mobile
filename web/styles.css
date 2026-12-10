@@ -3837,3 +3837,54 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .fl-name .txin { flex: 1; min-width: 0; padding: 6px 9px; }
 .fl-import { gap: 10px; align-items: center; margin-top: 8px; }
 .fl-import span { font-size: 10px; color: var(--muted); }
+/* ---- Firmware tool (firmware-ui.ts) ---- */
+#fwmodal .setcard { border-color: color-mix(in srgb, var(--accent2) 60%, var(--line)); }
+.fw .fw-dev.bad { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, var(--surface)); }
+.fw .fw-dev.bad b { color: var(--danger); }
+.fw .fw-dev small { white-space: normal; line-height: 1.4; }
+.fw .sset { margin-top: 12px; }
+.fw .sset-h { display: flex; align-items: center; gap: 8px; }
+.fw .fw-back { margin-left: auto; padding: 5px 10px; }
+.fw-acts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 6px; }
+.fw-act { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; padding: 11px 12px; border-radius: var(--r); cursor: pointer;
+  background: var(--surface); color: var(--ink); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+.fw-act b { font-size: 12px; letter-spacing: 1.5px; }
+.fw-act small { color: var(--muted); font-size: 10px; line-height: 1.35; }
+.fw-act.primary { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); border-color: var(--accent); }
+.fw-act.warn { border-color: var(--accent2); }
+.fw-act:disabled { opacity: 0.4; cursor: default; }
+.fw-act:not(:disabled):hover { border-color: var(--accent); }
+.fw-stage { display: grid; grid-template-columns: 130px 1fr 46px; align-items: center; gap: 10px; padding: 6px 2px; font-size: 11px; letter-spacing: 1px; color: var(--muted); }
+.fw-stage i { display: block; height: 8px; border-radius: 4px; background: var(--panel); overflow: hidden; }
+.fw-stage em { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+.fw-stage b { text-align: right; color: var(--ink); }
+.fw-stage.run span { color: var(--ink); }
+.fw-stage.done em { background: var(--ok); } .fw-stage.done b { color: var(--ok); }
+.fw-stage.err em { background: var(--danger); } .fw-stage.err b, .fw-stage.err span { color: var(--danger); }
+.fw-stage.skip { opacity: .45; }
+.fw-stat { color: var(--muted); font-size: 10px; min-height: 14px; margin: 4px 2px 8px; white-space: normal; }
+.fw-result { margin-top: 8px; padding: 10px 12px; border-radius: var(--r); border: 1px solid var(--line); background: var(--surface); font-size: 12px; line-height: 1.5; }
+.fw-result.ok { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 9%, var(--surface)); }
+.fw-result.ok > b { color: var(--ok); }
+.fw-result.bad { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); }
+.fw-result.bad > b { color: var(--danger); }
+.fw-banner { position: sticky; top: 0; z-index: 2; margin-bottom: 10px; padding: 10px 12px; border-radius: var(--r); background: var(--danger); color: #fff; font-weight: 900; letter-spacing: 1px; font-size: 12px; animation: fwpulse 1.6s ease-in-out infinite; }
+@keyframes fwpulse { 50% { opacity: .75; } }
+@media (prefers-reduced-motion: reduce) { .fw-banner { animation: none; } .fw-stage em { transition: none; } }
+.fw-help { margin-top: 10px; padding: 10px 12px; border-radius: var(--r); border: 1px dashed var(--accent2); font-size: 11px; line-height: 1.5; color: var(--ink); }
+.fw-help b { color: var(--accent2); }
+.fw-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.fw-row .chip { padding: 8px 12px; }
+.fw-bk { display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin-top: 6px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.fw-bk div { flex: 1; min-width: 0; } .fw-bk b { display: block; font-size: 11px; } .fw-bk small { color: var(--muted); font-size: 10px; }
+.fw-bk .chip { padding: 7px 10px; }
+.fw-steps { margin: 8px 0; padding-left: 20px; font-size: 12px; line-height: 1.6; }
+.fw-log { max-height: 180px; overflow: auto; margin: 6px 0 0; padding: 8px; font-size: 10px; line-height: 1.45; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); white-space: pre-wrap; word-break: break-word; }
+.fw-links { display: flex; flex-wrap: wrap; gap: 14px; margin: 12px 2px 4px; font-size: 11px; }
+.fw-confirm { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.65); }
+.fw-confirm-card { width: min(520px, 100%); max-height: 90vh; overflow: auto; padding: 18px; border-radius: var(--r); background: var(--surface); border: 2px solid var(--accent2); box-shadow: 0 12px 50px rgba(0,0,0,.6); font-size: 12px; line-height: 1.5; }
+.fw-confirm-card h3 { margin: 0 0 10px; color: var(--accent2); font-size: 14px; letter-spacing: 2px; }
+.fw-confirm-card .kv { font-size: 11px; }
+.fw-confirm-card .fw-row { justify-content: flex-end; margin-top: 14px; }
+.fw-warn { color: var(--danger); font-weight: 700; }
+@media (max-width: 560px) { .fw-stage { grid-template-columns: 96px 1fr 40px; } .fw-bk { flex-wrap: wrap; } }

@@ -1,0 +1,72 @@
+# Mirrors the official PortaPack Mayhem firmware packages (latest stable and latest nightly, for the HackRF One,
+# HackRF Pro and PortaRF) onto the firmware-mirror branch, with a manifest of versions, sizes and sha256 hashes.
+# The web app's Firmware tool reads them through raw.githubusercontent.com, which browsers may fetch from any site
+# (GitHub release downloads do not allow that). The files are the upstream .ppfw.tar packages, unchanged.
+name: Firmware mirror
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the latest stable and nightly packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          UP=portapack-mayhem/mayhem-firmware
+          STABLE=$(gh api repos/$UP/releases/latest -q .tag_name)
+          NIGHTLY=$(gh api "repos/$UP/releases?per_page=20" -q '[.[] | select(.prerelease and (.tag_name | startswith("nightly-tag-")))][0].tag_name')
+          echo "stable $STABLE, nightly $NIGHTLY"
+          test -n "$STABLE" && test -n "$NIGHTLY"
+          mkdir -p out/stable out/nightly
+          gh release download "$STABLE" -R $UP -p 'OCI_*.ppfw.tar' -D out/stable
+          gh release download "$NIGHTLY" -R $UP -p 'OCI_*.ppfw.tar' -D out/nightly
+          ls -l out/stable out/nightly
+          node - "$STABLE" "$NIGHTLY" <<'JS'
+          const fs = require('fs'), crypto = require('crypto'), path = require('path');
+          const [stableTag, nightlyTag] = process.argv.slice(2);
+          const entry = (dir, tag) => {
+            const files = {};
+            for (const f of fs.readdirSync(dir)) {
+              const m = /^OCI_(hackrf|hpro|portarf)_mayhem_(.+)\.ppfw\.tar$/.exec(f);
+              if (!m) continue;
+              const b = fs.readFileSync(path.join(dir, f));
+              files[m[1]] = { name: f, size: b.length, sha256: crypto.createHash('sha256').update(b).digest('hex'), version: m[2].replace(/^nightly_/, '') };
+            }
+            const version = Object.values(files)[0]?.version;
+            if (!files.hackrf || !files.hpro) throw new Error(`${tag}: missing hackrf or hpro package`);
+            return { tag, version, files };
+          };
+          const manifest = { updatedAt: new Date().toISOString(), source: 'https://github.com/portapack-mayhem/mayhem-firmware/releases',
+            stable: entry('out/stable', stableTag), nightly: entry('out/nightly', nightlyTag) };
+          fs.writeFileSync('out/manifest.json', JSON.stringify(manifest, null, 1));
+          console.log(JSON.stringify(manifest, null, 1));
+          JS
+          cat > out/README.md <<'MD'
+          Unmodified copies of the official PortaPack Mayhem firmware packages (GPL-3.0), mirrored for the Mayhem Mobile
+          web app's Firmware tool. Source: https://github.com/portapack-mayhem/mayhem-firmware/releases
+          MD
+          touch out/.nojekyll
+
+      - name: Publish to the firmware-mirror branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./out
+          publish_branch: firmware-mirror
+          force_orphan: true
+          user_name: RocketGod
+          user_email: 57732082+RocketGod-git@users.noreply.github.com
+          commit_message: Mirror Mayhem firmware packages
