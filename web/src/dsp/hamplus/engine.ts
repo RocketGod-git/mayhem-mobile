@@ -324,6 +324,9 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
   protected fi = new Float32Array(0); protected fq = new Float32Array(0);
   protected first = 0; protected count = 0; protected hamBand = new Uint8Array(0);
   protected power = new Float32Array(0); protected floor = new Float32Array(0); protected snr = new Float32Array(0); protected over = new Int16Array(0);
+  /** A candidate's demodulator, started on its first measurement over the threshold (by raster index), so the open it
+   *  becomes once it holds [OPEN_PERSIST] measurements has heard it from its keyup: a CW ID sent at once is read whole. */
+  private readonly early = new Map<number, { probe: P; at: number }>();
   protected readonly opens = new Map<number, Open<P>>();
   /** The span's noise at the last measurement, and until when the gain is settling (engine ms). */
   private commons: number[] = []; private settleUntil = 0; private gainOver = 0;
@@ -370,7 +373,7 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     // only the plan's bands open channels: a span reaching past a band's edge leaves the rest alone
     this.hamBand = new Uint8Array(this.count); for (let k = 0; k < this.count; k++) this.hamBand[k] = this.plan.inPlan(this.hzOf(k)) ? 1 : 0;
     this.power = new Float32Array(this.count).fill(-120); this.floor = new Float32Array(this.count).fill(NaN); this.snr = new Float32Array(this.count); this.over = new Int16Array(this.count);
-    this.lastCenter = this.centerHz; this.commons = []; this.settleUntil = 0; this.gainOver = 0;
+    this.lastCenter = this.centerHz; this.commons = []; this.settleUntil = 0; this.gainOver = 0; this.early.clear();
     this.tracker.setSpan(this.centerHz - half, this.centerHz + half);
   }
   protected hzOf(k: number): number { return (this.first + k) * this.plan.raster; }
@@ -453,16 +456,26 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     // a carrier must hold above threshold for OPEN_PERSIST consecutive measurements before it opens, so a one-measurement
     // burst of receiver energy (skirts, IMD, a spur) when a strong carrier keys up does not open a crowd across the span
     for (let k = 0; k < this.count; k++) this.over[k] = this.snr[k] > p.thresholdDb ? this.over[k] + 1 : 0;
-    // new carriers: held over the threshold long enough, the strongest raster point within 7.5 kHz, clear of the open ones
+    // new carriers: held over the threshold long enough, the strongest raster point within 7.5 kHz, clear of the open ones;
+    // one that would open but has not held long enough yet gets its demodulator now (see [early]), nothing else
+    const seen = new Set<number>();
     for (let k = 0; k < this.count; k++) {
-      if (this.snr[k] <= p.thresholdDb || this.over[k] < OPEN_PERSIST || nearDc(k) || !this.hamBand[k]) continue;
+      if (this.snr[k] <= p.thresholdDb || this.over[k] < 1 || nearDc(k) || !this.hamBand[k]) continue;
       let peak = true; for (let d = -pl.peakSteps; d <= pl.peakSteps && peak; d++) { const j = k + d; if (d && j >= 0 && j < this.count && this.power[j] > this.power[k]) peak = false; }
       if (!peak) continue;
       let clear = true; for (const o of this.opens.values()) if (Math.abs(o.k - k) <= pl.clearSteps) { clear = false; break; }
       if (!clear) continue;
       if (this.intermod(k)) continue;
-      this.openAt(k, now);
+      if (this.over[k] >= OPEN_PERSIST) this.openAt(k, now); else this.prestart(k, now, seen);
     }
+    for (const k of [...this.early.keys()]) if (!seen.has(k)) this.early.delete(k);
+  }
+  /** A candidate not yet held long enough: its demodulator starts now, within the probe cap, never on our own spur. */
+  private prestart(k: number, now: number, seen: Set<number>): void {
+    seen.add(k);
+    if (this.early.has(k) || this.ownSpur(this.hzOf(k)) || this.probes() + this.early.size >= this.cap) return;
+    const hz = this.hzOf(k);
+    this.early.set(k, { probe: this.makeProbe(hz, this.tileKey(hz)), at: now });
   }
 
   protected tileKey(hz: number): string { return chanKey(this.tracker.tileHz(hz)); }
@@ -497,7 +510,12 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     for (const x of this.opens.values()) if (x !== o && Math.abs(x.hz - o.hz) <= GHOST_HZ && x.peak - o.peak >= GHOST_DB && Math.abs(x.keyMs - o.keyMs) <= GHOST_MS) return true;
     return false;
   }
-  protected attach(o: Open<P>, now: number): void { o.probe = this.makeProbe(o.hz, o.tileKey); o.probeAt = now; o.talk = false; }
+  protected attach(o: Open<P>, now: number): void {
+    // a demodulator started early on this raster point carries on, with the time it started
+    const e = this.early.get(o.k); this.early.delete(o.k);
+    if (e) { o.probe = e.probe; o.probeAt = e.at; } else { o.probe = this.makeProbe(o.hz, o.tileKey); o.probeAt = now; }
+    o.talk = false;
+  }
   /** When the open channel's voice was last heard (engine ms), or -1. */
   protected lastSpeech(o: Open<P>): number { const s = o.probe?.speech; return s && s.lastMs >= 0 ? o.probeAt + s.lastMs : -1; }
   /** Open channels holding a carrier with no voice: how many, and each one's frequency, since when and its level. */
@@ -708,6 +726,7 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
         voices++;
       }
     }
+    for (const e of this.early.values()) { probes++; e.probe.clipped = now < this.clipUntil; e.probe.push(this.fi, this.fq, n, false); }
     const dt = this.perf() - t0;
     if (probes > 0) { this.costT += dt; this.costSig += n / this.rate; this.costProbeS += probes * n / this.rate; }
     if (now - this.lastCap > 2_000 && this.costProbeS > 0.5) {

@@ -448,6 +448,10 @@ abstract class ChannelWatch<P : WatchProbe>(
     private var floorDb = FloatArray(0)
     protected var snr = FloatArray(0); private set
     private var over = IntArray(0)
+    /** A candidate's demodulator, started on its first measurement over the threshold (by raster index), so the open it
+     *  becomes once it holds [OPEN_PERSIST] measurements has heard it from its keyup: a CW ID sent at once is read whole. */
+    private class Early<P>(val probe: P, val at: Double)
+    private val early = LinkedHashMap<Int, Early<P>>()
     protected val opens = LinkedHashMap<Int, WatchOpen<P>>()
     /** The span's noise at the last measurement, and until when the gain is settling (engine ms). */
     private val commons = ArrayList<Float>(); private var settleUntil = 0.0; private var gainOver = 0
@@ -491,7 +495,7 @@ abstract class ChannelWatch<P : WatchProbe>(
         // only the plan's bands open channels: a span reaching past a band's edge leaves the rest alone
         hamBand = BooleanArray(count) { plan.inPlan(hzOf(it)) }
         power = FloatArray(count) { -120f }; floorDb = FloatArray(count) { Float.NaN }; snr = FloatArray(count); over = IntArray(count)
-        lastCenter = centerHz; commons.clear(); settleUntil = 0.0; gainOver = 0
+        lastCenter = centerHz; commons.clear(); settleUntil = 0.0; gainOver = 0; early.clear()
         tracker.setSpan(centerHz - half, centerHz + half)
     }
 
@@ -582,16 +586,26 @@ abstract class ChannelWatch<P : WatchProbe>(
         // a carrier must hold above threshold for OPEN_PERSIST consecutive measurements before it opens, so a one-measurement
         // burst of receiver energy (skirts, IMD, a spur) when a strong carrier keys up does not open a crowd across the span
         for (k in 0 until count) over[k] = if (snr[k] > p.thresholdDb) over[k] + 1 else 0
-        // new carriers: held over the threshold long enough, the strongest raster point within 7.5 kHz, clear of the open ones
+        // new carriers: held over the threshold long enough, the strongest raster point within 7.5 kHz, clear of the open ones;
+        // one that would open but has not held long enough yet gets its demodulator now (see [early]), nothing else
+        val seen = HashSet<Int>()
         for (k in 0 until count) {
-            if (snr[k] <= p.thresholdDb || over[k] < OPEN_PERSIST || nearDc(k) || !hamBand[k]) continue
+            if (snr[k] <= p.thresholdDb || over[k] < 1 || nearDc(k) || !hamBand[k]) continue
             var peak = true
             for (d in -pl.peakSteps..pl.peakSteps) { val j = k + d; if (d != 0 && j in 0 until count && power[j] > power[k]) { peak = false; break } }
             if (!peak) continue
             if (opens.values.any { abs(it.k - k) <= pl.clearSteps }) continue
             if (intermod(k)) continue
-            openAt(k, now)
+            if (over[k] >= OPEN_PERSIST) openAt(k, now) else prestart(k, now, seen)
         }
+        early.keys.retainAll(seen)
+    }
+    /** A candidate not yet held long enough: its demodulator starts now, within the probe cap, never on our own spur. */
+    private fun prestart(k: Int, now: Double, seen: HashSet<Int>) {
+        seen.add(k)
+        if (early.containsKey(k) || ownSpur(hzOf(k)) || probes() + early.size >= cap) return
+        val hz = hzOf(k)
+        early[k] = Early(makeProbe(hz, tileKey(hz)), now)
     }
 
     protected fun tileKey(hz: Long): String = chanKey(tracker.tileHz(hz))
@@ -625,7 +639,12 @@ abstract class ChannelWatch<P : WatchProbe>(
     protected fun ghost(o: WatchOpen<P>): Boolean =
         opens.values.any { x -> x !== o && abs(x.hz - o.hz) <= GHOST_HZ && x.peak - o.peak >= GHOST_DB && abs(x.keyMs - o.keyMs) <= GHOST_MS }
     /** Gives an open channel a demodulator: from now it is a transmission only once that hears a voice. */
-    protected fun attach(o: WatchOpen<P>, now: Double) { o.probe = makeProbe(o.hz, o.tileKey); o.probeAt = now; o.talk = false }
+    protected fun attach(o: WatchOpen<P>, now: Double) {
+        // a demodulator started early on this raster point carries on, with the time it started
+        val e = early.remove(o.k)
+        if (e != null) { o.probe = e.probe; o.probeAt = e.at } else { o.probe = makeProbe(o.hz, o.tileKey); o.probeAt = now }
+        o.talk = false
+    }
     /** When the open channel's voice was last heard (engine ms), or -1. */
     protected fun lastSpeech(o: WatchOpen<P>): Double { val s = o.probe?.speech; return if (s != null && s.lastMs >= 0) o.probeAt + s.lastMs else -1.0 }
     /** Open channels holding a carrier with no voice: each one's frequency, since when and its level. */
@@ -834,6 +853,7 @@ abstract class ChannelWatch<P : WatchProbe>(
                 voices++
             }
         }
+        for (e in early.values) { probes++; e.probe.clipped = now < clipUntil; e.probe.push(fi, fq, n, false) }
         val dt = perf() - t0
         if (probes > 0) { costT += dt; costSig += n.toDouble() / rate; costProbeS += probes * n.toDouble() / rate }
         if (now - lastCap > 2_000 && costProbeS > 0.5) {
