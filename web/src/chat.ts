@@ -312,6 +312,66 @@ export function signInReady(c: ChatConfig): { apple: boolean; google: boolean } 
   return { apple: !!(c.apiKey && c.appleServicesId && c.appleRedirect), google: !!(c.apiKey && c.googleWebClientId) };
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Linking the other provider to the same account
+
+export const PROVIDER_ID: Record<Provider, string> = { apple: 'apple.com', google: 'google.com' };
+export const PROVIDER_NAME: Record<Provider, string> = { apple: 'Apple', google: 'Google' };
+
+/** The signInWithIdp body that links: the sign-in body plus the current Firebase id token. */
+export function linkBody(provider: Provider, providerToken: string, currentIdToken: string, requestUri: string, rawNonce?: string): Record<string, unknown> {
+  return { idToken: currentIdToken, ...signInBody(provider, providerToken, requestUri, rawNonce) };
+}
+
+/**
+ * What a link reply means. It must carry fresh tokens for the SAME uid, anything else keeps the old session.
+ * With returnIdpCredential the service can answer 200 with an errorMessage, so that is checked too.
+ */
+export function linkResult(j: Record<string, unknown>, uid: string): { ok: true; idToken: string; refresh: string; expiresIn: unknown } | { ok: false; code: string } {
+  if (typeof j.errorMessage === 'string' && j.errorMessage) return { ok: false, code: j.errorMessage };
+  if (typeof j.idToken !== 'string' || typeof j.refreshToken !== 'string' || typeof j.localId !== 'string') return { ok: false, code: 'NO_TOKENS' };
+  if (j.localId !== uid) return { ok: false, code: 'UID_MISMATCH' };
+  return { ok: true, idToken: j.idToken, refresh: j.refreshToken, expiresIn: j.expiresIn };
+}
+
+/** The status line for a failed link ('' for a cancel, which says nothing). */
+export function linkErrorText(code: string, provider: Provider): string {
+  const c = code.split(/[\s:]/)[0];
+  if (c === 'CANCELED') return '';
+  if (c === 'FEDERATED_USER_ID_ALREADY_LINKED' || c === 'CREDENTIAL_ALREADY_IN_USE') {
+    const p = PROVIDER_NAME[provider];
+    return `That ${p} sign-in already has its own chat account. Delete it first (sign in with it, then Delete account on the sign-in screen), then link again.`;
+  }
+  return 'Could not link, try again';
+}
+export const linkedText = (provider: Provider) => `${PROVIDER_NAME[provider]} linked, either sign-in opens this chat name`;
+
+/** The providers on the account, from accounts:lookup, in the service's order (ours only, no repeats). */
+export function linkedProviders(lookup: unknown): Provider[] {
+  const infos = (lookup as { users?: { providerUserInfo?: { providerId?: unknown }[] }[] } | null)?.users?.[0]?.providerUserInfo;
+  const out: Provider[] = [];
+  for (const i of Array.isArray(infos) ? infos : []) {
+    const p = i?.providerId === 'apple.com' ? 'apple' : i?.providerId === 'google.com' ? 'google' : null;
+    if (p && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+/** The LINKED row's value, e.g. "Google, Apple". */
+export const linkedLabel = (ps: Provider[]) => ps.map(p => PROVIDER_NAME[p]).join(', ');
+/** The Link buttons for providers not on the account yet, Apple first like the sign-in screen. */
+export function linkButtons(ps: Provider[]): { provider: Provider; label: string }[] {
+  return (['apple', 'google'] as Provider[]).filter(p => !ps.includes(p)).map(p => ({ provider: p, label: `Link ${PROVIDER_NAME[p]}` }));
+}
+
+/**
+ * The one PATCH that frees an account's chat data before accounts:delete, or null for an account that never picked
+ * a chat name (it has no name, no messages and no presence, so only the Firebase account is deleted).
+ */
+export function accountCleanupPatch(uid: string, name: string | null | undefined): Record<string, null> | null {
+  if (!name) return null;
+  return { [`users/${uid}`]: null, [`handles/${handleKey(name)}`]: null, [`online/${uid}`]: null, [`typing/${uid}`]: null };
+}
+
 // Push ids, the same shape the database makes: 8 time characters, then 12 random ones that count up within a ms.
 const PUSH_CHARS = '-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz';
 let lastPushTime = 0;
@@ -337,7 +397,7 @@ export function dbQuery(q: Record<string, string | number>): string {
 export const AUTH_KEY = 'mm.chat.auth';
 export interface Auth { uid: string; refresh: string; src: Provider; name?: string }
 export class ChatError extends Error {
-  constructor(public kind: 'net' | 'denied' | 'auth' | 'setup', msg: string) { super(msg); }
+  constructor(public kind: 'net' | 'denied' | 'auth' | 'setup', msg: string, public code = '') { super(msg); }
 }
 type Store = { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void };
 
@@ -348,6 +408,8 @@ export function loadAuth(store: Store | null): Auth | null {
   } catch { /* not signed in */ }
   return null;
 }
+
+const requestUri = () => typeof location !== 'undefined' && /^https?:/.test(location.origin) ? location.origin : 'http://localhost';
 
 export class ChatClient {
   auth: Auth | null;
@@ -363,14 +425,42 @@ export class ChatClient {
 
   async signIn(provider: Provider, idToken: string, rawNonce?: string): Promise<Auth> {
     if (!this.cfg.apiKey) throw new ChatError('setup', 'Chat sign-in is being set up');
-    const origin = typeof location !== 'undefined' && /^https?:/.test(location.origin) ? location.origin : 'http://localhost';
-    const j = await this.post(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${this.cfg.apiKey}`, signInBody(provider, idToken, origin, rawNonce));
+    const j = await this.post(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${this.cfg.apiKey}`, signInBody(provider, idToken, requestUri(), rawNonce));
     if (typeof j.idToken !== 'string' || typeof j.refreshToken !== 'string' || typeof j.localId !== 'string') throw new ChatError('auth', "Couldn't sign in, try again");
     this.auth = { uid: j.localId, refresh: j.refreshToken, src: provider };
     this.adopt(j.idToken, j.expiresIn);
     this.save();
     return this.auth;
   }
+  /**
+   * Link the other provider to this account. The reply must be the same uid, otherwise the old session stays and
+   * this throws with the reason in `code` (see linkErrorText).
+   */
+  async link(provider: Provider, providerToken: string, rawNonce?: string): Promise<void> {
+    const a = this.auth;
+    if (!a) throw new ChatError('auth', 'Sign in to use Chat');
+    const t = await this.token();
+    let j: Record<string, unknown>;
+    try {
+      j = await this.post(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${this.cfg.apiKey}`, linkBody(provider, providerToken, t, requestUri(), rawNonce));
+    } catch (e) {
+      if (e instanceof ChatError) throw new ChatError(e.kind, linkErrorText(e.code, provider), e.code);
+      throw e;
+    }
+    const r = linkResult(j, a.uid);
+    if (!r.ok) throw new ChatError('auth', linkErrorText(r.code, provider), r.code);
+    if (this.auth !== a) return; // signed out meanwhile
+    a.refresh = r.refresh;
+    this.adopt(r.idToken, r.expiresIn);
+    this.save();
+  }
+
+  /** The providers on this account (accounts:lookup). */
+  async providers(): Promise<Provider[]> {
+    const t = await this.token();
+    return linkedProviders(await this.post(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${this.cfg.apiKey}`, { idToken: t }));
+  }
+
   private adopt(token: string, expiresIn: unknown): void {
     this.idToken = token;
     const s = Number(expiresIn) || 3600;
@@ -384,7 +474,8 @@ export class ChatClient {
         : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     } catch { throw new ChatError('net', "Couldn't reach Chat, check your connection"); }
     const j = await r.json().catch(() => ({})) as Record<string, unknown>;
-    if (!r.ok) throw new ChatError(r.status >= 400 && r.status < 500 ? 'auth' : 'net', r.status >= 500 ? "Chat isn't reachable right now" : "Couldn't sign in, try again");
+    const code = String((j.error as { message?: unknown } | undefined)?.message ?? '');
+    if (!r.ok) throw new ChatError(r.status >= 400 && r.status < 500 ? 'auth' : 'net', r.status >= 500 ? "Chat isn't reachable right now" : "Couldn't sign in, try again", code);
     return j;
   }
 

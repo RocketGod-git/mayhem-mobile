@@ -61,6 +61,7 @@ button { font: inherit; }
 .csetup { color: var(--accent2); font-size: 12px; text-align: center; }
 .csigned { color: var(--muted); font-size: 13px; }
 .clink { background: none; border: 0; color: var(--accent); font: inherit; cursor: pointer; padding: 4px; }
+.clink.clink-danger { color: var(--danger); }
 .gsi-slot { display: flex; justify-content: center; min-height: 44px; }
 .cname-box { margin-top: 10px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
 .cname-box label { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--muted); }
@@ -135,6 +136,14 @@ button { font: inherit; }
 .c-react.mine { border-color: var(--accent); }
 .c-react:hover { border-color: var(--accent); }
 .c-emoji-in { grid-column: 1 / -1; height: 48px; border-radius: 12px; background: var(--paper); border: 1px solid var(--accent); color: var(--ink); padding: 0 12px; font: inherit; font-size: 18px; }
+/* the LINKED row in my sheet, with a Link button for each provider not on the account yet */
+.c-linked { display: flex; flex-direction: column; gap: 8px; }
+.c-linked-row { display: flex; align-items: baseline; gap: 10px; }
+.c-linked-val { font-size: 14px; font-weight: 700; color: var(--ink); }
+.c-link-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.c-link-btns:empty { display: none; }
+.cbtn.cbtn-sm { height: 40px; font-size: 14px; flex: 1 1 140px; }
+.c-link-status:empty { display: none; }
 .c-acts { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
 .c-act { min-height: 50px; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--ink); font: inherit; font-size: 15px; text-align: left; display: flex; align-items: center; gap: 12px; cursor: pointer; padding: 0 4px; }
 .c-act:last-child { border-bottom: 0; }

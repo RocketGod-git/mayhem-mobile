@@ -7,6 +7,7 @@ import {
   ChatClient, ChatError, QUICK_REACTS, SERVER_TS, ONLINE_EVERY_MS, ONLINE_FRESH_MS, TYPING_EVERY_MS, TYPING_FRESH_MS, MAX_TEXT, PHOTOS_PER_DAY,
   actionsFor, applyMsgs, applySse, avatarHue, checkName, claimPatch, dbQuery, firstEmoji, fitPhoto, freshEntries, handleKey, isUnread,
   mentionParts, onlineCount, parseMsg, photoQuota, pushId, randomNonce, reactionChips, reactionKey, sha256hex, signInReady, typingLine,
+  PROVIDER_NAME, accountCleanupPatch, linkButtons, linkedLabel, linkedText,
   type Action, type Msg, type Provider, type Roles,
 } from './chat.js';
 import { CHAT_CONFIG } from './chat-config.js';
@@ -201,7 +202,9 @@ function showSignIn(note = ''): void {
   } else {
     const who = el('div', 'csigned', `Signed in with ${c.auth.src === 'apple' ? 'Apple' : 'Google'}`);
     const out = el('button', 'clink', 'Sign out'); out.type = 'button'; out.onclick = () => void signOut();
-    who.append(' · ', out);
+    // before a chat name is picked this is the only place to delete the account
+    const del = el('button', 'clink clink-danger', 'Delete account'); del.type = 'button'; del.onclick = () => void deleteAccount();
+    who.append(' · ', out, ' · ', del);
     btns.appendChild(who);
   }
   body.appendChild(btns);
@@ -223,7 +226,8 @@ function showSignIn(note = ''): void {
   card!.appendChild(body);
   if (nameInput.value) nameInput.oninput(new Event('input'));
 }
-const signSay = (t: string) => { if (signStatus) signStatus.textContent = t; };
+const signSayMain = (t: string) => { if (signStatus) signStatus.textContent = t; };
+const signSay = signSayMain;
 
 let checkTimer = 0, checkSeq = 0;
 /** Format first, then (signed in) whether someone else holds the name. */
@@ -254,7 +258,10 @@ function liveCheck(name: string, out: HTMLElement, done: (ok: boolean) => void, 
   }, 350) as unknown as number;
 }
 
-async function signInGoogle(btn: HTMLButtonElement): Promise<void> {
+/** The provider's id token, handed to sign-in or to linking. */
+type TokenFn = (p: Provider, idToken: string, raw?: string) => Promise<void>;
+
+async function signInGoogle(btn: HTMLButtonElement, onToken: TokenFn = finishSignIn, signSay: (t: string) => void = signSayMain, slotId = 'gsi-slot', fail = ''): Promise<void> {
   signSay('');
   btn.disabled = true;
   try {
@@ -263,12 +270,12 @@ async function signInGoogle(btn: HTMLButtonElement): Promise<void> {
     if (!g) throw new ChatError('net', "Couldn't load the Google sign-in");
     g.initialize({
       client_id: CHAT_CONFIG.googleWebClientId, auto_select: false, use_fedcm_for_prompt: true, itp_support: true,
-      callback: (r) => { if (r?.credential) void finishSignIn('google', r.credential); },
+      callback: (r) => { if (r?.credential) { got = true; void onToken('google', r.credential); } },
     });
-    let shown = false;
+    let shown = false, got = false;
     const fallback = () => {
       // Google's own button when its one-tap prompt can't show (cooled down, or blocked by the browser)
-      const slot = document.getElementById('gsi-slot');
+      const slot = document.getElementById(slotId);
       if (!slot || shown) return;
       shown = true; slot.hidden = false; slot.replaceChildren();
       g.renderButton(slot, { theme: 'filled_black', size: 'large', text: 'continue_with', shape: 'rectangular', width: Math.min(360, slot.clientWidth || 300) });
@@ -277,13 +284,13 @@ async function signInGoogle(btn: HTMLButtonElement): Promise<void> {
     g.prompt((n) => {
       try { if (n?.isNotDisplayed?.() || n?.isSkippedMoment?.()) fallback(); } catch { fallback(); }
     });
-    setTimeout(() => { if (cl().auth === null) fallback(); }, 4000);
+    setTimeout(() => { if (!got) fallback(); }, 4000);
   } catch (e) {
-    signSay(e instanceof ChatError ? e.message : "Couldn't sign in, try again");
+    signSay(fail || (e instanceof ChatError ? e.message : "Couldn't sign in, try again"));
   } finally { btn.disabled = !signInReady(CHAT_CONFIG).google; }
 }
 
-async function signInApple(btn: HTMLButtonElement): Promise<void> {
+async function signInApple(btn: HTMLButtonElement, onToken: TokenFn = finishSignIn, signSay: (t: string) => void = signSayMain, fail = ''): Promise<void> {
   signSay('');
   btn.disabled = true;
   try {
@@ -296,11 +303,11 @@ async function signInApple(btn: HTMLButtonElement): Promise<void> {
     const r = await a.auth.signIn();
     const tok = r?.authorization?.id_token;
     if (!tok || r.authorization.state !== state) throw new ChatError('auth', "Couldn't sign in, try again");
-    await finishSignIn('apple', tok, raw);
+    await onToken('apple', tok, raw);
   } catch (e) {
     const err = (e as { error?: string })?.error;
     if (err === 'popup_closed_by_user' || err === 'user_cancelled_authorize') signSay('');
-    else signSay(e instanceof ChatError ? e.message : "Couldn't sign in, try again");
+    else signSay(fail || (e instanceof ChatError ? e.message : "Couldn't sign in, try again"));
   } finally { btn.disabled = !signInReady(CHAT_CONFIG).apple; }
 }
 
@@ -1075,6 +1082,7 @@ function meSheet(): void {
   const r = room; if (!r) return;
   const { panel, close } = sheet();
   panel.appendChild(el('div', 'c-sheet-label', `YOU ARE ${r.me.name.toUpperCase()}`));
+  linkedRow(panel);
   const acts = el('div', 'c-acts');
   row(acts, ICON.edit, 'Change name', () => { close(); nameSheet(); });
   const b = blocked();
@@ -1082,6 +1090,59 @@ function meSheet(): void {
   row(acts, ICON.out, 'Sign out', () => { close(); void signOut(); });
   row(acts, ICON.trash, 'Delete account', () => { close(); void deleteAccount(); }, true);
   panel.appendChild(acts);
+}
+
+/**
+ * LINKED with the providers on this account, and a Link button for each one not linked yet. A button runs that
+ * provider's own sign-in flow (the same one the sign-in screen uses) and links its id token to this uid.
+ */
+const LINK_FAIL = 'Could not link, try again';
+function linkedRow(panel: HTMLElement): void {
+  const c = cl(); if (!c.auth) return;
+  const box = el('div', 'c-linked');
+  const line = el('div', 'c-linked-row');
+  const val = el('span', 'c-linked-val', PROVIDER_NAME[c.auth.src]);
+  line.append(el('span', 'c-sheet-label', 'LINKED'), val);
+  const btns = el('div', 'c-link-btns');
+  const slot = el('div', 'gsi-slot'); slot.id = 'gsi-link-slot'; slot.hidden = true;
+  const status = el('div', 'cstatus c-link-status');
+  box.append(line, btns, slot, status);
+  panel.appendChild(box);
+  const ready = signInReady(CHAT_CONFIG);
+  const tell = (t: string) => { status.textContent = t; if (t) say(t); };
+  const fill = (ps: Provider[]) => {
+    val.textContent = linkedLabel(ps);
+    btns.replaceChildren();
+    for (const { provider, label } of linkButtons(ps)) {
+      const b = el('button', `cbtn cbtn-sm cbtn-${provider}`); b.type = 'button';
+      b.innerHTML = provider === 'apple' ? APPLE_LOGO : GOOGLE_LOGO; b.append(label);
+      b.disabled = !ready[provider];
+      // the sign-in script loads now, so the tap opens the popup right away
+      if (ready[provider]) void loadScript(provider === 'apple' ? APPLE_SRC : GSI_SRC).catch(() => {});
+      b.onclick = () => void (provider === 'apple' ? signInApple(b, linkWith, tell, LINK_FAIL) : signInGoogle(b, linkWith, tell, 'gsi-link-slot', LINK_FAIL));
+      btns.appendChild(b);
+    }
+  };
+  let known: Provider[] = [c.auth.src];
+  const lookup = async () => {
+    // merged, so a lookup that lags right after a link never takes a linked provider back off the row
+    try { const got = await c.providers(); known = [...got, ...known.filter(p => !got.includes(p))]; } catch { /* keep what is known */ }
+    if (box.isConnected) fill(known);
+  };
+  const linkWith: TokenFn = async (p, idToken, raw) => {
+    tell('Linking…');
+    try {
+      await c.link(p, idToken, raw);
+      slot.hidden = true; slot.replaceChildren();
+      known = known.includes(p) ? known : [...known, p];
+      fill(known);
+      tell(linkedText(p));
+      void lookup();
+    } catch (e) {
+      tell(e instanceof ChatError ? e.message : LINK_FAIL);
+    }
+  };
+  void lookup();
 }
 
 function nameSheet(): void {
@@ -1111,30 +1172,41 @@ function nameSheet(): void {
   inp.focus(); inp.select();
 }
 
+/** From my sheet in the room, or from the sign-in screen before a chat name is picked. */
 async function deleteAccount(): Promise<void> {
-  const r = room; if (!r) return;
+  const c = cl(), r = room; if (!c.auth) return;
   if (!(await confirmSheet('Delete your chat account? Your messages are removed and your name is freed.', 'DELETE'))) return;
-  const c = cl(), uid = r.me.uid, name = r.me.name;
-  say('Deleting your account…');
+  const tell = r ? say : signSay;
+  const uid = c.auth.uid;
+  tell('Deleting your account…');
   try {
-    const mine = (await c.call('GET', 'msgs', undefined, dbQuery({ orderBy: 'uid', equalTo: uid })) ?? {}) as Record<string, unknown>;
-    const ids = Object.keys(mine).filter(id => (mine[id] as { deleted?: unknown } | null)?.deleted !== true);
-    for (let i = 0; i < ids.length; i += 150) {
-      const p: Record<string, unknown> = {};
-      for (const id of ids.slice(i, i + 150)) { p[`msgs/${id}/deleted`] = true; p[`msgs/${id}/deletedAt`] = SERVER_TS; p[`msgs/${id}/deletedBy`] = uid; }
-      await c.call('PATCH', '', p);
-    }
-    await c.call('PATCH', '', { [`users/${uid}`]: null, [`handles/${handleKey(name)}`]: null, [`online/${uid}`]: null, [`typing/${uid}`]: null });
+    // off the sign-in screen the name is read first, so an account whose profile failed to load is still cleaned up
+    const name = r ? r.me.name : ((await c.call('GET', `users/${uid}`)) as { name?: unknown } | null)?.name;
+    const cleanup = accountCleanupPatch(uid, typeof name === 'string' ? name : null);
+    if (cleanup) await cleanupMine(c, uid, cleanup);
     leaveRoom();
     await c.deleteAccount();
     c.signOutLocal();
     set(READ_KEY, '');
+    set('mm.chat.wantname', '');
     setDot(false);
     iAmOwner = false;
     showSignIn('Your chat account is deleted');
   } catch (e) {
-    say(e instanceof ChatError && e.kind === 'net' ? "Couldn't delete your account, check your connection" : "Couldn't delete your account, try again");
+    tell(e instanceof ChatError && e.kind === 'net' ? "Couldn't delete your account, check your connection" : "Couldn't delete your account, try again");
   }
+}
+
+/** My messages marked deleted, then my name, presence and typing freed. */
+async function cleanupMine(c: ChatClient, uid: string, cleanup: Record<string, null>): Promise<void> {
+  const mine = (await c.call('GET', 'msgs', undefined, dbQuery({ orderBy: 'uid', equalTo: uid })) ?? {}) as Record<string, unknown>;
+  const ids = Object.keys(mine).filter(id => (mine[id] as { deleted?: unknown } | null)?.deleted !== true);
+  for (let i = 0; i < ids.length; i += 150) {
+    const p: Record<string, unknown> = {};
+    for (const id of ids.slice(i, i + 150)) { p[`msgs/${id}/deleted`] = true; p[`msgs/${id}/deletedAt`] = SERVER_TS; p[`msgs/${id}/deletedBy`] = uid; }
+    await c.call('PATCH', '', p);
+  }
+  await c.call('PATCH', '', cleanup);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
