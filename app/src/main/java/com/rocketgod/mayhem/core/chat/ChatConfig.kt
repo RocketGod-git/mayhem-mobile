@@ -6,11 +6,11 @@ package com.rocketgod.mayhem.core.chat
  */
 object ChatConfig {
     /** Firebase Web API key (project wardrive-go-ff393). */
-    const val apiKey = ""
+    const val apiKey = "AIzaSyD5bHLbK4vRyNPrWaKEnY0Q4-2Ba-wxvtQ"
     /** Google OAuth web client id: Credential Manager's serverClientId, so the id token is for Firebase. */
-    const val googleWebClientId = ""
+    const val googleWebClientId = "773535295145-enhnc8os8535qvps5c0cacutjpljjo0e.apps.googleusercontent.com"
     /** Sign in with Apple Services ID (web and Android). */
-    const val appleServicesId = ""
+    const val appleServicesId = "com.rocketgod.mayhem.web"
     /** Apple's redirect page; it forwards to mayhemchat://apple with the fragment. */
     const val appleRedirect = "https://rocketgod.dev/mayhem-mobile/apple-callback.html"
 

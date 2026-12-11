@@ -5,11 +5,11 @@
  */
 export const CHAT_CONFIG = {
   /** Firebase Web API key of the wardrive-go-ff393 project. */
-  apiKey: '',
+  apiKey: 'AIzaSyD5bHLbK4vRyNPrWaKEnY0Q4-2Ba-wxvtQ',
   /** Google OAuth web client id (Google Identity Services, id-token credential). */
-  googleWebClientId: '',
+  googleWebClientId: '773535295145-enhnc8os8535qvps5c0cacutjpljjo0e.apps.googleusercontent.com',
   /** Sign in with Apple Services ID (web and Android). */
-  appleServicesId: '',
+  appleServicesId: 'com.rocketgod.mayhem.web',
   /** Where Apple sends the sign-in back to (the page ships with the web app). */
   appleRedirect: 'https://rocketgod.dev/mayhem-mobile/apple-callback.html',
   /** The Realtime Database; everything Chat reads and writes is under /mm_chat. */
