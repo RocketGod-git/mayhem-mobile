@@ -1,0 +1,478 @@
+/**
+ * Mayhem Chat: the REST and server-sent-events client for the Realtime Database under /mm_chat, the Identity Toolkit
+ * sign-in (Apple or Google only), and the pure rules the screens use (reaction keys, chat names, unread, typing and
+ * online freshness, message parsing, the photo size target). No Firebase SDK. Nothing here touches the page when
+ * imported, so the logic runs under node for the tests.
+ */
+import { CHAT_CONFIG, type ChatConfig } from './chat-config.js';
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reactions
+
+/** The quick set, in this order, then a + that takes any one emoji. */
+export const QUICK_REACTS = ['📡', '📻', '🛰️', '🔊', '⚡', '🔥', '🎈', '✈️', '🎯', '👍', '😂'];
+export const REACT_KEY_RE = /^u[0-9a-f]{2,6}(_[0-9a-f]{2,6}){0,7}$/;
+
+/** `u` + the emoji's code points in lowercase hex joined by `_`, FE0F dropped. Null when it can't be a key. */
+export function reactionKey(emoji: string): string | null {
+  const cps: string[] = [];
+  for (const ch of emoji) {
+    const cp = ch.codePointAt(0)!;
+    if (cp === 0xfe0f) continue;
+    cps.push(cp.toString(16));
+  }
+  if (!cps.length) return null;
+  const k = 'u' + cps.join('_');
+  return REACT_KEY_RE.test(k) ? k : null;
+}
+
+/** The emoji a key stands for, or null for a key that isn't one. */
+export function reactionEmoji(key: string): string | null {
+  if (!REACT_KEY_RE.test(key)) return null;
+  try {
+    const cps = key.slice(1).split('_').map(h => parseInt(h, 16));
+    if (cps.some(c => !(c > 0 && c <= 0x10ffff) || (c >= 0xd800 && c <= 0xdfff))) return null;
+    // FE0F was dropped from the key: put it back after a symbol that draws as text without it (🛰️, ✈️)
+    let s = '';
+    cps.forEach((c, i) => {
+      const ch = String.fromCodePoint(c);
+      s += ch;
+      const next = cps[i + 1];
+      if (TEXT_DEFAULT.test(ch) && !(next !== undefined && next >= 0x1f3fb && next <= 0x1f3ff)) s += '️';
+    });
+    return isEmoji(s) ? s : null;
+  } catch { return null; }
+}
+
+const PICTO = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
+const TEXT_DEFAULT = /^(?=\p{Extended_Pictographic})\P{Emoji_Presentation}$/u;
+/** Whether text starts with something drawn as an emoji (so a key can never carry plain text). */
+export function isEmoji(s: string): boolean { return PICTO.test(s); }
+
+/** The first emoji typed into a field (one grapheme), or null. */
+export function firstEmoji(text: string): string | null {
+  const Seg = (Intl as unknown as { Segmenter?: new (l?: string, o?: { granularity: string }) => { segment(s: string): Iterable<{ segment: string }> } }).Segmenter;
+  const parts: string[] = Seg ? Array.from(new Seg(undefined, { granularity: 'grapheme' }).segment(text), x => x.segment) : Array.from(text);
+  for (const p of parts) if (isEmoji(p) && reactionKey(p)) return p;
+  return null;
+}
+
+/** Chips under a message: the quick set first in its order, then any other emoji by key. */
+export function reactionChips(byKey: Record<string, Record<string, unknown>> | undefined, me: string | null): { key: string; emoji: string; count: number; mine: boolean }[] {
+  if (!byKey) return [];
+  const quick = QUICK_REACTS.map(e => reactionKey(e));
+  const out: { key: string; emoji: string; count: number; mine: boolean; rank: number }[] = [];
+  for (const [key, uids] of Object.entries(byKey)) {
+    const emoji = reactionEmoji(key);
+    if (!emoji || !uids || typeof uids !== 'object') continue;
+    const who = Object.keys(uids).filter(u => uids[u] === true);
+    if (!who.length) continue;
+    const q = quick.indexOf(key);
+    out.push({ key, emoji, count: who.length, mine: !!me && who.includes(me), rank: q < 0 ? 100 : q });
+  }
+  out.sort((a, b) => a.rank - b.rank || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return out.map(({ rank: _r, ...c }) => c);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Chat names
+
+export const NAME_RE = /^[A-Za-z0-9_-]{3,24}$/;
+const RESERVED = /(rocketgod|mayhem|admin|moderator|owner)/i;
+
+export type NameCheck = { ok: true } | { ok: false; why: string };
+/** Whether a chat name may be claimed (owners may take a reserved one, the rules agree). */
+export function checkName(name: string, owner = false): NameCheck {
+  if (!NAME_RE.test(name)) return { ok: false, why: '3 to 24 letters, numbers, dash or underscore' };
+  if (!owner && RESERVED.test(name)) return { ok: false, why: 'That name is reserved' };
+  return { ok: true };
+}
+export const handleKey = (name: string) => name.toLowerCase();
+
+/** The one PATCH at /mm_chat that claims a name (and frees the old one on a rename). */
+export function claimPatch(uid: string, name: string, src: 'apple' | 'google', old: string | null, handleIsMine: boolean): Record<string, unknown> {
+  const p: Record<string, unknown> = {};
+  const h = handleKey(name);
+  if (!handleIsMine) p[`handles/${h}`] = uid;
+  p[`users/${uid}`] = { name, src, ts: SERVER_TS };
+  if (old && handleKey(old) !== h) p[`handles/${handleKey(old)}`] = null;
+  return p;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Unread, typing, online
+
+/** A newer message than the last one read on this device. Push ids sort by time, so a string compare does. */
+export function isUnread(latestKey: string | null | undefined, lastRead: string | null | undefined): boolean {
+  if (!latestKey) return false;
+  return !lastRead || latestKey > lastRead;
+}
+
+export const TYPING_FRESH_MS = 6_000;
+export const TYPING_EVERY_MS = 3_000;
+export const ONLINE_FRESH_MS = 150_000;
+export const ONLINE_EVERY_MS = 60_000;
+/** Entries more than this far in the future come from a wrong clock and are ignored. */
+const SKEW_MS = 10 * 60_000;
+
+/** Entries of a {uid: {name, ts}} tree written within `within` ms of now. */
+export function freshEntries(tree: unknown, now: number, within: number, skip: Iterable<string> = []): { uid: string; name: string }[] {
+  if (!tree || typeof tree !== 'object') return [];
+  const no = new Set(skip);
+  const out: { uid: string; name: string }[] = [];
+  for (const [uid, v] of Object.entries(tree as Record<string, unknown>)) {
+    if (no.has(uid) || !v || typeof v !== 'object') continue;
+    const { name, ts } = v as { name?: unknown; ts?: unknown };
+    if (typeof ts !== 'number' || typeof name !== 'string') continue;
+    const age = now - ts;
+    if (age < within && age > -SKEW_MS) out.push({ uid, name });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+export function typingLine(names: string[]): string {
+  if (!names.length) return '';
+  if (names.length === 1) return `${names[0]} is typing…`;
+  return `${names.length} people are typing…`;
+}
+export const onlineCount = (tree: unknown, now: number) => freshEntries(tree, now, ONLINE_FRESH_MS).length;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Messages
+
+export interface Msg {
+  id: string; uid: string; name: string; ts: number; text: string; re: string | null;
+  img: boolean; w: number; h: number; edited: number; deleted: boolean;
+}
+export const MAX_TEXT = 500;
+/** One /mm_chat/msgs child, or null for an empty or malformed node. */
+export function parseMsg(id: string, v: unknown): Msg | null {
+  if (!v || typeof v !== 'object') return null;
+  const c = v as Record<string, unknown>;
+  const num = (k: string) => (typeof c[k] === 'number' && isFinite(c[k] as number) ? c[k] as number : 0);
+  const text = typeof c.text === 'string' ? c.text : '';
+  const img = c.img === true;
+  const deleted = c.deleted === true;
+  if (!text && !img && !deleted) return null;
+  if (typeof c.uid !== 'string') return null;
+  return {
+    id, uid: c.uid, name: typeof c.name === 'string' ? c.name : '?', ts: num('ts'), text: deleted ? '' : text,
+    re: typeof c.re === 'string' && c.re ? c.re : null, img: img && !deleted, w: num('w'), h: num('h'),
+    edited: num('edited'), deleted,
+  };
+}
+
+/** Parts of a message's text with @mentions of my name marked, for highlighting. */
+export function mentionParts(text: string, me: string | null): { t: string; me: boolean }[] {
+  if (!me) return [{ t: text, me: false }];
+  const out: { t: string; me: boolean }[] = [];
+  const needle = '@' + me.toLowerCase(), low = text.toLowerCase();
+  let from = 0, at = low.indexOf(needle);
+  const word = (ch: string | undefined) => !!ch && /[A-Za-z0-9_-]/.test(ch);
+  while (at >= 0) {
+    const end = at + needle.length;
+    if (!word(text[end]) && !word(text[at - 1])) {
+      if (at > from) out.push({ t: text.slice(from, at), me: false });
+      out.push({ t: text.slice(at, end), me: true });
+      from = end;
+    }
+    at = low.indexOf(needle, end);
+  }
+  if (from < text.length) out.push({ t: text.slice(from), me: false });
+  return out.length ? out : [{ t: text, me: false }];
+}
+
+/** An avatar's hue from the uid, so a person keeps one color everywhere. */
+export function avatarHue(uid: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < uid.length; i++) { h ^= uid.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0) % 360;
+}
+
+/** Apply one SSE put or patch at `path` ("/", "/a", "/a/b") to a JSON tree, returning the new tree. */
+export function applySse(tree: Record<string, unknown>, event: string, path: string, data: unknown): Record<string, unknown> {
+  const parts = path.split('/').filter(Boolean);
+  if (event === 'patch') {
+    if (!data || typeof data !== 'object') return tree;
+    let t = tree;
+    for (const [k, v] of Object.entries(data as Record<string, unknown>)) t = setIn(t, [...parts, ...k.split('/').filter(Boolean)], v);
+    return t;
+  }
+  if (!parts.length) return data && typeof data === 'object' ? { ...(data as Record<string, unknown>) } : {};
+  return setIn(tree, parts, data);
+}
+function setIn(tree: Record<string, unknown>, path: string[], v: unknown): Record<string, unknown> {
+  const [head, ...rest] = path;
+  const out = { ...tree };
+  if (!rest.length) {
+    if (v === null || v === undefined) delete out[head]; else out[head] = v;
+    return out;
+  }
+  const child = out[head] && typeof out[head] === 'object' ? out[head] as Record<string, unknown> : {};
+  const next = setIn(child, rest, v);
+  if (Object.keys(next).length) out[head] = next; else delete out[head];
+  return out;
+}
+/**
+ * The msgs stream is a window of the last 100: a message leaving the window arrives as a null put, and a reconnect
+ * re-sends the window. Messages are never hard-deleted, so both keep what is already here.
+ */
+export function applyMsgs(tree: Record<string, unknown>, event: string, path: string, data: unknown): Record<string, unknown> {
+  const parts = path.split('/').filter(Boolean);
+  if (event === 'put' && parts.length === 0) {
+    if (!data || typeof data !== 'object') return tree;
+    return { ...tree, ...(data as Record<string, unknown>) };
+  }
+  if (event === 'put' && parts.length === 1 && (data === null || data === undefined)) return tree;
+  return applySse(tree, event, path, data);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Long-press actions
+
+export type Action = 'reply' | 'copy' | 'edit' | 'delete' | 'block' | 'report' | 'mute' | 'unmute' | 'ban' | 'mod' | 'unmod' | 'pin';
+export interface Roles { owners: Set<string>; admins: Set<string>; muted: Set<string>; banned: Set<string> }
+/** What the long-press sheet offers on a message, in order. */
+export function actionsFor(m: Msg, me: string, r: Roles): Action[] {
+  const owner = r.owners.has(me), staff = owner || r.admins.has(me);
+  if (m.deleted) return [];
+  const out: Action[] = ['reply'];
+  if (m.text) out.push('copy');
+  if (m.uid === me) {
+    // the rules refuse a muted user's edits, so Edit is not offered while muted
+    if (m.text && !r.muted.has(me)) out.push('edit');
+    out.push('delete');
+  } else {
+    out.push('block', 'report');
+    const theyOwner = r.owners.has(m.uid), theyAdmin = r.admins.has(m.uid);
+    if (staff) {
+      out.push('delete');
+      if (!theyOwner && (!theyAdmin || owner)) out.push(r.muted.has(m.uid) ? 'unmute' : 'mute');
+    }
+    if (owner && !theyOwner) out.push('ban', theyAdmin ? 'unmod' : 'mod');
+  }
+  if (owner && m.text) out.push('pin');
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Photos
+
+export const PHOTO_MAX_SIDE = 800;
+export const PHOTO_MAX_BYTES = 110 * 1024;
+export const PHOTOS_PER_DAY = 20;
+/** The size a photo is drawn at: the long side at most `max`, never enlarged. */
+export function shrinkDims(w: number, h: number, max = PHOTO_MAX_SIDE): { w: number; h: number } {
+  const s = Math.min(1, max / Math.max(w, h, 1));
+  return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
+}
+/** Step the JPEG quality down, then the size, until it fits. `encode` draws at w x h and returns the bytes. */
+export async function fitPhoto<B extends { size: number }>(w: number, h: number, encode: (w: number, h: number, q: number) => Promise<B>, maxBytes = PHOTO_MAX_BYTES): Promise<{ blob: B; w: number; h: number } | null> {
+  let d = shrinkDims(w, h);
+  for (let round = 0; round < 8; round++) {
+    for (const q of [0.82, 0.72, 0.62, 0.52, 0.42]) {
+      const blob = await encode(d.w, d.h, q);
+      if (blob.size <= maxBytes) return { blob, w: d.w, h: d.h };
+    }
+    if (Math.max(d.w, d.h) <= 120) break;
+    d = { w: Math.max(1, Math.round(d.w * 0.8)), h: Math.max(1, Math.round(d.h * 0.8)) };
+  }
+  return null;
+}
+/** The local photo count (20 a day per device). */
+export function photoQuota(saved: string | null, today: string): { day: string; n: number } {
+  try {
+    const j = JSON.parse(saved ?? '') as { day?: unknown; n?: unknown };
+    if (j.day === today && typeof j.n === 'number') return { day: today, n: j.n };
+  } catch { /* a fresh count */ }
+  return { day: today, n: 0 };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Sign-in
+
+export type Provider = 'apple' | 'google';
+export const SERVER_TS = { '.sv': 'timestamp' } as const;
+
+/** The accounts:signInWithIdp body. The RAW nonce goes here, the provider was given its SHA-256. */
+export function signInBody(provider: Provider, idToken: string, requestUri: string, rawNonce?: string): Record<string, unknown> {
+  let post = `id_token=${encodeURIComponent(idToken)}&providerId=${provider === 'apple' ? 'apple.com' : 'google.com'}`;
+  if (rawNonce) post += `&nonce=${encodeURIComponent(rawNonce)}`;
+  return { postBody: post, requestUri, returnSecureToken: true, returnIdpCredential: true };
+}
+export async function sha256hex(s: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(d), b => b.toString(16).padStart(2, '0')).join('');
+}
+export function randomNonce(): string {
+  const b = new Uint8Array(32); crypto.getRandomValues(b);
+  return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+}
+/** Which sign-in buttons can work with the values set. */
+export function signInReady(c: ChatConfig): { apple: boolean; google: boolean } {
+  return { apple: !!(c.apiKey && c.appleServicesId && c.appleRedirect), google: !!(c.apiKey && c.googleWebClientId) };
+}
+
+// Push ids, the same shape the database makes: 8 time characters, then 12 random ones that count up within a ms.
+const PUSH_CHARS = '-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz';
+let lastPushTime = 0;
+const lastRand: number[] = [];
+export function pushId(now = Date.now()): string {
+  const dup = now === lastPushTime;
+  lastPushTime = now;
+  let t = now, head = '';
+  for (let i = 0; i < 8; i++) { head = PUSH_CHARS.charAt(t % 64) + head; t = Math.floor(t / 64); }
+  if (!dup || lastRand.length !== 12) { for (let i = 0; i < 12; i++) lastRand[i] = Math.floor(Math.random() * 64); }
+  else { let i = 11; for (; i >= 0 && lastRand[i] === 63; i--) lastRand[i] = 0; if (i >= 0) lastRand[i]++; }
+  return head + lastRand.map(r => PUSH_CHARS.charAt(r)).join('');
+}
+
+/** A query string for the database REST API (values JSON-quoted where the API wants it). */
+export function dbQuery(q: Record<string, string | number>): string {
+  return Object.entries(q).map(([k, v]) => `${k}=${encodeURIComponent(typeof v === 'string' ? JSON.stringify(v) : String(v))}`).join('&');
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The client
+
+export const AUTH_KEY = 'mm.chat.auth';
+export interface Auth { uid: string; refresh: string; src: Provider; name?: string }
+export class ChatError extends Error {
+  constructor(public kind: 'net' | 'denied' | 'auth' | 'setup', msg: string) { super(msg); }
+}
+type Store = { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void };
+
+export function loadAuth(store: Store | null): Auth | null {
+  try {
+    const j = JSON.parse(store?.getItem(AUTH_KEY) ?? '') as Partial<Auth>;
+    if (typeof j.uid === 'string' && typeof j.refresh === 'string' && (j.src === 'apple' || j.src === 'google')) return { uid: j.uid, refresh: j.refresh, src: j.src, name: typeof j.name === 'string' ? j.name : undefined };
+  } catch { /* not signed in */ }
+  return null;
+}
+
+export class ChatClient {
+  auth: Auth | null;
+  private idToken = '';
+  private expires = 0;
+  private refreshing: Promise<string> | null = null;
+  constructor(private store: Store | null, private cfg: ChatConfig = CHAT_CONFIG) { this.auth = loadAuth(store); }
+
+  private save(): void {
+    try { if (this.auth) this.store?.setItem(AUTH_KEY, JSON.stringify(this.auth)); else this.store?.removeItem(AUTH_KEY); } catch { /* private mode */ }
+  }
+  setName(name: string): void { if (this.auth) { this.auth.name = name; this.save(); } }
+
+  async signIn(provider: Provider, idToken: string, rawNonce?: string): Promise<Auth> {
+    if (!this.cfg.apiKey) throw new ChatError('setup', 'Chat sign-in is being set up');
+    const origin = typeof location !== 'undefined' && /^https?:/.test(location.origin) ? location.origin : 'http://localhost';
+    const j = await this.post(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${this.cfg.apiKey}`, signInBody(provider, idToken, origin, rawNonce));
+    if (typeof j.idToken !== 'string' || typeof j.refreshToken !== 'string' || typeof j.localId !== 'string') throw new ChatError('auth', "Couldn't sign in, try again");
+    this.auth = { uid: j.localId, refresh: j.refreshToken, src: provider };
+    this.adopt(j.idToken, j.expiresIn);
+    this.save();
+    return this.auth;
+  }
+  private adopt(token: string, expiresIn: unknown): void {
+    this.idToken = token;
+    const s = Number(expiresIn) || 3600;
+    this.expires = Date.now() + (s - 120) * 1000;
+  }
+  private async post(url: string, body: unknown, form = false): Promise<Record<string, unknown>> {
+    let r: Response;
+    try {
+      r = await fetch(url, form
+        ? { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body as string }
+        : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    } catch { throw new ChatError('net', "Couldn't reach Chat, check your connection"); }
+    const j = await r.json().catch(() => ({})) as Record<string, unknown>;
+    if (!r.ok) throw new ChatError(r.status >= 400 && r.status < 500 ? 'auth' : 'net', r.status >= 500 ? "Chat isn't reachable right now" : "Couldn't sign in, try again");
+    return j;
+  }
+
+  /** A fresh id token, refreshed from the saved refresh token when needed. */
+  async token(): Promise<string> {
+    if (!this.auth) throw new ChatError('auth', 'Sign in to use Chat');
+    if (this.idToken && Date.now() < this.expires) return this.idToken;
+    if (!this.refreshing) {
+      this.refreshing = (async () => {
+        const a = this.auth!;
+        try {
+          const j = await this.post(`https://securetoken.googleapis.com/v1/token?key=${this.cfg.apiKey}`, `grant_type=refresh_token&refresh_token=${encodeURIComponent(a.refresh)}`, true);
+          if (typeof j.id_token !== 'string') throw new ChatError('auth', 'Sign in again to use Chat');
+          if (typeof j.refresh_token === 'string' && this.auth) { this.auth.refresh = j.refresh_token; this.save(); }
+          this.adopt(j.id_token, j.expires_in);
+          return j.id_token;
+        } catch (e) {
+          // a refused refresh token (account deleted or disabled) signs this device out; a network error doesn't
+          if (e instanceof ChatError && e.kind === 'auth') this.signOutLocal();
+          throw e;
+        } finally { this.refreshing = null; }
+      })();
+    }
+    return this.refreshing;
+  }
+
+  url(path: string, query = '', token = ''): string {
+    const p = path ? `/mm_chat/${path}.json` : '/mm_chat.json';
+    const qs = [query, token ? `auth=${encodeURIComponent(token)}` : ''].filter(Boolean).join('&');
+    return `${this.cfg.dbUrl}${p}${qs ? '?' + qs : ''}`;
+  }
+
+  /** One database call; `path` is under /mm_chat ("" for the multi-path PATCH at /mm_chat itself). */
+  async call(method: 'GET' | 'PUT' | 'PATCH' | 'POST' | 'DELETE', path: string, body?: unknown, query = ''): Promise<unknown> {
+    const t = await this.token();
+    let r: Response;
+    try {
+      r = await fetch(this.url(path, query, t), { method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    } catch { throw new ChatError('net', "Couldn't reach Chat, check your connection"); }
+    if (r.status === 401 || r.status === 403) throw new ChatError('denied', 'Chat refused that');
+    if (!r.ok) throw new ChatError('net', "Chat isn't reachable right now");
+    return r.json().catch(() => null);
+  }
+
+  /**
+   * A live stream of `path` (server-sent events). Reconnects with a fresh token after auth_revoked, cancel or an
+   * error, backing off up to 30 s. Returns the function that stops it.
+   */
+  listen(path: string, query: string, on: (event: string, path: string, data: unknown) => void, state?: (ok: boolean) => void): () => void {
+    let es: EventSource | null = null, stopped = false, backoff = 1000, timer = 0;
+    const retry = () => {
+      es?.close(); es = null;
+      if (stopped) return;
+      state?.(false);
+      timer = setTimeout(open, backoff) as unknown as number;
+      backoff = Math.min(backoff * 2, 30_000);
+    };
+    const handle = (ev: string) => (e: MessageEvent) => {
+      backoff = 1000;
+      try {
+        const j = JSON.parse(e.data) as { path?: string; data?: unknown };
+        if (typeof j.path === 'string') on(ev, j.path, j.data ?? null);
+      } catch { /* not ours */ }
+    };
+    const open = async () => {
+      if (stopped) return;
+      let t: string;
+      try { t = await this.token(); } catch (e) { if (!(e instanceof ChatError && e.kind === 'auth')) retry(); else state?.(false); return; }
+      if (stopped) return;
+      es = new EventSource(this.url(path, query, t));
+      es.onopen = () => state?.(true);
+      es.addEventListener('put', handle('put') as EventListener);
+      es.addEventListener('patch', handle('patch') as EventListener);
+      const again = () => { this.idToken = ''; retry(); };
+      es.addEventListener('auth_revoked', again);
+      es.addEventListener('cancel', again);
+      es.onerror = () => { if (es && es.readyState === EventSource.CLOSED) retry(); else state?.(false); };
+    };
+    void open();
+    return () => { stopped = true; clearTimeout(timer); es?.close(); es = null; };
+  }
+
+  /** Forget the account on this device only. */
+  signOutLocal(): void { this.auth = null; this.idToken = ''; this.expires = 0; this.save(); }
+
+  /** Delete the Firebase account (after the caller has cleaned up the account's data). */
+  async deleteAccount(): Promise<void> {
+    const t = await this.token();
+    await this.post(`https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${this.cfg.apiKey}`, { idToken: t });
+  }
+}

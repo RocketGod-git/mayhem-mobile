@@ -27,6 +27,132 @@ button { font: inherit; }
 .hb:hover { color: var(--ink); background: var(--panel); }
 .hb.on { color: var(--ink); border-color: var(--line); background: var(--panel); } .hb.on svg { fill: var(--accent); }
 .hb.muted { color: var(--danger); } .hb.muted svg { fill: var(--danger); }
+/* Mayhem Chat: CHAT in the header (with a dot for a newer message), then the room over the running app, a card on a
+ * wide screen and the whole screen on a phone. Built by chat-ui.ts. */
+#chat-btn { position: relative; }
+.cdot { position: absolute; top: 4px; right: 10px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--surface); }
+.tnb .cdot { top: 6px; right: 2px; }
+.setmodal.chatmodal { z-index: 1510; }
+.setcard.chatcard { position: relative; width: min(560px, 100%); height: min(88vh, 920px); outline: none; font-family: inherit; }
+.chathead { display: flex; align-items: center; gap: 10px; flex: none; padding: 8px 8px 8px 16px; min-height: 52px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.chathead b { color: var(--ink); letter-spacing: 2px; font-size: 15px; font-weight: 800; }
+.ch-fill { flex: 1; }
+.ch-x { width: 44px; height: 44px; flex: none; display: inline-flex; align-items: center; justify-content: center; background: none; border: 0; color: var(--muted); cursor: pointer; border-radius: var(--r); }
+.ch-x:hover { color: var(--ink); background: var(--panel); }
+.ch-x svg, .c-plus svg, .c-send svg, .c-more svg { width: 20px; height: 20px; }
+.c-online { color: var(--ok); font-size: 12px; white-space: nowrap; }
+.c-as { color: var(--muted); font-size: 12px; }
+.c-me { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; color: var(--ink); font-size: 12px; font-weight: 700; padding: 6px 10px; min-height: 32px; max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.c-me:hover { border-color: var(--accent); }
+
+/* sign-in */
+.csign { flex: 1; overflow-y: auto; padding: 36px 28px 28px; display: flex; flex-direction: column; gap: 16px; }
+.csign-ico { width: 64px; height: 64px; flex: none; border-radius: 18px; background: var(--panel); border: 1px solid var(--accent); color: var(--accent); display: flex; align-items: center; justify-content: center; }
+.csign-ico svg { width: 32px; height: 32px; }
+.csign h1 { margin: 0; font-size: 26px; line-height: 1.3; font-weight: 800; color: var(--ink); }
+.csign p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--muted); }
+.csign-btns { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+.cbtn { height: 52px; border-radius: 12px; font: inherit; font-size: 15px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 10px; cursor: pointer; padding: 0 16px; }
+.cbtn svg { width: 18px; height: 18px; flex: none; }
+.cbtn-apple { background: var(--ink); color: var(--paper); border: 0; }
+.cbtn-google { background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
+.cbtn-join { background: var(--accent); color: var(--paper); border: 0; height: 46px; letter-spacing: 1.5px; }
+.cbtn:disabled { opacity: .4; cursor: default; }
+.csetup { color: var(--accent2); font-size: 12px; text-align: center; }
+.csigned { color: var(--muted); font-size: 13px; }
+.clink { background: none; border: 0; color: var(--accent); font: inherit; cursor: pointer; padding: 4px; }
+.gsi-slot { display: flex; justify-content: center; min-height: 44px; }
+.cname-box { margin-top: 10px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+.cname-box label { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--muted); }
+.cname-box input { height: 44px; border-radius: 10px; background: var(--paper); border: 1px solid var(--line); color: var(--ink); padding: 0 12px; font: inherit; font-size: 15px; }
+.cname-box input:focus { border-color: var(--accent); outline: none; }
+.cname-check { font-size: 12px; min-height: 17px; color: var(--muted); }
+.cname-check.good { color: var(--ok); } .cname-check.bad { color: var(--danger); }
+.cname-note { font-size: 12px; line-height: 1.45; color: var(--muted); }
+.cstatus { color: var(--muted); font-size: 12px; min-height: 16px; }
+.cwait { padding: 28px 16px; text-align: center; font-size: 13px; }
+.chatcard > .tog { align-self: center; }
+
+/* the room */
+.c-pin { flex: none; margin: 10px 14px 0; padding: 10px 12px; background: var(--panel); border: 1px solid var(--accent2); border-radius: 10px; display: flex; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.4; user-select: none; -webkit-user-select: none; }
+.c-pin-ico { color: var(--accent2); flex: none; margin-top: 2px; } .c-pin-ico svg { width: 16px; height: 16px; display: block; }
+.c-pin-body { min-width: 0; overflow-wrap: anywhere; }
+.c-pin-body b { color: var(--accent2); font-size: 11px; letter-spacing: 1px; font-weight: 800; }
+.c-list { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; }
+.c-older { align-self: center; margin-bottom: 10px; flex: none; }
+.c-msgs { display: flex; flex-direction: column; gap: 14px; margin-top: auto; }
+.c-empty { color: var(--muted); text-align: center; padding: 30px 0; font-size: 13px; }
+.c-msg { position: relative; display: flex; gap: 10px; padding: 4px 30px 4px 4px; margin: -4px; border-radius: 10px; border: 1px solid transparent; -webkit-touch-callout: none; transition: background .3s; }
+.c-msg.sel { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.c-msg.flash { animation: cflash 1.4s ease-out; }
+@keyframes cflash { from { background: color-mix(in srgb, var(--accent) 22%, transparent); } to { background: transparent; } }
+.c-av { --h: 210; width: 36px; height: 36px; flex: none; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px; background: hsl(var(--h) 40% 22%); color: hsl(var(--h) 85% 80%); }
+.c-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.c-quote { align-self: flex-start; max-width: 100%; text-align: left; background: none; border: 0; border-left: 2px solid var(--line); padding: 0 0 0 8px; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-quote:hover { color: var(--ink); }
+.c-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; flex-wrap: wrap; }
+.c-name { font-weight: 800; color: var(--ink); }
+.c-name.owner { color: var(--danger); } .c-name.mod { color: var(--ok); }
+.c-badge { font-size: 9px; font-weight: 900; letter-spacing: 1px; padding: 2px 5px; border-radius: 4px; color: var(--paper); }
+.c-badge.owner { background: var(--danger); } .c-badge.mod { background: var(--ok); }
+.c-time { color: var(--muted); }
+.c-text { font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+.c-gone { color: var(--muted); font-style: italic; }
+.c-at { color: var(--accent); font-weight: 700; }
+.c-edited { color: var(--muted); font-size: 11px; }
+.c-photo { display: block; width: min(260px, 100%); max-height: 320px; aspect-ratio: 4 / 3; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); cursor: zoom-in; }
+.c-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.c-photo.fail { cursor: default; opacity: .5; }
+.c-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.c-chip { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 3px 8px; font: inherit; font-size: 12px; color: var(--ink); cursor: pointer; min-height: 26px; }
+.c-chip.mine { border-color: var(--accent); }
+.c-more { position: absolute; top: 2px; right: 0; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--muted); cursor: pointer; opacity: 0; }
+.c-more svg { width: 16px; height: 16px; }
+@media (hover: hover) { .c-msg:hover .c-more, .c-more:focus-visible { opacity: 1; } }
+@media (hover: none) { .c-msg { padding-right: 4px; } .c-more { display: none; } }
+.c-typing { flex: none; padding: 0 14px; min-height: 18px; font-size: 12px; color: var(--muted); font-style: italic; }
+.c-status { flex: none; padding: 0 14px; font-size: 12px; color: var(--accent2); }
+.c-status:empty { display: none; }
+.c-mode { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 14px; border-top: 1px solid var(--line); background: var(--panel); font-size: 12px; color: var(--muted); }
+.c-mode-x { width: 36px; height: 36px; background: none; border: 0; color: var(--muted); font-size: 15px; cursor: pointer; }
+.c-compose { flex: none; display: flex; gap: 8px; align-items: center; padding: 10px 14px; padding-bottom: max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface); }
+.c-plus, .c-send { width: 44px; height: 44px; flex: none; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.c-plus { background: var(--panel); border: 1px solid var(--line); color: var(--muted); }
+.c-send { background: var(--accent); border: 0; color: var(--paper); }
+.c-plus:disabled, .c-send:disabled { opacity: .4; cursor: default; }
+.c-input { flex: 1; min-width: 0; height: 44px; border-radius: 12px; background: var(--paper); border: 1px solid var(--line); color: var(--ink); padding: 0 12px; font: inherit; font-size: 14px; }
+.c-input:focus { border-color: var(--accent); outline: none; }
+
+/* sheets inside the chat card */
+.c-sheet { position: absolute; inset: 0; z-index: 5; background: rgba(0,0,0,.5); display: flex; align-items: flex-end; }
+.c-sheet-panel { width: 100%; max-height: 85%; overflow-y: auto; background: var(--surface); border-top: 1px solid var(--line); border-radius: 20px 20px 0 0; padding: 10px 16px max(20px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 14px; animation: cup .18s ease-out; }
+@keyframes cup { from { transform: translateY(40px); opacity: .4; } to { transform: none; opacity: 1; } }
+.c-grab { width: 40px; height: 4px; border-radius: 2px; background: var(--line); align-self: center; flex: none; }
+.c-sheet-label { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--muted); }
+.c-react-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.c-react { height: 48px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); font-size: 24px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.c-react svg { width: 20px; height: 20px; }
+.c-react.mine { border-color: var(--accent); }
+.c-react:hover { border-color: var(--accent); }
+.c-emoji-in { grid-column: 1 / -1; height: 48px; border-radius: 12px; background: var(--paper); border: 1px solid var(--accent); color: var(--ink); padding: 0 12px; font: inherit; font-size: 18px; }
+.c-acts { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.c-act { min-height: 50px; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--ink); font: inherit; font-size: 15px; text-align: left; display: flex; align-items: center; gap: 12px; cursor: pointer; padding: 0 4px; }
+.c-act:last-child { border-bottom: 0; }
+.c-act svg { width: 18px; height: 18px; flex: none; color: var(--muted); }
+.c-act:hover { background: var(--panel); }
+.c-act.danger, .c-act.danger svg { color: var(--danger); }
+.c-confirm { margin: 0; font-size: 15px; line-height: 1.5; color: var(--ink); }
+.c-confirm-btns { display: flex; gap: 10px; justify-content: flex-end; }
+.c-confirm-btns .tog { min-height: 44px; }
+.tog.c-danger { color: var(--danger); border-color: var(--danger); }
+.c-viewer { position: absolute; inset: 0; z-index: 6; background: rgba(0,0,0,.92); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
+.c-viewer img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.c-viewer-x { position: absolute; top: 8px; right: 8px; width: 44px; height: 44px; background: rgba(0,0,0,.5); border: 0; border-radius: 50%; color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.c-viewer-x svg { width: 20px; height: 20px; }
+@media (max-width: 719.98px) {
+  .setcard.chatcard { width: 100%; height: 100%; }
+  .csign { padding: 28px 20px 20px; }
+}
 /* Settings over the running app: a card on a wide screen, the whole screen on a phone. */
 .setmodal { position: fixed; inset: 0; z-index: 1500; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.6); backdrop-filter: blur(3px); padding: 24px; }
 .setcard { width: min(980px, 100%); height: min(88vh, 1100px); display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 24px 80px rgba(0,0,0,.55); overflow: hidden; }
@@ -41,7 +167,6 @@ button { font: inherit; }
 #radiomodal .setcard { --accent: var(--danger); border-color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--paper)); }
 #radiomodal .sethead { background: color-mix(in srgb, var(--danger) 14%, var(--surface)); border-bottom-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
 #radiomodal .srow { background: color-mix(in srgb, var(--danger) 5%, var(--surface)); border-color: color-mix(in srgb, var(--danger) 22%, var(--line)); }
-#nav-radio.on, #radio-btn.on { color: var(--danger); } #nav-radio.on svg, #radio-btn.on svg { fill: var(--danger); }
 .src select.txin { width: auto; min-width: 120px; }
 @media (max-width: 719.98px) {
   .setmodal { padding: 0; align-items: stretch; }

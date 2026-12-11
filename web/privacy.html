@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Privacy Policy — Mayhem Mobile</title>
+<title>Mayhem Mobile Privacy Policy</title>
 <style>
   :root { --bg:#05070a; --panel:#0b1119; --cyan:#00e5ff; --txt:#c7d6e5; --muted:#5f7285; --line:#1a2634; }
   * { box-sizing:border-box }
@@ -25,25 +25,27 @@
 </head>
 <body>
 <main>
-  <h1>Mayhem Mobile — Privacy Policy</h1>
-  <p class="sub">Effective October 28, 2026</p>
+  <h1>Mayhem Mobile Privacy Policy</h1>
+  <p class="sub">Effective December 10, 2026</p>
 
   <div class="panel">
-    <strong>Mayhem Mobile collects nothing.</strong> There are no accounts, no analytics, no
-    advertising, no crash reporting and no tracking of any kind. Nothing you do in the app is
-    sent to its developer, because the app has nowhere to send it.
+    <strong>Mayhem Mobile has no accounts and collects nothing.</strong> There are no analytics, no
+    advertising, no crash reporting and no tracking of any kind. The one exception is Chat, which is
+    opt in, and you sign in with your existing Apple or Google account only if you choose to use it.
+    Outside Chat, nothing you do in the app is sent to its developer.
   </div>
 
   <h2>What the permissions are for</h2>
   <ul>
-    <li><strong>USB</strong> — to talk to the SDR hardware you plug in. This is the whole point of the app.</li>
-    <li><strong>Location</strong> — used on the device to center the map and as the reference position
-      that aircraft position messages are decoded against. Your location is never transmitted by
-      the app and is not stored anywhere outside it.</li>
-    <li><strong>Microphone</strong> — only while you hold push-to-talk to transmit your voice through a
+    <li><strong>USB</strong>, to talk to the SDR hardware you plug in. This is the whole point of the app.</li>
+    <li><strong>Location</strong>, used on the device to center the map, as the reference position
+      that aircraft position messages are decoded against, and to pick the agency and airport data
+      for your area (see below). Your exact location is never transmitted by the app and is not stored
+      anywhere outside it.</li>
+    <li><strong>Microphone</strong>, only while you hold push-to-talk to transmit your voice through a
       HackRF (HAM Radio and Satellites). The audio goes straight to the radio. It is never recorded,
       stored or sent anywhere else. Receive-only use never asks for it.</li>
-    <li><strong>Internet</strong> — map tiles and the optional lookups listed below.</li>
+    <li><strong>Internet</strong>, map tiles, Chat and the optional lookups listed below.</li>
   </ul>
 
   <h2>Network requests</h2>
@@ -63,12 +65,27 @@
       callsign you look up or log. Tapping QRZ opens qrz.com in your browser.</li>
     <li><strong>Satellite orbits</strong> from <a href="https://celestrak.org/">CelesTrak</a>. Passes are
       worked out on the phone; your location is not sent.</li>
+    <li><strong>Agency and airport data</strong> from this site, for Dispatch and Airband. The app
+      downloads the public radio license and airport frequency data for the one-degree squares around
+      you, which shows this site roughly which region you are in, the same way a map tile does. The data
+      comes from public government registers and OurAirports, listed in the app under Settings, About.</li>
     <li><strong>Update checks</strong>: a copy installed from Google Play is updated by Play. A copy
       installed from an APK instead asks GitHub whether a newer build exists.</li>
   </ul>
   <p>
     Each request tells that service your IP address and what was asked for. None of them receive an
-    account, an identifier, your location or anything about you beyond the lookup itself.
+    account, an identifier, your exact location or anything about you beyond the lookup itself. Chat,
+    below, is the one exception.
+  </p>
+
+  <h2>Chat</h2>
+  <p>
+    Chat is optional and opt in. Mayhem Mobile has no accounts of its own. Sign-in is handled by
+    Apple or Google, and the app never sees your password. If you use Chat, Google's Firebase service
+    stores the sign-in ID it gives the app, the chat name you pick, and the messages, photos and
+    reactions you post, so other Chat users can see them. Other users see only your chat name. Your
+    email address and real name are never shown. Delete account in Chat removes your messages and
+    frees your chat name. Nothing about Chat is used for advertising or tracking.
   </p>
 
   <h2>The browser version</h2>
@@ -85,13 +102,13 @@
 
   <h2>Radio reception</h2>
   <p>
-    The app decodes radio signals that are already being broadcast around you — aircraft, ships,
+    The app decodes radio signals that are already being broadcast around you, such as aircraft, ships,
     pagers, utility meters, tire-pressure sensors and similar. That data is shown to you and
     written to the local logs described above. It is not forwarded anywhere.
   </p>
 
   <h2>Children</h2>
-  <p>This app is not directed at children and collects no data from anyone, including children.</p>
+  <p>This app is not directed at children. Chat requires an Apple or Google account.</p>
 
   <h2>Changes</h2>
   <p>
