@@ -704,7 +704,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .tx-gate.on { border-color: var(--danger); }
 /* The readout's RX health line + level meter are meaningless on Transmit — the TX status line carries state there. */
 .view.transmit .visual .health, .view.transmit .visual .levelbar { display: none; }
-.modal { position: fixed; inset: 0; background: color-mix(in srgb, var(--paper) 80%, transparent); display: flex; align-items: center; justify-content: center; z-index: 1000; padding: 16px; }
+.modal { position: fixed; inset: 0; background: color-mix(in srgb, var(--paper) 80%, transparent); display: flex; align-items: center; justify-content: center; z-index: 2000; padding: 16px; }
 .modal-card { background: var(--surface); border: 2px solid var(--danger); border-radius: var(--r); max-width: 460px; width: 100%; padding: 18px; box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6); }
 .modal-card h3 { color: var(--danger); margin: 0 0 8px; font-size: 15px; letter-spacing: 2px; }
 .modal-card p { margin: 0 0 8px; font-size: 12px; color: var(--ink); }
@@ -3639,6 +3639,9 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .view:is(.hamplus, .cb, .gmrs).hpwide .hp-cardbox.over:not([hidden]) { position: absolute; inset: 0; z-index: 20; overflow-y: auto; overscroll-behavior: contain; margin: 0; background: var(--paper); }
 @media (min-width: 1500px) { main#view.view:is(.hamplus, .cb, .gmrs).hpwide { grid-template-columns: minmax(0, 1fr) minmax(520px, 900px); } }
 @media (min-width: 720px) { .view:is(.hamplus, .cb, .gmrs):not(.hpwide) .hp-live { position: static; } }
+/* Airband's live bar sticks inside its own column, always under Settings, sheets and modals */
+.view.airband .hp-live { z-index: 5; }
+@media (min-width: 720px) { .view.airband .hp-live { position: static; } }
 @media (max-width: 420px) { .hp-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } .view:is(.hamplus, .cb, .gmrs):not(.hpwide) .hp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (prefers-reduced-motion: reduce) { .hp-tile.live, .hp-bub.live, .hp-cardbox:not([hidden]) { animation: none; } }
 .seg.hp-mode { flex: none; }
@@ -3839,8 +3842,9 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .fl-import span { font-size: 10px; color: var(--muted); }
 
 /* Dispatch agencies: the agency line on a system card, the AGENCY section, and the agency headers in the systems list */
-.fl-syt .fl-ag { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; color: var(--ink); }
-.fl-syt .fl-ag b { font-size: 11px; letter-spacing: 0.3px; font-weight: 700; color: var(--accent); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-syt .fl-ag { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; min-width: 0; font-size: 11px; color: var(--ink); }
+/* the name keeps the full width: a short one sits beside its kind chip, a long one pushes the chip to the next line */
+.fl-syt .fl-ag b { font-size: 11px; letter-spacing: 0.3px; font-weight: 700; color: var(--accent); min-width: 0; overflow-wrap: anywhere; }
 .fl-syt .fl-ag em, .fl-agc em { font-style: normal; font-size: 8px; font-weight: 800; letter-spacing: 1px; padding: 1px 5px; border-radius: var(--r); color: var(--muted); border: 1px solid color-mix(in srgb, var(--muted) 40%, transparent); white-space: nowrap; flex: none; }
 .fl-agl { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .fl-agc { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; text-align: left; padding: 7px 9px; border-radius: var(--r); border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
@@ -3869,6 +3873,9 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .ab-ap b { font-size: 12px; letter-spacing: 1px; }
 .ab-ap span { font-size: 10px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ab-ap i { font-style: normal; color: var(--muted); }
+/* open (the chip is on the accent): the label and the name read in the chip's own dark ink */
+.ab-ap.on small, .ab-ap.on span, .ab-ap.on i { color: inherit; opacity: 0.8; }
+.ab-ap.on b { color: inherit; }
 .ab-modebox { display: flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 0; }
 .ab-modebox .seg { flex: none; }
 .ab-hear { font-size: 10px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }

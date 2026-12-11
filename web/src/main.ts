@@ -11437,7 +11437,7 @@ function renderSettings(view: HTMLElement): void {
     <div class="panel about">
       <div class="row"><button id="install" class="chip" ${installPrompt ? '' : 'disabled'}>${installPrompt ? 'INSTALL TO HOME SCREEN' : 'INSTALLED / NOT OFFERED'}</button><a class="chip primary" href="https://play.google.com/store/apps/details?id=com.rocketgod.mayhem" target="_blank" rel="noopener">GET IT ON GOOGLE PLAY</a></div>
       ${isAndroid() ? `<div class="kv"><span>Android app</span><span>On Google Play. It opens by itself when the radio is plugged in and keeps running in the background.</span></div>` : ''}
-      <div class="kv"><span>Mayhem Mobile</span><span>${versionText} — one build, two shells: this web app in any Chrome/Edge browser, and the Android app on Google Play</span></div>
+      <div class="kv"><span>Mayhem Mobile</span><span>${versionText}, one build, two shells, this web app in any Chrome/Edge browser, and the Android app on Google Play</span></div>
       <div class="kv"><span>Offline</span><span id="offline-state">${esc(offlineText)}</span></div>
       <div class="kv"><span>Device</span><span>${state.board ? (radio?.kind === 'rtlsdr' ? state.board : `${state.board} · fw ${state.firmware}`) : 'no radio attached'}</span></div>
       <div class="kv"><span>What it is</span><span>PortaPack Mayhem's receivers ported to run in the browser from raw HackRF IQ over WebUSB</span></div>
@@ -11447,7 +11447,7 @@ function renderSettings(view: HTMLElement): void {
     </div>
     <div class="panel about">
       <div class="kv"><span>RocketGod</span><span><a href="https://rocketgod.dev">RocketGod.dev</a></span></div>
-      <div class="kv"><span>Crew</span><span>The Pirates' Plunder — <a href="https://discord.gg/thepirates">discord.gg/thepirates</a></span></div>
+      <div class="kv"><span>Crew</span><span>The Pirates' Plunder, <a href="https://discord.gg/thepirates">discord.gg/thepirates</a></span></div>
     </div>
     <div class="sset-sub">DATA SOURCES</div>
     <div class="panel about ds-list" id="data-sources">${dataSourcesHtml(null)}</div>
