@@ -311,7 +311,7 @@ function wire(view: HTMLElement): void {
   });
   view.querySelectorAll<HTMLButtonElement>('[data-j8view]').forEach(b => b.onclick = () => {
     st.view = b.dataset.j8view as View; refresh(true);
-    if (!WIDE.matches) setTimeout(() => { const t = view.querySelector(`[data-j8sec="${st.view}"]`), sc = document.getElementById('view')!; const r = t?.getBoundingClientRect(); if (t && r) sc.scrollTo({ top: sc.scrollTop + r.top - sc.getBoundingClientRect().top - 56 }); }, 60);
+    if (!WIDE.matches) setTimeout(() => { const t = view.querySelector(`[data-j8sec="${st.view}"]`), sc = document.getElementById('view')!; const r = t?.getBoundingClientRect(); if (t && r) sc.scrollTo({ top: sc.scrollTop + r.top - sc.getBoundingClientRect().top - (() => { const j = view.querySelector<HTMLElement>('.fl-jump'); return j && getComputedStyle(j).position === 'sticky' ? j.getBoundingClientRect().height : 0; })() - 10 }); }, 60);
   });
   const sc = document.getElementById('view')!;
   if (st.spy) sc.removeEventListener('scroll', st.spy);

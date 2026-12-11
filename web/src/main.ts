@@ -5440,7 +5440,7 @@ function renderHamPlus(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-hpview]', view).forEach(b => b.onclick = () => { hpUi.view = b.dataset.hpview as HpView; const st = q<HTMLElement>('#hp-stage'); if (st) st.scrollTop = 0; refreshHamPlus(true); });
   qa<HTMLButtonElement>('[data-hpjump]', view).forEach(b => b.onclick = () => {
     const t = q(`[data-hpsec="${b.dataset.hpjump}"]`), sc = $('view'), r = t?.getBoundingClientRect();
-    if (t && r) sc.scrollTo({ top: sc.scrollTop + r.top - sc.getBoundingClientRect().top - 120, behavior: 'smooth' });
+    if (t && r) sc.scrollTo({ top: sc.scrollTop + r.top - sc.getBoundingClientRect().top - jumpOffset(), behavior: 'smooth' });
   });
   const sc = $('view');
   if (hpSpy) sc.removeEventListener('scroll', hpSpy);
@@ -5616,7 +5616,7 @@ function renderCb(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-hpview]', view).forEach(b => b.onclick = () => { cbUi.view = b.dataset.hpview as HpView; const st = q<HTMLElement>('#cb-stage'); if (st) st.scrollTop = 0; refreshCb(true); });
   qa<HTMLButtonElement>('[data-hpjump]', view).forEach(b => b.onclick = () => {
     const t = q(`[data-hpsec="${b.dataset.hpjump}"]`), sc = $('view'), r = t?.getBoundingClientRect();
-    if (t && r) sc.scrollTo({ top: sc.scrollTop + r.top - sc.getBoundingClientRect().top - 120, behavior: 'smooth' });
+    if (t && r) sc.scrollTo({ top: sc.scrollTop + r.top - sc.getBoundingClientRect().top - jumpOffset(), behavior: 'smooth' });
   });
   const sc = $('view');
   if (cbSpy) sc.removeEventListener('scroll', cbSpy);
@@ -5983,7 +5983,7 @@ function renderGmrs(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-hpview]', view).forEach(b => b.onclick = () => { gmrsUi.view = b.dataset.hpview as HpView | 'calls'; const st = q<HTMLElement>('#gm-stage'); if (st) st.scrollTop = 0; refreshGmrs(true); });
   qa<HTMLButtonElement>('[data-hpjump]', view).forEach(b => b.onclick = () => {
     const t = q(`[data-hpsec="${b.dataset.hpjump}"]`), sc = $('view'), r = t?.getBoundingClientRect();
-    if (t && r) sc.scrollTo({ top: sc.scrollTop + r.top - sc.getBoundingClientRect().top - 120, behavior: 'smooth' });
+    if (t && r) sc.scrollTo({ top: sc.scrollTop + r.top - sc.getBoundingClientRect().top - jumpOffset(), behavior: 'smooth' });
   });
   const sc = $('view');
   if (gmrsSpy) sc.removeEventListener('scroll', gmrsSpy);
@@ -6121,7 +6121,9 @@ const fleetUi = {
   snap: null as FleetSnap | null, view: 'tgs' as FleetView, band: loadFleetBands(), span: 8_000_000, sel: null as FleetSel,
   unit: null as { key: string; reports: FleetUnitReport[]; trail: [number, number, number][]; offArea: number } | null,
   windows: [] as { band: string; hz: number }[], idx: 0, dwellEnd: 0, found: false, timer: 0, scanTimer: 0, drawn: 0, pending: 0, full: false, hold: false, wired: false,
-  prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(), audioOn: true, gain: 0.8, following: null as { key: string; hz: number; home: number; until: number; quietAt: number } | null,
+  prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(),
+  /** Until when the line for calls with no talkgroup or audio keeps its place, so a call coming and going moves nothing under it. */
+  quietHold: 0, audioOn: true, gain: 0.8, following: null as { key: string; hz: number; home: number; until: number; quietAt: number } | null,
   lock: loadDispatchLock(), force: loadFleetForce() as { hz: number; proto: string } | null, vu: { key: '', db: -90 },
   ...loadFleetKeys(),
   /** Captured encrypted TETRA slots ready for the manual TEA1 key sieve, and the live sieve run. */
@@ -6714,6 +6716,8 @@ function fleetWideGrid(): void {
   scroll.append(stage, log, rec); bottom.append(tabs, scroll); lower.append(air, bottom, det);
   mode.after(acts); acts.after(now); now.after(lower);
 }
+/** On a phone, how far below the top of the page a section lands when its chip is tapped (clear of the chips if they are pinned). */
+const jumpOffset = () => { const j = document.querySelector<HTMLElement>('#view .fl-jump'); return (j && getComputedStyle(j).position === 'sticky' ? j.getBoundingClientRect().height : 0) + 10; };
 function renderFleet(view: HTMLElement): void {
   const hack = !radio || radio.kind !== 'rtlsdr', wide = FLEET_WIDE.matches;
   if (wide) { if (fleetUi.view === 'map') fleetUi.view = 'tgs'; fleetUi.full = false; }
@@ -6750,7 +6754,7 @@ function renderFleet(view: HTMLElement): void {
     // a tab is a new view: an open detail card closes, so what the tab shows is what is on screen
     fleetUi.view = b.dataset.flview as FleetView; if (FLEET_WIDE.matches) { fleetUi.sel = null; fleetUi.unit = null; } refreshFleet(true);
     // On a phone every section is on one page: the tab jumps to its section.
-    if (!FLEET_WIDE.matches) setTimeout(() => { const t = fleetUi.view === 'log' ? q('#fl-log') : q(`[data-flsec="${fleetUi.view}"]`), sc = $('view'); const r = t?.getBoundingClientRect(); if (t && r) sc.scrollTo({ top: sc.scrollTop + r.top - sc.getBoundingClientRect().top - 56 }); }, 60);
+    if (!FLEET_WIDE.matches) setTimeout(() => { const t = fleetUi.view === 'log' ? q('#fl-log') : q(`[data-flsec="${fleetUi.view}"]`), sc = $('view'); const r = t?.getBoundingClientRect(); if (t && r) sc.scrollTo({ top: sc.scrollTop + r.top - sc.getBoundingClientRect().top - jumpOffset() }); }, 60);
     // the wide column scrolls as one: what the tab shows comes into view under the tabs
     else { const sc = q<HTMLElement>('.fl-scroll'); if (sc) sc.scrollTop = 0; }
   });
@@ -6887,7 +6891,7 @@ function fleetHead(s: FleetSnap | null, now: number): string {
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
   const onAir = s?.calls.filter(c => c.onAir && c.kind === 'call' && !c.outside).length ?? 0;
   return `<div class="fl-watch"><b>${esc(band ? band[1] + ' MHz' : '')}</b><small>${span}${s ? ` · ${live.length} carriers · ${s.slots} decoding` : ''}</small><em class="${fleetUi.found ? 'on' : ''}">${scan}</em>${fleetUi.windows.length > 1 && !fleetUi.lock && !fleetUi.visit ? `<span class="fl-step"><button class="chip" data-flstep="-1" title="previous window, and stay there">‹</button><button class="chip ${fleetUi.paused ? 'on' : ''}" data-flstep="0" title="${fleetUi.paused ? 'resume the scan' : 'pause the scan here'}">${fleetUi.paused ? '▶' : '❚❚'}</button><button class="chip" data-flstep="1" title="next window, and stay there">›</button></span>` : ''}</div>`
-    + `<div class="fl-count">${tile(s?.systems.length ?? 0, 'SYSTEMS')}${tile(sites, 'SITES')}${tile(units, 'UNITS')}<span class="${onAir ? 'air' : ''}"><b>${onAir}</b><small>ON AIR</small></span>${tile(s?.perMin ?? 0, 'GRANTS/MIN')}${tile(s?.blocks ?? 0, 'BLOCKS')}</div>`;
+    + `<div class="fl-count">${tile(s?.systems.length ?? 0, 'SYSTEMS')}${tile(sites, 'SITES')}${tile(units, 'UNITS')}<span class="${onAir ? 'air' : ''}"><b>${onAir}</b><small>ON AIR</small></span>${tile(s?.perMin ?? 0, 'GRANTS/<wbr>MIN')}${tile(s?.blocks ?? 0, 'BLOCKS')}</div>`;
 }
 function fleetIdenRows(idens: FleetIden[]): string {
   if (!idens.length) return '<div class="fl-dim">no channel table heard yet</div>';
@@ -7283,10 +7287,10 @@ function dispatchOnAirCard(c: FleetCall, s: FleetSnap, now: number): string {
   const vu = playing ? `<div class="fl-vu" data-vu="${esc(c.key)}" style="--vu:${dispatchVuPct(c.key).toFixed(0)}%"><small>AUDIO</small><span><i></i></span></div>` : '';
   return `<div class="fl-air ${fresh ? 'fresh' : ''} ${blink ? 'blink' : ''} ${c.emergency ? 'emerg' : ''} ${c.encrypted ? 'enc' : ''} ${c.muted ? 'muted' : ''} ${c.outside ? 'out' : ''} ${c.prio ? 'prio' : ''} ${playing ? 'playing' : ''} ${ended ? 'ended' : ''}" data-flkey="${esc(c.key)}" style="--sys:${col}">`
     + `<div class="fl-air-h"><span class="fl-onbadge"><i></i>${badge}</span><span class="fl-proto">${protoLabel(c.proto, c.tdma)}</span><b data-flsel="${sel}">${esc(dispatchWho(c))}</b>${c.emergency && !ended ? '' : c.emergency ? flPill(`EMERGENCY · ${fleetAgoText(now - c.endMs)}`, 'red') : ''}${dispatchSec(c)}<span class="fl-air-t">${flDur((ended ? c.endMs : now) - c.startMs)}</span></div>`
-    + `<div class="fl-air-b"><span class="fl-air-u">${c.src ? `<small>${c.alias ? esc(c.alias.toUpperCase()) : 'UNIT'}</small><b data-flsel="unit:${esc(c.sys)}/${c.src}">${c.src}</b>` : c.alias ? `<small>TALKER</small><b>${esc(c.alias)}</b>` : '<small>UNIT</small><b>-</b>'}</span><span class="fl-air-s"><small>${esc(sys?.label ?? (c.sys || 'no control channel'))}${c.site ? ` · SITE ${esc(c.site)}` : ''}</small><span>${ch}${following ? ' · FOLLOWING' : ''}${away}</span></span>${car ? flIdChip(car.callsign, now - car.callsignMs, car.hz) : ''}${lockB}</div>`
+    + `<div class="fl-air-b"><span class="fl-air-u">${c.src ? `<small>${c.alias ? esc(c.alias.toUpperCase()) : 'UNIT'}</small><b data-flsel="unit:${esc(c.sys)}/${c.src}">${c.src}</b>` : c.alias ? `<small>TALKER</small><b>${esc(c.alias)}</b>` : '<small>UNIT</small><b>-</b>'}</span><span class="fl-air-s"><small>${esc(sys?.label ?? (c.sys || 'no control channel'))}${c.site ? ` · SITE ${esc(c.site)}` : ''}</small><span>${ch}${following ? ' · FOLLOWING' : ''}${away}</span></span>${car ? flIdChip(car.callsign, now - car.callsignMs, car.hz) : ''}${FLEET_WIDE.matches ? lockB : ''}</div>`
     + dispatchPosChip(c, true) + dispatchSecLine(c) + vu
     + `<div class="fl-meter" title="signal ${c.levelDb.toFixed(0)} dB">${meter}<small>${c.levelDb > 0 ? `${c.levelDb.toFixed(0)} dB` : ''}</small></div>`
-    + `<div class="fl-air-f"><small>${c.voiceMs ? `VOICE ${(c.voiceMs / 1000).toFixed(1)} s` : c.granted ? 'GRANTED' : ''}${note ? ` · ${esc(note)}` : ''}</small><span class="pc-m">${dispatchPrefButtons(key)}</span></div></div>`;
+    + `<div class="fl-air-f"><small>${c.voiceMs ? `VOICE ${(c.voiceMs / 1000).toFixed(1)} s` : c.granted ? 'GRANTED' : ''}${note ? ` · ${esc(note)}` : ''}</small><span class="pc-m">${FLEET_WIDE.matches ? '' : lockB}${dispatchPrefButtons(key)}</span></div></div>`;
 }
 function dispatchCallRow(c: FleetCall, now: number): string {
   if (c.kind === 'id') return `<div class="fl-call idrow" style="--sys:${c.sys ? fleetColor(c.sys) : 'var(--muted)'}"><i></i><span class="fl-gt">${fleetClock(c.startMs)}</span>${flIdChip(c.cwId, now - c.startMs, c.hz)}<span class="fl-src">CW ID</span><span class="fl-cd">${fleetMhz(c.hz)} MHz</span></div>`;
@@ -7562,12 +7566,14 @@ function refreshFleet(force = false): void {
   const stack = all.filter(c => !c.encrypted && !quiet.includes(c)), locked = all.filter(c => c.encrypted && c.onAir);
   const others = s ? s.calls.filter(c => c.onAir && c.kind === 'call' && c.outside).length : 0;
   const onMap = view === 'map' && !FLEET_WIDE.matches, max = onMap ? 2 : 4;
-  const airEmpty = !stack.length && !others && !locked.length && !quiet.length;
+  if (quiet.length) fleetUi.quietHold = now + 15_000;
+  const quietRow = quiet.length > 0 || now < fleetUi.quietHold;
+  const airEmpty = !stack.length && !others && !locked.length && !quietRow;
   air.hidden = FLEET_WIDE.matches ? false : airEmpty || view === 'log' || view === 'rec';
   if (FLEET_WIDE.matches && airEmpty && !air.querySelector('.fl-idle')) air.innerHTML = '<div class="fl-idle">no calls on the air</div>';
   air.classList.toggle('onmap', onMap);
   if (!air.hidden && s && !airEmpty) flipRender(air, stack.slice(0, max).map(c => dispatchOnAirCard(c, s, now)).join('') + (stack.length > max ? `<div class="fl-dim">${stack.length - max} more on the air</div>` : '') + (locked.length ? `<div class="fl-encrow"><small>ENCRYPTED ON THE AIR</small>${locked.map(c => `<span data-flsel="${c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`}">${esc(dispatchWho(c))}<i>${esc(secText(c).replace(/^ENCRYPTED( · )?/, '') || 'encrypted')}</i></span>`).join('')}</div>` : '')
-    + (quiet.length ? `<div class="fl-dim">${quiet.length} more with no talkgroup or audio yet (${[...new Set(quiet.map(c => c.proto))].join(', ')})</div>` : '')
+    + (quiet.length ? `<div class="fl-dim fl-quiet">${quiet.length} more with no talkgroup or audio yet (${[...new Set(quiet.map(c => c.proto))].join(', ')})</div>` : quietRow ? '<div class="fl-dim fl-quiet" aria-hidden="true">&nbsp;</div>' : '')
     + (others ? `<div class="fl-dim">${others} on other systems, not heard while locked</div>` : ''));
   const hold = fleetUi.prefs.hold;
   const holdTg = hold.slice(hold.lastIndexOf('/') + 1), holdName = /^\d+$/.test(holdTg) ? flTgName(hold.slice(0, hold.lastIndexOf('/')), Number(holdTg)) : '';
@@ -7626,7 +7632,7 @@ function dispatchNowBar(el: HTMLElement, s: FleetSnap | null, now: number): void
   el.hidden = false;
   el.classList.toggle('on', !!c); el.classList.toggle('emerg', !!c?.emergency);
   if (!c) {
-    const what = !fleetUi.audioOn ? 'audio is off · the calls show below' : `nothing clear on the air · ${listenText(fleetUi.prefs.hold, fleetUi.lock)}`;
+    const what = !fleetUi.audioOn ? 'audio is off · the calls show below' : dispatchSilentText(s) || `nothing clear on the air · ${listenText(fleetUi.prefs.hold, fleetUi.lock)}`;
     const nt = now < fleetUi.note.until ? fleetUi.note : null;
     el.innerHTML = `<div class="fl-np-r1"><span class="fl-np-l">${esc(nt ? nt.label : 'LISTENING')}</span></div><div class="fl-np-r2"><span class="fl-np-t">${esc(nt ? nt.text : what)}</span></div>`;
     return;
@@ -7637,6 +7643,20 @@ function dispatchNowBar(el: HTMLElement, s: FleetSnap | null, now: number): void
   el.innerHTML = `<div class="fl-np-r1"><span class="fl-np-l"><i></i>NOW PLAYING</span><span class="fl-proto">${protoLabel(c.proto, c.tdma)}</span><b data-flsel="${sel}">${esc(dispatchWho(c))}</b>${c.src ? `<span class="fl-np-u">← ${c.src}</span>` : ''}<span class="fl-np-d">${flDur(now - c.startMs)}</span></div>`
     + `<div class="fl-np-r2"><span class="fl-np-t">${esc(sys ? fleetSysTitle(sys) : c.sys || c.proto)}${c.site ? ` · SITE ${esc(c.site)}` : ''} · ${fleetMhz(c.hz)} MHz${esc(where)}</span>`
     + `<span class="fl-vu" data-vu="${esc(c.key)}" style="--vu:${dispatchVuPct(c.key).toFixed(0)}%"><span><i></i></span></span></div>`;
+}
+/**
+ * Calls on the air with nothing playing: why, in a few words ('' when no call is on the air). A grant can be heard
+ * while its voice channel is not (not found yet, or out of reach), and encrypted and muted calls never play.
+ */
+function dispatchSilentText(s: FleetSnap | null): string {
+  const air = s ? s.calls.filter(c => c.onAir && c.kind === 'call' && !c.outside) : [];
+  if (!air.length) return '';
+  const who = (cs: FleetCall[]) => cs[0].tg ? `${dispatchWho(cs[0])}${cs.length > 1 ? ` and ${cs.length - 1} more` : ''}` : cs.length === 1 ? 'a call' : `${cs.length} calls`;
+  const named = (cs: FleetCall[]) => [...cs.filter(c => c.tg), ...cs.filter(c => !c.tg)];
+  const quiet = named(air.filter(c => !c.encrypted && !c.muted)), enc = named(air.filter(c => c.encrypted)), muted = air.filter(c => c.muted && !c.encrypted);
+  if (quiet.length) return `${who(quiet)} on the air, voice not heard yet`;
+  if (enc.length) return `${who(enc)} on the air, encrypted, not played`;
+  return `${who(muted)} on the air, muted`;
 }
 /** The audio level of the call heard, 0 to 100, from the worker's level reports. */
 const dispatchVuPct = (key: string) => fleetUi.vu.key === key ? Math.max(0, Math.min(100, (fleetUi.vu.db + 60) * 100 / 54)) : 0;
@@ -13074,6 +13094,15 @@ function initShell(): void {
   $('radiomodal').onclick = (e) => { if (e.target === $('radiomodal')) closeRadioPanel(); };
   $('bar-gear').onclick = () => (settingsOpen() ? closeSettings() : openSettings());
   new ResizeObserver(() => placeFill(false)).observe($('appbar-in'));
+  // On a phone a key the bar's edge cuts shows its glyph only: no name is ever cut mid-word
+  const barIn = $('appbar-in'), narrow = matchMedia('(max-width: 719.98px)');
+  let cutRaf = 0;
+  const markCut = () => { cancelAnimationFrame(cutRaf); cutRaf = requestAnimationFrame(() => {
+    // the edge with more apps behind it carries a fading arrow about 34 px wide, which covers a name as much as the edge does
+    const box = barIn.getBoundingClientRect(), lo = box.left + (barIn.scrollLeft > 4 ? 34 : 0), hi = box.right - (barIn.scrollLeft < barIn.scrollWidth - barIn.clientWidth - 4 ? 34 : 0);
+    qa<HTMLElement>('[data-bar]', barIn).forEach(b => { const l = b.querySelector('.al')?.getBoundingClientRect(); b.classList.toggle('cut', narrow.matches && !!l && (l.left < lo - 0.5 || l.right > hi + 0.5)); });
+  }); };
+  barIn.addEventListener('scroll', markCut, { passive: true }); new ResizeObserver(markCut).observe(barIn); new MutationObserver(markCut).observe(barIn, { childList: true }); narrow.addEventListener('change', markCut);
   $('set-close').onclick = closeSettings;
   $('setmodal').onclick = (e) => { if (e.target === $('setmodal')) closeSettings(); };
   $('nav-mute').onclick = toggleMute;

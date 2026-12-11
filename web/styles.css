@@ -4372,3 +4372,134 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
   :where(.glass) .setcard { border-radius: 0; }
   :where(.glass) .visual.launch-visual > .launch-scope { margin-top: 2px; }
 }
+
+/* ---- Phones: one sticky layer under the top bar, nothing cut, nothing spilling out of its box ---- */
+@media (max-width: 719.98px) {
+  /* The live bar scrolls with the page in every app; only the section chips stay under the top bar, and they cover
+     nothing when they are not pinned (no strip of background above or below them). */
+  .view .fl-now, .view .fl-now.hp-live, .view.fleet:not(.flwide) .fl-now { position: relative; top: auto; z-index: auto; }
+  .view.fleet:not(.flwide) .fl-now, .view .fl-now.hp-live { box-shadow: none; }
+  .view.fleet:not(.flwide) .fl-now.on { box-shadow: 0 0 16px color-mix(in srgb, var(--sys) 30%, transparent); }
+  .fl-jump { margin: 6px 0 8px; padding: 5px; border-radius: 16px; background: var(--paper); box-shadow: 0 6px 14px rgba(0, 0, 0, .3); border: 1px solid var(--line); }
+  :where(.glass) .fl-jump { background: var(--glass-solid); border-color: var(--glass-line); }
+  /* Two lines for the live bar's text rather than an ellipsis, always the same height so nothing under it moves */
+  .fl-now { height: 66px; }
+  .fl-np-r2 { white-space: normal; align-items: flex-start; }
+  .fl-np-r2 .fl-np-t { overflow: hidden; text-overflow: clip; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .fl-np-r2 .fl-vu { margin-top: 3px; }
+  /* Dispatch's protocol list wraps under the title instead of losing its end */
+  .ftech { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.6; }
+  /* The counters fit their cards: tighter letters, and a label may break at its slash */
+  .fl-count { gap: 4px; }
+  .fl-count span { padding: 6px 1px; }
+  .fl-count small { letter-spacing: .4px; white-space: normal; text-align: center; line-height: 1.2; }
+  /* On the air card: LOCK sits with MUTE, FOLLOW and PRIORITY, all one size and easy to tap */
+  .fl-air-f { row-gap: 6px; }
+  .fl-air-f > small { flex: 1 1 100%; }
+  .fl-air-f .pc-m { flex-wrap: wrap; gap: 6px; }
+  .fl-air-f .pc-m button { min-height: 44px; min-width: 44px; padding: 0 12px; font-size: 10px; letter-spacing: 1px; border-radius: 12px; }
+  .fl-air-f .pc-m .fl-lockb { flex: none; border: 1px solid var(--line); }
+  /* The line for calls with no talkgroup keeps its place while those calls come and go */
+  .fl-onair .fl-quiet { min-height: 1.4em; }
+  /* Labels that matter wrap instead of ending in an ellipsis */
+  .lr-watchrow { white-space: normal; }
+  .lr-watchrow .lr-heard { overflow: visible; text-overflow: clip; }
+  .mt-sum > div { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+  .barname small { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.2; }
+  .wl-sort .chip { overflow: visible; text-overflow: clip; min-width: max-content; padding: 3px 9px; }
+  .trollhead small { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+}
+/* A talkgroup tile's protocol badge is a small dark-on-color tag beside the system name (it used to stretch into a bar
+   with gray text on it). */
+.fl-tile small .fl-proto { display: inline-block; color: #05080a; font-size: 8px; font-weight: 900; padding: 1px 4px; line-height: 1.3; }
+/* Layered Glass: the system color is a lit corner and a tinted edge on the raised card, not a stripe down its side. */
+:where(.glass) .fl-tile { border-color: color-mix(in srgb, var(--sys) 34%, var(--glass-line)); box-shadow: var(--raise-shadow);
+  background: radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--sys) 20%, transparent), transparent 62%), var(--raise); }
+:where(.glass) .fl-tile.all { box-shadow: var(--raise-shadow); }
+:where(.glass) .fl-tile.fol, :where(.glass) .fl-tile.all.fol { border-color: var(--accent); box-shadow: var(--raise-shadow), 0 0 14px color-mix(in srgb, var(--accent) 35%, transparent);
+  background: radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 66%), var(--raise); }
+:where(.glass) .fl-tile.emerg { border-color: var(--danger); box-shadow: var(--raise-shadow), 0 0 14px color-mix(in srgb, var(--danger) 35%, transparent); }
+:where(.glass) .fl-air::before { display: none; }
+:where(.glass) .fl-air { padding-left: 12px; border-color: color-mix(in srgb, var(--sys) 55%, var(--glass-line));
+  background: radial-gradient(130% 120% at 0% 0%, color-mix(in srgb, var(--sys) 24%, transparent), transparent 60%), var(--raise); }
+@media (max-width: 719.98px) {
+  :where(.glass) .fl-now { border-radius: 14px; border-color: var(--glass-line); background: var(--raise); }
+}
+@media (max-width: 719.98px) { .appbar .hs-in button.cut .al { visibility: hidden; } }
+/* Talkgroup tiles on a phone: the system's name wraps under its badge instead of ending in an ellipsis */
+@media (max-width: 719.98px) { .fl-tile small { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; overflow-wrap: anywhere; } }
+/* Phones: no control hides options off its edge. Chip and tile strips, segment bars and the section chips wrap onto
+   as many rows as they need, every option at least 44 px tall; only the app bar at the bottom scrolls sideways. The
+   section chips stay in the page (not pinned), so nothing scrolls under them and nothing is cut. */
+@media (max-width: 719.98px) {
+  .hs:not(.bar-pill) > .hs-in { overflow-x: visible; }
+  .hs:not(.bar-pill)::before, .hs:not(.bar-pill)::after { display: none; }
+  .hs:not(.bar-pill) .tiles { flex-wrap: wrap; }
+  .hs:not(.bar-pill) .tiles .tl { flex: 1 1 88px; width: auto; min-width: 0; max-width: none; }
+  .bandstrip, .lr-nets, .lr-chs, .ua-chips { flex-wrap: wrap; overflow-x: visible; }
+  .bandstrip > *, .lr-nets > *, .lr-chs > *, .ua-chips > * { flex: 0 1 auto; max-width: 100%; }
+  .lr-net, .lr-ch, .ua-chips > button { min-height: 44px; }
+  .seg:has(> button) { flex-wrap: wrap; }
+  .seg > button { min-width: max-content; min-height: 44px; flex: 1 1 auto; }
+  .fl-jump, .view.fleet:not(.flwide) .fl-jump { position: static; flex-wrap: wrap; overflow-x: visible; box-shadow: none; z-index: auto; }
+  .fl-jump button { flex: 1 1 auto; justify-content: center; min-height: 44px; }
+}
+/* Phones: 44 px tap targets for the controls that were still smaller (icon buttons, toggles, chips with short labels,
+   pills, sliders, text fields, list rows that open something). The waterfall's own controls are left as they are. */
+@media (max-width: 719.98px) {
+  #view .ib, #setview .ib { min-width: 44px; min-height: 44px; }
+  #view .chip, #view .tog, #setview .tog, #rm-connect, .radiomiss .tog { min-width: 44px; min-height: 44px; }
+  #view .seg > button { padding-left: 10px; padding-right: 10px; }
+  .fl-step .chip { min-width: 44px; min-height: 44px; }
+  #view .pill, #setview .pill { min-height: 44px; }
+  .wf-strip { min-height: 44px; }
+  #view input[type=range], #setview input[type=range] { min-height: 44px; }
+  #view .txin, #setview .txin, #view select, #setview select { min-height: 44px; }
+  #view .act, #setview .act { min-height: 44px; }
+  .j8-gname, .bp-row { min-height: 44px; }
+  .lr-geo { min-height: 44px; display: inline-flex; align-items: center; }
+  /* a small tick or switch keeps its look, with an invisible larger hit area around it */
+  .barck, .sw { position: relative; }
+  .barck::after, .sw::after { content: ''; position: absolute; inset: -11px -9px; }
+}
+/* Phones, more labels that matter wrap instead of ending in an ellipsis or spilling out of their box */
+@media (max-width: 719.98px) {
+  .radiomiss > span { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.35; }
+  .hp-live .hp-lb2 { white-space: normal; align-items: flex-start; }
+  .hp-live .hp-lbt, .hp-live .hp-lbw { white-space: normal; overflow: hidden; text-overflow: clip; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  /* The live bar of HAM+, CB, GMRS and Airband: one fixed height that holds the playing layout (who on its own line,
+     the buttons on theirs), so a call starting or ending moves nothing under it. */
+  .view .fl-now.hp-live { height: 124px; }
+  .hp-live .hp-lbw { flex: 1 1 100%; order: 5; -webkit-line-clamp: 1; }
+  .hp-live .hp-np-acts { order: 6; flex: 1 1 100%; display: flex; gap: 6px; }
+  .hp-live .hp-np-acts .chip { flex: 1 1 0; min-height: 36px; position: relative; }
+  .hp-live .hp-np-acts .chip::after { content: ''; position: absolute; inset: -4px 0; }
+  .hp-live .hp-lb1 > .fl-np-d { margin-left: auto; }
+  .hp-listen { flex-wrap: wrap; }
+  .hp-listen .fl-listen span { white-space: normal; overflow: visible; text-overflow: clip; }
+  .how-row summary b { width: 104px; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+  .how-row summary small { white-space: normal; overflow: visible; text-overflow: clip; padding: 6px 0; line-height: 1.3; }
+  .tr-banner b { white-space: normal; overflow: visible; text-overflow: clip; font-size: 16px; letter-spacing: 1.5px; }
+  .bp-head { flex-wrap: wrap; }
+  .bp-head span { white-space: normal; overflow: visible; text-overflow: clip; }
+  .tl small { white-space: normal; overflow: visible; text-overflow: clip; }
+  #view .pill, #setview .pill { min-width: 44px; }
+  #view .seg > button { padding-left: 11px; padding-right: 11px; }
+  /* the AGC button in an app's card shows all of its short label */
+  .fhead .fgain { flex: none; overflow: visible; }
+  .fhead { flex-wrap: wrap; row-gap: 4px; }
+}
+/* Spectrum on a narrow phone: each tile's value gets its own line with the arrows under it, so no value is cut */
+@media (max-width: 400px) {
+  .sp-tile { grid-template-columns: 1fr 1fr; grid-template-areas: "tl tl" "tv tv" "dn up"; row-gap: 4px; }
+  .sp-knob button:first-child, .sp-knob button:last-child { justify-self: stretch; width: auto; }
+}
+/* Home's band chips: one even row where eight fit at 44 px wide, two rows of four on a narrower phone */
+@media (max-width: 719.98px) { #view .launch-radio .bandhs .bandrow > .chip { min-width: 0; } }
+@media (max-width: 400px) { .launch-radio .bandhs .bandrow { grid-auto-flow: row; grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 719.98px) { .fhead .fgain { position: relative; } .fhead .fgain::after { content: ''; position: absolute; inset: -12px -4px; } }
+@media (max-width: 719.98px) {
+  #view .wl-sort .chip { min-width: max-content; }
+  .hp-more { min-height: 44px; }
+  .fl-ti::after { content: ''; position: absolute; inset: -12px; }
+}
