@@ -99,7 +99,7 @@ fun airMhz(hz: Long): String {
 }
 
 /** The name a channel goes by at its airport: "KLAX TWR", or "" (then the frequency alone). */
-fun airName(a: AtlasAir?): String = if (a == null) "" else listOf(a.icao, a.type.split(' ', '/').first()).filter { it.isNotEmpty() }.joinToString(" ")
+fun airName(a: AtlasAir?): String = if (a == null) "" else listOf(a.icao, (if (a.type == "A/D") "APP/DEP" else a.type.split(' ').first())).filter { it.isNotEmpty() }.joinToString(" ")
 /** The label a channel goes by: "KLAX TWR 133.900", or the frequency. */
 fun airLabel(hz: Long, name: String): String = if (name.isNotEmpty()) "$name ${airMhz(hz)}" else airMhz(hz)
 
