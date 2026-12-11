@@ -55,6 +55,9 @@ import type { CbSnap } from './dsp/cb/engine.js';
 import { CB_CENTER, type CbMode } from './dsp/cb/plan.js';
 import type { AirSnap } from './dsp/airband/engine.js';
 import { AIR_HI, AIR_LO, AIR_SCAN_NARROW, HACKRF_AIR_RATES, RTL_AIR_RATES, airFit, airMhz, airScanLabels, airScanList, airSpanHalf, airTypeName, airWide, uses833 } from './dsp/airband/plan.js';
+import { HFDL_HACKRF_RATES, HFDL_RTL_RATES, hfdlPlan, hfdlScores, worthRetune, type HfdlActive, type HfdlFit } from './dsp/hfdl/plan.js';
+import { HFDL_ALL_KHZ, hfdlStation, type HfdlStation } from './dsp/hfdl/stations.js';
+import { hfdlWatchHtml, hfdlWatchRows, type HfdlChanState, type HfdlSquitterSeen } from './hfdl-ui.js';
 import { airChipHtml, airHeadHtml, airMissingText, airModeHtml, airNamer, airPickerHtml, airRows, airRowsHtml } from './airband-ui.js';
 import { CB_NAMER, CB_CLAR_MAX, cbBoardHtml, cbCardHtml, cbHeadHtml, cbHeatHtml, cbListenHtml, cbTilesHtml, cbTitle } from './cb-ui.js';
 import type { GmrsSnap } from './dsp/gmrs/engine.js';
@@ -121,7 +124,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'lookingglass' | 'search' | 'capture' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'lookingglass' | 'search' | 'capture' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -134,9 +137,10 @@ const APPS: AppDef[] = [
   { id: 'adsb', title: 'Flights', blurb: 'ADS-B · 1090 MHz', cat: 'Receive' },
   { id: 'airband', title: 'Airband', blurb: 'every tower channel at once', cat: 'Receive' },
   { id: 'uat', title: 'Flight UAT', blurb: 'UAT 978 · weather · small planes', cat: 'Receive' },
-  { id: 'acars', title: 'Flight Msgs', blurb: 'ACARS · VDL2', cat: 'Receive' },
-  // VDL2 has no tile or bar key of its own: it is the 136.975 band of Flight Messages (see MERGED_INTO)
+  { id: 'acars', title: 'Flight Msgs', blurb: 'ACARS · VDL2 · HFDL', cat: 'Receive' },
+  // VDL2 and HFDL have no tile or bar key of their own: they are the 136.975 and HF bands of Flight Messages (see MERGED_INTO)
   { id: 'vdl2', title: 'Flight Msgs', blurb: 'VDL Mode 2 · 136.975 MHz', cat: 'Receive' },
+  { id: 'hfdl', title: 'Flight Msgs', blurb: 'HFDL · HF data link', cat: 'Receive' },
   { id: 'trains', title: 'Trains', blurb: 'EOT · PTC', cat: 'Receive' },
   { id: 'ais', title: 'Ships', blurb: 'AIS · 162 MHz', cat: 'Receive' },
   { id: 'cell', title: 'Cell', blurb: 'LTE alerts · cell info', cat: 'Receive' },
@@ -174,7 +178,7 @@ const FAMILY: Record<AppId, Family> = {
   audio: 'voice', cb: 'voice', gmrs: 'voice', prowl: 'voice',
   hd: 'bcast', atsc: 'bcast', cell: 'bcast',
   fleet: 'safety', pager: 'safety', trains: 'safety',
-  adsb: 'air', airband: 'air', uat: 'air', acars: 'air', vdl2: 'air',
+  adsb: 'air', airband: 'air', uat: 'air', acars: 'air', vdl2: 'air', hfdl: 'air',
   ham: 'ham', hamplus: 'ham', aprs: 'ham', js8: 'ham', lora: 'ham',
   ais: 'sea', sat: 'sea', satcom: 'sea', sondes: 'sea',
   devices: 'iot', ert: 'iot', btle: 'iot', wlan: 'iot',
@@ -184,15 +188,15 @@ const FAMILY: Record<AppId, Family> = {
 };
 /** The app's family color as a CSS value (follows the skin). */
 const famColor = (id: AppId): string => `var(--k-${FAMILY[id]})`;
-/** Apps folded into another app's tile and bar key: VDL2 is the second band of Flight Messages. */
-const MERGED_INTO: Partial<Record<AppId, AppId>> = { vdl2: 'acars' };
+/** Apps folded into another app's tile and bar key: VDL2 and HFDL are the second and third bands of Flight Messages. */
+const MERGED_INTO: Partial<Record<AppId, AppId>> = { vdl2: 'acars', hfdl: 'acars' };
 const keyOf = (id: AppId | null) => id ? MERGED_INTO[id] ?? id : id;
 /** Whether the connected radio hides this app (an RTL-SDR hides TX and Troll; see app-visibility.ts). */
 const hiddenApp = (id: AppId | null | undefined) => appHidden(id, radio?.kind);
 const FLIGHT_MSGS_KEY = 'mm.flightmsgs.band';
 /** The tile and the bar key open Flight Messages on the band you used last. */
 function openPicked(id: AppId): void {
-  if (id === 'acars') { let b = 'acars'; try { b = localStorage.getItem(FLIGHT_MSGS_KEY) ?? 'acars'; } catch { /* no storage */ } open(b === 'vdl2' ? 'vdl2' : 'acars'); return; }
+  if (id === 'acars') { let b = 'acars'; try { b = localStorage.getItem(FLIGHT_MSGS_KEY) ?? 'acars'; } catch { /* no storage */ } open(b === 'vdl2' || b === 'hfdl' ? b : 'acars'); return; }
   open(id);
 }
 const RANGES: [string, number, number][] = [
@@ -1114,7 +1118,7 @@ function open(app: AppId | null): void {
   if (hiddenApp(app)) app = null;                         // an app this radio hides (TX and Troll on an RTL-SDR) opens Home instead
   if (app === 'settings') { openSettings(); return; }
   noteOpened(app);
-  if (app === 'acars' || app === 'vdl2') { try { localStorage.setItem(FLIGHT_MSGS_KEY, app); } catch { /* no storage */ } }
+  if (app === 'acars' || app === 'vdl2' || app === 'hfdl') { try { localStorage.setItem(FLIGHT_MSGS_KEY, app); } catch { /* no storage */ } }
   if (state.capturing) { worker?.postMessage({ type: 'capture', cmd: 'stop' }); state.capturing = false; }
   if (state.scanning && app !== 'audio') setScanning(false);
   if (state.prowl.on && app !== 'prowl') prowlStop();       // the hunt owns the receiver; anything else takes it back
@@ -1174,6 +1178,7 @@ function open(app: AppId | null): void {
     // none of them on the radio's DC spike; 131.550 is the one heard.
     case 'vdl2': configure('AM', 136_975_000, 2e6, 32, 32, false, 'vdl2'); state.viewLo = VDL2_SPAN_HZ; if (radio) radio.targetFreqHz = state.viewLo; sendOffset(); break;
     case 'acars': configure('AM', 131_550_000, 2e6, 32, 32, false, 'acars'); state.viewLo = ACARS_SPAN_HZ; if (radio) radio.targetFreqHz = state.viewLo; sendOffset(); break;
+    case 'hfdl': hfdlOpen(); break;
     case 'trains': trainsTune(); if (trainsUi.auto) trainsCycle(); break;
     case 'satcom': satcomTune(); break;
     case 'fleet': fleetOpen(); break;
@@ -1218,7 +1223,7 @@ const GEO_FRESH_MS = 600_000;
 function requestGeo(force = false): void {
   if (!('geolocation' in navigator)) return;
   if (!force && state.home && Date.now() - geoAt < GEO_FRESH_MS) return;
-  navigator.geolocation.getCurrentPosition(p => { geoAt = Date.now(); state.home = { lat: p.coords.latitude, lon: p.coords.longitude }; saveLastPos(state.home); geo?.setHome(state.home); geo?.recenter(state.home.lat, state.home.lon); if (state.app === 'ais') refreshAis(); else if (state.app === 'aprs') refreshAprs(); else if (state.app === 'adsb') refreshAdsb(); else if (state.app === 'acars' || state.app === 'vdl2') refreshAcars(true); else if (state.app === 'lora') { loraSendPlan(); tune(state.rate >= 10_000_000 ? LoraLocal.wideStart(state.rate) : LoraLocal.narrowStart()); render('lora'); } else if (state.app === 'cell') cellRegionFromFix(); if (state.app === 'fleet' || state.app === 'airband') void atlasEnsure(); worker?.postMessage({ type: 'geo', lat: p.coords.latitude, lon: p.coords.longitude }); log(`GPS reference ${p.coords.latitude.toFixed(3)},${p.coords.longitude.toFixed(3)} for single-frame CPR`); }, () => log('no GPS fix, ADS-B positions need even+odd frame pairs'), { maximumAge: 600_000, timeout: 8000 });
+  navigator.geolocation.getCurrentPosition(p => { geoAt = Date.now(); state.home = { lat: p.coords.latitude, lon: p.coords.longitude }; saveLastPos(state.home); geo?.setHome(state.home); geo?.recenter(state.home.lat, state.home.lon); if (state.app === 'ais') refreshAis(); else if (state.app === 'aprs') refreshAprs(); else if (state.app === 'adsb') refreshAdsb(); else if (state.app === 'acars' || state.app === 'vdl2') refreshAcars(true); else if (state.app === 'hfdl') { hfdlReplan(true); refreshAcars(true); } else if (state.app === 'lora') { loraSendPlan(); tune(state.rate >= 10_000_000 ? LoraLocal.wideStart(state.rate) : LoraLocal.narrowStart()); render('lora'); } else if (state.app === 'cell') cellRegionFromFix(); if (state.app === 'fleet' || state.app === 'airband') void atlasEnsure(); worker?.postMessage({ type: 'geo', lat: p.coords.latitude, lon: p.coords.longitude }); log(`GPS reference ${p.coords.latitude.toFixed(3)},${p.coords.longitude.toFixed(3)} for single-frame CPR`); }, () => log('no GPS fix, ADS-B positions need even+odd frame pairs'), { maximumAge: 600_000, timeout: 8000 });
 }
 
 
@@ -1927,6 +1932,7 @@ const EMPTY: Record<string, [string, string, string[]]> = {
   capture: ['capture', 'No captures yet', ['Tune to a signal and press ● REC', 'Keep it short: 2 Msps fills about 4 MB a second']],
   hd: ['hd', 'No HD stations yet', ['AUTO finds the stations across the FM band, then visits the strong ones from the bottom up until each fills in', 'Most big FM stations in the US are hybrid: name, songs, logos and album art come in within a minute or two', 'Each program (HD1 to HD8) plays its digital audio; HD1 plays the analog FM until its digital is ready']],
   vdl2: ['vdl2', 'Waiting for VDL2 messages', ['Every VDL2 channel from 136.10 to 136.975 MHz is decoded at once; 136.975 is the common one', 'Aircraft talk to ground stations every few minutes, more near an airport; an antenna that sees the sky hears them 200 miles out']],
+  hfdl: ['hfdl', 'Waiting for HFDL messages', ['Every HFDL frequency inside the span is decoded at once, picked for where you are and the time of day', 'Each ground station sends a squitter about every 32 s on every frequency it uses, and aircraft answer from thousands of kilometers away', 'HF wants an antenna outdoors, a long wire or a loop, away from the house wiring']],
   acars: ['acars', 'Waiting for ACARS messages', ['Aircraft send them every few minutes; 131.550 is the busiest US channel', 'Near an airport, or with an antenna that sees the sky, you hear aircraft up to 200 miles out']],
   wlan: ['wlan', 'Nothing heard yet', ['SWEEP visits Wi-Fi channels 1 to 13 and 2480 MHz, less than half a second each: routers beacon ten times a second', 'Only frames centered on the tuned channel decode, so each network shows up on its own channel', 'Zigbee and Thread nodes talk less often than routers: leave it running']],
   btle: ['btle', 'Waiting for BLE advertisements', ['Phones, earbuds and watches advertise several times a second: start on CH 37', 'BLE is low power: hold the radio within a few meters of a device']],
@@ -2184,6 +2190,7 @@ function render(app: AppId | null): void {
     case 'btle': renderBle(view); break;
     case 'wlan': renderWlan(view); break;
     case 'vdl2': renderAcars(view, 'vdl2'); break;
+    case 'hfdl': renderAcars(view, 'hfdl'); break;
     case 'acars': renderAcars(view, 'acars'); break;
     case 'devices': renderR433(view); break;
     case 'analyzer': renderAnalyzer(view); break;
@@ -4450,10 +4457,86 @@ function refreshWlan(force = false): void {
 type AcarsView = 'cards' | 'map' | 'stats' | 'log';
 type AcarsUi = { planes: AcarsPlanes; stats: AcarsStats; vdl: Vdl2Tracker; view: AcarsView; sel: string; drawn: number; pending: number; timer: number };
 const newAcarsUi = (): AcarsUi => ({ planes: new AcarsPlanes(), stats: new AcarsStats(), vdl: new Vdl2Tracker(acLookup), view: 'cards', sel: '', drawn: 0, pending: 0, timer: 0 });
-/** ACARS and VDL2 share these screens (VDL2 carries ACARS messages), each with its own aircraft. */
-const acarsUis = { acars: newAcarsUi(), vdl2: newAcarsUi() };
+/** ACARS, VDL2 and HFDL share these screens (VDL2 and HFDL carry ACARS messages), each with its own aircraft. */
+const acarsUis = { acars: newAcarsUi(), vdl2: newAcarsUi(), hfdl: newAcarsUi() };
 type AcarsApp = keyof typeof acarsUis;
-const acarsApp = (): AcarsApp => state.app === 'vdl2' ? 'vdl2' : 'acars';
+const acarsApp = (): AcarsApp => state.app === 'vdl2' ? 'vdl2' : state.app === 'hfdl' ? 'hfdl' : 'acars';
+const isAcarsApp = (id: AppId | null) => id === 'acars' || id === 'vdl2' || id === 'hfdl';
+
+// ---- HFDL, the HF band of Flight Msgs (dsp/hfdl): where to listen from here and now, the stations heard ----
+const hfdlUi = {
+  fit: null as HfdlFit | null,
+  stats: [] as HfdlChanState[],
+  /** Each station heard by its own squitter: its frequencies in use, when, and the channel it came in on. */
+  sq: new Map<number, HfdlSquitterSeen>(),
+  /** What squitters said of other stations (for the plan only: those stations were not heard themselves). */
+  reported: new Map<number, { khz: number[]; ms: number }>(),
+  /** The newest position each flight reported (performance and frequency data). */
+  pos: new Map<string, { lat: number; lon: number; ms: number; icao: string; khz: number }>(),
+  planAt: 0, checkAt: 0,
+};
+/** Squitters older than this no longer say what is in use. */
+const HFDL_SQ_FRESH_MS = 20 * 60_000;
+const hfdlRates = () => radio?.kind === 'hackrf' ? HFDL_HACKRF_RATES.filter(r => radioCan(r)) : HFDL_RTL_RATES;
+/** The longitude the device's time zone stands for (the plan's sense of day and night with no location). */
+const tzLon = () => -new Date().getTimezoneOffset() / 4;
+function hfdlActive(now = Date.now()): HfdlActive {
+  const a: HfdlActive = new Map();
+  for (const [id, s] of hfdlUi.reported) if (now - s.ms < HFDL_SQ_FRESH_MS) a.set(id, s.khz);
+  for (const [id, s] of hfdlUi.sq) if (now - s.ms < HFDL_SQ_FRESH_MS && s.khz.length) a.set(id, s.khz);
+  return a;
+}
+/** Whether the connected radio tunes any HFDL frequency at all (no radio: yes, a HackRF may be next). */
+const hfdlReach = () => !radio || HFDL_ALL_KHZ.some(k => canTune(radio!.limits, k * 1000));
+function hfdlPlanNow(): HfdlFit {
+  const lim = radio?.limits, act = hfdlActive();
+  const fit = hfdlPlan(state.home, Date.now(), hfdlRates(), act, lim?.minHz ?? 0, lim?.maxHz ?? Infinity, tzLon());
+  // a radio that cannot reach HF gets the span it would have had, and the screen says why nothing decodes
+  return fit.khz.length ? fit : hfdlPlan(state.home, Date.now(), hfdlRates(), act, 0, Infinity, tzLon());
+}
+function hfdlApply(fit: HfdlFit): void {
+  hfdlUi.fit = fit; hfdlUi.planAt = Date.now();
+  configure('NONE', fit.centerHz, fit.rate, 32, 40, true, 'hfdl', { khz: fit.khz });
+  log(`HFDL: ${fit.khz.length} frequenc${fit.khz.length === 1 ? 'y' : 'ies'} around ${(fit.centerHz / 1e6).toFixed(3)} MHz at ${(fit.rate / 1e6).toFixed(1)} MS/s`);
+}
+function hfdlOpen(): void { requestGeo(); hfdlApply(hfdlPlanNow()); }
+/** A new location, squitter or hour: a retune only when the new plan holds clearly more (worthRetune), and not within
+ *  two minutes of the last unless [now] (a location fix). */
+function hfdlReplan(now = false): void {
+  if (state.app !== 'hfdl' || !hfdlUi.fit) return;
+  const t = Date.now();
+  if (!now && (t - hfdlUi.planAt < 120_000 || t - hfdlUi.checkAt < 30_000)) return;
+  hfdlUi.checkAt = t;
+  const act = hfdlActive(t), next = hfdlPlanNow();
+  if (worthRetune(hfdlUi.fit, next, hfdlScores(state.home, t, act, tzLon()), act)) { hfdlApply(next); refreshReadout(); refreshAcars(true); }
+}
+function onHfdlSquitter(m: Record<string, unknown>): void {
+  const gs = m.gs as number, ms = Date.now(), st = m.stations as { id: number; khz: number[] }[];
+  for (const s of st) {
+    if (s.id === gs) hfdlUi.sq.set(gs, { khz: s.khz, ms, heardOn: m.khz as number });
+    else if (s.khz.length) hfdlUi.reported.set(s.id, { khz: s.khz, ms });
+  }
+  if (!st.some(s => s.id === gs)) hfdlUi.sq.set(gs, { khz: [], ms, heardOn: m.khz as number });
+  hfdlReplan();
+  if (state.app === 'hfdl') refreshAcars();
+}
+function onHfdlPos(m: Record<string, unknown>): void {
+  const flight = (m.flight as string).trim();
+  if (flight && typeof m.lat === 'number' && typeof m.lon === 'number') hfdlUi.pos.set(flight, { lat: m.lat, lon: m.lon, ms: Date.now(), icao: m.icao as string, khz: m.khz as number });
+  if (state.app === 'hfdl') refreshAcars();
+}
+/** The frequencies being decoded, best first: the plan's, less any the decoder left out (its budget at the widest rates). */
+function hfdlWatched(): number[] {
+  const all = hfdlUi.fit?.khz ?? [], on = all.filter(k => hfdlUi.stats.some(c => c.khz === k));
+  return on.length ? on : all;
+}
+/** Why nothing will decode on HFDL with this radio ('' when it reaches HF): a cause the radio itself states. */
+function hfdlWhy(): string {
+  if (!radio || hfdlReach()) return '';
+  const rtl = radio.kind === 'rtlsdr' ? radio as RtlSdr : null;
+  if (rtl && radio.caps.directSampling && !rtl.directSamplingAllowed) return `${radio.label} reaches HF by direct sampling, and direct sampling is off. Turn it on in Settings, RADIO.`;
+  return `${radio.label} cannot tune HF, it starts at ${(radio.limits.minHz / 1e6).toFixed(0)} MHz. Nothing will decode here. A HackRF, an RTL-SDR Blog V4 or an R820T dongle with direct sampling reaches HF.`;
+}
 /** The ACARS channels the presets offer (counted even before anything is heard on them). */
 const ACARS_CHANNELS = ['131.550', '131.525', '131.725', '131.450', '130.025'];
 /** An airport from the bundled list (loaded with the UAT one), for the message readers, the stations and the map. */
@@ -4463,7 +4546,8 @@ const acInsights = new WeakMap<AcarsMsg, { v: string; i: MsgInsight }>();
 function acInsight(m: AcarsMsg): MsgInsight {
   const v = `${uatAirports?.size ?? 0}|${state.home ? `${state.home.lat.toFixed(1)},${state.home.lon.toFixed(1)}` : ''}`;
   const c = acInsights.get(m); if (c && c.v === v) return c.i;
-  const i = msgInsight(m, acLookup, state.home);
+  // HF reaches across oceans: an HFDL position thousands of kilometers from here is still the aircraft's
+  const i = msgInsight(m, acLookup, m.hf ? null : state.home);
   acInsights.set(m, { v, i }); return i;
 }
 /** One aircraft as the cards, the map and the panel show it: an ACARS record, a VDL2 address, or both. */
@@ -4471,6 +4555,18 @@ interface AcRow { key: string; reg: string; flight: string; icao: string; firstM
 function acRows(ui: AcarsUi, vdl: boolean): AcRow[] {
   const mk = (key: string, reg: string, flight: string, icao: string, firstMs: number, lastMs: number, msgs: AcarsMsg[], v?: VdlAircraft): AcRow =>
     ({ key, reg, flight, icao, firstMs, lastMs, msgs, vdl: v, ins: planeInsight(msgs, acInsight), airline: airlineOf(flight) });
+  if (ui === acarsUis.hfdl) {
+    // HFDL: the ACARS aircraft, each placed by its newest position report when that is newer than its messages'; a
+    // flight heard only by its position reports gets a card of its own
+    const rows = ui.planes.list().map(p => mk(p.key, p.reg, p.flight, p.icao, p.firstMs, p.lastMs, p.msgs));
+    for (const [flight, w] of hfdlUi.pos) {
+      let r = rows.find(x => x.flight.replace(/\s/g, '') === flight.replace(/\s/g, ''));
+      if (!r) { r = mk(`F:${flight}`, '', flight, w.icao, w.ms, w.ms, []); rows.push(r); }
+      if (!r.ins.pos || r.ins.posMs < w.ms) r.ins = { ...r.ins, pos: { lat: w.lat, lon: w.lon }, posMs: w.ms, posHdg: null };
+      if (!r.icao && w.icao) r.icao = w.icao;
+    }
+    return rows.sort((a, b) => b.lastMs - a.lastMs);
+  }
   if (!vdl) return ui.planes.list().map(p => mk(p.key, p.reg, p.flight, p.icao, p.firstMs, p.lastMs, p.msgs));
   return ui.vdl.list().map(a => { const p = acarsFor(a, ui.planes.planes); return mk(`A:${a.addr}`, a.reg || p?.reg || '', a.flight || p?.flight || '', a.addr, a.firstMs, a.lastMs, p?.msgs ?? [], a); });
 }
@@ -4535,7 +4631,7 @@ function acarsDetail(r: AcRow, now: number): string {
   if (v) fields.push(['XID', v.xid || '—']);
   fields.push(['ADS-B', ads ? `${ads.icao.toUpperCase()}${ads.flight ? ` · ${ads.flight.trim()}` : ''}${ads.alt !== undefined ? ` · ${ads.alt} ft` : ''}` : 'not seen (open Aircraft to look for it)']);
   const events = v ? `<div class="caption">LINK EVENTS · newest first · ${v.events.length}</div>${v.events.length ? v.events.map(e => `<div class="ac-ev"><b>${new Date(e.ms).toLocaleTimeString()}</b><span>${esc(e.text)}</span></div>`).join('') : '<div class="ac-ev"><span>no XID handoffs heard yet</span></div>'}` : '';
-  const kind = [r.airline && r.airline.toUpperCase(), r.flight && `FLIGHT ${r.flight}`, r.icao && `ICAO ${r.icao}`].filter(Boolean).join(' · ') || (v ? 'VDL2' : 'ACARS');
+  const kind = [r.airline && r.airline.toUpperCase(), r.flight && `FLIGHT ${r.flight}`, r.icao && `ICAO ${r.icao}`].filter(Boolean).join(' · ') || (v ? 'VDL2' : r.msgs[0]?.hf || r.key.startsWith('F:') && !r.msgs.length ? 'HFDL' : 'ACARS');
   return `<div class="mt-dh"><b>${esc(acTitle(r))}</b><span>${esc(kind)}</span>${acWhere(r) ? '<button class="chip" data-ado="map">MAP</button>' : ''}${ads ? '<button class="chip" data-ado="adsb">ADS-B</button>' : ''}<button class="chip" data-ado="close">✕</button></div>`
     + acFields(fields) + events + `<div class="caption">MESSAGES · newest first · ${r.msgs.length}</div><div class="ac-msgs">${msgs || '<div class="ac-ev"><span>no ACARS messages from it yet</span></div>'}</div>`;
 }
@@ -4554,14 +4650,16 @@ function acBars(rows: [string, number][], empty: string): string {
   const top = Math.max(1, ...rows.map(r => r[1]));
   return rows.map(([k, n]) => `<div class="ac-bar ${n ? '' : 'zero'}"><span>${esc(k)}</span><i><u style="width:${(100 * n / top).toFixed(1)}%"></u></i><b>${n}</b></div>`).join('');
 }
-function acStats(ui: AcarsUi, vdl: boolean, rows: AcRow[], now: number): string {
+function acStats(ui: AcarsUi, vdl: boolean, rows: AcRow[], now: number, hf = false): string {
   const per = ui.stats.minutes(now), peak = Math.max(...per), sum = per.reduce((a, b) => a + b, 0);
   const w = 300, h = 60, pts = per.map((n, k) => `${(w * k / (per.length - 1)).toFixed(1)},${(h - 4 - (h - 8) * n / Math.max(1, peak)).toFixed(1)}`);
   const spark = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><path class="f" d="M0,${h} L${pts.join(' L')} L${w},${h} Z"/><path class="p" d="M${pts.join(' L')}"/></svg>`;
   const chans: [string, number][] = vdl ? VDL2_CHANNELS.slice().sort((a, b) => a - b).map(hz => [(hz / 1e6).toFixed(3), ui.vdl.chans.get(hz) ?? 0] as [string, number])
+    : hf ? [...new Set([...(hfdlUi.fit?.khz ?? []).map(k => (k / 1000).toFixed(3)), ...ui.stats.chans.keys()])].sort((a, b) => Number(a) - Number(b)).map(c => [c, ui.stats.chans.get(c) ?? 0] as [string, number])
     : [...new Set([...ACARS_CHANNELS, ...ui.stats.chans.keys()])].sort().map(c => [c, ui.stats.chans.get(c) ?? 0] as [string, number]);
   const tiles: [string, string][] = [['MESSAGES', String(ui.stats.total)], ['AIRCRAFT', String(rows.length)], ['LAST 30 MIN', String(sum)], ['PEAK / MIN', String(peak)]];
   if (vdl) tiles.push(['FRAMES', String(ui.vdl.frames)], ['GROUND STATIONS', String(ui.vdl.stations.size)]);
+  if (hf) tiles.push(['FRAMES', String(hfdlUi.stats.reduce((a, c) => a + c.frames, 0))], ['GROUND STATIONS', String(hfdlUi.sq.size)]);
   return `<div class="ac-tiles">${tiles.map(([k, v]) => `<div><b>${v}</b><small>${k}</small></div>`).join('')}</div>`
     + `<div class="caption">MESSAGES A MINUTE · last 30 min</div><div class="ac-spark">${spark}<b>${peak}</b><em>30 min ago</em><em class="r">now</em></div>`
     + `<div class="ac-cols"><div><div class="caption">${vdl ? 'FRAMES BY CHANNEL · MHz' : 'MESSAGES BY CHANNEL · MHz'}</div>${acBars(chans, '')}</div>`
@@ -4569,20 +4667,23 @@ function acStats(ui: AcarsUi, vdl: boolean, rows: AcRow[], now: number): string 
     + `<div><div class="caption">MESSAGE KINDS</div>${acBars(ui.stats.kindList().map(([k, n]) => [kindLabelOf(k), n] as [string, number]), 'no messages yet')}</div></div>`;
 }
 function renderAcars(view: HTMLElement, id: AcarsApp): void {
-  const ui = acarsUis[id], vdl = id === 'vdl2';
-  const why = radio ? blockedBecause(APP_NEEDS[id], radio.limits) : '';
+  const ui = acarsUis[id], vdl = id === 'vdl2', hf = id === 'hfdl';
+  const why = hf ? '' : radio ? blockedBecause(APP_NEEDS[id], radio.limits) : '', hfWhy = hf ? hfdlWhy() : '';
   uatLoadAirports();
   // home for the map and for dropping positions that cannot be this aircraft's (only when location is allowed)
   if (!state.home) requestGeo();
   view.innerHTML = `
     <section class="${visCls(id)}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
-    <section class="controls">${why ? `<div class="note warn">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz.</div>` : ''}
-      <div class="ctlrow">${segHtml([['acars', 'ACARS 131'], ['vdl2', 'VDL2 136.975']].map(([k, t]) => `<button data-acband="${k}" class="${k === id ? 'on' : ''}">${t}</button>`))}</div>
-      ${vdl ? '' : presetHtml('CHANNEL · MHz', [['131.550 US', 131_550_000], ['131.525 EU', 131_525_000], ['131.725 EU2', 131_725_000], ['131.450 JP', 131_450_000], ['130.025', 130_025_000]])}
+    <section class="controls">${why ? `<div class="note warn">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz.</div>` : ''}${hfWhy ? `<div class="note warn">${esc(hfWhy)}</div>` : ''}
+      <div class="ctlrow">${segHtml([['acars', 'ACARS 131'], ['vdl2', 'VDL2 136.975'], ['hfdl', 'HFDL HF']].map(([k, t]) => `<button data-acband="${k}" class="${k === id ? 'on' : ''}">${t}</button>`))}</div>
+      ${hf ? '<div id="hf-watch" class="hf-panel"></div>' : ''}
+      ${vdl || hf ? '' : presetHtml('CHANNEL · MHz', [['131.550 US', 131_550_000], ['131.525 EU', 131_525_000], ['131.725 EU2', 131_725_000], ['131.450 JP', 131_450_000], ['130.025', 130_025_000]])}
       <div class="ctlrow">${segHtml(['cards', 'map', 'stats', 'log'].map(v => `<button data-acview="${v}">${v.toUpperCase()}</button>`))}${pauseClearHtml(id)}</div>
       <div id="ac-stage" class="mt-stage"><div id="ac-cards" class="mt-cards"></div><div id="ac-map" class="panel map"></div><div id="ac-nopos" class="mt-nopos">no positions yet</div><div id="ac-unplaced" class="ac-unplaced"></div><div id="ac-stats" class="ac-stats"></div><div id="ac-detail" class="mt-detail" hidden></div></div>
       <div id="ac-log">${logHtml(id, 'listening…')}</div>
-      <div class="note about">${vdl
+      <div class="note about">${hf
+        ? 'HFDL, the HF data link aircraft use over oceans and remote land. Ground stations around the world each work several frequencies from 2.9 to 22 MHz, and the frequencies watched here are picked for where you are and the hour (higher by day, lower by night), then for what the stations say in their squitters is in use. Every HFDL frequency inside the span is decoded at once, at all four rates, each frame checked. ACARS messages become cards like the other bands, and position reports put flights on the MAP with the stations heard. Aircraft heard on HF can be thousands of kilometers away.'
+        : vdl
         ? 'VDL Mode 2, the digital link that carries most airline ACARS now: every channel from 136.10 to 136.975 MHz at once, each frame checked. One card per aircraft by its ICAO address (exact, so ADS-B links straight to it), ACARS or not, with its registration and flight once it sends ACARS; ground stations below, placed at the airport their XIDs name. MAP plots the aircraft where their own messages put them, with lines to the stations they work.'
         : 'One card per aircraft (by registration, else flight), each message read into plain words: out, off, on and in times, positions, weather, ATIS, free text, engine data. MAP plots them where their own messages put them. ADS-B links to the same aircraft when ADS-B has seen it (by its ICAO address, its registration or its flight).'}</div>
     </section>`;
@@ -4623,13 +4724,15 @@ function onVdl2Frame(f: AvlcFrame): void {
   if (state.app === 'vdl2') refreshAcars();
 }
 function refreshAcars(force = false): void {
-  if (state.app !== 'acars' && state.app !== 'vdl2') return;
-  const id = acarsApp(), ui = acarsUis[id], vdl = id === 'vdl2';
+  if (!isAcarsApp(state.app)) return;
+  const id = acarsApp(), ui = acarsUis[id], vdl = id === 'vdl2', hf = id === 'hfdl';
   const now = Date.now();
   if (!force && now - ui.drawn < 240) { clearTimeout(ui.pending); ui.pending = window.setTimeout(() => refreshAcars(true), 250); return; }
   ui.drawn = now;
   const rows = acRows(ui, vdl), stations = vdl ? ui.vdl.stationList() : [];
-  const placed = rows.filter(r => acWhere(r)).length + stations.filter(g => g.airport && acLookup(g.airport)).length;
+  const hfGs = hf ? [...hfdlUi.sq.keys()].map(hfdlStation).filter((s): s is HfdlStation => !!s) : [];
+  const placed = rows.filter(r => acWhere(r)).length + stations.filter(g => g.airport && acLookup(g.airport)).length + hfGs.length;
+  if (hf) { hfdlReplan(); const w = q('#hf-watch'); if (w) w.innerHTML = hfdlWatchHtml(hfdlWatchRows(hfdlWatched(), hfdlUi.stats, hfdlUi.sq, now), hfdlUi.sq, now); }
   qa<HTMLButtonElement>('[data-acview]').forEach(b => {
     const v = b.dataset.acview; b.classList.toggle('on', v === ui.view);
     b.textContent = v === 'cards' ? `AIRCRAFT ${rows.length}` : v === 'map' ? `MAP ${placed}` : v === 'stats' ? 'STATS' : `LOG ${counts[id] ?? 0}`;
@@ -4645,10 +4748,11 @@ function refreshAcars(force = false): void {
     cards.innerHTML = rows.length || stations.length ? rows.map(r => acarsCard(r, now, ui.sel)).join('') + gs : emptyState(id);
     cards.scrollTop = top;
   }
-  if (ui.view === 'stats' && !paused.has(id)) statsEl.innerHTML = acStats(ui, vdl, rows, now);
+  if (ui.view === 'stats' && !paused.has(id)) statsEl.innerHTML = acStats(ui, vdl, rows, now, hf);
   if (ui.view === 'map') {
     geo?.invalidate();
     const items: GeoItem[] = [], at = new Map<string, [number, number]>(), paths: { pts: [number, number][]; dashed?: boolean; faint?: boolean }[] = [];
+    for (const s of hfGs) items.push({ id: `H:${s.id}`, lat: s.lat, lon: s.lon, label: `HFDL ${s.short}`, kind: 'tower' });
     for (const g of stations) {
       const apt = g.airport ? acLookup(g.airport) : undefined; if (!apt) continue;
       items.push({ id: `G:${g.addr}`, lat: apt.lat, lon: apt.lon, label: `GS ${g.addr} · ${g.airport}`, kind: 'tower' }); at.set(g.addr, [apt.lat, apt.lon]);
@@ -5054,11 +5158,11 @@ function trBrake(u: EotUnit): [string, 'red' | 'ok'] | null {
 /* Waterfalls that can be put away (the Android app's WATERFALL button). On a wide screen each starts shown; on a phone
  * BLE, ADS-B and Trains start without it (their bursts hardly show on it, and the cards or the map get the room), while
  * Meters, LoRa and ACARS keep it. A choice is remembered per app. */
-const WF_PHONE: Partial<Record<AppId, boolean>> = { hamplus: false, cb: false, gmrs: false, hd: false, sondes: false, btle: false, wlan: false, adsb: false, trains: false, fleet: false, cell: false, atsc: false, ert: true, lora: true, acars: true, vdl2: true };
+const WF_PHONE: Partial<Record<AppId, boolean>> = { hamplus: false, cb: false, gmrs: false, hd: false, sondes: false, btle: false, wlan: false, adsb: false, trains: false, fleet: false, cell: false, atsc: false, ert: true, lora: true, acars: true, vdl2: true, hfdl: true };
 const WF_SVG = WF_ICON;
 /** The apps whose waterfall can be put away. The button is the scope's own (Scope.setHide, top left corner), wired
  *  for these apps in wireCommon, so no screen draws one of its own. */
-const WF_HIDE = new Set<AppId>(['adsb', 'uat', 'btle', 'wlan', 'acars', 'vdl2', 'ert', 'lora', 'sondes', 'trains', 'fleet', 'hd', 'cell', 'atsc']);
+const WF_HIDE = new Set<AppId>(['adsb', 'uat', 'btle', 'wlan', 'acars', 'vdl2', 'hfdl', 'ert', 'lora', 'sondes', 'trains', 'fleet', 'hd', 'cell', 'atsc']);
 function wfShown(app: AppId): boolean {
   let v: string | null = null;
   try { v = localStorage.getItem('mm.wf.' + app); } catch { /* storage blocked */ }
@@ -11795,7 +11899,7 @@ function redraw(id: string): void {
     case 'atsc': refreshList(id); refreshAtsc(true); break;
     case 'btle': refreshList(id); refreshBle(true); break;
     case 'wlan': refreshWlan(true); break;
-    case 'vdl2': case 'acars': refreshList(id); refreshAcars(true); break;
+    case 'vdl2': case 'acars': case 'hfdl': refreshList(id); refreshAcars(true); break;
     default: refreshList(id);
   }
 }
@@ -11811,7 +11915,7 @@ function clearApp(id: string): void {
     case 'devices': state.r433.heard = []; break;
     case 'btle': bleUi.tracker.clear(); bleUi.sel = ''; break;
     case 'wlan': wlanUi.snap = null; wlanUi.sel = ''; wlForget(); worker?.postMessage({ type: 'wlan', cmd: 'clear' }); break;
-    case 'vdl2': case 'acars': acarsUis[id].planes.clear(); acarsUis[id].stats.clear(); acarsUis[id].vdl.clear(); acarsUis[id].sel = ''; break;
+    case 'vdl2': case 'acars': case 'hfdl': acarsUis[id].planes.clear(); acarsUis[id].stats.clear(); acarsUis[id].vdl.clear(); acarsUis[id].sel = ''; if (id === 'hfdl') { hfdlUi.pos.clear(); hfdlUi.sq.clear(); } break;
     case 'psat': state.psat.frames = []; state.psat.heard = 0; state.psat.bad = 0; break;
     case 'ert': meters.snap = null; meters.sel = ''; break;
     case 'lora': loraUi.snap = null; loraUi.sel = ''; loraHistClear(); break;
@@ -11839,7 +11943,7 @@ function scheduleList(id: string): void {
   setTimeout(() => { listDue.delete(id); refreshList(id); }, 150);
 }
 /** Apps whose own refresh writes the lamp (devices, aircraft, cells...); a decoded line must not swap it for its count. */
-const OWN_LAMP = new Set(['btle', 'wlan', 'acars', 'vdl2', 'ert', 'satcom', 'trains', 'hamplus', 'cb', 'airband', 'gmrs', 'fleet', 'cell', 'atsc', 'lora', 'sondes', 'uat']);
+const OWN_LAMP = new Set(['btle', 'wlan', 'acars', 'vdl2', 'hfdl', 'ert', 'satcom', 'trains', 'hamplus', 'cb', 'airband', 'gmrs', 'fleet', 'cell', 'atsc', 'lora', 'sondes', 'uat']);
 function refreshList(id: string): void {
   const c = q(`#count-${id}`); if (c) c.textContent = `${counts[id] ?? 0} DECODED`;
   if (id === state.app) {
@@ -12482,8 +12586,11 @@ function ensureWorker(): Worker {
         const was = typeof m.replaces === 'string' ? list.indexOf(m.replaces) : -1;
         if (was >= 0) list.splice(was, 1); else counts[id] = (counts[id] ?? 0) + 1;
         if (id === 'aprs') { if (was >= 0) aprsLogMs.splice(was, 1); aprsLogMs.unshift(Date.now()); if (aprsLogMs.length > 300) aprsLogMs.length = 300; }
-        list.unshift(m.line); if (list.length > (id === 'lora' ? 1000 : 300)) list.length = id === 'lora' ? 1000 : 300; if (id === 'lora') loraHistKeep(); scheduleList(id); if (id === 'ais') refreshAis(); else if (id === 'aprs') refreshAprs(); else if (id === 'acars' || id === 'vdl2') onAcarsLine(m.line as string, id); else if (id === 'satcom') onSatcomAcars(m.line as string); else if (id === 'btle') refreshBle(); break; }
+        list.unshift(m.line); if (list.length > (id === 'lora' ? 1000 : 300)) list.length = id === 'lora' ? 1000 : 300; if (id === 'lora') loraHistKeep(); scheduleList(id); if (id === 'ais') refreshAis(); else if (id === 'aprs') refreshAprs(); else if (id === 'acars' || id === 'vdl2' || id === 'hfdl') onAcarsLine(m.line as string, id); else if (id === 'satcom') onSatcomAcars(m.line as string); else if (id === 'btle') refreshBle(); break; }
       case 'vdl2frame': onVdl2Frame(m.f as AvlcFrame); break;
+      case 'hfdlstat': hfdlUi.stats = m.chans as HfdlChanState[]; if (state.app === 'hfdl') refreshAcars(); break;
+      case 'hfdlsq': onHfdlSquitter(m); break;
+      case 'hfdlpos': onHfdlPos(m); break;
       case 'hdsnap': hdUi.snap = m as unknown as HdSnapMsg; hdRecord(hdUi.snap); refreshHd(); break;
       case 'hdobj': hdOnObject(m); break;
       case 'ble': onBleAdv(m as { pdu: number[]; db: number; ch: number }); break;
@@ -13170,7 +13277,7 @@ function initShell(): void {
 /** Each app's card tag and title (the Android app's). */
 const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
   js8: ['JS8', 'HF MESSAGING'],
-  hamplus: ['REPEATERS', 'EVERY CHANNEL · EVERY TALKER'], cb: ['CB RADIO', 'ALL 40 CHANNELS'], airband: ['AIRBAND', 'EVERY TOWER CHANNEL'], gmrs: ['GMRS', 'ALL 30 CHANNELS · MURS'], pager: ['PAGER', 'PAGER MESSAGES'], hd: ['HD RADIO', 'STATION DATA · ART · TRAFFIC'], vdl2: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], acars: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], trains: ['TRAINS', 'END OF TRAIN · TRAIN CONTROL'], fleet: ['DISPATCH', 'TRUNKED DISPATCH · CALLS'], cell: ['CELL', 'CELL TOWERS · ALERTS'], atsc: ['TV', 'DIGITAL TV'],
+  hamplus: ['REPEATERS', 'EVERY CHANNEL · EVERY TALKER'], cb: ['CB RADIO', 'ALL 40 CHANNELS'], airband: ['AIRBAND', 'EVERY TOWER CHANNEL'], gmrs: ['GMRS', 'ALL 30 CHANNELS · MURS'], pager: ['PAGER', 'PAGER MESSAGES'], hd: ['HD RADIO', 'STATION DATA · ART · TRAFFIC'], vdl2: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], hfdl: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], acars: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], trains: ['TRAINS', 'END OF TRAIN · TRAIN CONTROL'], fleet: ['DISPATCH', 'TRUNKED DISPATCH · CALLS'], cell: ['CELL', 'CELL TOWERS · ALERTS'], atsc: ['TV', 'DIGITAL TV'],
   ert: ['METERS', 'UTILITY METERS'], lora: ['MESH', 'MESH RADIO TEXT'], sondes: ['BALLOONS', 'WEATHER BALLOONS'], btle: ['BLUETOOTH', 'BLUETOOTH DEVICES'], wlan: ['WI-FI', 'NETWORKS · CLIENTS · ZIGBEE'], adsb: ['AIRCRAFT', 'AIRCRAFT OVERHEAD'], ais: ['SHIPS', 'SHIPS NEARBY'], aprs: ['HAM MAP', 'STATIONS ON THE MAP'], uat: ['FLIGHT UAT', 'FLIGHT WEATHER · SMALL PLANES'],
   devices: ['DEVICES', 'KEYS · REMOTES · SENSORS'], spectrum: ['SPECTRUM', 'ANALYZER · ZERO SPAN'], analyzer: ['ANALYZER', 'CAPTURE · DEMOD · COMPARE'], capture: ['CAPTURE', 'RAW IQ TO FILE'], prowl: ['PROWL', 'HUNTING FOR VOICE'], lookingglass: ['GLASS', 'WIDEBAND SWEEP'],
   search: ['SEARCH', 'ACTIVE FREQUENCIES'], transmit: ['TX', 'IDLE'], troll: ['TROLL', 'IDLE'],
@@ -13183,7 +13290,7 @@ const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
 const APP_TECH: Partial<Record<AppId, string>> = {
   audio: 'WFM · NFM · AM · SSB · RDS', hd: 'NRSC-5 · IBOC · FM HYBRID', fleet: 'P25 · DMR · NXDN · TETRA · SMARTNET · MPT 1327 · EDACS · LTR',
   pager: 'POCSAG · FLEX', lora: 'LORA · MESHTASTIC · MESHCORE · LORAWAN', adsb: 'ADS-B · MODE S · 1090 MHZ',
-  uat: 'UAT · FIS-B · 978 MHZ', acars: 'ACARS · VHF AIRBAND', vdl2: 'VDL MODE 2 · 136.975 MHZ', trains: 'EOT · HOT · PTC 220 MHZ',
+  uat: 'UAT · FIS-B · 978 MHZ', acars: 'ACARS · VHF AIRBAND', vdl2: 'VDL MODE 2 · 136.975 MHZ', hfdl: 'HFDL · HF DATA LINK · 2.9–22 MHZ', trains: 'EOT · HOT · PTC 220 MHZ',
   ais: 'AIS · 161.975 / 162.025 MHZ', satcom: 'INMARSAT · STD-C EGC · AERO · L-BAND', cell: 'LTE · SIB · WEA · ETWS', devices: 'OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ',
   js8: 'JS8 · 8-FSK · HF USB', ham: 'SSB · CW · FM · FT8 · SSTV',
   hamplus: 'FM · DMR · D-STAR · FUSION · P25 · NXDN · M17', cb: 'CB · 26.965–27.405 MHZ · AM · FM · SSB', airband: 'AM · 118–137 MHZ · 25 KHZ · 8.33 KHZ', gmrs: 'GMRS · FRS · MURS · NFM · CTCSS · DCS', aprs: 'APRS · AX.25 · 144.390 MHZ',

@@ -2255,6 +2255,17 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .ac-ev { display: flex; gap: 8px; align-items: baseline; font-size: 10px; padding: 2px 0; min-width: 0; }
 .ac-ev b { color: var(--accent); flex: none; }
 .ac-ev span { color: var(--ink); overflow-wrap: anywhere; }
+/* HFDL (Flight Msgs, HF band): a card a watched frequency, wrapping, nothing cut off */
+.hf-panel { margin: 4px 0 6px; min-width: 0; }
+.hf-watch { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; }
+.hf-ch { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px 8px; border-radius: var(--r); border: 1px solid var(--line); background: var(--surface); font-size: 10px; }
+.hf-ch b { font-size: 14px; color: var(--ink); }
+.hf-ch span { color: var(--ink); overflow-wrap: anywhere; }
+.hf-ch em { font-style: normal; color: var(--muted); overflow-wrap: anywhere; }
+.hf-ch small { font-size: 9px; letter-spacing: 1px; color: var(--accent); overflow-wrap: anywhere; }
+.hf-ch.heard { border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, var(--surface)), var(--surface)); }
+.hf-ch.heard em { color: var(--accent); }
+.hf-panel .caption { white-space: normal; }
 /* STATS: tiles, the messages-a-minute spark, bars by channel, airline and kind */
 .ac-stats { max-height: 60vh; overflow-y: auto; padding: 2px 0 6px; display: flex; flex-direction: column; gap: 6px; }
 .ac-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; }

@@ -14,20 +14,22 @@ export interface AcarsMsg {
   crcOk: boolean; mode: string; text: string; ms: number;
   /** Heard from a satellite (Inmarsat Aero, in the Satcom app) rather than on VHF. */
   sat: boolean;
+  /** Heard on HF (HFDL): only set on HFDL lines, so an aircraft may be thousands of kilometers away. */
+  hf?: true;
 }
 /**
  * Reads one decoder line: `ACARS 131.550 ↓ N12345  H1  blk 3  ack NAK  #M01A UA1234  CRC?  mode 2` with the text on
  * the next line (the CRC and mode parts only when they say something), or the same with VDL2 in front (ACARS carried
- * over VDL Mode 2), or SAT (ACARS over Inmarsat Aero). Null for any other line.
+ * over VDL Mode 2), SAT (ACARS over Inmarsat Aero) or HFDL (ACARS over HF Data Link). Null for any other line.
  */
-const HEAD = /^(ACARS|VDL2|SAT) (\d+[.,]\d{3}) ([↓↑]) (.*?)  (..)  blk (.)  ack (NAK|.)(?:  #(.{4}) (\S*))?(  CRC\?)?(?:  mode (.))?$/;
+const HEAD = /^(ACARS|VDL2|SAT|HFDL) (\d+[.,]\d{3}) ([↓↑]) (.*?)  (..)  blk (.)  ack (NAK|.)(?:  #(.{4}) (\S*))?(  CRC\?)?(?:  mode (.))?$/;
 export function parseAcarsLine(line: string, ms: number): AcarsMsg | null {
   const nl = line.indexOf('\n');
   const head = nl >= 0 ? line.slice(0, nl) : line, text = nl >= 0 ? line.slice(nl + 1) : '';
   const m = HEAD.exec(head);
   if (!m) return null;
   return { mhz: m[2].replace(',', '.'), down: m[3] === '↓', reg: m[4].trim(), label: m[5], blk: m[6], ack: m[7], msn: m[8] ?? '', flight: (m[9] ?? '').trim(),
-    crcOk: !m[10], mode: m[11] ?? '2', text, ms, sat: m[1] === 'SAT' };
+    crcOk: !m[10], mode: m[11] ?? '2', text, ms, sat: m[1] === 'SAT', ...(m[1] === 'HFDL' ? { hf: true as const } : {}) };
 }
 
 /** What the common message labels mean (ARINC 618/620). */

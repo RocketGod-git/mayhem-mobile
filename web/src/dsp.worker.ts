@@ -22,6 +22,7 @@ import { SweepProcessor } from './dsp/sweep.js';
 import { TpmsDecoder } from './dsp/tpms.js';
 import { AcarsDecoder } from './dsp/acars.js';
 import { Vdl2Decoder } from './dsp/vdl2.js';
+import { HfdlDecoder } from './dsp/hfdl/decoder.js';
 import { TrainsProcessor } from './dsp/trains.js';
 import { FleetProcessor, type TgPrefs, type KnownState } from './dsp/fleet/fleet.js';
 import type { OswCustom } from './dsp/fleet/smartnet.js';
@@ -140,6 +141,8 @@ const acars = new AcarsDecoder(emit);
 const vdl2 = new Vdl2Decoder(emit);
 // every frame, ACARS or not, for the per-address aircraft and ground stations (posted before the frame's ACARS line)
 vdl2.onFrame = f => emit({ type: 'vdl2frame', f });
+/** HFDL: every HFDL channel in the span (the HF band of Flight Msgs). */
+const hfdl = new HfdlDecoder(emit);
 const trains = new TrainsProcessor(emit);
 /** Dispatch: P25 and DMR trunking control channels and the calls they grant, across the span. */
 const fleet = new FleetProcessor(emit);
@@ -600,6 +603,7 @@ function makeProcessor(app: string, m: Record<string, unknown>): IqProcessor | n
     case 'tpms': return tpms;
     case 'acars': return acars;
     case 'vdl2': vdl2.centerHz = centreHz; return vdl2;
+    case 'hfdl': hfdl.centerHz = centreHz; if (Array.isArray(m.khz)) hfdl.setChannels(m.khz as number[]); return hfdl;
     case 'sonde': sonde.setCenter(centreHz); return sonde;
     case 'uat': return uat;
     case 'hd': hdApp.centerHz = centreHz; hdApp.offsetHz = offsetHz; return hdApp;
@@ -864,6 +868,7 @@ function process(iq: Int8Array): void {
   if (p === lora) { lora.setCenter(centreHz); lora.scanner.pool = loraPoolFor(rate); }
   if (p === acars) { acars.centerHz = centreHz; acars.tunedHz = centreHz + offsetHz; }
   if (p === vdl2) vdl2.centerHz = centreHz;
+  if (p === hfdl) hfdl.centerHz = centreHz;
   if (p === trains) trains.centerHz = centreHz;
   if (p === fleet) fleet.centerHz = centreHz;
   if (p === cell) cell.centerHz = centreHz;
