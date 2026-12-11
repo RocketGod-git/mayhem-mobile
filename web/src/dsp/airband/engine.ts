@@ -52,6 +52,10 @@ export class AirbandEngine extends VoiceWatch {
     this.setList(list);
     if (this.rate) this.layout();
   }
+  /** New labels for the channels watched (the atlas arrived): nothing is retuned and no measurement restarts. */
+  setLabels(chans: AirChanInfo[]): void {
+    this.names.clear(); for (const c of chans) if (c.label) this.names.set(Math.round(c.hz), c.label);
+  }
   /** A short list measures its noise on idle grid points of the span too. */
   protected override layout(): void {
     super.layout();
