@@ -3,11 +3,11 @@
 //
 // Usage:
 //   node tools/atlas/build.mjs --raw <scratch dir> --out <output dir> [--refresh] [--offline]
-//                              [--only fcc,ised,acma,air] [--max-age-days 6]
+//                              [--only fcc,ised,acma,ofcom,air] [--max-age-days 6]
 //
 // Sources (licenses: FCC public domain, ISED Open Government Licence - Canada, ACMA RRL license with
 // attribution and no natural-person client data, OurAirports public domain):
-//   FCC ULS l_LMpriv.zip + l_LMcomm.zip, ISED TAFL land mobile CSV, ACMA RRL spectra_rrl.zip,
+//   FCC ULS l_LMpriv.zip + l_LMcomm.zip, ISED TAFL land mobile CSV, ACMA RRL spectra_rrl.zip, Ofcom WTR.csv,
 //   OurAirports airport-frequencies.csv + airports.csv.
 // Output: <out>/index.json and <out>/<lat>_<lon>.json (format v1, see the Agency Atlas spec).
 import fsp from 'node:fs/promises';
@@ -17,7 +17,7 @@ import v8 from 'node:v8';
 import { spawnSync } from 'node:child_process';
 import {
   fetchCached, zipEntries, zipStream, lines, csvRecords, emissionBit, modeFromBits,
-  cleanName, normName, looksLikePerson, setGivenNames, PS_RX, kindFromName, inRange,
+  cleanName, normName, looksLikePerson, setGivenNames, PS_RX, PL_ORG_RX, PL_PERSON_RX, kindFromName, inRange, xlsxRows,
 } from './lib.mjs';
 
 // Re-run with a larger heap: the FCC joins keep a few million small map entries.
@@ -33,6 +33,8 @@ const SOURCES = {
   fccComm: { url: 'https://data.fcc.gov/download/pub/uls/complete/l_LMcomm.zip', file: 'l_LMcomm.zip' },
   ised: { url: 'https://www.ic.gc.ca/engineering/SMS_TAFL_Files/TAFL_LandMobile-LTAF_MobileTerrestre.zip', file: 'TAFL_LandMobile.zip' },
   acma: { url: 'https://cdn.acma.gov.au/rrl/spectra_rrl.zip', file: 'spectra_rrl.zip' },
+  ofcom: { url: 'https://static.ofcom.org.uk/static/radiolicensing/html/register/WTR.csv', file: 'WTR.csv' },
+  anatel: { url: 'https://www.anatel.gov.br/dadosabertos/paineis_de_dados/outorga_e_licenciamento/estacoes_licenciadas.zip', file: 'anatel_estacoes_licenciadas.zip' },
   airFreq: { url: 'https://davidmegginson.github.io/ourairports-data/airport-frequencies.csv', file: 'airport-frequencies.csv' },
   airports: { url: 'https://davidmegginson.github.io/ourairports-data/airports.csv', file: 'airports.csv' },
 };
@@ -41,6 +43,9 @@ const CREDITS = {
   fcc: 'FCC Universal Licensing System license data (public domain).',
   ised: 'Contains information licensed under the Open Government Licence – Canada.',
   acma: 'Based on Australian Communications and Media Authority information.',
+  ofcom: 'Contains public sector information licensed under the Open Government Licence v3.0.',
+  anatel: 'Fonte: Anatel, Dados Abertos, Estações Licenciadas (Brazil).',
+  uke: 'Source: Office of Electronic Communications (UKE), dane.gov.pl, licensed CC BY 4.0 (Poland).',
   air: 'Airport frequencies from OurAirports (public domain).',
 };
 
@@ -75,11 +80,16 @@ const log = (...m) => console.error(`[atlas ${new Date().toISOString().slice(11,
 const tiles = new Map();
 const stats = {};
 
+// Source tag written as the 9th element of every lic row.
+const TAGS = { fccPriv: 'FCC', fccComm: 'FCC', ised: 'ISED', acma: 'ACMA', ofcom: 'OFCOM', anatel: 'ANATEL', uke: 'UKE', mic: 'MIC' };
+
+// Rows are staged per source and only placed in tiles once the whole source parsed cleanly, so a source
+// that fails halfway never leaves half its rows behind (its cached rows from the last good run are used).
 function statFor(src) {
   if (!stats[src]) {
-    // The source tag written as the 9th element of every lic row.
-    const tag = src.startsWith('fcc') ? 'FCC' : src === 'ised' ? 'ISED' : src === 'acma' ? 'ACMA' : '';
-    Object.defineProperty(stats[src] = { rowsIn: 0, kept: 0, unique: 0, dropped: {} }, 'tag', { value: tag });
+    stats[src] = { rowsIn: 0, kept: 0, unique: 0, dropped: {} };
+    Object.defineProperty(stats[src], 'tag', { value: TAGS[src] || '' });
+    Object.defineProperty(stats[src], 'rows', { value: new Set(), writable: true });
   }
   return stats[src];
 }
@@ -102,23 +112,64 @@ function validPoint(lat, lon) {
 
 function addLic(st, hz, name, kind, mode, lat, lon, radiusKm, call) {
   st.kept++;
-  const la = Math.round(lat * 1e4);
-  const lo = Math.round(lon * 1e4);
-  const t = tileFor(la, lo);
-  let idx = t.names.get(name);
-  if (idx === undefined) { idx = t.names.size; t.names.set(name, idx); }
   const r = Math.round((radiusKm || 0) * 10) / 10;
-  const row = `[${hz},${idx},"${kind}","${mode}",${la},${lo},${r},${JSON.stringify(call || '')},"${st.tag}"]`;
-  if (!t.lic.has(row)) { t.lic.add(row); st.unique++; }
+  st.rows.add(JSON.stringify(['L', hz, name, kind, mode, Math.round(lat * 1e4), Math.round(lon * 1e4), r, call || '']));
 }
 
 function addAir(st, hz, ident, name, type, desc, lat, lon) {
   st.kept++;
-  const la = Math.round(lat * 1e4);
-  const lo = Math.round(lon * 1e4);
-  const t = tileFor(la, lo);
-  const row = JSON.stringify([hz, ident, name, type, desc, la, lo]);
-  if (!t.air.has(row)) { t.air.add(row); st.unique++; }
+  st.rows.add(JSON.stringify(['A', hz, ident, name, type, desc, Math.round(lat * 1e4), Math.round(lon * 1e4)]));
+}
+
+// Places a source's staged rows into the tiles.
+function commit(st) {
+  for (const s of st.rows) {
+    const e = JSON.parse(s);
+    if (e[0] === 'L') {
+      const [, hz, name, kind, mode, la, lo, r, call] = e;
+      const t = tileFor(la, lo);
+      let idx = t.names.get(name);
+      if (idx === undefined) { idx = t.names.size; t.names.set(name, idx); }
+      const row = `[${hz},${idx},"${kind}","${mode}",${la},${lo},${r},${JSON.stringify(call)},"${st.tag}"]`;
+      if (!t.lic.has(row)) { t.lic.add(row); st.unique++; }
+    } else {
+      const [, hz, ident, name, type, desc, la, lo] = e;
+      const t = tileFor(la, lo);
+      const row = JSON.stringify([hz, ident, name, type, desc, la, lo]);
+      if (!t.air.has(row)) { t.air.add(row); st.unique++; }
+    }
+  }
+}
+
+// Runs one source. On success its rows are saved to <raw>/rows-cache/<src>.ndjson.gz; on any failure
+// (download, format change, parse error) last good run's rows are used instead and the build goes on.
+async function runSource(src, fn) {
+  const st = statFor(src);
+  const cacheFile = path.join(args.raw, 'rows-cache', `${src}.ndjson.gz`);
+  try {
+    await fn(st);
+    if (st.rows.size === 0) throw new Error('no rows');
+    await fsp.mkdir(path.dirname(cacheFile), { recursive: true });
+    const body = [...st.rows].join('\n');
+    await fsp.writeFile(cacheFile + '.part', zlib.gzipSync(body));
+    await fsp.rename(cacheFile + '.part', cacheFile);
+    st.status = 'fresh';
+  } catch (e) {
+    log(src, `FAILED: ${e.message || e}; using rows from the last good run`);
+    st.rows = new Set();
+    st.error = String(e.message || e);
+    try {
+      const text = zlib.gunzipSync(await fsp.readFile(cacheFile)).toString('utf8');
+      st.rows = new Set(text.split('\n').filter(Boolean));
+      st.status = `cached (${(await fsp.stat(cacheFile)).mtime.toISOString().slice(0, 10)})`;
+    } catch {
+      st.status = 'missing';
+      log(src, 'no cached rows either, source left out');
+    }
+  }
+  commit(st);
+  st.rows = new Set();
+  return st;
 }
 
 // ---------- given names (privacy backstop) ----------
@@ -361,6 +412,156 @@ async function acma(zipFile) {
   log('acma', `${st.rowsIn} rows, ${st.kept} kept, ${st.unique} unique`);
 }
 
+// ---------- Ofcom Wireless Telegraphy Register (UK) ----------
+
+// Business Radio rows only ("BR Tech Assigned", "BR Area Defined"); the rest of the register is fixed links,
+// maritime and satellite. Area Defined licenses carry no coordinates, so they drop out as noPosition.
+async function ofcom(file) {
+  const st = statFor('ofcom');
+  const fs = await import('node:fs');
+  let h = null;
+  for await (const r of csvRecords(fs.createReadStream(file), 'utf-8')) {
+    if (!h) { h = Object.fromEntries(r.map((x, i) => [x.trim(), i])); continue; }
+    if (!String(r[h['Product Description']] || '').startsWith('BR')) continue;
+    st.rowsIn++;
+    if (r[h.Status] !== 'Live' || r[h.Publishable] === 'No') { drop(st, 'notLive'); continue; }
+    const hz = Math.round(Number(r[h['Frequency (Hz)']]));
+    if (!inRange(hz)) { drop(st, 'outOfRange'); continue; }
+    const blank = (v) => !v || v.trim() === '' || v.trim() === '-';
+    // The register gives a surname / first name only for licensees who are people.
+    if (!blank(r[h['Licencee Surname']]) || !blank(r[h['Licencee First Name']])) { drop(st, 'individual'); continue; }
+    const company = r[h['Licencee Company']];
+    if (blank(company)) { drop(st, 'noLicensee'); continue; }
+    const cleaned = cleanName(company);
+    if (looksLikePerson(cleaned)) { drop(st, 'individual'); continue; }
+    const name = normName(cleaned);
+    const lat = Number(r[h['Latitude(Deg)']]), lon = Number(r[h['Longitude(Deg)']]);
+    if (blank(r[h['Latitude(Deg)']]) || !validPoint(lat, lon)) { drop(st, 'noPosition'); continue; }
+    const kind = PS_RX.test(name) ? 'ps' : kindFromName(name, false);
+    addLic(st, hz, name, kind, modeFromBits(emissionBit(r[h['Emission Code']])), lat, lon, 0,
+      String(r[h['Licence Number']] || ''));
+  }
+  log('ofcom', `${st.rowsIn} rows, ${st.kept} kept, ${st.unique} unique`);
+}
+
+// ---------- Anatel (Brazil) ----------
+
+// "Estações Licenciadas" open data: Serviço Limitado Privado (019) and Limitado Especializado (017) are the
+// private land mobile services. One row per station and direction; mobile units repeat their base point.
+const ANATEL_FILES = ['estacoes_licenciadas/Estacoes_SLP.csv', 'estacoes_licenciadas/Estacoes_SLE.csv'];
+const ANATEL_CLASSES = new Set(['FB', 'BR', 'XR', 'ML']);
+
+async function anatel(zipFile) {
+  const st = statFor('anatel');
+  const num = (v) => Number(String(v || '').replace(/\./g, '').replace(',', '.'));
+  const coord = (v) => Number(String(v || '').replace(',', '.'));
+  const entries = await zipEntries(zipFile);
+  for (const name of ANATEL_FILES) {
+    if (!entries.has(name)) throw new Error(`${name} missing from the Anatel zip`);
+    let head = null;
+    for await (const line of lines(await zipStream(zipFile, name), 'utf-8')) {
+      const f = line.split(';');
+      if (!head) {
+        head = f;
+        if (!/Tipo de Identifica/.test(f[0]) || !/Frequ/.test(f[26]) || !/Latitude/.test(f[39])) {
+          throw new Error(`unexpected Anatel header in ${name}`);
+        }
+        continue;
+      }
+      if (f.length !== head.length) { drop(st, 'badRow'); continue; }
+      if (!ANATEL_CLASSES.has(f[14])) continue;
+      st.rowsIn++;
+      if (f[13] !== 'Ativo') { drop(st, 'inactive'); continue; }
+      // CPF = a private person. MEI sole traders are CNPJ but named "<person> <11-digit CPF>".
+      const raw = f[2] || '';
+      if (f[0] !== 'CNPJ' || /\d{11}\s*$/.test(raw)) { drop(st, 'individual'); continue; }
+      const cleaned = cleanName(raw);
+      if (!cleaned) { drop(st, 'noLicensee'); continue; }
+      if (looksLikePerson(cleaned)) { drop(st, 'individual'); continue; }
+      const hz = Math.round(num(f[26]) * 1e6);
+      if (!inRange(hz)) { drop(st, 'outOfRange'); continue; }
+      const lat = coord(f[39]), lon = coord(f[40]);
+      if (!validPoint(lat, lon)) { drop(st, 'noPosition'); continue; }
+      const nm = normName(cleaned);
+      const kind = PS_RX.test(nm) ? 'ps' : kindFromName(nm, false);
+      addLic(st, hz, nm, kind, modeFromBits(emissionBit(f[16])), lat, lon, 0, f[3] || '');
+    }
+  }
+  log('anatel', `${st.rowsIn} rows, ${st.kept} kept, ${st.rows.size} unique`);
+}
+
+// ---------- UKE (Poland) ----------
+
+// Monthly "wykaz pozwoleń radiowych ... służba ruchoma lądowa" on dane.gov.pl (dataset 1070). The newest
+// file is found through the portal's public API, falling back to the last file name seen.
+async function ukeSource() {
+  if (args.offline) return { url: '', file: 'uke_wykaz_pozwolen_rrl.zip' };
+  try {
+    const r = await fetch('https://api.dane.gov.pl/1.4/datasets/1070/resources?sort=-data_date&per_page=5',
+      { signal: AbortSignal.timeout(60000) });
+    const j = await r.json();
+    const hit = j.data.map((d) => d.attributes).find((a) => /wykaz_pozwolen_rrl\.zip$/.test(a.file_url || ''));
+    if (hit) return { url: hit.file_url, file: 'uke_wykaz_pozwolen_rrl.zip' };
+  } catch (e) {
+    log('uke', 'resource lookup failed, using the cached file:', e.message || e);
+  }
+  return { url: 'https://api.dane.gov.pl/media/resources/20261130/wykaz_pozwolen_rrl.zip', file: 'uke_wykaz_pozwolen_rrl.zip' };
+}
+
+function plDms(v) {
+  const m = /^(\d+)([NSEW])(\d+)'(\d+(?:[.,]\d+)?)"?$/.exec(String(v || '').trim());
+  if (!m) return NaN;
+  const d = Number(m[1]) + Number(m[3]) / 60 + Number(m[4].replace(',', '.')) / 3600;
+  return m[2] === 'S' || m[2] === 'W' ? -d : d;
+}
+
+async function uke(zipFile) {
+  const st = statFor('uke');
+  const tmp = path.join(args.raw, 'uke-xlsx');
+  await fsp.rm(tmp, { recursive: true, force: true });
+  await fsp.mkdir(tmp, { recursive: true });
+  const entries = [...(await zipEntries(zipFile)).keys()].filter((n) => n.toLowerCase().endsWith('.xlsx'));
+  if (!entries.length) throw new Error('no xlsx in the UKE zip');
+  const todaySerial = (Date.now() / 86400000) + 25569;
+  for (const [i, name] of entries.entries()) {
+    const x = path.join(tmp, `${i}.xlsx`);
+    const chunks = [];
+    for await (const c of await zipStream(zipFile, name)) chunks.push(c);
+    await fsp.writeFile(x, Buffer.concat(chunks));
+    const rows = await xlsxRows(x);
+    const h = rows[0] || [];
+    if (h[0] !== 'Nr referencyjny' || !/Operator/.test(h[22] || '') || !/nadawcze/.test(h[18] || '')) {
+      throw new Error(`unexpected UKE header in ${name}`);
+    }
+    for (const r of rows.slice(1)) {
+      st.rowsIn++;
+      const exp = Number(r[1]);
+      if (exp && exp < todaySerial) { drop(st, 'expired'); continue; }
+      const cleaned = cleanName(r[22]);
+      if (!cleaned) { drop(st, 'noLicensee'); continue; }
+      if (!PL_ORG_RX.test(cleaned.toUpperCase()) || PL_PERSON_RX.test(cleaned) || looksLikePerson(cleaned)) { drop(st, 'individualOrUnclear'); continue; }
+      const lat = plDms(r[6]), lon = plDms(r[5]);
+      if (!validPoint(lat, lon)) { drop(st, 'noPosition'); continue; }
+      const type = r[3];
+      let radius = 0;
+      if (type === 'ML' || type === 'MO' || type === 'MS') {
+        radius = Number(String(r[7]).replace(',', '.'));
+        if (!(radius > 0)) { drop(st, 'mobileNoRadius'); continue; }
+      }
+      const nm = normName(cleaned);
+      const kind = PS_RX.test(nm) ? 'ps' : kindFromName(nm, false);
+      const freqs = new Set([...String(r[18]).split(/[,;]\s*/), ...String(r[19]).split(/[,;]\s*/)]);
+      for (const fq of freqs) {
+        const hz = Math.round(Number(fq.trim()) * 1e6);
+        if (!inRange(hz)) { if (fq.trim()) drop(st, 'outOfRange'); continue; }
+        addLic(st, hz, nm, kind, 'other', lat, lon, radius, r[0] || '');
+      }
+    }
+  }
+  await fsp.rm(tmp, { recursive: true, force: true });
+  log('uke', `${st.rowsIn} rows, ${st.kept} kept, ${st.rows.size} unique`);
+}
+
 // ---------- OurAirports ----------
 
 async function airports(freqFile, aptFile) {
@@ -416,11 +617,12 @@ async function writeTiles() {
     const gz = zlib.gzipSync(body, { level: 6 }).length;
     sizes.push({ key, raw: Buffer.byteLength(body), gz, lic: lic.length, air: air.length });
   }
+  // A credit line for every source that put rows in this build (fresh or from cache).
+  const used = (k) => stats[k] && stats[k].unique > 0;
   const credits = [];
-  if (want('fcc')) credits.push(CREDITS.fcc);
-  if (want('ised')) credits.push(CREDITS.ised);
-  if (want('acma')) credits.push(CREDITS.acma);
-  if (want('air')) credits.push(CREDITS.air);
+  if (used('fccPriv') || used('fccComm')) credits.push(CREDITS.fcc);
+  for (const k of ['ised', 'acma', 'ofcom', 'anatel', 'uke']) if (used(k)) credits.push(CREDITS[k]);
+  if (used('air')) credits.push(CREDITS.air);
   const index = { v: 1, built: todayIso, tiles: keys, credits };
   await fsp.writeFile(path.join(args.out, 'index.json'), JSON.stringify(index));
   return sizes;
@@ -433,15 +635,24 @@ async function main() {
     maxAgeDays: args.refresh ? 0 : args.maxAgeDays, offline: args.offline,
   })).file;
 
-  await learnGivenNames(await dl(SOURCES.fccPriv), await dl(SOURCES.acma));
-
-  if (want('fcc')) {
-    await fccZip(await dl(SOURCES.fccPriv), 'fccPriv');
-    await fccZip(await dl(SOURCES.fccComm), 'fccComm');
+  try {
+    await learnGivenNames(await dl(SOURCES.fccPriv), await dl(SOURCES.acma));
+  } catch (e) {
+    log('given names FAILED, person screen uses organization words only:', e.message || e);
   }
-  if (want('ised')) await ised(await dl(SOURCES.ised));
-  if (want('acma')) await acma(await dl(SOURCES.acma));
-  if (want('air')) await airports(await dl(SOURCES.airFreq), await dl(SOURCES.airports));
+
+  // Each source fails soft (see runSource), so one dead server never stops the weekly build.
+  if (want('fcc')) {
+    await runSource('fccPriv', async () => fccZip(await dl(SOURCES.fccPriv), 'fccPriv'));
+    await runSource('fccComm', async () => fccZip(await dl(SOURCES.fccComm), 'fccComm'));
+  }
+  if (want('ised')) await runSource('ised', async () => ised(await dl(SOURCES.ised)));
+  if (want('acma')) await runSource('acma', async () => acma(await dl(SOURCES.acma)));
+  if (want('ofcom')) await runSource('ofcom', async () => ofcom(await dl(SOURCES.ofcom)));
+  if (want('anatel')) await runSource('anatel', async () => anatel(await dl(SOURCES.anatel)));
+  if (want('uke')) await runSource('uke', async () => uke(await dl(await ukeSource())));
+  if (want('air')) await runSource('air', async () => airports(await dl(SOURCES.airFreq), await dl(SOURCES.airports)));
+  for (const [k, v] of Object.entries(stats)) log(k, `${v.status}: ${v.kept} kept, ${v.unique} unique`);
 
   const sizes = await writeTiles();
   const totRaw = sizes.reduce((s, x) => s + x.raw, 0);

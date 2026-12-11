@@ -27,7 +27,7 @@ export const AIRPORT_PICK_KM = 150;
 
 export type AtlasKind = 'ps' | 'gov' | 'util' | 'trans' | 'biz' | 'air' | 'other';
 export type AtlasMode = 'P25' | 'DMR' | 'NXDN' | 'TETRA' | 'analog' | 'other';
-export type AtlasSource = 'FCC' | 'ISED' | 'ACMA';
+export type AtlasSource = string;
 /** The kind chip a system card shows ('' shows none). */
 export const KIND_LABEL: Record<string, string> = { ps: 'PUBLIC SAFETY', gov: 'GOV', util: 'UTILITY', trans: 'TRANSPORT', biz: 'BUSINESS', air: 'AVIATION' };
 /** The kind as a detail card spells it out. */
@@ -96,7 +96,7 @@ export function titleName(key: string): string {
  * v1, an FCC call sign (K, W or N and a digit) is the FCC, and the rest is ISED.
  */
 export function licSource(call: string, lat: number, given?: string): AtlasSource {
-  if (given === 'FCC' || given === 'ISED' || given === 'ACMA') return given;
+  if (given && /^[A-Z][A-Z0-9-]{1,11}$/.test(given)) return given;
   if (lat < 0) return 'ACMA';
   return /^[KWN][A-Z]{0,3}\d/.test(call.toUpperCase()) ? 'FCC' : 'ISED';
 }

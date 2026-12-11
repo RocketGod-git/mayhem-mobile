@@ -151,7 +151,7 @@ fun agencyKindText(kind: String): String = when (kind) {
  * v1, an FCC call sign (K, W or N and a digit) is the FCC, and the rest is ISED.
  */
 fun atlasSource(call: String, lat: Double, given: String = ""): String = when {
-    given == "FCC" || given == "ISED" || given == "ACMA" -> given
+    Regex("^[A-Z][A-Z0-9-]{1,11}$").matches(given) -> given
     lat < 0 -> "ACMA"
     Regex("^[KWN][A-Z]{0,3}\\d").containsMatchIn(call.uppercase()) -> "FCC"
     else -> "ISED"

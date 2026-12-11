@@ -1,9 +1,10 @@
 name: Agency Atlas
 
-# Weekly rebuild of the Agency Atlas (FCC ULS, ISED TAFL, ACMA RRL, OurAirports) served at
+# Weekly rebuild of the Agency Atlas (FCC ULS, ISED TAFL, ACMA RRL, Ofcom WTR, Anatel, UKE, OurAirports) served at
 # https://rocketgod.dev/mayhem-mobile/atlas/v1/ .
 #
-# 1. Builds the tiles with tools/atlas/build.mjs.
+# 1. Builds the tiles with tools/atlas/build.mjs. Every source fails soft: when a download or parse fails, that
+#    source's rows from the last good run (kept in the Actions cache below) are used and the build goes on.
 # 2. Keeps the result as atlas-v1.tar.gz on the "atlas" GitHub release (never marked Latest, so the app's
 #    update check and the rolling "latest" release are untouched). release.yml pulls this asset into every
 #    web deploy, because that deploy replaces gh-pages wholesale.
@@ -26,13 +27,20 @@ jobs:
   atlas:
     name: Build Agency Atlas → release asset + gh-pages/atlas
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+
+      # rows of the last good run per source, the fallback when a source is down this week
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/atlas-raw/rows-cache
+          key: atlas-rows-${{ github.run_id }}
+          restore-keys: atlas-rows-
 
       - name: Build tiles
         run: node tools/atlas/build.mjs --raw "$RUNNER_TEMP/atlas-raw" --out "$RUNNER_TEMP/atlas/v1" --refresh
@@ -45,7 +53,7 @@ jobs:
           echo "tiles: $N"; du -sh "$OUT"
           # a source that failed to download shows up as a big drop in tiles or a missing reference tile
           [ "$N" -gt 4000 ] || { echo "::error::only $N tiles, not publishing"; exit 1; }
-          for k in 34_-119 43_-80 -34_151 33_-119; do
+          for k in 34_-119 43_-80 -34_151 33_-119 51_-1 -24_-47 52_21; do
             [ -s "$OUT/$k.json" ] || { echo "::error::missing reference tile $k"; exit 1; }
           done
 
