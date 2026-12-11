@@ -53,7 +53,7 @@ import { loadTalkgroups, loadBrandmeisterRepeaters, lookupWanted, lookupWantedId
 import type { CbSnap } from './dsp/cb/engine.js';
 import { CB_CENTER, type CbMode } from './dsp/cb/plan.js';
 import type { AirSnap } from './dsp/airband/engine.js';
-import { AIR_HI, AIR_LO, AIR_SCAN_NARROW, HACKRF_AIR_RATES, RTL_AIR_RATES, airFit, airMhz, airScanList, airSpanHalf, uses833 } from './dsp/airband/plan.js';
+import { AIR_HI, AIR_LO, AIR_SCAN_NARROW, HACKRF_AIR_RATES, RTL_AIR_RATES, airFit, airMhz, airScanLabels, airScanList, airSpanHalf, airTypeName, airWide, uses833 } from './dsp/airband/plan.js';
 import { airChipHtml, airHeadHtml, airMissingText, airModeHtml, airNamer, airPickerHtml, airRows, airRowsHtml } from './airband-ui.js';
 import { CB_NAMER, CB_CLAR_MAX, cbBoardHtml, cbCardHtml, cbHeadHtml, cbHeatHtml, cbListenHtml, cbTilesHtml, cbTitle } from './cb-ui.js';
 import type { GmrsSnap } from './dsp/gmrs/engine.js';
@@ -1916,7 +1916,7 @@ const EMPTY: Record<string, [string, string, string[]]> = {
   atsc: ['atsc', 'No stations yet', ['AUTO looks at every channel for an ATSC pilot and stays on each station it finds', 'An antenna up high, or outside, hears stations 60+ miles away', 'A HackRF decodes the channels, the guide and a picture of each; an RTL-SDR finds the stations']],
   ham: ['ham', 'Nothing open', ['Every channel in the span is watched; one that opens shows up here with its tone', 'Try 2 m near 146.520, or set the threshold to +6 dB']],
   hamplus: ['hamplus', 'Nothing on the air yet', ['Every channel that keys up shows up here at once, repeaters, simplex and their inputs', 'Each transmission is recorded, so a tap on it later plays it back', 'AUTO looks at 10 m, 6 m, 2 m, 1.25 m and 70 cm and stays where the voice is', 'A HackRF at 8 MHz hears all of 2 m at once']],
-  airband: ['airband', 'No airport channels yet', ['Airband opens on the nearest airport with known frequencies once the location is on, or SCAN BAND picks every channel in the span', 'Every voice channel in the span is heard at once, the newest talker a little louder', 'A long press on a channel plays it alone, MUTE leaves it out', 'An RTL-SDR at 2.4 MS/s hears about 2 MHz of the band, a HackRF up to 17 MHz']],
+  airband: ['airband', 'No airport channels yet', ['A HackRF watches the whole band and names each channel for the nearest airport that uses it, a narrower radio opens on the nearest airport once the location is on', 'Every voice channel in the span is heard at once, the newest talker a little louder', 'A long press on a channel plays it alone, MUTE leaves it out', 'An RTL-SDR at 2.4 MS/s hears about 2 MHz of the band, a HackRF up to 17 MHz']],
   cb: ['cb', 'Nothing on the air yet', ['All 40 channels are heard at once, each in its own mode', 'A channel opens on a voice, so a steady carrier from a charger or a computer stays shut', 'Daytime skip brings far stations, and the activity map shows when the band opens', 'A HackRF at 2 MS/s or an RTL-SDR at 2.4 MS/s hears the whole band']],
   gmrs: ['gmrs', 'Nothing on the air yet', ['All 30 FRS and GMRS channels are heard at once: 1 to 22 and the eight repeater inputs, 467.550 to 467.725', 'Each keyup is played, logged and kept with its tone; one through a repeater shows the repeater and both tones', 'Morse IDs are read and their callsigns listed; MDC-1200, FleetSync and other data bursts are flagged', 'A HackRF at 8 MS/s hears all 30; an RTL-SDR hears the 15 channels at 462 MHz (1 to 7 and 15 to 22)']],
   murs: ['gmrs', 'Nothing on the air yet', ['All five MURS channels are heard at once: 151.820, 151.880, 151.940, 154.570 and 154.600', 'Each keyup is played, logged and kept with its tone, its Morse ID and any data burst', 'A HackRF at 4 MS/s hears all five; an RTL-SDR hears the three at 151 MHz']],
@@ -5698,10 +5698,12 @@ const AIR_KEY = 'mm.airband.v1';
 const AIR_833 = (() => { try { return uses833(Intl.DateTimeFormat().resolvedOptions().timeZone || ''); } catch { return false; } })();
 const airUi = {
   snap: null as AirSnap | null,
-  /** The airport picked ('' SCAN BAND, null not chosen yet: the nearest one), its channels and the span's fit. */
+  /** The airport picked by hand ('' SCAN BAND, null none: a wide radio scans the band, a narrow one opens the nearest), its channels and the span's fit. */
   airport: null as string | null, ap: null as AtlasAirport | null, aps: [] as AtlasAirport[],
   /** The airport last opened, kept on the device: the next visit opens straight on it while the atlas loads. */
   lastAp: null as AtlasAirport | null, base: [] as { hz: number; name: string; covered?: boolean }[], missing: 0,
+  /** SCAN BAND's labels: a frequency named for the nearest airport that uses it. */
+  scanLabels: new Map<number, string>(),
   scanCenter: 0, solo: '', mute: [] as string[], audioOn: true, gain: 1, pick: false, openRow: '',
   timer: 0, drawn: 0, pending: 0, hold: false, wired: false, press: 0,
 };
@@ -5721,12 +5723,12 @@ const airPushPrefs = () => airSend({ cmd: 'prefs', prefs: { hold: airUi.solo, mu
 const airPushParams = () => airSend({ cmd: 'params', params: { mode: 'mix', volume: airUi.audioOn ? airUi.gain : 0 } });
 /** The sample rates the radio offers Airband: an RTL-SDR runs at 2.4 MS/s, a HackRF picks the smallest span that fits. */
 const airRates = () => radio?.kind === 'hackrf' ? HACKRF_AIR_RATES.filter(r => radioCan(r)) : RTL_AIR_RATES;
-const airLabel = (hz: number) => { const b = airUi.base.find(x => Math.abs(x.hz - hz) < 1_000); return b?.name ? `${b.name} ${airMhz(hz)}` : airMhz(hz); };
+const airLabel = (hz: number) => { const n = airUi.ap ? airUi.base.find(x => Math.abs(x.hz - hz) < 1_000)?.name : airUi.scanLabels.get(Math.round(hz)); return n ? `${n} ${airMhz(hz)}` : airMhz(hz); };
 const AIR_NAMER = airNamer(airLabel);
 /** An airport's voice channels as the rows name them: `KLAX TWR`, one row a frequency. */
 function airChannels(ap: AtlasAirport): { hz: number; name: string }[] {
   const out: { hz: number; name: string }[] = [];
-  for (const c of ap.chans) if (!out.some(o => o.hz === c.hz)) out.push({ hz: c.hz, name: `${ap.ident} ${c.type === 'A/D' ? 'APP/DEP' : c.type.split(' ')[0]}` });
+  for (const c of ap.chans) if (!out.some(o => o.hz === c.hz)) out.push({ hz: c.hz, name: `${ap.ident} ${airTypeName(c.type)}` });
   return out;
 }
 /** Tunes and sets up the receiver for the airport picked (or SCAN BAND). */
@@ -5736,10 +5738,10 @@ function airApply(): void {
   // with the atlas not read yet, the airport last opened (when it is still the one wanted) opens at once, so the span
   // is set once: no SCAN BAND first and the airport's span a moment later
   const kept = !atlasNow && airUi.lastAp && (airUi.airport === null || airUi.airport === airUi.lastAp.ident) ? airUi.lastAp : null;
-  const ap = airUi.airport === '' ? null : aps.find(a => a.ident === airUi.airport) ?? aps[0] ?? kept;
+  const rates = airRates();
+  const ap = airTarget(aps, kept);
   airUi.ap = ap;
   if (ap && ap !== airUi.lastAp) { airUi.lastAp = ap; airSave(); }
-  const rates = airRates();
   if (ap) {
     airUi.base = airChannels(ap);
     const fit = airFit(airUi.base.map(c => c.hz), rates);
@@ -5753,10 +5755,19 @@ function airApply(): void {
     const rate = rates[rates.length - 1] ?? 2_400_000, wide = airSpanHalf(rate) * 2 >= AIR_HI - AIR_LO - 1_000_000;
     const center = wide ? Math.round((AIR_LO + AIR_HI) / 2) : airUi.scanCenter || AIR_SCAN_NARROW;
     configure('NONE', center, rate, 32, 40, true, 'airband');
-    airSend({ cmd: 'chans', chans: airScanList(AIR_833).map(hz => ({ hz, label: '' })), scan: true });
+    airUi.scanLabels = airScanLabels(aps);
+    airSend({ cmd: 'chans', chans: airScanList(AIR_833).map(hz => ({ hz, label: airUi.scanLabels.get(hz) ?? '' })), scan: true });
     airSend({ cmd: 'center', hz: center });
   }
   airPushPrefs(); airPushParams();
+}
+/**
+ * The airport to open: none for SCAN BAND (picked by hand, or by default on a radio whose span covers most of the band),
+ * else the one picked by hand, else the nearest ([kept]: the last one opened, while the atlas loads).
+ */
+function airTarget(aps: AtlasAirport[], kept: AtlasAirport | null): AtlasAirport | null {
+  if (airUi.airport === '' || (airUi.airport === null && airWide(airRates()))) return null;
+  return aps.find(a => a.ident === airUi.airport) ?? aps[0] ?? kept;
 }
 function airOpen(): void {
   airUi.snap = null; airUi.pick = false;
@@ -5770,7 +5781,13 @@ function airOpen(): void {
 function airAtlasReady(): void {
   const before = airUi.ap?.ident ?? '';
   const p = atlasPos(); airUi.aps = atlasNow && p ? atlasNow.airports(p.lat, p.lon) : [];
-  const wantAp = airUi.airport === '' ? null : airUi.aps.find(a => a.ident === airUi.airport) ?? airUi.aps[0] ?? null, want = wantAp?.ident ?? '';
+  const wantAp = airTarget(airUi.aps, null), want = wantAp?.ident ?? '';
+  // SCAN BAND staying SCAN BAND: only the labels change, the span and the channels heard stay as they are
+  if (!wantAp && !airUi.ap) {
+    airUi.scanLabels = airScanLabels(airUi.aps);
+    airSend({ cmd: 'labels', chans: [...airUi.scanLabels].map(([hz, label]) => ({ hz, label })) });
+    refreshAirband(true); return;
+  }
   // the same airport with the same channels (opened from the one kept) keeps its span: nothing is retuned
   const chans = (a: AtlasAirport | null) => a ? airChannels(a).map(c => c.hz).join() : '';
   if (want !== before || chans(wantAp) !== chans(airUi.ap)) { airUi.snap = null; airApply(); refreshReadout(); }
@@ -5786,7 +5803,7 @@ function airSolo(key: string): void {
 function airMute(key: string): void {
   airUi.mute = airUi.mute.includes(key) ? airUi.mute.filter(k => k !== key) : [...airUi.mute, key]; airSave(); airPushPrefs(); refreshAirband(true);
 }
-const AIR_ABOUT = 'Airband hears every aviation voice channel inside the radio\'s span at once. It opens on the nearest airport with known frequencies and fits its tower, ground, approach, departure, ATIS, clearance, CTAF and UNICOM channels into the smallest span that holds them, or picks SCAN BAND to watch every channel from 118.000 to 136.975 MHz in the span, with 8.33 kHz channels where the region uses them. Each channel opens on a voice against its own noise floor and is demodulated as AM. MIX plays every open channel with the newest talker a little louder, SOLO plays one. Talking channels float to the top. An RTL-SDR at 2.4 MS/s hears about 2 MHz of the band, a HackRF up to 17 MHz.';
+const AIR_ABOUT = 'Airband hears every aviation voice channel inside the radio\'s span at once. A HackRF, whose span covers most of the band, opens on SCAN BAND: every channel from 118.000 to 136.975 MHz in the span is watched (8.33 kHz channels too where the region uses them), and each one heard is named for the nearest airport that uses it. A narrower radio opens on the nearest airport with known frequencies and fits its tower, ground, approach, departure, ATIS, clearance, CTAF and UNICOM channels into the smallest span that holds them. An airport picked from the AIRPORT list is remembered until SCAN BAND is picked again. Each channel opens on a voice against its own noise floor and is demodulated as AM. MIX plays every open channel with the newest talker a little louder, SOLO plays one. Talking channels float to the top. An RTL-SDR at 2.4 MS/s hears about 2 MHz of the band, a HackRF up to 17 MHz.';
 function renderAirband(view: HTMLElement): void {
   view.innerHTML = `
     <section class="${visCls('airband')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>

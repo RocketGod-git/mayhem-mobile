@@ -68,6 +68,22 @@ export function airFit(chans: number[], rates: number[]): AirFit {
   return { rate: best.rate, centerHz, covered, missing: list.filter(h => !covered.includes(h)) };
 }
 
+/** Whether a radio's widest span covers most (three quarters) of the band: it opens on SCAN BAND, not one airport. */
+export const airWide = (rates: number[]) => rates.length > 0 && 2 * airSpanHalf(Math.max(...rates)) >= 0.75 * (AIR_HI - AIR_LO + AIR_STEP);
+
+/** An airport channel type as a row names it: A/D (approach and departure) is APP/DEP, else its first word. */
+export const airTypeName = (type: string) => type === 'A/D' ? 'APP/DEP' : type.split(' ')[0];
+
+/**
+ * SCAN BAND's labels: each frequency named for the nearest airport that uses it (`KBUR TWR`), from the airports
+ * within reach nearest first. A frequency no airport uses has no label (the row shows the frequency alone).
+ */
+export function airScanLabels(aps: { ident: string; chans: { hz: number; type: string }[] }[]): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const a of aps) for (const c of a.chans) { const hz = Math.round(c.hz); if (!out.has(hz)) out.set(hz, `${a.ident} ${airTypeName(c.type)}`); }
+  return out;
+}
+
 /** The channels of [list] a span at [rate] around [centerHz] hears. */
 export const airInSpan = (list: number[], centerHz: number, rate: number) => list.filter(h => Math.abs(h - centerHz) <= airSpanHalf(rate) - 4_000);
 

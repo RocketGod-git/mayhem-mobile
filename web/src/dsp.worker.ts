@@ -563,6 +563,7 @@ self.onmessage = (e: MessageEvent) => {
       // channel list, GMRS has a watcher a band
       const w = m.type === 'cb' ? cb : m.type === 'airband' ? airband : m.type === 'gmrs' ? (m.band === 'murs' ? murs : gmrs) : hamplus, name = w.plan.name;
       if (m.cmd === 'chans') airband.setChannels(m.chans as AirChanInfo[], !!m.scan);
+      else if (m.cmd === 'labels') airband.setLabels(m.chans as AirChanInfo[]);
       else if (m.cmd === 'center') w.centerHz = m.hz as number;
       else if (m.cmd === 'spurs') w.ownSpurStep = m.step as number;
       else if (m.cmd === 'params') w.setParams(m.params as Record<string, unknown>);
