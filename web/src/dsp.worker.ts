@@ -50,6 +50,7 @@ import { BandMonitor } from './dsp/ham/monitor.js';
 import { HamPlusEngine } from './dsp/hamplus/engine.js';
 import { CbEngine } from './dsp/cb/engine.js';
 import { AirbandEngine, type AirChanInfo } from './dsp/airband/engine.js';
+import { MilitaryEngine, type MilBand } from './dsp/military/engine.js';
 import { GmrsEngine } from './dsp/gmrs/engine.js';
 import { Classifier } from './dsp/ham/classify.js';
 import { VoiceDetector } from './dsp/voice.js';
@@ -239,6 +240,7 @@ const monitor = new BandMonitor(emit, toAudio);
 const hamplus = new HamPlusEngine(emit, toAudio);
 const cb = new CbEngine(emit, toAudio);
 const airband = new AirbandEngine(emit, toAudio);
+const military = new MilitaryEngine(emit, toAudio);
 const gmrs = new GmrsEngine('gmrs', emit, toAudio), murs = new GmrsEngine('murs', emit, toAudio);
 const classifier = new Classifier();
 // digital decoders on the HAM audio; 'auto' runs the three audio modems together and shows whichever is making sense
@@ -562,7 +564,7 @@ self.onmessage = (e: MessageEvent) => {
       // Repeaters, CB, Airband and GMRS share the watcher and its commands; CB adds its modes and clarifiers, Airband its
       // channel list, GMRS has a watcher a band
       const w = m.type === 'cb' ? cb : m.type === 'airband' ? airband : m.type === 'gmrs' ? (m.band === 'murs' ? murs : gmrs) : hamplus, name = w.plan.name;
-      if (m.cmd === 'chans') airband.setChannels(m.chans as AirChanInfo[], !!m.scan);
+      if (m.cmd === 'chans') airband.setChannels(m.chans as AirChanInfo[], !!m.scan, m.band === 'uhf' ? 'uhf' : 'vhf');
       else if (m.cmd === 'labels') airband.setLabels(m.chans as AirChanInfo[]);
       else if (m.cmd === 'center') w.centerHz = m.hz as number;
       else if (m.cmd === 'spurs') w.ownSpurStep = m.step as number;
@@ -575,6 +577,21 @@ self.onmessage = (e: MessageEvent) => {
       else if (m.cmd === 'stop') w.stopReplay();
       else if (m.cmd === 'next') w.skipCurrent();
       else if (m.cmd === 'clear') w.clear();
+      break;
+    }
+    case 'military': {
+      // the Military app: HFGCS voice and military air UHF share the watcher's commands (m.eng picks which), ALE has its own
+      const w = m.eng === 'uhf' ? military.uhf : military.hf, name = w.plan.name;
+      if (m.cmd === 'center') military.centerHz = m.hz as number;
+      else if (m.cmd === 'bands') { for (const b of ['hfgcs', 'ale', 'uhf'] as MilBand[]) military.on[b] = !!(m.on as Record<string, boolean>)[b]; }
+      else if (m.cmd === 'hfChans') military.hf.setChannels(m.hzs as number[]);
+      else if (m.cmd === 'uhfChans') military.uhf.setChannels(m.chans as AirChanInfo[], !!m.scan, 'uhf');
+      else if (m.cmd === 'uhfLabels') military.uhf.setLabels(m.chans as AirChanInfo[]);
+      else if (m.cmd === 'params') { military.hf.setParams(m.params as Record<string, unknown>); military.uhf.setParams(m.params as Record<string, unknown>); }
+      else if (m.cmd === 'prefs') w.setPrefs(m.prefs as never, m.labels as Record<string, string>);
+      else if (m.cmd === 'replay') { if (!w.replayTx(m.ids as number[], m.label as string, m.kind as string)) { emit({ type: 'log', line: `${name}: that audio is no longer in the time machine` }); post({ type: 'militaryNote', text: 'That audio is no longer kept' }); } }
+      else if (m.cmd === 'stop') { military.hf.stopReplay(); military.uhf.stopReplay(); }
+      else if (m.cmd === 'clearAle') military.ale.clear();
       break;
     }
     case 'digital': setDigital(m.mode as string, m); break;
@@ -628,6 +645,7 @@ function makeProcessor(app: string, m: Record<string, unknown>): IqProcessor | n
     case 'hamplus': hamplus.centerHz = centreHz; return hamplus;
     case 'cb': cb.centerHz = centreHz; return cb;
     case 'airband': airband.centerHz = centreHz; return airband;
+    case 'military': military.centerHz = centreHz; return military;
     case 'gmrs': { const w = m.band === 'murs' ? murs : gmrs; w.centerHz = centreHz; return w; }
     default: return null;
   }

@@ -10,6 +10,7 @@ import type { Emit } from '../core.js';
 import type { WatchPlan } from '../hamplus/engine.js';
 import { chanKey } from '../hamplus/tracker.js';
 import { VoiceWatch } from '../cb/engine.js';
+import { MIL_TUNE_STEP } from './uhf.js';
 import { AIR_SCAN_NARROW, AIR_STEP, AIR_STEP_833, airMhz, airSpanHalf, airTrackerPlan, is833 } from './plan.js';
 
 /** In MIX, the talkers who keyed up before the newest are this loud against it. */
@@ -27,9 +28,12 @@ export class AirbandEngine extends VoiceWatch {
   /** SCAN BAND: the whole grid is watched and only channels heard are reported. */
   scan = false;
   private readonly names: Map<number, string>;
-  constructor(emit: Emit, sink: (chunk: Float32Array) => void, clock: () => number = () => Date.now(), perf: () => number = () => performance.now()) {
+  /** The band the channels are in: civil VHF, or military UHF (225 to 400 MHz). */
+  band: 'vhf' | 'uhf' = 'vhf';
+  /** [type]: the snapshot's message type ('airband'; the Military app runs its own on 'milair'). */
+  constructor(emit: Emit, sink: (chunk: Float32Array) => void, clock: () => number = () => Date.now(), perf: () => number = () => performance.now(), type = 'airband') {
     const plan: WatchPlan = {
-      name: 'Airband', type: 'airband', raster: AIR_STEP, inPlan: () => true,
+      name: type === 'airband' ? 'Airband' : 'Military air', type, raster: AIR_STEP, inPlan: () => true,
       nfft: rate => 1 << Math.max(12, Math.min(14, Math.ceil(Math.log2(rate / 250)))), spanHalf: airSpanHalf,
       peakSteps: 0, clearSteps: 1, snap: false,
     };
@@ -41,13 +45,22 @@ export class AirbandEngine extends VoiceWatch {
     this.centerHz = AIR_SCAN_NARROW;
   }
 
-  /** The channels to watch, with their labels ('' for a plain frequency), and whether this is SCAN BAND. */
-  setChannels(chans: AirChanInfo[], scan: boolean): void {
+  /**
+   * The channels to watch, with their labels ('' for a plain frequency), whether this is SCAN BAND, and the band. On UHF
+   * the channels are 25 kHz apart; a field that publishes a 5 kHz step puts the raster on 5 kHz.
+   */
+  setChannels(chans: AirChanInfo[], scan: boolean, band: 'vhf' | 'uhf' = 'vhf'): void {
     const list = [...new Set(chans.map(c => Math.round(c.hz)))].sort((a, b) => a - b);
     this.names.clear(); for (const c of chans) if (c.label) this.names.set(Math.round(c.hz), c.label);
-    const fine = list.some(is833);
-    this.plan.raster = fine ? AIR_STEP_833 : AIR_STEP;
-    this.set.halfHz = fine ? AIR_HALF_833_HZ : AIR_HALF_HZ;
+    this.band = band;
+    if (band === 'uhf') {
+      this.plan.raster = list.every(h => h % AIR_STEP === 0) ? AIR_STEP : MIL_TUNE_STEP;
+      this.set.halfHz = AIR_HALF_HZ;
+    } else {
+      const fine = list.some(is833);
+      this.plan.raster = fine ? AIR_STEP_833 : AIR_STEP;
+      this.set.halfHz = fine ? AIR_HALF_833_HZ : AIR_HALF_HZ;
+    }
     this.scan = scan;
     this.setList(list);
     if (this.rate) this.layout();

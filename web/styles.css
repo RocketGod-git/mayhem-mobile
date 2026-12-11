@@ -4561,3 +4561,40 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .view.fleet.flwide .fl-air-lv > .fl-air-f > small { flex: 0 1 auto; }
 /* phones: the live bar holds the talker, the agency and where on up to three lines, at one fixed height */
 @media (max-width: 719.98px) { #fl-now { height: 84px; } #fl-now .fl-np-r2 .fl-np-t { -webkit-line-clamp: 3; } }
+
+/* Airband's band (CIVIL VHF or MILITARY UHF) and the UHF scan's window line */
+.ab-bandrow { gap: 8px; flex-wrap: wrap; }
+.ab-band { flex-wrap: wrap; }
+.ab-scan { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 4px 0; font-size: 11px; color: var(--muted); }
+.ab-scan > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#ab-scan[hidden] { display: none; }
+
+/* Military: the bands picked together, the HFGCS frequencies, where the radio is, transmissions and ALE calls */
+.ml-bands { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+.ml-band { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left; }
+.ml-band b { font-size: 12px; letter-spacing: 1px; }
+.ml-band small { font-size: 9px; letter-spacing: .5px; opacity: .75; }
+.ml-band.off { opacity: .5; }
+.ml-why p { margin: 0 0 4px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.ml-hfs { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+.ml-hf { font-variant-numeric: tabular-nums; }
+.ml-hf.on.live { box-shadow: inset 0 -3px 0 var(--ok); }
+.ml-note { font-size: 11px; color: var(--muted); margin: 2px 2px 6px; overflow-wrap: anywhere; }
+.ml-watch { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 4px 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.ml-watch b { font-size: 12px; letter-spacing: .5px; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ml-watch span { flex: 1 1 160px; min-width: 0; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.ml-txs, .ml-ales { display: flex; flex-direction: column; gap: 4px; }
+.ml-tx { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); font-size: 11px; }
+.ml-tx.live { border-color: var(--ok); }
+.ml-tx b { flex: 1 1 140px; min-width: 0; font-size: 12px; color: var(--ink); overflow-wrap: anywhere; }
+.ml-t, .ml-d, .ml-f { color: var(--muted); font-variant-numeric: tabular-nums; }
+.ml-tx.live .ml-d { color: var(--ok); font-weight: 700; }
+.ml-na { font-size: 9px; letter-spacing: 1px; color: var(--muted); }
+.ml-ale { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); font-size: 11px; }
+.ml-ale.live { border-color: var(--ok); }
+.ml-ale em { font-style: normal; font-size: 9px; font-weight: 800; letter-spacing: 1px; color: var(--accent); }
+.ml-ale.live em { color: var(--ok); }
+.ml-ale.enc em { color: var(--danger); }
+.ml-ale b { flex: 1 1 100%; min-width: 0; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.ml-ale small { flex: 1 1 100%; font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+#ml-sec-hfgcs[hidden], #ml-sec-ale[hidden], #ml-sec-uhf[hidden] { display: none; }

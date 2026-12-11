@@ -39,8 +39,8 @@ export function airChipHtml(ap: Airport | null, open: boolean): string {
 }
 
 /** The picker: SCAN BAND, then the airports within reach, nearest first (none without a position or the atlas). */
-export function airPickerHtml(aps: Airport[], cur: string, dist: (km: number) => string, note: string): string {
-  const scan = `<button class="ab-pk ${cur ? '' : 'on'}" data-abap=""><b>SCAN BAND</b><span>every channel from 118.000 to 136.975 MHz in the span</span></button>`;
+export function airPickerHtml(aps: Airport[], cur: string, dist: (km: number) => string, note: string, scanText = 'every channel from 118.000 to 136.975 MHz in the span'): string {
+  const scan = `<button class="ab-pk ${cur ? '' : 'on'}" data-abap=""><b>SCAN BAND</b><span>${esc(scanText)}</span></button>`;
   const list = aps.map(a => { const n = new Set(a.chans.map(c => c.hz)).size; return `<button class="ab-pk ${cur === a.ident ? 'on' : ''}" data-abap="${esc(a.ident)}"><b>${esc(a.ident)}</b><span>${esc(a.name)}</span><i>${esc(dist(a.km))} · ${n} ${n === 1 ? 'channel' : 'channels'}</i></button>`; }).join('');
   return `<div class="ab-pick">${scan}${list}${note ? `<div class="ab-pnote">${esc(note)}</div>` : ''}</div>`;
 }
@@ -72,9 +72,33 @@ export function airRowsHtml(rows: AirRow[], now: number, muted: string[], solo: 
 export const airMissingText = (n: number) => n > 0 ? `${n} more ${n === 1 ? 'channel is' : 'channels are'} outside this radio's span` : '';
 
 /** The head: where the span is and how many channels it holds, and the demodulators against what the device keeps up with. */
-export function airHeadHtml(s: AirSnap | null, scan: boolean, inSpan: number): string {
-  const span = s && s.rate ? `${(s.spanLo / 1e6).toFixed(3)} to ${(s.spanHi / 1e6).toFixed(3)} MHz` : '118.000 to 136.975 MHz';
+export function airHeadHtml(s: AirSnap | null, scan: boolean, inSpan: number, uhf = false): string {
+  const span = s && s.rate ? `${(s.spanLo / 1e6).toFixed(3)} to ${(s.spanHi / 1e6).toFixed(3)} MHz` : uhf ? '225.000 to 399.975 MHz' : '118.000 to 136.975 MHz';
   const what = scan ? `${span} · channels show as they are heard` : `${span} · ${inSpan} ${inSpan === 1 ? 'channel' : 'channels'}`;
-  return `<div class="hp-hl"><b>AIRBAND</b><span>${esc(what)}</span></div>`
+  return `<div class="hp-hl"><b>${uhf ? 'MILITARY UHF' : 'AIRBAND'}</b><span>${esc(what)}</span></div>`
     + (s ? `<div class="hp-cost">demodulating ${s.stats.probes} now · this device keeps up with ${s.stats.cap} at once</div>` : '');
+}
+
+/** The band: civil VHF (118 to 137 MHz) or military UHF (225 to 400 MHz). */
+export function airBandHtml(band: 'vhf' | 'uhf'): string {
+  return `<div class="seg ab-band">${([['vhf', 'CIVIL VHF'], ['uhf', 'MILITARY UHF']] as const).map(([k, t]) => `<button data-abband="${k}" class="${band === k ? 'on' : ''}" aria-pressed="${band === k}">${t}</button>`).join('')}</div>`;
+}
+/** SCAN BAND on UHF: which window of the band the span is on, and when it moves on (or that it is paused there). */
+export function milScanHtml(idx: number, n: number, left: number, paused: boolean, lo: number, hi: number, held: boolean): string {
+  const where = `${(lo / 1e6).toFixed(3)} to ${(hi / 1e6).toFixed(3)} MHz`;
+  const what = n < 2 ? `${where} · the whole band in one span` : paused ? `PAUSED · window ${idx + 1} of ${n} · ${where}` : held ? `window ${idx + 1} of ${n} · ${where} · staying while a channel is on the air` : `window ${idx + 1} of ${n} · ${where} · next in ${left} s`;
+  return `<div class="ab-scan"><span>${esc(what)}</span>${n > 1 ? `<button class="chip ${paused ? 'on' : ''}" data-abscan="pause" aria-pressed="${paused}">${paused ? 'RESUME SCAN' : 'PAUSE HERE'}</button><button class="chip" data-abscan="next">NEXT WINDOW</button>` : ''}</div>`;
+}
+/**
+ * SCAN BAND's rows on UHF: the channels heard in the window the span is on (on the air first), then the ones heard in
+ * other windows, the most recent first, with when they were last heard. Only channels actually heard are listed.
+ */
+export function milRows(s: AirSnap | null, label: (hz: number) => string, lo = 225_000_000, hi = 400_000_000): AirRow[] {
+  const here = airRows(s, [], true);
+  const keys = new Set(here.map(r => r.key));
+  const away: AirRow[] = (s?.tiles ?? []).filter(t => t.hz >= lo && t.hz <= hi && !keys.has(t.key) && t.lastMs > 0).map(t => {
+    const l = label(t.hz), name = l.includes(' ') ? l.slice(0, l.lastIndexOf(' ')) : '';
+    return { key: t.key, hz: t.hz, name, label: l, open: false, inSpan: false, sigDb: 0, lastMs: t.lastMs, openMs: 0, txs: t.txs, steady: false };
+  }).sort((a, b) => b.lastMs - a.lastMs);
+  return [...here.filter(r => r.hz >= lo && r.hz <= hi), ...away];
 }
