@@ -2208,14 +2208,16 @@ function renderLauncher(view: HTMLElement): void {
   scope = attach(tunableScope('launch-scope', 70, 90));
   scope.setLabels(centredLabels(state.freq, state.rate));
   wireVolCard(view, 'home');
-  qa<HTMLButtonElement>('[data-app]', view).forEach(b => b.onclick = () => openPicked(b.dataset.app as AppId));
+  // On a phone Home is one page that scrolls as a whole, so the place to come back to is the page's own.
+  const phone = !wideShell.matches, back = renderedApp !== null;
+  qa<HTMLButtonElement>('[data-app]', view).forEach(b => b.onclick = () => { if (phone) launchScroll.y = view.scrollTop; openPicked(b.dataset.app as AppId); });
   // Restore the app strip to where it was, and keep track as it moves, so opening an app and coming back does not
-  // jump it to the start (the strip scrolls sideways on a phone, down on a wide screen — remember both).
+  // jump it to the start (the strip scrolls sideways on a wide screen, the whole page on a phone; remember both).
   const strip = view.querySelector<HTMLElement>('.launch-side');
   if (strip) {
-    const restore = () => { strip.scrollLeft = launchScroll.x; strip.scrollTop = launchScroll.y; };
+    const restore = () => { strip.scrollLeft = launchScroll.x; if (!phone) strip.scrollTop = launchScroll.y; else if (back) view.scrollTop = launchScroll.y; };
     restore(); requestAnimationFrame(restore);
-    strip.addEventListener('scroll', () => { launchScroll.x = strip.scrollLeft; launchScroll.y = strip.scrollTop; }, { passive: true });
+    strip.addEventListener('scroll', () => { launchScroll.x = strip.scrollLeft; if (!phone) launchScroll.y = strip.scrollTop; }, { passive: true });
   }
   refreshLauncherLimits();
 }
@@ -13484,7 +13486,9 @@ function refreshShell(): void {
     mu.querySelector('.al')!.textContent = state.muted ? 'MUTED' : 'MUTE';
     mu.querySelector('path')?.setAttribute('d', $('nav-mute-ico').getAttribute('d')!);
   }
-  $('radiomiss').hidden = state.connected;
+  // while the no-WebUSB note is up it says everything the red line would, so only one of them shows
+  $('radiomiss').hidden = state.connected || !$('unsupported').hidden;
+  document.body.classList.toggle('noradio', !state.connected);
 }
 /** FAVES: the frequencies starred with ☆. A tap brings one back in its own app, as it was heard. */
 function showFaves(open: boolean): void {
@@ -13501,14 +13505,45 @@ function showFaves(open: boolean): void {
   });
 }
 
+/**
+ * A browser with no WebUSB: one short note, worded for the device, that the owner can dismiss for good on this
+ * device. iPhone and iPad browsers cannot reach a USB radio at all, so that note says so and points at what does
+ * work there instead of at a browser they cannot install. The red no-radio line then drops its CONNECT button.
+ */
+function initUsbNote(): void {
+  const KEY = 'usbNoteDismissed';
+  const ua = navigator.userAgent;
+  const apple = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const android = /Android/.test(ua);
+  const play = '<a href="https://play.google.com/store/apps/details?id=com.rocketgod.mayhem">Google Play</a>';
+  // (a page saved before this note existed has no text slot or close button: it just shows, as it always did)
+  const text = q<HTMLElement>('#usbnote-t'), close = q<HTMLButtonElement>('#usbnote-x');
+  if (!text || !close) { $('unsupported').hidden = false; return; }
+  text.innerHTML = apple
+    ? 'Browsers on iPhone and iPad cannot use USB radios. Chat and the other features still work here.'
+    : android
+      ? `This browser has no WebUSB, so it cannot connect a radio. Use Chrome, or get the Android app on ${play}.`
+      : `This browser has no WebUSB, so it cannot connect a radio. Use Chrome or Edge, or the Android app on ${play}.`;
+  const miss = q<HTMLElement>('#radiomiss > span');
+  if (miss) miss.textContent = apple ? 'No radio, browsers here cannot use USB' : 'No radio, this browser has no WebUSB';
+  $('rm-connect').hidden = true;
+  let gone = false;
+  try { gone = localStorage.getItem(KEY) === '1'; } catch { /* private mode: show it */ }
+  $('unsupported').hidden = gone;
+  close.onclick = () => {
+    $('unsupported').hidden = true;
+    try { localStorage.setItem(KEY, '1'); } catch { /* still hidden for this visit */ }
+    refreshShell();
+  };
+}
+
 function init(): void {
   loadSkin();
   applyWfPalette();
   initFullscreen();
   const supported = 'usb' in navigator;
-  $('unsupported').hidden = supported;
   $<HTMLButtonElement>('connect').disabled = !supported;
-  if (!supported) setStatus('WebUSB not available in this browser', false);
+  if (!supported) { setStatus('WebUSB not available in this browser', false); initUsbNote(); }
   $('connect').onclick = () => connect();
   $('mute').onclick = toggleMute;
   $('home').onclick = () => { closeSettings(); if (state.app) open(null); };
