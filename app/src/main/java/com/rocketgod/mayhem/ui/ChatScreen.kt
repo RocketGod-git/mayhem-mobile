@@ -156,6 +156,7 @@ private fun SignInScreen(signedIn: Boolean, loading: Boolean) {
     var pick by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var saveErr by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf(false) }
     val check = rememberNameCheck(pick, signedIn, uid != null && uid in owners, null)
     Row(Modifier.fillMaxWidth().background(Palette.surface).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("CHAT", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
@@ -192,9 +193,16 @@ private fun SignInScreen(signedIn: Boolean, loading: Boolean) {
                     contentAlignment = Alignment.Center) {
                     Text(if (saving) "SAVING…" else "JOIN CHAT", color = if (ok) inkOn(Palette.accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 1.sp)
                 }
-                Text("Sign out", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp, modifier = Modifier.clickable { Chat.signOut() }.padding(vertical = 4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Text("Sign out", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp, modifier = Modifier.clickable { Chat.signOut() }.padding(vertical = 4.dp))
+                    Text("Delete account", color = Palette.danger, fontFamily = Mono, fontSize = 12.sp,
+                        modifier = Modifier.clickable(enabled = !saving) { confirmDelete = true }.padding(vertical = 4.dp))
+                }
             }
         }
+    }
+    if (confirmDelete) ConfirmDialog("Delete your chat account?", "Your messages are removed and your name is freed.", "Delete", { confirmDelete = false }) {
+        confirmDelete = false; scope.launch { saveErr = Chat.deleteAccount() ?: "" }
     }
 }
 
@@ -321,7 +329,13 @@ private fun ColumnScope.Room(me: String, myName: String) {
     var olderBusy by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     fun say(s: String?) { if (!s.isNullOrEmpty()) { note = s; noteSeq++ } }
-    LaunchedEffect(noteSeq) { if (note.isNotEmpty()) { delay(4_000); note = "" } }
+    // long lines (the link errors) stay up long enough to read
+    LaunchedEffect(noteSeq) { if (note.isNotEmpty()) { delay(if (note.length > 60) 9_000 else 4_000); note = "" } }
+    val linkNote by Chat.linkNote.collectAsState()
+    LaunchedEffect(linkNote) { if (linkNote.isNotEmpty()) { say(linkNote); Chat.linkNote.value = "" } }
+    val linked by Chat.linked.collectAsState()
+    val linking by Chat.linking.collectAsState()
+    val src by Chat.src.collectAsState()
 
     val amOwner = me in owners
     val amStaff = amOwner || me in admins
@@ -477,6 +491,9 @@ private fun ColumnScope.Room(me: String, myName: String) {
     }
     if (meSheet) ActionSheet(onDismiss = { meSheet = false }) {
         Text(myName, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        LaunchedEffect(Unit) { Chat.refreshLinked() }
+        LinkedRow(linked, src, linking,
+            onLink = { p -> meSheet = false; if (p == "apple.com") Chat.linkApple(ctx) else ctx.activity()?.let { a -> scope.launch { Chat.linkGoogle(a) } } })
         ActionList(listOf(
             Triple("Change name", false) { meSheet = false; renaming = true },
             Triple("Sign out", false) { meSheet = false; Chat.signOut() },
@@ -624,6 +641,27 @@ private fun ChatPhoto(m: Msg, onOpen: (ImageBitmap) -> Unit, onLong: () -> Unit)
 }
 
 // ---------------------------------------------------------------- sheets and dialogs
+
+/**
+ * The profile sheet's LINKED row: the providers on this account and a Link button for each one not linked yet.
+ * Until accounts:lookup answers it shows the provider this session signed in with and offers nothing.
+ */
+@Composable
+private fun LinkedRow(linked: List<String>?, src: String?, busy: Boolean, onLink: (String) -> Unit) {
+    val have = linked ?: listOfNotNull(when (src) { "apple" -> "apple.com"; "google" -> "google.com"; else -> null })
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("LINKED", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp)
+            Text(ChatLogic.linkedLine(have), color = Palette.ink, fontFamily = Mono, fontSize = 13.sp)
+        }
+        if (linked != null) for (p in ChatLogic.linkable(linked)) {
+            Box(Modifier.clip(RoundedCornerShape(10.dp)).border(1.dp, Palette.line, RoundedCornerShape(10.dp))
+                .clickable(enabled = !busy) { onLink(p) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text("Link ${ChatLogic.providerLabel(p)}", color = if (busy) Palette.muted else Palette.ink, fontFamily = Mono, fontSize = 13.sp)
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

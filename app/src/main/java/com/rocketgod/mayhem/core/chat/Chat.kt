@@ -292,7 +292,7 @@ object Chat {
             val j = JSONObject(body)
             val s = if (provider == "apple.com") "apple" else "google"
             withContext(Dispatchers.Main) {
-                profileLoaded.value = false; myName.value = null
+                profileLoaded.value = false; myName.value = null; linked.value = null
                 adopt(j.getString("idToken"), j.optString("refreshToken"), j.optString("localId"), j.opt("expiresIn"))
                 src.value = s; prefs.edit().putString("src", s).remove("name").apply()
             }
@@ -316,27 +316,34 @@ object Chat {
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
-    /** Google through Credential Manager: authorized accounts first, then the Sign in with Google sheet. */
+    /**
+     * Google's id token through Credential Manager (authorized accounts first, then the Sign in with Google sheet),
+     * with the raw nonce whose hash it carries. Used by sign-in and by linking.
+     */
+    private suspend fun googleIdToken(activity: Activity): Pair<String, String>? {
+        val raw = ChatLogic.randomToken()
+        val hashed = ChatLogic.sha256Hex(raw)
+        val cm = CredentialManager.create(activity)
+        val first = GetGoogleIdOption.Builder().setServerClientId(ChatConfig.googleWebClientId).setFilterByAuthorizedAccounts(true)
+            .setAutoSelectEnabled(true).setNonce(hashed).build()
+        val res = try {
+            cm.getCredential(activity, GetCredentialRequest.Builder().addCredentialOption(first).build())
+        } catch (_: NoCredentialException) {
+            val any = GetSignInWithGoogleOption.Builder(ChatConfig.googleWebClientId).setNonce(hashed).build()
+            cm.getCredential(activity, GetCredentialRequest.Builder().addCredentialOption(any).build())
+        }
+        val c = res.credential
+        return if (c is CustomCredential && c.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
+            GoogleIdTokenCredential.createFrom(c.data).idToken to raw else null
+    }
+
     suspend fun signInGoogle(activity: Activity) {
         if (!ChatConfig.googleReady || signingIn.value) return
         signingIn.value = true; authError.value = ""
         try {
-            val raw = ChatLogic.randomToken()
-            val hashed = ChatLogic.sha256Hex(raw)
-            val cm = CredentialManager.create(activity)
-            val first = GetGoogleIdOption.Builder().setServerClientId(ChatConfig.googleWebClientId).setFilterByAuthorizedAccounts(true)
-                .setAutoSelectEnabled(true).setNonce(hashed).build()
-            val res = try {
-                cm.getCredential(activity, GetCredentialRequest.Builder().addCredentialOption(first).build())
-            } catch (_: NoCredentialException) {
-                val any = GetSignInWithGoogleOption.Builder(ChatConfig.googleWebClientId).setNonce(hashed).build()
-                cm.getCredential(activity, GetCredentialRequest.Builder().addCredentialOption(any).build())
-            }
-            val c = res.credential
-            if (c is CustomCredential && c.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val t = GoogleIdTokenCredential.createFrom(c.data).idToken
-                signInWithIdp("google.com", t, raw)?.let { authError.value = it }
-            } else authError.value = "Couldn't sign in with Google"
+            val g = googleIdToken(activity)
+            if (g != null) signInWithIdp("google.com", g.first, g.second)?.let { authError.value = it }
+            else authError.value = "Couldn't sign in with Google"
         } catch (_: GetCredentialCancellationException) {
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
@@ -345,12 +352,15 @@ object Chat {
         } finally { signingIn.value = false }
     }
 
-    /** Apple in a Custom Tab; its callback page comes back as mayhemchat://apple#... ([onAppleReturn]). */
-    fun startApple(ctx: Context) {
+    /**
+     * Apple in a Custom Tab; its callback page comes back as mayhemchat://apple#... ([onAppleReturn]). With [link]
+     * the token is linked to this account instead of signing in.
+     */
+    fun startApple(ctx: Context, link: Boolean = false) {
         if (!ChatConfig.appleReady) return
         val raw = ChatLogic.randomToken(); val state = ChatLogic.randomToken(16)
-        prefs.edit().putString("apple_nonce", raw).putString("apple_state", state).apply()
-        authError.value = ""
+        prefs.edit().putString("apple_nonce", raw).putString("apple_state", state).putBoolean("apple_link", link).apply()
+        if (!link) authError.value = ""
         val url = ChatLogic.appleAuthorizeUrl(ChatConfig.appleServicesId, ChatConfig.appleRedirect, raw, state)
         runCatching { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, Uri.parse(url)) }
             .onFailure { authError.value = "No browser found for Apple sign-in" }
@@ -359,13 +369,93 @@ object Chat {
     fun onAppleReturn(uri: Uri?) {
         if (!::prefs.isInitialized || uri == null) return
         val state = prefs.getString("apple_state", null); val raw = prefs.getString("apple_nonce", null)
-        prefs.edit().remove("apple_state").remove("apple_nonce").apply()
+        val link = prefs.getBoolean("apple_link", false)
+        prefs.edit().remove("apple_state").remove("apple_nonce").remove("apple_link").apply()
         val r = ChatLogic.appleResult(uri.encodedFragment ?: uri.encodedQuery, state)
+        if (link) {
+            // a cancel says nothing; anything else that kept the token from us is a plain failed link
+            r.onFailure { if (it.message != "Sign-in canceled") linkNote.value = ChatLogic.LINK_FAILED }
+            r.onSuccess { t ->
+                linking.value = true
+                scope.launch { try { linkNote.value = linkWithIdp("apple.com", t, raw) } finally { linking.value = false } }
+            }
+            return
+        }
         r.onFailure { authError.value = it.message ?: "Apple sign-in failed" }
         r.onSuccess { t ->
             signingIn.value = true
             scope.launch { try { signInWithIdp("apple.com", t, raw)?.let { authError.value = it } } finally { signingIn.value = false } }
         }
+    }
+
+    // ================================================================ linking Apple and Google
+
+    /** Firebase provider ids on this account (apple.com, google.com), null until read since sign-in. */
+    val linked = MutableStateFlow<List<String>?>(null)
+    val linking = MutableStateFlow(false)
+    /** A link result for the room's status line; the screen shows it and clears it. */
+    val linkNote = MutableStateFlow("")
+
+    /** accounts:lookup for the providers on this account. */
+    suspend fun refreshLinked() {
+        if (uid.value == null || ChatConfig.apiKey.isEmpty()) return
+        try {
+            val t = token()
+            val (code, body) = http("POST", "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${ChatConfig.apiKey}", JSONObject().put("idToken", t).toString())
+            if (code == 200) ChatLogic.linkedProviders(body).let { if (it.isNotEmpty()) linked.value = it }
+            else Diag.log("CHAT accounts:lookup HTTP $code")
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+    }
+
+    /** Link Google to this account: the same Credential Manager flow as sign-in, then [linkWithIdp]. */
+    suspend fun linkGoogle(activity: Activity) {
+        if (!ChatConfig.googleReady) { linkNote.value = ChatConfig.SETTING_UP; return }
+        if (linking.value || uid.value == null) return
+        linking.value = true
+        try {
+            val g = googleIdToken(activity)
+            linkNote.value = if (g != null) linkWithIdp("google.com", g.first, g.second) else ChatLogic.LINK_FAILED
+        } catch (_: GetCredentialCancellationException) {
+        } catch (e: CancellationException) { throw e
+        } catch (e: Exception) {
+            Diag.log("CHAT Google link failed: ${e.javaClass.simpleName} ${e.message}")
+            linkNote.value = ChatLogic.LINK_FAILED
+        } finally { linking.value = false }
+    }
+
+    /** Link Apple to this account: the same Custom Tab as sign-in; the result lands in [linkNote]. */
+    fun linkApple(ctx: Context) {
+        if (!ChatConfig.appleReady) { linkNote.value = ChatConfig.SETTING_UP; return }
+        if (linking.value || uid.value == null) return
+        startApple(ctx, link = true)
+    }
+
+    /**
+     * accounts:signInWithIdp with this account's Firebase token, so [provider] joins the same uid. Only a reply for
+     * this same uid is kept; anything else leaves the session as it was. Returns the status line.
+     */
+    private suspend fun linkWithIdp(provider: String, providerToken: String, rawNonce: String?): String {
+        val me = uid.value ?: return ChatLogic.LINK_FAILED
+        return try {
+            val (code, body) = http("POST", "https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${ChatConfig.apiKey}",
+                ChatLogic.linkBody(token(), provider, providerToken, rawNonce))
+            when (val o = ChatLogic.linkOutcome(code, body, provider, me)) {
+                is ChatLogic.LinkOutcome.Failed -> {
+                    Diag.log("CHAT link refused: HTTP $code ${runCatching { JSONObject(body).let { j -> j.optJSONObject("error")?.optString("message") ?: j.optString("errorMessage") } }.getOrDefault("")}")
+                    o.message
+                }
+                is ChatLogic.LinkOutcome.Linked -> {
+                    withContext(Dispatchers.Main) {
+                        if (uid.value == me) {
+                            adopt(o.idToken, o.refreshToken, me, o.expiresIn)
+                            linked.value = ((linked.value ?: emptyList()) + provider).distinct()
+                        }
+                    }
+                    refreshLinked()
+                    ChatLogic.linkedNote(provider)
+                }
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { ChatLogic.LINK_FAILED }
     }
 
     private fun signOutLocal() {
@@ -374,7 +464,7 @@ object Chat {
         idToken = null; refreshToken = null; expiry = 0
         prefs.edit().remove("refresh").remove("uid").remove("src").remove("name").apply()
         uid.value = null; src.value = null; myName.value = null; profileLoaded.value = false
-        msgs.value = emptyList(); unread.value = false; banned.value = false
+        msgs.value = emptyList(); unread.value = false; banned.value = false; linked.value = null
         reconcile()
     }
 
@@ -384,23 +474,30 @@ object Chat {
         else signOutLocal()
     }
 
-    /** Required by Apple: every message of mine marked deleted, my name freed, the account removed, signed out. */
+    /**
+     * Required by Apple: every message of mine marked deleted, my name freed, the account removed, signed out. With no
+     * chat name yet (the sign-in screen's Delete account) there is nothing in the database, so only accounts:delete runs.
+     */
     suspend fun deleteAccount(): String? {
         val me = uid.value ?: return null
         return try {
-            val mine = db("GET", "msgs", query = "orderBy=${q("uid")}&equalTo=${q(me)}") as? Map<*, *> ?: emptyMap<String, Any?>()
-            mine.entries.filter { (it.value as? Map<*, *>)?.get("deleted") != true }.map { it.key.toString() }.chunked(80).forEach { ids ->
-                val patch = LinkedHashMap<String, Any?>()
-                for (id in ids) { patch["msgs/$id/deleted"] = true; patch["msgs/$id/deletedAt"] = ChatLogic.SERVER_TS; patch["msgs/$id/deletedBy"] = me }
-                db("PATCH", "", patch)
+            val cleanup = ChatLogic.accountCleanup(me, myName.value)
+            if (cleanup != null) {
+                val mine = db("GET", "msgs", query = "orderBy=${q("uid")}&equalTo=${q(me)}") as? Map<*, *> ?: emptyMap<String, Any?>()
+                mine.entries.filter { (it.value as? Map<*, *>)?.get("deleted") != true }.map { it.key.toString() }.chunked(80).forEach { ids ->
+                    val patch = LinkedHashMap<String, Any?>()
+                    for (id in ids) { patch["msgs/$id/deleted"] = true; patch["msgs/$id/deletedAt"] = ChatLogic.SERVER_TS; patch["msgs/$id/deletedBy"] = me }
+                    db("PATCH", "", patch)
+                }
+                db("PATCH", "", cleanup)
             }
-            val gone = LinkedHashMap<String, Any?>()
-            gone["users/$me"] = null; gone["online/$me"] = null; gone["typing/$me"] = null
-            myName.value?.let { gone["handles/${ChatLogic.handleKey(it)}"] = null }
-            db("PATCH", "", gone)
             val t = token()
             val (code, _) = http("POST", "https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${ChatConfig.apiKey}", JSONObject().put("idToken", t).toString())
-            if (code != 200) Diag.log("CHAT accounts:delete HTTP $code")
+            if (code != 200) {
+                Diag.log("CHAT accounts:delete HTTP $code")
+                // nameless: the account is all there is, so a refused delete stays signed in and says so
+                if (cleanup == null) return "Couldn't delete your account, check your connection"
+            }
             withContext(Dispatchers.Main) { signOutLocal() }
             null
         } catch (e: CancellationException) { throw e } catch (_: Exception) { "Couldn't delete your account, check your connection" }

@@ -233,6 +233,83 @@ object ChatLogic {
             .put("returnSecureToken", true).put("returnIdpCredential", true).toString()
     }
 
+    /** Linking is the same signInWithIdp call plus the current Firebase id token, so the provider joins this uid. */
+    fun linkBody(firebaseIdToken: String, provider: String, idToken: String, rawNonce: String?, requestUri: String = "http://localhost"): String =
+        JSONObject(signInBody(provider, idToken, rawNonce, requestUri)).put("idToken", firebaseIdToken).toString()
+
+    /** "Apple" or "Google" for a Firebase provider id, null for anything else. */
+    fun providerLabel(providerId: String): String? = when (providerId) {
+        "apple.com" -> "Apple"
+        "google.com" -> "Google"
+        else -> null
+    }
+
+    /** accounts:lookup's providers on this account, in the order Firebase lists them, only Apple and Google. */
+    fun linkedProviders(lookupJson: String): List<String> {
+        val users = runCatching { JSONObject(lookupJson).optJSONArray("users") }.getOrNull() ?: return emptyList()
+        val infos = users.optJSONObject(0)?.optJSONArray("providerUserInfo") ?: return emptyList()
+        val out = ArrayList<String>()
+        for (i in 0 until infos.length()) {
+            val p = infos.optJSONObject(i)?.optString("providerId") ?: continue
+            if (providerLabel(p) != null && p !in out) out.add(p)
+        }
+        return out
+    }
+
+    /** The LINKED row's text, e.g. "Google, Apple". */
+    fun linkedLine(providers: List<String>): String = providers.mapNotNull { providerLabel(it) }.joinToString(", ")
+
+    /** The providers this account could still add, Apple first. */
+    fun linkable(providers: List<String>): List<String> = listOf("apple.com", "google.com").filter { it !in providers }
+
+    sealed class LinkOutcome {
+        data class Linked(val idToken: String, val refreshToken: String, val expiresIn: Any?) : LinkOutcome()
+        data class Failed(val message: String) : LinkOutcome()
+    }
+
+    /**
+     * What a link call came back with. Success only when Firebase returned THIS uid (anything else keeps the old
+     * session). The provider-already-has-an-account codes become the "delete it first" line, everything else is generic.
+     */
+    fun linkOutcome(code: Int, body: String, provider: String, currentUid: String?): LinkOutcome {
+        val j = runCatching { JSONObject(body) }.getOrNull()
+        val err = when {
+            code != 200 -> j?.optJSONObject("error")?.optString("message").orEmpty()
+            // with returnIdpCredential, an already-linked credential can come back as 200 plus errorMessage
+            else -> j?.optString("errorMessage").orEmpty()
+        }
+        if (code != 200 || err.isNotEmpty()) return LinkOutcome.Failed(linkError(err, provider))
+        val local = j?.optString("localId").orEmpty()
+        val tok = j?.optString("idToken").orEmpty()
+        if (currentUid.isNullOrEmpty() || local != currentUid || tok.isEmpty()) return LinkOutcome.Failed(LINK_FAILED)
+        return LinkOutcome.Linked(tok, j?.optString("refreshToken").orEmpty(), j?.opt("expiresIn"))
+    }
+
+    /** Firebase's error code (e.g. "CREDENTIAL_ALREADY_IN_USE : ...") in plain words. */
+    fun linkError(serverMessage: String, provider: String): String {
+        val code = serverMessage.substringBefore(':').trim()
+        val name = providerLabel(provider) ?: "That"
+        return if (code == "FEDERATED_USER_ID_ALREADY_LINKED" || code == "CREDENTIAL_ALREADY_IN_USE")
+            "That $name sign-in already has its own chat account. Delete it first (sign in with it, then Delete account on the sign-in screen), then link again."
+        else LINK_FAILED
+    }
+
+    /**
+     * Delete account's database cleanup: my name freed and my presence gone. Null without a chat name (signed in, name
+     * never picked), when only the Firebase account is deleted and nothing else is touched.
+     */
+    fun accountCleanup(uid: String, name: String?): Map<String, Any?>? {
+        if (name.isNullOrEmpty()) return null
+        val gone = LinkedHashMap<String, Any?>()
+        gone["users/$uid"] = null; gone["online/$uid"] = null; gone["typing/$uid"] = null
+        gone["handles/${handleKey(name)}"] = null
+        return gone
+    }
+
+    fun linkedNote(provider: String): String = "${providerLabel(provider) ?: "Account"} linked, either sign-in opens this chat name"
+
+    const val LINK_FAILED = "Could not link, try again"
+
     fun refreshBody(refreshToken: String): String = "grant_type=refresh_token&refresh_token=${enc(refreshToken)}"
 
     fun appleAuthorizeUrl(servicesId: String, redirect: String, rawNonce: String, state: String): String =
