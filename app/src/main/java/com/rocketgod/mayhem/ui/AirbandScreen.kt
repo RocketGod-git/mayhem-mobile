@@ -120,7 +120,8 @@ fun AirbandScreen(accent: Color) {
     var picking by remember { mutableStateOf(false) }
     var openRow by rememberSaveable { mutableStateOf("") }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
-    LaunchedEffect(Unit) { while (true) { delay(500); if (Apps.playing() == MayhemApp.AIRBAND) Airband.tick() } }
+    // the atlas arrived or changed: the airport list fills, and the nearest airport (or SCAN BAND's labels) follows
+    LaunchedEffect(atlas) { Airband.atlasReady() }
     val wf = waterfallOn(MayhemApp.AIRBAND, phoneDefault = false)
     val scan = view.airport == null
     val rows = airRows(s, scan)

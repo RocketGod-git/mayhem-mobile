@@ -98,8 +98,24 @@ fun airMhz(hz: Long): String {
     return String.format(java.util.Locale.US, "%.3f", v)
 }
 
+/** Whether a radio's widest span covers most (three quarters) of the band: it opens on SCAN BAND, not one airport. */
+fun airWide(rates: List<Int>): Boolean = rates.isNotEmpty() && 2 * airSpanHalf(rates.max()) >= 0.75 * (AIR_HI - AIR_LO + AIR_STEP)
+
+/** An airport channel type as a row names it: A/D (approach and departure) is APP/DEP, else its first word. */
+fun airTypeName(type: String): String = if (type == "A/D") "APP/DEP" else type.split(' ')[0]
+
 /** The name a channel goes by at its airport: "KLAX TWR", or "" (then the frequency alone). */
-fun airName(a: AtlasAir?): String = if (a == null) "" else listOf(a.icao, (if (a.type == "A/D") "APP/DEP" else a.type.split(' ').first())).filter { it.isNotEmpty() }.joinToString(" ")
+fun airName(a: AtlasAir?): String = if (a == null) "" else "${a.icao} ${airTypeName(a.type)}"
+
+/**
+ * SCAN BAND's labels: each frequency named for the nearest airport that uses it ("KBUR TWR"), from the airports
+ * within reach nearest first. A frequency no airport uses has no label (the row shows the frequency alone).
+ */
+fun airScanLabels(aps: List<com.rocketgod.mayhem.core.atlas.AtlasAirport>): Map<Long, String> {
+    val out = LinkedHashMap<Long, String>()
+    for (a in aps) for (c in a.freqs) if (c.hz !in out) out[c.hz] = "${a.icao} ${airTypeName(c.type)}"
+    return out
+}
 /** The label a channel goes by: "KLAX TWR 133.900", or the frequency. */
 fun airLabel(hz: Long, name: String): String = if (name.isNotEmpty()) "$name ${airMhz(hz)}" else airMhz(hz)
 

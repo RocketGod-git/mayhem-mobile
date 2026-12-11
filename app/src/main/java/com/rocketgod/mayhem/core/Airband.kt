@@ -8,6 +8,8 @@ import com.rocketgod.mayhem.core.airband.RTL_AIR_RATES
 import com.rocketgod.mayhem.core.airband.airFit
 import com.rocketgod.mayhem.core.airband.airName
 import com.rocketgod.mayhem.core.airband.airScanCenter
+import com.rocketgod.mayhem.core.airband.airScanLabels
+import com.rocketgod.mayhem.core.airband.airWide
 import com.rocketgod.mayhem.core.airband.airScanList
 import com.rocketgod.mayhem.core.airband.uses833
 import com.rocketgod.mayhem.core.atlas.Atlas
@@ -53,8 +55,10 @@ object Airband {
     val audioOn: StateFlow<Boolean> = _audioOn.asStateFlow()
     private val _gain = MutableStateFlow(1.0)
     val gain: StateFlow<Double> = _gain.asStateFlow()
-    /** The airport picked (its id), [SCAN], or "" for the nearest. */
+    /** The airport picked by hand: its id, [SCAN], or "" (none: a wide radio scans the band, a narrow one opens the nearest). */
     @Volatile private var airportId = ""
+    /** The airport last opened, kept on the device: the next visit opens straight on it while the atlas loads. */
+    @Volatile private var lastAp: AtlasAirport? = null
     /** Where SCAN BAND was left on a radio whose span does not hold the band (0: not moved). */
     @Volatile private var scanCenter = 0L
 
@@ -68,12 +72,22 @@ object Airband {
             _gain.value = v.optDouble("gain", 1.0).takeIf { it.isFinite() && it > 0 } ?: 1.0
             val m = v.optJSONArray("mute") ?: JSONArray()
             _prefs.value = HpPrefs(mute = (0 until m.length()).map { m.optString(it) }, hold = if (_solo.value) v.optString("solo") else "")
+            lastAp = v.optJSONObject("ap")?.let { apFrom(it) }
         }
+    }
+    private fun apJson(a: AtlasAirport): JSONObject = JSONObject().put("ident", a.icao).put("name", a.name).put("lat", a.lat).put("lon", a.lon).put("km", a.km)
+        .put("chans", JSONArray(a.freqs.map { JSONObject().put("hz", it.hz).put("type", it.type).put("desc", it.desc) }))
+    private fun apFrom(o: JSONObject): AtlasAirport? {
+        val id = o.optString("ident"); val ch = o.optJSONArray("chans") ?: return null
+        if (id.isEmpty()) return null
+        val freqs = (0 until ch.length()).mapNotNull { k -> ch.optJSONObject(k)?.let { c -> c.optLong("hz").takeIf { it > 0 }?.let { com.rocketgod.mayhem.core.atlas.AtlasAir(it, id, o.optString("name"), c.optString("type"), c.optString("desc"), o.optDouble("lat"), o.optDouble("lon")) } } }
+        return if (freqs.isEmpty()) null else AtlasAirport(id, o.optString("name"), o.optDouble("lat"), o.optDouble("lon"), o.optDouble("km"), freqs)
     }
     private fun save() {
         val p = _prefs.value
         ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString(K_STATE, JSONObject().put("airport", airportId).put("scanCenter", scanCenter)
-            .put("mode", if (_solo.value) "solo" else "mix").put("solo", p.hold).put("on", _audioOn.value).put("gain", _gain.value).put("mute", JSONArray(p.mute)).toString())?.apply()
+            .put("mode", if (_solo.value) "solo" else "mix").put("solo", p.hold).put("on", _audioOn.value).put("gain", _gain.value).put("mute", JSONArray(p.mute))
+            .put("ap", lastAp?.let { apJson(it) }).toString())?.apply()
     }
     private fun push() {
         engine.setPrefs(_prefs.value)
@@ -90,32 +104,43 @@ object Airband {
         val all = if (Radio.kind.value == Radio.Kind.RTLSDR) RTL_AIR_RATES else HACKRF_AIR_RATES
         return all.filter { Radio.canSample(Radio.limits, it) }.ifEmpty { listOf(2_000_000) }
     }
+    private val eu: Boolean get() = uses833(runCatching { java.util.TimeZone.getDefault().id }.getOrDefault(""))
 
-    /** The airport id kept: [SCAN], an airport's, or "" (the nearest, when there is one). */
+    /** The airport id picked by hand: [SCAN], an airport's, or "" (none). */
     fun picked(): String = airportId
-    /** Tunes to an airport (its id, [SCAN] for the band, "" for the nearest) and watches its channels. */
-    fun pick(id: String) {
-        val list = airports()
-        val a = when (id) { SCAN -> null; "" -> list.firstOrNull(); else -> list.firstOrNull { it.icao == id } ?: list.firstOrNull() }
-        airportId = if (id == SCAN) SCAN else a?.icao ?: ""
-        save()
-        apply(a)
+    /** A pick in the AIRPORT list (an id, or [SCAN]): remembered, and it wins until SCAN BAND is picked again. */
+    fun pick(id: String) { airportId = id; save(); apply() }
+
+    /**
+     * The airport to open: none for SCAN BAND (picked by hand, or by default on a radio whose span covers most of the
+     * band), else the one picked by hand, else the nearest ([kept]: the last one opened, while the atlas loads).
+     */
+    private fun target(aps: List<AtlasAirport>, kept: AtlasAirport?): AtlasAirport? {
+        if (airportId == SCAN || (airportId.isEmpty() && airWide(rates()))) return null
+        return aps.firstOrNull { it.icao == airportId } ?: aps.firstOrNull() ?: kept
     }
 
-    private fun apply(a: AtlasAirport?) {
+    /** Tunes and sets up the receiver for the airport picked (or SCAN BAND). */
+    private fun apply() {
+        val aps = airports()
+        // with the atlas not read yet, the airport last opened (when it is still the one wanted) opens at once, so the
+        // span is set once: no SCAN BAND first and the airport's span a moment later
+        val la = lastAp
+        val kept = if (Atlas.data.value.empty && la != null && (airportId.isEmpty() || airportId == la.icao)) la else null
         val rates = rates()
+        val a = target(aps, kept)
+        if (a != null && a != lastAp) { lastAp = a; save() }
         if (a != null) {
-            val fit = airFit(a.freqs.map { it.hz }, rates)
-            if (fit.covered.isNotEmpty()) {
-                val byHz = a.freqs.distinctBy { it.hz }.associateBy { it.hz }
-                _view.value = View(a, fit, fit.missing.size)
-                go(fit.centerHz, fit.rate, fit.covered.map { it to airName(byHz[it]) }, false)
-                return
-            }
+            val chans = a.freqs.distinctBy { it.hz }
+            val fit = airFit(chans.map { it.hz }, rates)
+            _view.value = View(a, fit, fit.missing.size)
+            go(fit.centerHz, fit.rate, chans.map { it.hz to airName(it) }, false)
+            return
         }
         val rate = rates.max(); val center = airScanCenter(rate, scanCenter)
         _view.value = View(null, AirFit(rate, center, emptyList(), emptyList()), 0)
-        go(center, rate, airScanList(uses833(runCatching { java.util.TimeZone.getDefault().id }.getOrDefault(""))).map { it to "" }, true)
+        val labels = airScanLabels(aps)
+        go(center, rate, airScanList(eu).map { it to (labels[it] ?: "") }, true)
     }
     private fun go(center: Long, rate: Int, chans: List<Pair<Long, String>>, scan: Boolean) {
         engine.setChannels(chans, scan)
@@ -133,16 +158,24 @@ object Airband {
         if (_view.value.airport == null) { scanCenter = hz; save() }
     }
 
-    /** The app opened: the radio on the airport (or the band), the prefs, the audio. */
+    /** The app opened: straight to the final span (the airport, the one kept while the atlas loads, or the band). */
     fun open() {
-        pick(if (airportId == SCAN) SCAN else airportId)
+        apply()
         val f = _view.value.fit
         SdrEngine.configure(SdrEngine.Mode.NONE, f?.centerHz ?: engine.centerHz, f?.rate ?: rates().max(), 32, 40, true, engine)
         push()
     }
-    /** Every half second while the screen is up: the nearest airport is taken once the atlas has come in. */
-    fun tick() {
-        if (_view.value.airport == null && airportId != SCAN && airports().isNotEmpty()) pick(airportId)
+    /**
+     * The atlas arrived (or changed): SCAN BAND staying SCAN BAND only takes the new labels, the same airport with the
+     * same channels keeps its span, and anything else opens anew.
+     */
+    fun atlasReady() {
+        if (Apps.playing() != MayhemApp.AIRBAND) return
+        val aps = airports(); val want = target(aps, null); val cur = _view.value.airport
+        if (want == null && cur == null) { engine.setLabels(airScanLabels(aps)); return }
+        fun chans(a: AtlasAirport?) = a?.freqs?.map { it.hz }?.distinct()?.joinToString(",") ?: ""
+        if (want?.icao != cur?.icao || chans(want) != chans(cur)) apply()
+        else if (want != null) { _view.value = _view.value.copy(airport = want); lastAp = want; save() }
     }
 
     fun mute(key: String) {
