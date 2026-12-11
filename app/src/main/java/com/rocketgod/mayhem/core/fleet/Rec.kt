@@ -17,6 +17,8 @@ data class RecRow(
     val hz: Long, val tg: Int, val group: Boolean, val tgName: String, val unit: Int, val unitAlias: String, val emergency: Boolean, val encrypted: Boolean,
     /** The .wav file's name, or "" when the call has no audio. */
     val audio: String, val audioMs: Long, val bytes: Long,
+    /** The agency of the call's system at the time of the call ("" none known). */
+    val agency: String = "",
 ) {
     val lenMs: Long get() = max(0L, endMs - startMs)
     /** Why there is no audio: "ENCRYPTED" or "NO AUDIO", or "" when there is. */
@@ -40,34 +42,34 @@ object DispatchRecs {
      * The row for a call that ended, with the system's label, the talkgroup's name at the time (group calls only) and
      * the unit's alias (the call's own, else [unitAlias]). An encrypted call keeps no audio.
      */
-    fun row(c: CallRow, id: String, sysLabel: String, tgName: String, unitAlias: String, audio: String, audioMs: Long, bytes: Long): RecRow {
+    fun row(c: CallRow, id: String, sysLabel: String, tgName: String, unitAlias: String, audio: String, audioMs: Long, bytes: Long, agency: String = ""): RecRow {
         val has = audio.isNotEmpty() && audioMs > 0 && !c.encrypted
         return RecRow(id, c.startMs, if (c.endMs > 0) c.endMs else c.lastMs, c.proto, c.tdma, c.sys, sysLabel, c.site, c.hz, c.tg, c.group, if (c.group) tgName else "",
-            c.src, c.alias.ifEmpty { unitAlias }, c.emergency, c.encrypted, if (has) audio else "", if (has) audioMs else 0, if (has) bytes else 0)
+            c.src, c.alias.ifEmpty { unitAlias }, c.emergency, c.encrypted, if (has) audio else "", if (has) audioMs else 0, if (has) bytes else 0, agency)
     }
 
     fun toJson(r: RecRow): JSONObject = JSONObject().put("id", r.id).put("startMs", r.startMs).put("endMs", r.endMs).put("lenMs", r.lenMs).put("proto", r.proto).put("tdma", r.tdma)
         .put("sys", r.sys).put("sysLabel", r.sysLabel).put("site", r.site).put("hz", r.hz).put("tg", r.tg).put("group", r.group).put("tgName", r.tgName).put("unit", r.unit)
-        .put("unitAlias", r.unitAlias).put("emergency", r.emergency).put("encrypted", r.encrypted).put("audio", r.audio).put("audioMs", r.audioMs).put("bytes", r.bytes)
+        .put("unitAlias", r.unitAlias).put("emergency", r.emergency).put("encrypted", r.encrypted).put("audio", r.audio).put("audioMs", r.audioMs).put("bytes", r.bytes).put("agency", r.agency)
     fun fromJson(o: JSONObject): RecRow? {
         val id = o.optString("id"); if (id.isEmpty()) return null
         return RecRow(id, o.optLong("startMs"), o.optLong("endMs"), o.optString("proto"), o.optBoolean("tdma"), o.optString("sys"), o.optString("sysLabel"), o.optString("site"),
             o.optLong("hz"), o.optInt("tg"), o.optBoolean("group", true), o.optString("tgName"), o.optInt("unit"), o.optString("unitAlias"), o.optBoolean("emergency"),
-            o.optBoolean("encrypted"), o.optString("audio"), o.optLong("audioMs"), o.optLong("bytes"))
+            o.optBoolean("encrypted"), o.optString("audio"), o.optLong("audioMs"), o.optLong("bytes"), o.optString("agency"))
     }
     /** The rows of calls.jsonl, oldest first; lines that do not read are skipped. */
     fun parseRows(text: String): List<RecRow> = text.lineSequence().filter { it.isNotBlank() }.mapNotNull { l -> runCatching { fromJson(JSONObject(l)) }.getOrNull() }.toList()
 
     /** calls.csv's columns, in order (the same on every platform). */
     val CSV_HEADER = listOf("start_utc", "end_utc", "seconds", "protocol", "system", "system_key", "site", "frequency_hz", "talkgroup", "talkgroup_name",
-        "unit", "unit_alias", "emergency", "encrypted", "audio_file")
+        "unit", "unit_alias", "emergency", "encrypted", "audio_file", "agency")
     private fun q(v: String) = if (v.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"${v.replace("\"", "\"\"")}\"" else v
     /** One CSV line of a row: every field, "yes" or empty for the flags, the audio file as named in the zip. */
     fun csvLine(r: RecRow): String {
         val iso = ISO.get()!!
         return listOf(iso.format(java.util.Date(r.startMs)), iso.format(java.util.Date(r.endMs)), String.format(java.util.Locale.US, "%.1f", r.lenMs / 1000.0),
             if (r.proto == "P25" && r.tdma) "P25 PHASE 2" else r.proto, r.sysLabel, r.sys, r.site, if (r.hz != 0L) "${r.hz}" else "", if (r.tg != 0) "${r.tg}" else "", r.tgName,
-            if (r.unit != 0) "${r.unit}" else "", r.unitAlias, if (r.emergency) "yes" else "", if (r.encrypted) "yes" else "", r.audio).joinToString(",") { q(it) }
+            if (r.unit != 0) "${r.unit}" else "", r.unitAlias, if (r.emergency) "yes" else "", if (r.encrypted) "yes" else "", r.audio, r.agency).joinToString(",") { q(it) }
     }
     /** Every row as CSV, oldest first, with its header. */
     fun csv(rows: List<RecRow>): String {

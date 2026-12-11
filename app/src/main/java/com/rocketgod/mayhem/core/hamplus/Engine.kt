@@ -163,6 +163,8 @@ interface WatchPlan {
     /** The name in log lines. */
     val name: String
     val raster: Long
+    /** The raster as an exact step (Hz): Airband's 8.33 kHz raster (25 000 / 3) is not a whole number. */
+    val rasterHz: Double get() = raster.toDouble()
     /** Whether a raster point may open a channel. */
     fun inPlan(hz: Long): Boolean
     /** The FFT size for a sample rate. */
@@ -464,6 +466,8 @@ abstract class ChannelWatch<P : WatchProbe>(
     private var outBuf = FloatArray(96_000); private var outLen = 0; private var mix = FloatArray(0)
     private var replay: Replay? = null
     var playing: List<String> = emptyList(); private set
+    /** How loud one of the channels heard is in the mix: [rank] in keyup order (the newest last) of [of]. Even here. */
+    protected open fun mixGain(rank: Int, of: Int): Double = 1.0
 
     init { tracker = trackerOf?.invoke { nowMs() } ?: HamTracker { nowMs() } }
 
@@ -489,7 +493,7 @@ abstract class ChannelWatch<P : WatchProbe>(
     }
 
     protected open fun layout() {
-        val half = plan.spanHalf(rate); val R = plan.raster
+        val half = plan.spanHalf(rate); val R = plan.rasterHz
         val f = ceil((centerHz - half) / R).toLong(); val l = floor((centerHz + half) / R).toLong()
         first = f; count = max(0, (l - f + 1).toInt())
         // only the plan's bands open channels: a span reaching past a band's edge leaves the rest alone
@@ -499,7 +503,8 @@ abstract class ChannelWatch<P : WatchProbe>(
         tracker.setSpan(centerHz - half, centerHz + half)
     }
 
-    protected fun hzOf(k: Int): Long = (first + k) * plan.raster
+    /** Raster points land on the hertz (an 8.33 kHz raster is not a whole number). */
+    protected fun hzOf(k: Int): Long = Math.round((first + k) * plan.rasterHz)
 
     /** Debug builds: every buffer in, as it came (the hpiq hook records the air for a fixture). */
     @Volatile var iqTap: ((ByteArray, Int, Int, Long) -> Unit)? = null
@@ -849,7 +854,8 @@ abstract class ChannelWatch<P : WatchProbe>(
             }
             if (hear && p.out48 > 0) {
                 if (mix.size < p.out48) mix = mix.copyOf(2 * p.out48)
-                if (voices == 0) { System.arraycopy(p.a48, 0, mix, 0, p.out48); m = p.out48 } else for (i in 0 until min(m, p.out48)) mix[i] += p.a48[i]
+                val gv = mixGain(listen.indexOf(o), listen.size).toFloat()
+                if (voices == 0) { for (i in 0 until p.out48) mix[i] = p.a48[i] * gv; m = p.out48 } else for (i in 0 until min(m, p.out48)) mix[i] += p.a48[i] * gv
                 voices++
             }
         }

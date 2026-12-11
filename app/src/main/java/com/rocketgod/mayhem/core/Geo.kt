@@ -63,6 +63,7 @@ object Geo {
         val first = _fix.value == null
         _fix.value = l.latitude to l.longitude
         saveLastPos(l.latitude to l.longitude)
+        com.rocketgod.mayhem.core.atlas.Atlas.update(l.latitude to l.longitude)
         if (first) Diag.log("GPS reference %.3f,%.3f for single-frame CPR".format(l.latitude, l.longitude))
         countryFor(l)
     }

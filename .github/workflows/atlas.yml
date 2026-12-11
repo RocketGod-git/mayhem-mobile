@@ -1,0 +1,88 @@
+name: Agency Atlas
+
+# Weekly rebuild of the Agency Atlas (FCC ULS, ISED TAFL, ACMA RRL, OurAirports) served at
+# https://rocketgod.dev/mayhem-mobile/atlas/v1/ .
+#
+# 1. Builds the tiles with tools/atlas/build.mjs.
+# 2. Keeps the result as atlas-v1.tar.gz on the "atlas" GitHub release (never marked Latest, so the app's
+#    update check and the rolling "latest" release are untouched). release.yml pulls this asset into every
+#    web deploy, because that deploy replaces gh-pages wholesale.
+# 3. Swaps only the atlas/ folder of the live gh-pages tree. The app files are copied as they are. The push uses a
+#    lease on the gh-pages commit it started from, so if an app deploy lands meanwhile this push fails instead of
+#    rolling the app back (that deploy already carries the newest atlas from step 2).
+on:
+  schedule:
+    - cron: '30 7 * * 1'   # Mondays 07:30 UTC, after the FCC Sunday weekly files
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: atlas
+  cancel-in-progress: false
+
+jobs:
+  atlas:
+    name: Build Agency Atlas → release asset + gh-pages/atlas
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Build tiles
+        run: node tools/atlas/build.mjs --raw "$RUNNER_TEMP/atlas-raw" --out "$RUNNER_TEMP/atlas/v1" --refresh
+
+      - name: Check the build before publishing it
+        run: |
+          set -e
+          OUT="$RUNNER_TEMP/atlas/v1"
+          N=$(node -e "console.log(require(process.argv[1]).tiles.length)" "$OUT/index.json")
+          echo "tiles: $N"; du -sh "$OUT"
+          # a source that failed to download shows up as a big drop in tiles or a missing reference tile
+          [ "$N" -gt 4000 ] || { echo "::error::only $N tiles, not publishing"; exit 1; }
+          for k in 34_-119 43_-80 -34_151 33_-119; do
+            [ -s "$OUT/$k.json" ] || { echo "::error::missing reference tile $k"; exit 1; }
+          done
+
+      - name: Store as the "atlas" release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          tar -czf atlas-v1.tar.gz -C "$RUNNER_TEMP/atlas" v1
+          ls -la atlas-v1.tar.gz
+          if ! gh release view atlas >/dev/null 2>&1; then
+            gh release create atlas --title "Agency Atlas data" --latest=false --prerelease \
+              --notes "Agency Atlas tiles, rebuilt weekly by atlas.yml. Served at https://rocketgod.dev/mayhem-mobile/atlas/v1/"
+          fi
+          gh release upload atlas atlas-v1.tar.gz --clobber
+
+      - name: Swap gh-pages/atlas, keep the app as it is
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_AUTHOR_NAME: RocketGod
+          GIT_AUTHOR_EMAIL: 57732082+RocketGod-git@users.noreply.github.com
+          GIT_COMMITTER_NAME: RocketGod
+          GIT_COMMITTER_EMAIL: 57732082+RocketGod-git@users.noreply.github.com
+        run: |
+          set -e
+          URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if ! git clone --depth 1 --branch gh-pages "$URL" pages; then
+            echo "no gh-pages branch yet, the next app deploy adds the atlas"; exit 0
+          fi
+          cd pages
+          BASE=$(git rev-parse HEAD)
+          LAST=$(git log -1 --format=%s); LAST="${LAST%% + atlas*}"
+          rm -rf atlas/v1
+          mkdir -p atlas
+          tar -xzf ../atlas-v1.tar.gz -C atlas
+          # one commit, like release.yml (force_orphan), so gh-pages never piles up weekly copies of the tiles
+          git checkout -q --orphan atlas-next
+          git add -A
+          git commit -q -m "${LAST} + atlas $(date -u +%Y-%m-%d)"
+          git push --force-with-lease="gh-pages:${BASE}" origin atlas-next:gh-pages

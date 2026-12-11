@@ -4,6 +4,8 @@ import com.rocketgod.mayhem.core.hamplus.ChannelWatch
 import com.rocketgod.mayhem.core.hamplus.HamTracker
 import com.rocketgod.mayhem.core.hamplus.HpSnap
 import com.rocketgod.mayhem.core.hamplus.HpTxRow
+import com.rocketgod.mayhem.core.hamplus.PlanInfo
+import com.rocketgod.mayhem.core.hamplus.TrackerPlan
 import com.rocketgod.mayhem.core.hamplus.STEADY_SHOW_MS
 import com.rocketgod.mayhem.core.hamplus.TxRec
 import com.rocketgod.mayhem.core.hamplus.WatchOpen
@@ -20,6 +22,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 /*
@@ -87,20 +90,57 @@ private const val V_DROP = 3
 /** A bin's noise floor follows a drop at once and a rise slowly (a measurement's share), about 20 s. */
 private const val FLOOR_DOWN = 0.3
 private const val FLOOR_UP = 0.005
-private const val HALF_HZ = 4_000.0
 private const val GUARD_HZ = 300.0
 
-val CB_PLAN: WatchPlan = object : WatchPlan {
-    override val name = "CB Radio"
-    override val raster = CB_RASTER
-    override fun inPlan(hz: Long) = cbChannel(hz) > 0
-    // fine enough that a carrier sits in a bin or two and the voice beside it in others
-    override fun nfft(rate: Int) = 1 shl max(12, min(14, ceil(log2(rate / 250.0)).toInt()))
-    override fun spanHalf(rate: Int) = min(rate * 0.44 - 6_250, 400_000.0)
-    override val peakSteps = 0
-    override val clearSteps = 1
-    override val snap = false
+/**
+ * The channels a [CbEngine] watches and how: CB's 40 (each in the mode measured on it), or Airband's (an airport's
+ * channels or the whole band, AM only). Every channel lands on [raster]; each is measured [halfHz] either side and its
+ * demodulator filters at [cutHz]; the span heard is at most [maxHalf] either side of the center. [mode] is the one
+ * mode every channel is demodulated in (null: measured per channel). The channels can change ([CbEngine.setChannels]).
+ */
+class CbBand(
+    val name: String, channels: List<Long>, @Volatile var raster: Long, @Volatile var halfHz: Double = 4_000.0, val cutHz: Double = 4_500.0,
+    val maxHalf: Double = 400_000.0, val mode: CbMode? = null,
+    private val infoOf: (Long) -> PlanInfo, private val rowOf: (Long) -> String,
+    /** A channel this much weaker than an open neighbor this near is its splatter (Hz). */
+    val splatterHz: Long = 20_000,
+) {
+    @Volatile var channels: List<Long> = channels; internal set
+    /** The raster as an exact step (Hz): 25 000 / 3 for Airband's 8.33 kHz channels, else [raster]. */
+    @Volatile var rasterHz: Double = raster.toDouble()
+    private class Index(list: List<Long>) {
+        val order = list.indices.sortedBy { list[it] }.toIntArray(); val hz = LongArray(order.size) { list[order[it]] }
+    }
+    @Volatile private var index = Index(channels)
+    internal fun set(list: List<Long>) { index = Index(list); channels = list }
+    /** The channel at [hz] (within 1 kHz), as its number from 1 in [channels], or 0. */
+    fun chanOf(hz: Long): Int {
+        val x = index; val a = x.hz; var lo = 0; var hi = a.size
+        while (lo < hi) { val m = (lo + hi) ushr 1; if (a[m] < hz - 999) lo = m + 1 else hi = m }
+        if (lo >= a.size || abs(a[lo] - hz) >= 1_000) return 0
+        return x.order[lo] + 1
+    }
+    val plan: WatchPlan = object : WatchPlan {
+        override val name = this@CbBand.name
+        override val raster: Long get() = this@CbBand.raster
+        override val rasterHz: Double get() = this@CbBand.rasterHz
+        override fun inPlan(hz: Long) = chanOf(hz) > 0
+        // fine enough that a carrier sits in a bin or two and the voice beside it in others
+        override fun nfft(rate: Int) = 1 shl max(12, min(14, ceil(log2(rate / 250.0)).toInt()))
+        override fun spanHalf(rate: Int) = min(rate * 0.44 - 6_250, maxHalf)
+        override val peakSteps = 0
+        override val clearSteps = 1
+        override val snap = false
+    }
+    val trackerPlan: TrackerPlan = object : TrackerPlan {
+        override fun info(hz: Long): PlanInfo = infoOf(hz)
+        override fun heatRow(hz: Long): String = rowOf(hz)
+    }
 }
+
+/** CB's 40 channels, each in the mode measured on it. */
+fun cbBand(): CbBand = CbBand("CB Radio", CB_CHANNELS, CB_RASTER, infoOf = { cbPlanInfo(it) }, rowOf = { val ch = cbChannel(it); if (ch != 0) "CH$ch" else "" })
+val CB_PLAN: WatchPlan = cbBand().plan
 
 /** What the CB screen knows about a channel beyond the tracker's tile. */
 data class CbChan(
@@ -128,11 +168,20 @@ private class ChanState {
     var lineDb = 0; var lineSince = 0.0; var lineLast = 0.0; var noVoiceMs = Double.NEGATIVE_INFINITY; var seen = 0.0; var total = 0.0; var lastT = 0.0; var over = 0; var mode = CbMode.AM
 }
 
-class CbEngine(
+open class CbEngine(
     clock: () -> Double = { System.currentTimeMillis().toDouble() },
     perf: () -> Double = { System.nanoTime() / 1e6 },
-) : ChannelWatch<CbProbe>(CB_PLAN, clock, perf, { now -> HamTracker(CB_TRACKER_PLAN, now) }) {
-    private val st = List(CB_CHANNELS.size) { ChanState() }
+    /** The channels watched: CB's 40 unless told otherwise (Airband). */
+    val band: CbBand = cbBand(),
+) : ChannelWatch<CbProbe>(band.plan, clock, perf, { now -> HamTracker(band.trackerPlan, now) }) {
+    private var st = List(band.channels.size) { ChanState() }
+    private val chans: List<Long> get() = band.channels
+    private fun chanOf(hz: Long) = band.chanOf(hz)
+    /** In a mix of two or more, how loud the talkers before the newest are (Airband: a little lower; CB: even). */
+    @Volatile var olderGain = 1.0
+    override fun mixGain(rank: Int, of: Int): Double = if (of > 1 && rank < of - 1) olderGain else 1.0
+    /** Frequencies whose bins only measure the span's noise (none on CB): a short list of channels is not noise enough. */
+    @Volatile var noiseRefs: List<Long> = emptyList()
     var cbPrefs = CbPrefs(); private set
     private val txMode = LinkedHashMap<Int, CbMode>()
     private val confirmed = HashSet<Int>()
@@ -144,6 +193,18 @@ class CbEngine(
     var dropped = 0; private set
     private val peakLevel = HashMap<Int, Double>(); private val goneMs = HashMap<Int, Double>()
     private var binHz = 0.0
+
+    /**
+     * Watches [list] from now (Airband: another airport, or the whole band): what was open closes, and every channel's
+     * measurement starts over.
+     */
+    open fun setChannels(list: List<Long>) {
+        synchronized(lock) {
+            endAll(); band.set(list); st = List(list.size) { ChanState() }; binHz = 0.0
+            for (s in st) s.mode = band.mode ?: CbMode.AM
+            if (rate != 0) layout()
+        }
+    }
 
     init {
         centerHz = CB_CENTER
@@ -169,13 +230,13 @@ class CbEngine(
     fun setCbPrefs(p: CbPrefs) {
         synchronized(lock) {
             cbPrefs = p
-            for (o in opens.values) { val pr = o.probe ?: continue; pr.manual = p.modes[o.tileKey]; pr.clarHz = (p.clar[o.tileKey] ?: 0).toDouble() }
+            for (o in opens.values) { val pr = o.probe ?: continue; pr.manual = band.mode ?: p.modes[o.tileKey]; pr.clarHz = (p.clar[o.tileKey] ?: 0).toDouble() }
         }
     }
 
     override fun makeProbe(hz: Long, key: String): CbProbe {
-        val p = CbProbe(rate.toDouble(), (hz - centerHz).toDouble()); val ch = cbChannel(hz)
-        p.manual = cbPrefs.modes[key]; p.clarHz = (cbPrefs.clar[key] ?: 0).toDouble()
+        val p = CbProbe(rate.toDouble(), (hz - centerHz).toDouble(), band.cutHz); val ch = chanOf(hz)
+        p.manual = band.mode ?: cbPrefs.modes[key]; p.clarHz = (cbPrefs.clar[key] ?: 0).toDouble()
         if (ch != 0) { p.guess = st[ch - 1].mode; p.noiseRatio = noiseOf(ch - 1); p.noiseVarIn = noiseVarIn; p.setNotches(birdies(ch - 1)) }
         return p
     }
@@ -202,21 +263,26 @@ class CbEngine(
     private fun noiseOf(i: Int): Double = 1 / max(1e-3, 10.0.pow(st[i].totDb / 10))
 
     override fun gate(now: Double, pdb: DoubleArray, binHz: Double) {
-        val n = nfft; val w = max(2, (HALF_HZ / binHz).roundToInt()); val g = max(1, (GUARD_HZ / binHz).roundToInt()); val nb = 2 * w + 1
+        val n = nfft; val w = max(2, (band.halfHz / binHz).roundToInt()); val g = max(1, (GUARD_HZ / binHz).roundToInt()); val nb = 2 * w + 1
         if (binHz != this.binHz) { this.binHz = binHz; for (s in st) { s.hist = ArrayList(); s.mem = DoubleArray(nb); s.run = IntArray(nb); s.fl = FloatArray(nb); s.v = ArrayList() } }
         val half = plan.spanHalf(rate)
         // the raw bins of every channel heard, and the span's noise a bin: their quietest quarter
-        val raw: List<FloatArray?> = CB_CHANNELS.map { hz ->
+        val chans = chans
+        if (st.size != chans.size) return
+        fun cut(hz: Long): FloatArray? =
             if (abs(hz - centerHz) > half) null
             else {
                 val c = ((hz - centerHz) / binHz).roundToInt() + n / 2
                 FloatArray(nb) { b -> pdb[max(0, min(n - 1, c - w + b))].toFloat() }
             }
-        }
+        val raw: List<FloatArray?> = chans.map { cut(it) }
+        val refs = noiseRefs.mapNotNull { cut(it) }
         var total = 0; for (r in raw) if (r != null) total += nb
         if (total == 0) return
+        total += refs.size * nb
         val all = FloatArray(total); var ai = 0
         for (r in raw) if (r != null) for (b in 0 until nb) all[ai++] = r[b]
+        for (r in refs) for (b in 0 until nb) all[ai++] = r[b]
         val nbin = quietQuarter(all, all.size).toDouble().let { if (it == 0.0) 1e-12 else it }
         // the span's noise a sample, for the demodulators: a Hann-windowed bin holds the noise variance times 0.375 N
         noiseVarIn = nbin / (0.375 * n)
@@ -300,7 +366,7 @@ class CbEngine(
         for (o in opens.values.toList()) {
             // an opening that found every demodulator busy gets one as soon as one is free, and its check starts then
             if (o.probe == null && probes() < cap) { attach(o, now); o.cut = false; checkFrom[o.id] = now }
-            val i = cbChannel(o.hz) - 1; val s = st[i]; val p = o.probe
+            val i = chanOf(o.hz) - 1; if (i < 0) { close(o, now); continue }; val s = st[i]; val p = o.probe
             // a voice is AM, FM or sideband to the demodulator: something that moves the spectrum but measures as none of
             // them in its first seconds (a burst of noise from a nearby device) is dropped, not logged, and the channel is
             // held shut a while
@@ -327,10 +393,10 @@ class CbEngine(
         // 20 kHz with its power [SPLATTER_DB] over this one's)
         for (i in st.indices) {
             if (st[i].over < 4 || now < warmUntil || now - st[i].noVoiceMs < CB_DROP_HOLD_MS) continue
-            val hz = CB_CHANNELS[i]
-            if (opens.values.any { it.hz == hz }) continue
-            if (opens.values.any { abs(it.hz - hz) <= 20_000 && st[cbChannel(it.hz) - 1].totDb - st[i].totDb > SPLATTER_DB }) continue
-            val k = ((hz.toDouble() / CB_RASTER).roundToInt() - first).toInt()
+            val hz = chans[i]
+            if (opens.values.any { chanOf(it.hz) == i + 1 }) continue
+            if (opens.values.any { abs(it.hz - hz) <= band.splatterHz && (st.getOrNull(chanOf(it.hz) - 1)?.totDb ?: -99.0) - st[i].totDb > SPLATTER_DB }) continue
+            val k = ((hz.toDouble() / band.rasterHz).roundToLong() - first).toInt()
             if (k < 0 || k >= count) continue
             openAt(k, now)
         }
@@ -345,9 +411,9 @@ class CbEngine(
         val p = o.probe; val hz = o.hz
         // the audio must carry a voice too: a carrier with nothing on it measures as AM all the same
         if (p == null || !o.talk || !p.readable()) return false
-        val m = p.measuredMode(); val own = st.getOrNull(cbChannel(hz) - 1)
+        val m = p.measuredMode(); val own = st.getOrNull(chanOf(hz) - 1)
         fun busy(f: Long): Boolean {
-            val ch = cbChannel(f); if (ch == 0) return false; val nn = st[ch - 1]
+            val ch = chanOf(f); if (ch == 0) return false; val nn = st[ch - 1]
             return opens.values.any { it.hz == f } || (own != null && nn.sigDb >= own.sigDb + SPLATTER_FACING_DB)
         }
         if (m == CbMode.USB && busy(hz + 10_000)) return false
@@ -358,7 +424,7 @@ class CbEngine(
     private fun carrierOnly(o: WatchOpen<CbProbe>): Boolean { val p = o.probe; return p != null && !o.talk && p.readable() }
     /** An opening that never measured as a voice: gone without a trace, and its channel held shut a while. */
     private fun drop(o: WatchOpen<CbProbe>, now: Double) {
-        val s = st.getOrNull(cbChannel(o.hz) - 1)
+        val s = st.getOrNull(chanOf(o.hz) - 1)
         opens.remove(o.id); forget(o)
         if (s != null) { s.v = ArrayList(); s.over = 0; s.noVoiceMs = now }
         dropped++
@@ -371,7 +437,7 @@ class CbEngine(
             // a steady carrier going is no dropped opening: the channel reopens on whatever comes next
             if (carrierOnly(o)) {
                 opens.remove(o.id); forget(o)
-                val s = st.getOrNull(cbChannel(o.hz) - 1); if (s != null) { s.v = ArrayList(); s.over = 0 }
+                val s = st.getOrNull(chanOf(o.hz) - 1); if (s != null) { s.v = ArrayList(); s.over = 0 }
                 return
             }
             drop(o, nowMs()); return
@@ -381,7 +447,7 @@ class CbEngine(
 
     override fun closed(o: WatchOpen<CbProbe>, t: TxRec) {
         peakLevel.remove(o.id); goneMs.remove(o.id); confirmed.remove(o.id); checkFrom.remove(o.id)
-        val i = cbChannel(o.hz) - 1
+        val i = chanOf(o.hz) - 1
         // the next transmission on the channel opens on its own voice, not on what is left of this one's
         if (i >= 0) { st[i].v = ArrayList(); st[i].over = 0 }
         val p = o.probe
@@ -399,9 +465,11 @@ class CbEngine(
     /** Each of the 40 channels as the screen shows it. */
     private fun chans(now: Double): List<CbChan> {
         val half = plan.spanHalf(rate)
-        return CB_CHANNELS.mapIndexed { i, hz ->
-            val s = st[i]; val key = chanKey(hz); val all = opens.values.filter { it.hz == hz }; val o = all.firstOrNull { it.talk }; val p = o?.probe
-            val manual = cbPrefs.modes[key]
+        val chans = chans; if (st.size != chans.size) return emptyList()
+        val byChan = opens.values.groupBy { chanOf(it.hz) }
+        return chans.mapIndexed { i, hz ->
+            val s = st[i]; val key = chanKey(hz); val all = byChan[i + 1].orEmpty(); val o = all.firstOrNull { it.talk }; val p = o?.probe
+            val manual = band.mode ?: cbPrefs.modes[key]
             // a steady line, or a carrier open with no voice heard on it (one that wanders shows no line)
             val quiet = if (o == null) all.firstOrNull { !it.talk && now - it.startMs >= STEADY_SHOW_MS } else null
             val steadyMs = if (s.lineSince != 0.0) now - s.lineSince else if (quiet != null) now - quiet.startMs else 0.0

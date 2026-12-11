@@ -55,3 +55,49 @@ object FleetBands {
         return best ?: w
     }
 }
+
+/**
+ * Ranges the listener added by hand: scanned alongside the built-in bands, pickable and droppable the same way, and
+ * never kept out for being a ham band (the listener chose them). Up to eight; a custom id is "C" plus its creation
+ * time, so it survives one being dropped. And ONE FREQ: one frequency pinned to one protocol. Twin of web main.ts.
+ */
+object FleetCustom {
+    const val MAX = 8
+    const val RANGE_ERR = "Check the numbers: low and high from 25 to 1300 MHz with high above low, at least 25 kHz apart, and up to eight ranges."
+    const val FORCE_ERR = "Enter a frequency from 25 to 1300 MHz, then pick a protocol."
+    /** The protocols a single frequency can be pinned to (internal class, chip label); "" is AUTO, back to the scan. */
+    val FORCE_PROTOS: List<Pair<String, String>> = listOf("" to "AUTO", "P25" to "P25", "P25 PHASE 2 TDMA" to "P25 P2", "DMR" to "DMR", "NXDN" to "NXDN", "TETRA" to "TETRA")
+    fun forceLabel(proto: String): String = FORCE_PROTOS.firstOrNull { it.first == proto }?.second ?: proto
+
+    /** A range's chip label, in whole MHz where it is whole, three places where it is not. */
+    fun rangeLabel(lo: Long, hi: Long): String {
+        fun mhz(hz: Long) = if (hz % 1_000_000L == 0L) "${hz / 1_000_000L}" else String.format(java.util.Locale.US, "%.3f", hz / 1e6)
+        return "${mhz(lo)}–${mhz(hi)}"
+    }
+    fun band(id: String, lo: Long, hi: Long): FleetBand { val l = rangeLabel(lo, hi); return FleetBand(id, "CUSTOM $l", lo, hi, l) }
+    /** Whether a new range may be added to [count] kept ones. */
+    fun rangeOk(lo: Long, hi: Long, count: Int): Boolean = lo >= 25_000_000L && hi <= 1_300_000_000L && hi - lo >= 25_000L && count < MAX
+    fun forceOk(hz: Long): Boolean = hz in 25_000_000L..1_300_000_000L
+    /** MHz typed ("420", "420,5") to Hz, or null. */
+    fun parseMhz(text: String): Long? {
+        val v = text.trim().replace(',', '.'); if (v.isEmpty()) return null
+        val d = v.toDoubleOrNull() ?: return null
+        return if (d.isFinite()) Math.round(d * 1e6) else null
+    }
+
+    /** As kept: [{"id","lo","hi"}]. */
+    fun toJson(list: List<FleetBand>): String = org.json.JSONArray(list.map { org.json.JSONObject().put("id", it.id).put("lo", it.lo).put("hi", it.hi) }).toString()
+    fun fromJson(text: String?): List<FleetBand> = runCatching {
+        val a = org.json.JSONArray(text ?: return emptyList())
+        (0 until a.length()).mapNotNull { i ->
+            val r = a.optJSONObject(i) ?: return@mapNotNull null
+            val id = r.optString("id"); val lo = Math.round(r.optDouble("lo")); val hi = Math.round(r.optDouble("hi"))
+            if (id.isEmpty() || lo <= 0 || hi <= lo) null else band(id, lo, hi)
+        }.take(MAX)
+    }.getOrDefault(emptyList())
+    fun forceToJson(f: ForceProto): String = org.json.JSONObject().put("hz", f.hz).put("proto", f.proto).toString()
+    fun forceFromJson(text: String?): ForceProto? = runCatching {
+        val o = org.json.JSONObject(text ?: return null); val hz = Math.round(o.optDouble("hz")); val p = o.optString("proto")
+        if (hz > 0 && p.isNotEmpty()) ForceProto(hz, p) else null
+    }.getOrNull()
+}

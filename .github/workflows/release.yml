@@ -148,6 +148,20 @@ jobs:
           head -c 300 site/precache.json; echo
           touch site/.nojekyll
 
+      # The Agency Atlas is rebuilt weekly by atlas.yml and kept as the "atlas" release asset. This deploy replaces
+      # gh-pages wholesale, so the newest atlas is put back here. It is added after precache.json is written, so the
+      # service worker never downloads the whole atlas. No asset yet: the site ships without it, as before.
+      - name: Add the Agency Atlas (site/atlas/v1)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release download atlas -R "$GITHUB_REPOSITORY" -p atlas-v1.tar.gz -D "$RUNNER_TEMP"; then
+            mkdir -p site/atlas && tar -xzf "$RUNNER_TEMP/atlas-v1.tar.gz" -C site/atlas
+            echo "atlas: $(ls site/atlas/v1 | wc -l) files, $(du -sh site/atlas | cut -f1)"
+          else
+            echo "atlas: no release asset yet, deploying without it"
+          fi
+
       # Publishes the site to the gh-pages branch. Pages source: Settings → Pages → "Deploy from a branch" →
       # gh-pages / (root). Custom domain: set `cname: mayhem.app` below once DNS points at GitHub Pages (README).
       - uses: peaceiris/actions-gh-pages@v4

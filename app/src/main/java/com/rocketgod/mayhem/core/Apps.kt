@@ -30,6 +30,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     PAGER("Pagers", "FLEX · POCSAG", "Receive"),
     LORA("Mesh", "Meshtastic · MeshCore · LoRaWAN", "Receive"),
     ADSB("Flights", "ADS-B · 1090 MHz", "Receive"),
+    AIRBAND("Airband", "every tower channel at once", "Receive"),
     UAT("Flight UAT", "UAT 978 · weather · small planes", "Receive"),
     ACARS("Flight Msgs", "ACARS · VDL2", "Receive"),
     // no tile or bar key of its own: the 136.975 band of Flight Messages (see barKey)
@@ -78,6 +79,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         PAGER -> "POCSAG · FLEX"
         LORA -> "LORA · MESHTASTIC · MESHCORE · LORAWAN"
         ADSB -> "ADS-B · MODE S · 1090 MHZ"
+        AIRBAND -> "AIRBAND · 118–137 MHZ · AM · EVERY CHANNEL IN THE SPAN"
         UAT -> "UAT · FIS-B · 978 MHZ"
         ACARS -> "ACARS · VHF AIRBAND"
         VDL2 -> "VDL MODE 2 · 136.975 MHZ"
@@ -296,13 +298,46 @@ object Apps {
         if (Radio.canSample(Radio.limits, want)) return want
         return if (Radio.canSample(Radio.limits, 2_400_000)) 2_400_000 else 2_000_000
     }
-    private fun fleetWindows() = com.rocketgod.mayhem.core.fleet.FleetProcessor.windows(_fleetBand.value, fleetRate())
+    /** The listener's own scan ranges (up to eight), scanned with the bands (web: fleetCustom). */
+    private val _fleetCustom = MutableStateFlow<List<com.rocketgod.mayhem.core.fleet.FleetBand>>(emptyList())
+    val fleetCustom: StateFlow<List<com.rocketgod.mayhem.core.fleet.FleetBand>> = _fleetCustom.asStateFlow()
+    /** ONE FREQ: one frequency pinned to one protocol, or null (web: fleetUi.force). */
+    private val _fleetForce = MutableStateFlow<com.rocketgod.mayhem.core.fleet.ForceProto?>(null)
+    val fleetForce: StateFlow<com.rocketgod.mayhem.core.fleet.ForceProto?> = _fleetForce.asStateFlow()
+    /** The built-in bands and the listener's ranges, in that order. */
+    fun fleetBandList(): List<com.rocketgod.mayhem.core.fleet.FleetBand> = com.rocketgod.mayhem.core.fleet.FleetProcessor.BANDS + _fleetCustom.value
+    /** One frequency pinned: that is the only window, so the scan holds there. */
+    fun fleetWindows(): List<com.rocketgod.mayhem.core.fleet.FleetProcessor.Window> {
+        val f = _fleetForce.value
+        if (f != null) return listOf(com.rocketgod.mayhem.core.fleet.FleetProcessor.Window("FORCE", f.hz))
+        return com.rocketgod.mayhem.core.fleet.FleetProcessor.windows(_fleetBand.value, fleetRate(), _fleetCustom.value)
+    }
     fun fleetPicked(): List<String> = _fleetBand.value.let { if (it == "AUTO") emptyList() else it.split(',') }
+    /** Adds or drops scan ranges: kept, a picked range that was dropped falls out of the selection, and the scan starts over. */
+    fun setFleetCustom(list: List<com.rocketgod.mayhem.core.fleet.FleetBand>) {
+        _fleetCustom.value = list.take(com.rocketgod.mayhem.core.fleet.FleetCustom.MAX)
+        runCatching { cellPrefs?.edit()?.putString("fleet.custom", com.rocketgod.mayhem.core.fleet.FleetCustom.toJson(_fleetCustom.value))?.apply() }
+        if (_fleetBand.value != "AUTO") {
+            val ids = fleetBandList().map { it.id }.toSet(); val keep = fleetPicked().filter { it in ids }
+            _fleetBand.value = if (keep.isEmpty()) "AUTO" else keep.joinToString(",")
+            runCatching { cellPrefs?.edit()?.putString("fleetBands", if (keep.isEmpty()) "" else _fleetBand.value)?.apply() }
+        }
+        if (playing() == MayhemApp.FLEET) Dispatch.rewindow(fleetWindows())
+    }
+    /** Pins one frequency to one protocol, or back to the scan with null. */
+    fun setFleetForce(f: com.rocketgod.mayhem.core.fleet.ForceProto?) {
+        _fleetForce.value = f
+        runCatching { cellPrefs?.edit()?.apply { if (f == null) remove("fleet.force") else putString("fleet.force", com.rocketgod.mayhem.core.fleet.FleetCustom.forceToJson(f)) }?.apply() }
+        Dispatch.forceChanged()
+        if (playing() == MayhemApp.FLEET) Dispatch.restart(fleetWindows())
+    }
     /** AUTO clears the picks; a band toggles in or out, in the bands' own order. Kept between visits. */
     fun setFleetBand(b: String) {
+        // tapping a band leaves the one-frequency pin and goes back to scanning
+        if (_fleetForce.value != null) { _fleetForce.value = null; runCatching { cellPrefs?.edit()?.remove("fleet.force")?.apply() }; Dispatch.forceChanged() }
         val picked = fleetPicked().toMutableSet()
         if (b == "AUTO") picked.clear() else if (!picked.remove(b)) picked.add(b)
-        val ids = com.rocketgod.mayhem.core.fleet.FleetProcessor.BANDS.map { it.id }.filter { it in picked }
+        val ids = fleetBandList().map { it.id }.filter { it in picked }
         _fleetBand.value = if (ids.isEmpty()) "AUTO" else ids.joinToString(",")
         runCatching { cellPrefs?.edit()?.putString("fleetBands", if (ids.isEmpty()) "" else _fleetBand.value)?.apply() }
         if (playing() == MayhemApp.FLEET) Dispatch.restart(fleetWindows())
@@ -495,7 +530,9 @@ object Apps {
         cellPrefs = ctx.getSharedPreferences("mayhem", Context.MODE_PRIVATE)
         val r = cellWantRegion()
         com.rocketgod.mayhem.core.cell.cellRegion = r; _cellRegion.value = r
-        val known = com.rocketgod.mayhem.core.fleet.FleetProcessor.BANDS.map { it.id }
+        _fleetCustom.value = com.rocketgod.mayhem.core.fleet.FleetCustom.fromJson(cellPrefs?.getString("fleet.custom", null))
+        _fleetForce.value = com.rocketgod.mayhem.core.fleet.FleetCustom.forceFromJson(cellPrefs?.getString("fleet.force", null))
+        val known = fleetBandList().map { it.id }
         val saved = cellPrefs?.getString("fleetBands", "").orEmpty().split(',').filter { it in known }
         _fleetBand.value = if (saved.isEmpty()) "AUTO" else saved.joinToString(",")
     }
@@ -721,6 +758,7 @@ object Apps {
             MayhemApp.FLEET -> startFleet()
             MayhemApp.HAMPLUS -> HamPlus.open()
             MayhemApp.CB -> Cb.open()
+            MayhemApp.AIRBAND -> Airband.open()
             MayhemApp.GMRS -> Gmrs.open()
             MayhemApp.CELL -> startCell()
             MayhemApp.ATSC -> com.rocketgod.mayhem.core.atsc.AtscApp.start()

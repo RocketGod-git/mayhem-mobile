@@ -80,14 +80,15 @@ object DispatchRec {
         val row = c.row()
         val chunks = if (c.pcmN > 0 && !c.encrypted) ArrayList(c.pcm) else null
         val name = if (row.group) TgNames.name(row.sys, row.tg) else ""
-        io.execute { save(row, chunks, name) }
+        val agency = runCatching { Dispatch.agencyName(row.sys, row.hz) }.getOrDefault("")
+        io.execute { save(row, chunks, name, agency) }
     }
 
     private fun full() {
         setOn(false)
         note("REC turned off, this device is out of storage space. Export and clear to make room.", stay = true)
     }
-    private fun save(c: CallRow, chunks: List<FloatArray>?, tgName: String) {
+    private fun save(c: CallRow, chunks: List<FloatArray>?, tgName: String, agency: String = "") {
         val d = dir ?: return
         d.mkdirs()
         val snap = Apps.fleet.snap.value
@@ -108,7 +109,7 @@ object DispatchRec {
                 return
             }
         }
-        val r = DispatchRecs.row(c, id, sysLabel, tgName, unitAlias, audio, audioMs, bytes)
+        val r = DispatchRecs.row(c, id, sysLabel, tgName, unitAlias, audio, audioMs, bytes, agency)
         val line = DispatchRecs.toJson(r).toString() + "\n"
         try {
             File(d, DispatchRecs.ROWS_FILE).appendText(line)

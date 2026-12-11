@@ -29,15 +29,18 @@ export interface RecRow {
   audio: string; bytes: number; audioMs: number;
   /** The WAV's CRC-32, worked out when it was kept, so an export never reads the audio twice. */
   crc?: number;
+  /** The agency the system was labeled with when the call ended ('' or absent when none: rows kept before agencies). */
+  agency?: string;
 }
 
 /** A call's row at the moment it ended, with what the page knows about it (system name, talkgroup name, unit alias). */
-export function recRow(c: CallRow, ctx: { system: string; tgName: string; unitAlias: string; audioMs: number; bytes: number }): RecRow {
+export function recRow(c: CallRow, ctx: { system: string; tgName: string; unitAlias: string; audioMs: number; bytes: number; agency?: string }): RecRow {
   const r: RecRow = {
     id: c.key, startMs: c.startMs, endMs: c.endMs || c.lastMs, ms: Math.max(0, (c.endMs || c.lastMs) - c.startMs), proto: c.proto, tdma: c.tdma,
     system: ctx.system, sys: c.sys, site: c.site, hz: c.hz, tg: c.tg, group: c.group, tgName: c.group ? ctx.tgName : '',
     unit: c.src, unitAlias: c.alias || ctx.unitAlias, emergency: c.emergency, encrypted: c.encrypted,
     audio: '', bytes: ctx.audioMs > 0 ? ctx.bytes : 0, audioMs: ctx.audioMs > 0 && !c.encrypted ? ctx.audioMs : 0,
+    agency: ctx.agency ?? '',
   };
   if (r.audioMs) r.audio = recWavName(r);
   else r.bytes = 0;
@@ -146,12 +149,12 @@ export function zipBytes(files: { name: string; data: Uint8Array; ms?: number }[
 /** A value for a CSV cell: quoted when it holds a comma, a quote or a line break. */
 const csvCell = (v: string | number) => { const t = String(v); return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
 /** calls.csv's columns, in order. */
-export const REC_CSV_HEAD = ['start_utc', 'end_utc', 'seconds', 'protocol', 'system', 'system_key', 'site', 'frequency_hz', 'talkgroup', 'talkgroup_name', 'unit', 'unit_alias', 'emergency', 'encrypted', 'audio_file'];
+export const REC_CSV_HEAD = ['start_utc', 'end_utc', 'seconds', 'protocol', 'system', 'system_key', 'site', 'frequency_hz', 'talkgroup', 'talkgroup_name', 'unit', 'unit_alias', 'emergency', 'encrypted', 'audio_file', 'agency'];
 /** Every row, oldest first, every field (yes or empty for the flags; the audio file as named in the ZIP). */
 export function recCsv(rows: RecRow[], fileOf: (r: RecRow) => string = r => r.audio): string {
   const out = [...rows].sort((a, b) => a.startMs - b.startMs).map(r => [new Date(r.startMs).toISOString(), new Date(r.endMs).toISOString(), (r.ms / 1000).toFixed(1),
     r.proto === 'P25' && r.tdma ? 'P25 PHASE 2' : r.proto, r.system, r.sys, r.site, r.hz || '', r.tg || '', r.tgName, r.unit || '', r.unitAlias,
-    r.emergency ? 'yes' : '', r.encrypted ? 'yes' : '', fileOf(r)].map(csvCell).join(','));
+    r.emergency ? 'yes' : '', r.encrypted ? 'yes' : '', fileOf(r), r.agency ?? ''].map(csvCell).join(','));
   return [REC_CSV_HEAD.join(','), ...out].join('\n') + '\n';
 }
 /** The export's file names: each row's WAV name, with -2, -3... where two calls share a second, talkgroup and unit. */

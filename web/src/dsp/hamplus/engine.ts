@@ -722,7 +722,9 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
       }
       if (hear && p.out48 > 0) {
         if (this.mix.length < p.out48) this.mix = new Float32Array(2 * p.out48);
-        if (voices === 0) { this.mix.set(p.a48.subarray(0, p.out48)); m = p.out48; } else for (let i = 0; i < Math.min(m, p.out48); i++) this.mix[i] += p.a48[i];
+        const w = this.mixGain(listen.indexOf(o), listen.length);
+        if (voices === 0) { if (w === 1) this.mix.set(p.a48.subarray(0, p.out48)); else for (let i = 0; i < p.out48; i++) this.mix[i] = p.a48[i] * w; m = p.out48; }
+        else for (let i = 0; i < Math.min(m, p.out48); i++) this.mix[i] += p.a48[i] * w;
         voices++;
       }
     }
@@ -742,6 +744,8 @@ export abstract class ChannelWatch<P extends WatchProbe> implements IqProcessor 
     const g = this.params.volume / Math.sqrt(voices);
     for (let i = 0; i < m; i++) this.out(this.mix[i] * g);
   }
+  /** How loud one of the channels heard is in the mix: [rank] in keyup order (the newest last) of [of]. Even here. */
+  protected mixGain(_rank: number, _of: number): number { return 1; }
   private out(v: number): void { this.outChunk[this.outLen++] = v > 1 ? 1 : v < -1 ? -1 : v; if (this.outLen >= this.outChunk.length) { this.sink(this.outChunk.slice()); this.outLen = 0; } }
 
   /** Replays: one transmission, the transmissions of a conversation, or the whole band from a moment on. */

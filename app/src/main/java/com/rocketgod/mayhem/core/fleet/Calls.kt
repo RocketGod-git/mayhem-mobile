@@ -22,7 +22,12 @@ data class TgPrefs(val mute: List<String> = emptyList(), val hold: String = "", 
                    /** Decrypt keys: TEA1 32-bit register (-1 none, else 0..2^32-1), NXDN 15-bit scrambler (-1 none), P25 ADP 5 key bytes (null none). */
                    val tea1Key: Long = -1, val nxdnKey: Int = -1, val adp: IntArray? = null,
                    /** P25 DES-OFB (ALGID 0x81): the 64-bit key (null none) and the key ID it is bound to (-1 = any key ID). */
-                   val des: Long? = null, val desKid: Int = -1)
+                   val des: Long? = null, val desKid: Int = -1,
+                   /** One frequency the listener pinned to one decoder (ONE FREQ), or null. */
+                   val force: ForceProto? = null)
+
+/** A single frequency the listener pinned to one decoder: [hz] the carrier, [proto] the protocol forced there. */
+data class ForceProto(val hz: Long, val proto: String)
 
 /** The DES-OFB IV: the first 8 octets of the message indicator, read from its hex. */
 private fun ivOf(miHex: String): IntArray { val o = IntArray(8); for (i in 0 until 8) o[i] = miHex.substring(i * 2, i * 2 + 2).toInt(16); return o }
@@ -498,7 +503,7 @@ class CallTracker(private val now: () -> Long) {
         }
     }
     fun setPrefs(p: TgPrefs) {
-        prefs = TgPrefs(p.mute.toList(), p.hold, p.prio.toList(), p.lock?.copy(), p.tea1Key, p.nxdnKey, p.adp, p.des, p.desKid)
+        prefs = TgPrefs(p.mute.toList(), p.hold, p.prio.toList(), p.lock?.copy(), p.tea1Key, p.nxdnKey, p.adp, p.des, p.desKid, p.force?.copy())
         for (c in calls) label(c)
         val cur = calls.firstOrNull { it.key == playing }
         if (cur != null && (cur.muted || cur.outside)) { playing = ""; onEnd?.invoke(cur) }

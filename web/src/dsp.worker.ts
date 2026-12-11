@@ -49,6 +49,7 @@ import { COMB_TOP_HZ, CombNotch } from './dsp/hfcomb.js';
 import { BandMonitor } from './dsp/ham/monitor.js';
 import { HamPlusEngine } from './dsp/hamplus/engine.js';
 import { CbEngine } from './dsp/cb/engine.js';
+import { AirbandEngine, type AirChanInfo } from './dsp/airband/engine.js';
 import { GmrsEngine } from './dsp/gmrs/engine.js';
 import { Classifier } from './dsp/ham/classify.js';
 import { VoiceDetector } from './dsp/voice.js';
@@ -237,6 +238,7 @@ const geoscan = new GeoscanDecoder(emit);
 const monitor = new BandMonitor(emit, toAudio);
 const hamplus = new HamPlusEngine(emit, toAudio);
 const cb = new CbEngine(emit, toAudio);
+const airband = new AirbandEngine(emit, toAudio);
 const gmrs = new GmrsEngine('gmrs', emit, toAudio), murs = new GmrsEngine('murs', emit, toAudio);
 const classifier = new Classifier();
 // digital decoders on the HAM audio; 'auto' runs the three audio modems together and shows whichever is making sense
@@ -555,10 +557,13 @@ self.onmessage = (e: MessageEvent) => {
     case 'monitorParams': monitor.set(m.params); break;
     case 'hamplus':
     case 'cb':
+    case 'airband':
     case 'gmrs': {
-      // Repeaters, CB and GMRS share the watcher and its commands; CB adds its modes and clarifiers, GMRS has a watcher a band
-      const w = m.type === 'cb' ? cb : m.type === 'gmrs' ? (m.band === 'murs' ? murs : gmrs) : hamplus, name = w.plan.name;
-      if (m.cmd === 'center') w.centerHz = m.hz as number;
+      // Repeaters, CB, Airband and GMRS share the watcher and its commands; CB adds its modes and clarifiers, Airband its
+      // channel list, GMRS has a watcher a band
+      const w = m.type === 'cb' ? cb : m.type === 'airband' ? airband : m.type === 'gmrs' ? (m.band === 'murs' ? murs : gmrs) : hamplus, name = w.plan.name;
+      if (m.cmd === 'chans') airband.setChannels(m.chans as AirChanInfo[], !!m.scan);
+      else if (m.cmd === 'center') w.centerHz = m.hz as number;
       else if (m.cmd === 'spurs') w.ownSpurStep = m.step as number;
       else if (m.cmd === 'params') w.setParams(m.params as Record<string, unknown>);
       else if (m.cmd === 'prefs') { w.setPrefs(m.prefs as never, m.labels as Record<string, string>); if (w === cb && m.cb) cb.setCbPrefs(m.cb as never); }
@@ -621,6 +626,7 @@ function makeProcessor(app: string, m: Record<string, unknown>): IqProcessor | n
     case 'monitor': return monitor;
     case 'hamplus': hamplus.centerHz = centreHz; return hamplus;
     case 'cb': cb.centerHz = centreHz; return cb;
+    case 'airband': airband.centerHz = centreHz; return airband;
     case 'gmrs': { const w = m.band === 'murs' ? murs : gmrs; w.centerHz = centreHz; return w; }
     default: return null;
   }

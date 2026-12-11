@@ -1725,7 +1725,23 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         }
         addLog(LogRow(now, c.hz, "DMR", x.name, "CC ${c.cc} · SHORT LC · ${x.name}${if (x.text.isNotEmpty()) " · ${x.text}" else ""}", "", true))
     }
+    /**
+     * The forced-frequency carrier: open the chosen decoder and let it set the class when it locks, rather than the
+     * auto-classifier guessing. P25 and DMR receivers are already open on every carrier, so forcing them only keeps the
+     * carrier from being relabeled analog or unknown; TETRA, NXDN and Phase 2 are opened here even off their usual gates.
+     */
+    private fun forceProto(c: Carrier, ch: Chan, proto: String) {
+        c.heardMs += 500
+        when (proto) {
+            "TETRA" -> if (ch.tetra == null) tetraOn(c, ch)
+            "NXDN" -> if (ch.nxdn == null) nxdnOn(c, ch)
+            "P25 PHASE 2 TDMA" -> if (ch.p2 == null) p2On(c, ch)
+        }
+    }
     private fun classify(c: Carrier, ch: Chan, now: Long) {
+        // the listener pinned one frequency to one protocol: the carrier there is read as that and never reclassed
+        val f = calls.prefs.force
+        if (f != null && abs(c.hz - f.hz) <= 12_500) { forceProto(c, ch, f.proto); return }
         if (c.tdma && ch.p2 == null) p2On(c, ch)
         val quiet = !(c.lastDecodeMs > 0 && now - c.lastDecodeMs < 15_000)
         if (!c.tdma && ch.tetra == null && c.cls != "TETRA" && now - ch.openedMs > 1_500 && quiet && tetraBand(c.hz)) tetraOn(c, ch)
@@ -2746,15 +2762,15 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         fun inHam(hz: Long): Boolean = FleetBands.inHamBand(hz, BANDS === FleetBands.NA)
         val SPANS = listOf(2_400_000 to "2.4 MHz", 8_000_000 to "8 MHz", 20_000_000 to "20 MHz")
         /** The centers a band is heard from: one when the span covers it, else even steps across it. */
-        fun windows(band: String, rate: Int): List<Window> {
+        fun windows(band: String, rate: Int, custom: List<FleetBand> = emptyList()): List<Window> {
             val use = rate * 0.8; val out = ArrayList<Window>()
-            for (b in BANDS) {
+            for (b in BANDS + custom) {
                 if (band != "AUTO" && b.id !in band.split(',')) continue
                 val n = max(1, ceil((b.hi - b.lo) / use).toInt())
                 for (i in 0 until n) out.add(Window(b.id, (if (n == 1) (b.lo + b.hi) / 2.0 else b.lo + use / 2 + i * ((b.hi - b.lo - use) / (n - 1))).roundToLong() + 3_125))
             }
-            // AUTO stays in its lane: no window in a ham band (the bands above hold none; this keeps it so)
-            return if (band == "AUTO") out.filter { !inHam(it.hz) } else out
+            // AUTO stays in its lane: no window in a ham band, except a range the listener added there on purpose
+            return if (band == "AUTO") out.filter { w -> custom.any { it.id == w.band } || !inHam(w.hz) } else out
         }
     }
     data class Window(val band: String, val hz: Long)

@@ -4,9 +4,12 @@ const TILES = 'mayhem-tiles-v1';
 const TILE_MAX = 2000;
 // on one bar of signal a request can hang for a minute: past this the saved copy is used and the network keeps going
 const WAIT_MS = 3000;
+// the Agency Atlas tiles: the page's atlas module keeps them in its own cache (7 days, read offline), never this worker
+const ATLAS = 'atlas';
+const isAtlas = (path) => /(^|\/)atlas\//.test(path);
 
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(precache().catch(() => {})); });
-self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== TILES).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
+self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== TILES && k !== ATLAS).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 
 /** Every file of the app, saved once per deploy, so a part never opened online still works off-grid. The list
  *  (precache.json) is written by the deploy; without one (a local build) only what is loaded gets saved. */
@@ -19,7 +22,7 @@ async function precache() {
   const c = await caches.open(CACHE);
   const had = await c.match('./precache.json');
   if (had && (await had.json()).commit === list.commit) return;
-  const files = ['./', ...list.files];
+  const files = ['./', ...list.files.filter(f => !isAtlas(f))];
   for (let i = 0; i < files.length; i += 6) {
     await Promise.all(files.slice(i, i + 6).map(async (f) => {
       try { const r = await fetch(f, { cache: 'no-cache' }); if (r.ok) await c.put(f, r); } catch { /* the next visit tries again */ }
@@ -67,6 +70,8 @@ self.addEventListener('fetch', (e) => {
   // The APK is served from this origin so it needs no GitHub sign-in, but it is megabytes and is downloaded
   // once - keeping a copy in the cache would evict the app itself, so it goes straight to the network.
   if (/\.(apk|aab)$/.test(url.pathname)) return;
+  // atlas tiles go straight to the network: the atlas module caches them itself
+  if (isAtlas(url.pathname)) return;
   // a new deploy brings a new file list: saved in the background, at most every 10 minutes
   if (req.mode === 'navigate' && Date.now() - precacheAt > 600_000) e.waitUntil(precache().catch(() => {}));
   // Revalidate with the server every time (a 304 when unchanged) so a new deploy is never masked by the

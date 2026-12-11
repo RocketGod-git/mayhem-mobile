@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -109,6 +110,15 @@ import com.rocketgod.mayhem.core.fleet.Lock
 import com.rocketgod.mayhem.core.fleet.TgPrefs
 import com.rocketgod.mayhem.core.fleet.UnitRow
 import com.rocketgod.mayhem.core.fleet.FleetBands
+import com.rocketgod.mayhem.core.fleet.FleetCustom
+import com.rocketgod.mayhem.core.fleet.ForceProto
+import com.rocketgod.mayhem.core.fleet.Agencies
+import com.rocketgod.mayhem.core.fleet.AgencyGroup
+import com.rocketgod.mayhem.core.fleet.AgencyLabel
+import com.rocketgod.mayhem.core.atlas.Atlas
+import com.rocketgod.mayhem.core.atlas.AgencyHit
+import com.rocketgod.mayhem.core.atlas.agencyKindChip
+import com.rocketgod.mayhem.core.atlas.agencyKindText
 import com.rocketgod.mayhem.core.fleet.FleetProcessor
 import com.rocketgod.mayhem.core.fleet.FleetSnap
 import com.rocketgod.mayhem.core.fleet.GrantRow
@@ -219,6 +229,12 @@ fun FleetScreen(accent: Color) {
     val recovered by Apps.fleet.recovered.collectAsState()
     LaunchedEffect(recovered) { recovered?.let { Dispatch.onRecovered(it.first, it.second) } }
     if (keysOpen) KeysDialog(accent) { keysOpen = false }
+    var rangesOpen by remember { mutableStateOf(false) }
+    var forceOpen by remember { mutableStateOf(false) }
+    val custom by Apps.fleetCustom.collectAsState()
+    val force by Apps.fleetForce.collectAsState()
+    if (rangesOpen) RangesDialog(accent) { rangesOpen = false }
+    if (forceOpen) ForceDialog(accent, force?.hz ?: live?.centerHz ?: scan.windows.getOrNull(scan.idx)?.hz ?: 0L) { forceOpen = false }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
     LaunchedEffect(Unit) { Geo.start(ctx) }
     LaunchedEffect(fix) { Apps.fleetRef(fix) }
@@ -227,6 +243,13 @@ fun FleetScreen(accent: Color) {
     // what was heard is kept on the phone when the screen goes
     DisposableEffect(Unit) { onDispose { Dispatch.saveKnown() } }
     val s = held ?: live
+    // agencies: each system's from the atlas near the listener (none with no position or no atlas), and the list grouped
+    val atlas by Atlas.data.collectAsState()
+    val agencyVer by Agencies.version.collectAsState()
+    val collapsed by Dispatch.collapsed.collectAsState()
+    val agencyPos = fix ?: Geo.lastKnownPos()
+    val agencies = remember(s, atlas, agencyVer, agencyPos) { s?.let { Agencies.labels(it.systems, atlas, agencyPos) } ?: emptyMap() }
+    val sysRows = remember(s, agencies) { s?.let { Agencies.grouped(it.systems, agencies) } ?: emptyList() }
     val colorOf: (String) -> Color = { key -> s?.systems?.firstOrNull { it.key == key }?.let { FLEET_COLORS[it.color % FLEET_COLORS.size] } ?: Palette.muted }
     val me = fix ?: Geo.lastKnownPos()
     val pins = s?.units.orEmpty().filter { it.lat != null && it.lon != null }
@@ -267,6 +290,18 @@ fun FleetScreen(accent: Color) {
     }
     fun lockFor(sys: String, site: String = "") { Dispatch.lockFor(sys, site)?.let { Dispatch.setLock(it) } }
     val acts = DispatchActs(::pick, { k, key -> Dispatch.pref(k, key) }, { Dispatch.replay(it) }, ::goTo, ::lockFor, { Dispatch.setLock(null) })
+    /** The systems list as items: an agency's header, then its cards unless it is folded shut. Returns how many items. */
+    fun LazyListScope.systemItems(p: String, s: FleetSnap): Int {
+        var n = 0
+        for (r in sysRows) when (r) {
+            is AgencyGroup -> {
+                item(key = "$p:ag:${r.key}") { AgencyHead(r, s, r.key in collapsed, accent) { Dispatch.toggleCollapsed(r.key) } }; n++
+                if (r.key !in collapsed) { items(r.systems, key = { "$p:${it.key}" }) { x -> SystemCard(x, s, now, sel == "sys:${x.key}", lock, colorOf, acts, agencies[x.key]) }; n += r.systems.size }
+            }
+            is SystemRow -> { item(key = "$p:${r.key}") { SystemCard(r, s, now, sel == "sys:${r.key}", lock, colorOf, acts, agencies[r.key]) }; n++ }
+        }
+        return n
+    }
     /** EXPORT of RECORDED: one zip (calls.csv and the .wav files) to the share sheet. */
     fun exportRec() {
         if (recRows.isEmpty()) { DispatchRec.note("nothing recorded to export yet"); return }
@@ -348,7 +383,13 @@ fun FleetScreen(accent: Color) {
                 V_SYSTEMS -> if (s == null || s.systems.isEmpty()) EmptyState("fleet", Modifier.fillMaxSize().panel(), accent)
                     // two to a row where the column holds them
                     else LazyVerticalGrid(GridCells.Adaptive(d.dp(if (wide) 330f else 600f)), Modifier.fillMaxSize(), verticalArrangement = gap, horizontalArrangement = gap) {
-                        items(s.systems, key = { it.key }) { x -> SystemCard(x, s, now, sel == "sys:${x.key}", lock, colorOf, acts) }
+                        for (r in sysRows) when (r) {
+                            is AgencyGroup -> {
+                                item(key = "ag:${r.key}", span = { GridItemSpan(maxLineSpan) }) { AgencyHead(r, s, r.key in collapsed, accent) { Dispatch.toggleCollapsed(r.key) } }
+                                if (r.key !in collapsed) items(r.systems, key = { it.key }) { x -> SystemCard(x, s, now, sel == "sys:${x.key}", lock, colorOf, acts, agencies[x.key]) }
+                            }
+                            is SystemRow -> item(key = r.key) { SystemCard(r, s, now, sel == "sys:${r.key}", lock, colorOf, acts, agencies[r.key]) }
+                        }
                     }
                 V_CALLS -> if (s == null) EmptyState("fleet", Modifier.fillMaxSize().panel(), accent) else CallsList(s, now, me, colorOf, acts, Modifier.fillMaxSize())
                 V_MAP -> fleetMap(Modifier.fillMaxSize())
@@ -375,7 +416,7 @@ fun FleetScreen(accent: Color) {
         when (view) {
             V_TGS -> item(key = "tgs") { TgGrid(tiles, s, prefs.hold, colorOf, accent, acts) }
             V_SYSTEMS -> if (s.systems.isEmpty()) item(key = "sys:none") { EmptyState("fleet", Modifier.fillMaxWidth().height(d.dp(280f)).panel(), accent) }
-                else items(s.systems, key = { "sys:${it.key}" }) { x -> SystemCard(x, s, now, sel == "sys:${x.key}", lock, colorOf, acts) }
+                else systemItems("sys", s)
             V_CALLS -> if (s.calls.isEmpty()) item(key = "calls:none") { FlDim("no calls yet · each voice grant and each transmission heard is logged here") }
                 else {
                     val ended = s.calls.filter { !it.onAir && it.kind == "call" }
@@ -409,9 +450,10 @@ fun FleetScreen(accent: Color) {
         controls = {
             // AUTO scans every band; a tap on a band picks it or drops it, and only the picked ones are scanned
             val picked = if (band == "AUTO") emptyList() else band.split(',')
-            FlSeg(listOf("ALL BANDS") + FleetProcessor.BANDS.map { it.label }, -1, accent, Modifier.fillMaxWidth(),
-                isOn = { i -> if (i == 0) band == "AUTO" else FleetProcessor.BANDS[i - 1].id in picked }) {
-                Apps.setFleetBand(if (it == 0) "AUTO" else FleetProcessor.BANDS[it - 1].id)
+            val bands = FleetProcessor.BANDS + custom
+            FlSeg(listOf("ALL BANDS") + bands.map { it.label }, -1, accent, Modifier.fillMaxWidth(),
+                isOn = { i -> force == null && (if (i == 0) band == "AUTO" else bands[i - 1].id in picked) }) {
+                Apps.setFleetBand(if (it == 0) "AUTO" else bands[it - 1].id)
             }
             if (kind != Radio.Kind.RTLSDR) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
                 RowLabel("SPAN")
@@ -421,6 +463,8 @@ fun FleetScreen(accent: Color) {
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 val anyKey = prefs.tea1Key >= 0 || prefs.nxdnKey >= 0 || prefs.adp != null || prefs.des != null
+                Chip("± RANGES", false, accent) { rangesOpen = true }
+                Chip("1 FREQ", force != null, accent) { forceOpen = true }
                 Chip("KEYS", anyKey, accent) { keysOpen = true }
             }
         }, body = {
@@ -480,7 +524,7 @@ fun FleetScreen(accent: Color) {
                             item(key = "tgs:grid") { TgGrid(tiles, s, prefs.hold, colorOf, accent, acts) }; idx++
                             starts[2] = idx; item(key = "sys:head") { FlSecHead(FL_SECTIONS[2].second) }; idx++
                             if (s == null || s.systems.isEmpty()) { item(key = "sys:empty") { EmptyState("fleet", Modifier.fillMaxWidth().height(d.dp(280f)).panel(), accent) }; idx++ }
-                            else { items(s.systems, key = { "sys:${it.key}" }) { x -> SystemCard(x, s, now, sel == "sys:${x.key}", lock, colorOf, acts) }; idx += s.systems.size }
+                            else idx += systemItems("sys", s)
                             starts[3] = idx; item(key = "calls:head") { FlSecHead(FL_SECTIONS[3].second) }; idx++
                             if (s == null || s.calls.isEmpty()) { item(key = "calls:none") { FlDim("no calls yet · each voice grant and each transmission heard is logged here") }; idx++ }
                             else {
@@ -689,7 +733,7 @@ private fun FlDim(text: String, modifier: Modifier = Modifier) {
 private fun FleetHead(s: FleetSnap?, scan: Dispatch.Scan, now: Long, accent: Color) {
     val d = rememberDims()
     val w = scan.windows.getOrNull(scan.idx); val c = s?.centerHz ?: w?.hz ?: 0L
-    val band = FleetBands.bandAt(FleetProcessor.BANDS, c, w?.band ?: "")
+    val band = FleetBands.bandAt(Apps.fleetBandList(), c, w?.band ?: "")
     val scanText = Dispatch.scanText(now)
     val onAir = s?.calls?.count { it.onAir && it.kind == "call" && !it.outside } ?: 0
     Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
@@ -823,12 +867,120 @@ private fun RecLine(r: RecRow, now: Long, col: Color, selected: Boolean, acts: D
         FlPill(DispatchView.protoLabel(r.proto, r.tdma), col)
         Text(DispatchRecs.who(r), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
         DispatchRecs.talker(r).takeIf { it.isNotEmpty() }?.let { Text("← $it", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1) }
-        Text(listOf(r.sysLabel, if (r.site.isNotEmpty()) "SITE ${r.site}" else "").filter { it.isNotEmpty() }.joinToString(" · "), color = Palette.muted, fontFamily = Mono,
+        Text(listOf(r.agency, r.sysLabel, if (r.site.isNotEmpty()) "SITE ${r.site}" else "").filter { it.isNotEmpty() }.joinToString(" · "), color = Palette.muted, fontFamily = Mono,
             fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(flDur(r.lenMs), color = col, fontFamily = Mono, fontSize = d.sp(9.5f))
         if (r.emergency) FlPill("EMERG", Palette.danger)
         if (r.status.isNotEmpty()) FlPill(r.status, if (r.encrypted) Palette.accent2 else Palette.muted)
         if (r.audio.isNotEmpty()) ToggleBox("▶", false, col) { DispatchRec.play(r) }
+    }
+}
+
+/** The one line a system's detail shows when the device has never had a position. */
+private const val AGENCY_NO_POS = "Turn on location to see which agency this is"
+
+/** The agency under a system's name: its name and a tiny kind chip. */
+@Composable
+private fun AgencyLine(name: String, kind: String) {
+    val d = rememberDims()
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        Text(name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        val chip = agencyKindChip(kind)
+        if (chip.isNotEmpty()) Text(chip, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(7.5f), letterSpacing = 1.sp, maxLines = 1,
+            modifier = Modifier.border(1.dp, Palette.line, RoundedCornerShape(d.dp(4f))).padding(horizontal = d.dp(4f), vertical = d.dp(1f)))
+    }
+}
+
+/**
+ * The AGENCY section of a system's card: up to 3 candidates (a tap pins one, a tap on the pinned one lets it go) and the
+ * NAME the listener types, which overrides everything. With no position ever, one line instead; with no atlas and nothing
+ * pinned or named, no section (as before the atlas).
+ */
+private fun agencySec(x: SystemRow, s: FleetSnap, col: Color): CardSec? {
+    val pos = Dispatch.agencyPos()
+    if (pos == null) return CardSec("AGENCY") { AgencyNoPos() }
+    val data = Atlas.data.value
+    val pin = Agencies.pin(x.key); val named = Agencies.name(x.key)
+    if (data.empty && pin == null && named.isEmpty()) return null
+    val hits = if (data.empty) emptyList() else data.forSystem(Agencies.freqsOf(x), com.rocketgod.mayhem.core.atlas.atlasModeOf(x.proto), pos.first, pos.second)
+    return CardSec("AGENCY") {
+        @Suppress("UNUSED_VARIABLE") val v by Agencies.version.collectAsState()
+        val p = Agencies.pin(x.key)
+        for (h in hits) AgencyHitRow(h, true, p?.key == h.key, col) { Agencies.setPin(x.key, if (p?.key == h.key) null else h) }
+        AgencyNameField(x.key, col)
+    }
+}
+
+/** "Turn on location to see which agency this is": a tap asks for the position. */
+@Composable
+private fun AgencyNoPos() {
+    val d = rememberDims()
+    val ctx = LocalContext.current
+    Text(AGENCY_NO_POS, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.fillMaxWidth().clickable { Geo.ask(ctx); Geo.start(ctx) }.padding(vertical = d.dp(4f)))
+}
+
+/** A candidate as the AGENCY section lists it: kind, frequencies matched (or its frequency), distance, call sign and source. */
+private fun agencyFacts(h: AgencyHit, system: Boolean): String = listOf(agencyKindText(h.kind),
+    if (system) "${h.matched} ${if (h.matched == 1) "frequency" else "frequencies"} matched" else "${mhz(h.hz)} MHz",
+    "${if (h.fixed) "" else "mobile, "}${Units.fmtDist(h.km)}", h.call, h.source).filter { it.isNotEmpty() }.joinToString(" · ")
+
+/** One candidate: name, kind, how many of the system's frequencies it holds, distance, call sign and source. */
+@Composable
+private fun AgencyHitRow(h: AgencyHit, system: Boolean, pinned: Boolean, col: Color, onTap: (() -> Unit)?) {
+    val d = rememberDims()
+    Row(Modifier.fillMaxWidth().panel(if (pinned) col else Palette.line).then(if (onTap != null) Modifier.clickable { onTap() } else Modifier).padding(horizontal = d.dp(8f), vertical = d.dp(5f)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+        Column(Modifier.weight(1f)) {
+            Text(h.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(agencyFacts(h, system), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 2)
+        }
+        if (onTap != null) Text(if (pinned) "PINNED" else "PIN", color = if (pinned) col else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
+    }
+}
+
+/** The agency NAME the listener gives a system: SAVE (or done on the keyboard) keeps it, an empty one clears it. */
+@Composable
+private fun AgencyNameField(sys: String, col: Color) {
+    val d = rememberDims()
+    val cur = Agencies.name(sys)
+    var text by remember(sys, cur) { mutableStateOf(cur) }
+    fun save() { Agencies.setName(sys, text) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+        OutlinedTextField(text, { text = it.take(Agencies.MAX_LEN) }, singleLine = true, modifier = Modifier.weight(1f),
+            label = { Text("NAME", fontFamily = Mono, fontSize = d.sp(10f)) },
+            placeholder = { Text("name this agency", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f)) },
+            textStyle = TextStyle(fontFamily = Mono, color = Palette.ink, fontSize = d.sp(13f)),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = col, unfocusedBorderColor = Palette.line, cursorColor = col))
+        if (text.trim() != cur) ToggleBox(if (text.isBlank()) "CLEAR" else "SAVE", false, col) { save() }
+    }
+}
+
+/**
+ * An agency's header over its systems: "City of Los Angeles · 4 systems · 12 calls" and a chevron. Folded shut, it also
+ * shows the busiest talkgroup on the air now among them.
+ */
+@Composable
+private fun AgencyHead(g: AgencyGroup, s: FleetSnap, closed: Boolean, accent: Color, onToggle: () -> Unit) {
+    val d = rememberDims()
+    val keys = g.systems.map { it.key }.toSet()
+    val calls = s.calls.filter { it.kind == "call" && it.sys in keys }
+    // folded: the busiest talkgroup on the air now (the most calls heard, then the newest), else LIVE or when last heard
+    val air = calls.filter { it.onAir && it.group && !it.outside }
+    fun count(c: com.rocketgod.mayhem.core.fleet.CallRow) = calls.count { it.sys == c.sys && it.tg == c.tg }
+    val busy = air.sortedWith(compareByDescending<com.rocketgod.mayhem.core.fleet.CallRow> { count(it) }.thenByDescending { it.startMs }).firstOrNull()
+    val now = System.currentTimeMillis(); val last = g.systems.maxOf { it.lastMs }; val live = now - last < 15_000
+    Row(Modifier.fillMaxWidth().panel(accent.copy(alpha = 0.5f)).clickable { onToggle() }.padding(horizontal = d.dp(10f), vertical = d.dp(7f)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+        Text(if (closed) "›" else "⌄", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
+        Text(g.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Text("${g.systems.size} systems · ${calls.size} ${if (calls.size == 1) "call" else "calls"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+        if (closed) {
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.size(d.dp(7f)).background(if (busy != null || live) Palette.ok else Palette.muted, CircleShape))
+            Text(if (busy != null) TgNames.label(busy.sys, busy.tg) else if (live) "LIVE" else flAgo(now - last), color = if (busy != null || live) Palette.ok else Palette.muted,
+                fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -1082,7 +1234,7 @@ private fun FlBar(frac: Float, c: Color, modifier: Modifier) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SystemCard(x: SystemRow, s: FleetSnap, now: Long, selected: Boolean, lock: Lock?, colorOf: (String) -> Color, acts: DispatchActs) {
+private fun SystemCard(x: SystemRow, s: FleetSnap, now: Long, selected: Boolean, lock: Lock?, colorOf: (String) -> Color, acts: DispatchActs, agency: AgencyLabel? = null) {
     val d = rememberDims()
     val col = colorOf(x.key); val age = now - x.lastMs; val flash = max(0f, 1 - age / 1500f); val live = age < 15_000
     val out = lock != null && lock.sys != x.key; val lockedHere = lock?.sys == x.key && lock.site.isEmpty()
@@ -1097,6 +1249,7 @@ private fun SystemCard(x: SystemRow, s: FleetSnap, now: Long, selected: Boolean,
             FlPill(x.proto, col)
             Column(Modifier.widthIn(min = d.dp(160f)).weight(1f)) {
                 Text(Dispatch.sysTitle(x), color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (agency != null) AgencyLine(agency.name, agency.kind)
                 Text("${if (x.security.isNotEmpty()) "${x.security} · " else ""}${if (x.callsign.isNotEmpty()) "${x.callsign} · " else ""}${x.sites.size} site${if (x.sites.size == 1) "" else "s"} · ${x.units} units · ${x.tgs} talkgroups · ${x.grants} grants",
                     color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2)
             }
@@ -1242,6 +1395,77 @@ private fun PlanDialog(ccHz: Long, kept: Boolean, accent: Color, close: () -> Un
             if (kept) TextButton({ Dispatch.setPlan(ccHz, null); close() }) { Text("FORGET", color = Palette.muted, fontFamily = Mono) }
             TextButton(close) { Text("CANCEL", color = Palette.muted, fontFamily = Mono) }
         } })
+}
+
+/** Add, list or drop the listener's own scan ranges (low to high MHz). They scan with the bands and become pickable chips. */
+@Composable
+private fun RangesDialog(accent: Color, close: () -> Unit) {
+    val d = rememberDims()
+    val custom by Apps.fleetCustom.collectAsState()
+    var lo by remember { mutableStateOf("") }; var hi by remember { mutableStateOf("") }
+    var bad by remember { mutableStateOf(false) }
+    @Composable
+    fun field(label: String, hint: String, v: String, set: (String) -> Unit) {
+        OutlinedTextField(v, { set(it.take(12)) }, singleLine = true, label = { Text(label, fontFamily = Mono, fontSize = d.sp(10f)) },
+            placeholder = { Text(hint, fontFamily = Mono, color = Palette.muted) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), textStyle = TextStyle(fontFamily = Mono, color = Palette.ink, fontSize = d.sp(14f)),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Palette.line, cursorColor = accent))
+    }
+    AlertDialog(onDismissRequest = close, containerColor = Palette.surface, titleContentColor = Palette.ink, textContentColor = Palette.ink,
+        title = { Text("SCAN RANGES", fontFamily = Mono, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                Text("Ranges you add scan alongside the bands and appear as chips you can pick, including inside the ham bands AUTO otherwise skips. Low and high in MHz.",
+                    fontFamily = Mono, fontSize = d.sp(11f))
+                if (custom.isEmpty()) Text("no ranges yet", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+                for (b in custom) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                    Text("${b.label} MHz", fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.weight(1f))
+                    Chip("✕ REMOVE", false, accent) { Apps.setFleetCustom(custom.filter { it.id != b.id }) }
+                }
+                field("LOW MHz", "420", lo) { lo = it }
+                field("HIGH MHz", "430", hi) { hi = it }
+                if (bad) Text(FleetCustom.RANGE_ERR, color = Palette.danger, fontFamily = Mono, fontSize = d.sp(10f))
+            }
+        },
+        confirmButton = { TextButton({
+            val l = FleetCustom.parseMhz(lo); val h = FleetCustom.parseMhz(hi)
+            if (l == null || h == null || !FleetCustom.rangeOk(l, h, custom.size)) bad = true
+            else { bad = false; Apps.setFleetCustom(custom + FleetCustom.band("C${System.currentTimeMillis()}", l, h)); lo = ""; hi = "" }
+        }) { Text("ADD RANGE", color = accent, fontFamily = Mono) } },
+        dismissButton = { TextButton(close) { Text("CLOSE", color = Palette.muted, fontFamily = Mono) } })
+}
+
+/** Pin one frequency to one protocol (or AUTO to go back to scanning). The receiver holds there and reads only that. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ForceDialog(accent: Color, startHz: Long, close: () -> Unit) {
+    val d = rememberDims()
+    val cur by Apps.fleetForce.collectAsState()
+    var hz by remember { mutableStateOf(if (startHz > 0) String.format(java.util.Locale.US, "%.5f", startHz / 1e6) else "") }
+    var bad by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = close, containerColor = Palette.surface, titleContentColor = Palette.ink, textContentColor = Palette.ink,
+        title = { Text("ONE FREQUENCY", fontFamily = Mono, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                Text("Pin a single frequency to one decoder and hold there instead of scanning, for a channel that will not classify itself. AUTO goes back to the band scan. Frequency in MHz.",
+                    fontFamily = Mono, fontSize = d.sp(11f))
+                OutlinedTextField(hz, { hz = it.take(12) }, singleLine = true, label = { Text("MHz", fontFamily = Mono, fontSize = d.sp(10f)) },
+                    placeholder = { Text("422.100", fontFamily = Mono, color = Palette.muted) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), textStyle = TextStyle(fontFamily = Mono, color = Palette.ink, fontSize = d.sp(14f)),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Palette.line, cursorColor = accent))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                    for ((k, l) in FleetCustom.FORCE_PROTOS) Chip(l, (cur?.proto ?: "") == k, accent) {
+                        if (k.isEmpty()) { Apps.setFleetForce(null); close() }
+                        else {
+                            val h = FleetCustom.parseMhz(hz)
+                            if (h == null || !FleetCustom.forceOk(h)) bad = true else { Apps.setFleetForce(ForceProto(h, k)); close() }
+                        }
+                    }
+                }
+                if (bad) Text(FleetCustom.FORCE_ERR, color = Palette.danger, fontFamily = Mono, fontSize = d.sp(10f))
+            }
+        },
+        confirmButton = { TextButton(close) { Text("CLOSE", color = Palette.muted, fontFamily = Mono) } })
 }
 
 /** Decryption keys: manual TEA1/NXDN/ADP entry, and the TEA1 sieve that brute-forces the key from captured voice. */
@@ -1422,6 +1646,8 @@ private fun FreqLine(c: CarrierRow, s: FleetSnap, now: Long, selected: Boolean, 
                 }
             }
             Text(listOf(c.role.uppercase() + if (c.tdma) " TDMA" else "", id).filter { it.isNotBlank() }.joinToString(" · "), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
+            // a conventional channel (no system) is named from its one frequency
+            if (c.sys.isEmpty()) Dispatch.agencyPos()?.let { p -> Atlas.data.value.at(c.hz, p.first, p.second).firstOrNull() }?.let { AgencyLine(it.name, it.kind) }
         }
         FlBar((2 * c.levelDb / 100).toFloat(), if (live) Palette.ok else Palette.muted, Modifier.width(d.dp(40f)).height(d.dp(5f)))
         Text("%.0f dB".format(java.util.Locale.US, c.levelDb), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
@@ -1598,6 +1824,7 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
                     else FlChips("LOGICAL CHANNELS", x.lpcns.map { "LPCN ${it.lpcn} ${mhz(it.hz)} · ${it.votes} calls" to true }, col)
                 }
             })
+            agencySec(x, s, col)?.let { secs.add(it) }
             secs.add(CardSec("TALKGROUP NAMES") { ImportNames(x.key, col) })
             if (busiest.isNotEmpty()) secs.add(CardSec("BUSIEST TALKGROUPS") { CardTags(busiest.map { (tg, c) -> Triple(TgNames.label(x.key, tg), "$c", "tg:${x.key}/$tg") }, col, acts) })
             if (placed.isNotEmpty()) secs.add(CardSec("COVERAGE") {
@@ -1628,7 +1855,7 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
             })
             secs.add(CardSec("CALL", true) {
                 CardKv(kvOf("STARTED" to "${flDate(r.startMs)} · ${flUtc(r.startMs)} UTC", "ENDED" to flClock(r.endMs), "LENGTH" to flDur(r.lenMs), "PROTOCOL" to DispatchView.protoLabel(r.proto, r.tdma),
-                    "SYSTEM" to r.sysLabel, "SYSTEM KEY" to r.sys, "SITE" to r.site, "FREQUENCY" to (if (r.hz > 0) "${mhz(r.hz)} MHz" else null),
+                    "SYSTEM" to r.sysLabel, "SYSTEM KEY" to r.sys, "AGENCY" to r.agency, "SITE" to r.site, "FREQUENCY" to (if (r.hz > 0) "${mhz(r.hz)} MHz" else null),
                     (if (r.group) "TALKGROUP" else "UNIT CALLED") to (if (r.tg != 0) "${DispatchView.tgText(r.sys, r.tg)} · 0x${hex(r.tg)}" else null),
                     "TALKGROUP NAME" to r.tgName.ifEmpty { if (r.group) TgNames.name(r.sys, r.tg) else "" },
                     "UNIT" to (if (r.unit != 0) "${r.unit}" else null), "UNIT ALIAS" to r.unitAlias,
@@ -1659,6 +1886,12 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
             })
             if (calls.isNotEmpty()) secs.add(CardSec("CALLS ON THIS CHANNEL") { CardCalls(calls, 8, now, me, colorOf, acts) })
             activitySec(calls.map { it.startMs }, now, col)?.let { secs.add(it) }
+            // a conventional channel: who holds the license on its frequency
+            if (sys == null) {
+                val pos = Dispatch.agencyPos()
+                val hits = if (pos == null) emptyList() else Atlas.data.value.at(c.hz, pos.first, pos.second)
+                if (hits.isNotEmpty()) secs.add(CardSec("AGENCY") { for (h in hits) AgencyHitRow(h, false, false, col, null) })
+            }
         }
     }
     val d = rememberDims()

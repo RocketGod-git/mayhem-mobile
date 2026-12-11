@@ -90,6 +90,16 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 while (a <= 340.0) { val x = 0.5f + 0.12f * cos(Math.toRadians(a)).toFloat(); val y = 0.3f + 0.12f * sin(Math.toRadians(a)).toFloat(); if (first) { path.m(x, y); first = false } else path.l(x, y); a += 14.0 }
                 circles.add(Triple(0.5f, 0.3f, 0.04f))
             }
+            MayhemApp.AIRBAND -> {
+                // Airband: a control tower, its cab on a shaft, and the call going out from it
+                path.m(0.3f, 0.3f); path.l(0.7f, 0.3f); path.l(0.64f, 0.46f); path.l(0.36f, 0.46f); path.close()
+                path.m(0.44f, 0.46f); path.l(0.42f, 0.94f); path.m(0.56f, 0.46f); path.l(0.58f, 0.94f); path.m(0.3f, 0.94f); path.l(0.7f, 0.94f)
+                path.m(0.5f, 0.3f); path.l(0.5f, 0.2f)
+                for (r in listOf(0.1, 0.2)) {
+                    var a = 220.0; var first = true
+                    while (a <= 320.0) { val x = 0.5f + r.toFloat() * cos(Math.toRadians(a)).toFloat(); val y = 0.22f + r.toFloat() * sin(Math.toRadians(a)).toFloat(); if (first) { path.m(x, y); first = false } else path.l(x, y); a += 10.0 }
+                }
+            }
             MayhemApp.ADSB -> {
                 path.m(0.5f, 0.06f); path.l(0.5f, 0.92f)
                 path.m(0.06f, 0.52f); path.l(0.5f, 0.38f); path.l(0.94f, 0.52f)

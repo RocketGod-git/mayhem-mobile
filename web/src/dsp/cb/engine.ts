@@ -20,7 +20,7 @@
  */
 import type { Emit } from '../core.js';
 import { ChannelWatch, quietQuarter, STEADY_SHOW_MS, type Open, type WatchPlan } from '../hamplus/engine.js';
-import { HamTracker, chanKey, type TxRec } from '../hamplus/tracker.js';
+import { HamTracker, chanKey, type TxRec, type TrackerPlan } from '../hamplus/tracker.js';
 import { CbProbe } from './probe.js';
 import { CB_CENTER, CB_CHANNELS, CB_RASTER, CB_TRACKER_PLAN, cbChannel, type CbMode } from './plan.js';
 
@@ -64,7 +64,7 @@ const STEADY_TAU_MS = 600_000;
 const V_N = 8, V_DROP = 3;
 /** A bin's noise floor follows a drop at once and a rise slowly (a measurement's share), about 20 s. */
 const FLOOR_DOWN = 0.3, FLOOR_UP = 0.005;
-const HALF_HZ = 4_000, GUARD_HZ = 300;
+const GUARD_HZ = 300;
 
 export const CB_PLAN: WatchPlan = {
   name: 'CB Radio', type: 'cb', raster: CB_RASTER, inPlan: hz => cbChannel(hz) > 0,
@@ -92,8 +92,28 @@ interface ChanState {
 }
 export interface CbPrefs { modes: Record<string, CbMode | ''>; clar: Record<string, number> }
 
-export class CbEngine extends ChannelWatch<CbProbe> {
-  readonly st: ChanState[] = CB_CHANNELS.map(() => ({ hist: [], mem: new Float64Array(0), run: new Uint16Array(0), fl: new Float32Array(0), v: [], voiceDb: 0, sigDb: 0, totDb: 0, d: 0, lineDb: 0, lineSince: 0, lineLast: 0, noVoiceMs: -Infinity, seen: 0, total: 0, lastT: 0, over: 0, mode: 'AM' as CbMode }));
+/**
+ * The channels a voice watcher holds: their frequencies, how far either side of each its bins reach, how near an open
+ * neighbor must be for a much weaker channel to be taken for its splatter, and the tracker's plan. CB has its 40;
+ * Airband the voice channels of an airport or the whole band's grid.
+ */
+export interface VoiceSet { list: readonly number[]; halfHz: number; splatterHz: number; tracker: TrackerPlan }
+export const CB_SET: VoiceSet = { list: CB_CHANNELS, halfHz: 4_000, splatterHz: 20_000, tracker: CB_TRACKER_PLAN };
+const newState = (): ChanState => ({ hist: [], mem: new Float64Array(0), run: new Uint16Array(0), fl: new Float32Array(0), v: [], voiceDb: 0, sigDb: 0, totDb: 0, d: 0, lineDb: 0, lineSince: 0, lineLast: 0, noVoiceMs: -Infinity, seen: 0, total: 0, lastT: 0, over: 0, mode: 'AM' as CbMode });
+
+/**
+ * Every channel of a fixed list at once on HAM+'s watcher, each open one demodulated as AM, FM or sideband (or the one
+ * mode the watcher is set to): CB's receiver, and Airband's on the same path.
+ */
+export class VoiceWatch extends ChannelWatch<CbProbe> {
+  st: ChanState[] = [];
+  /** The channel list (Hz), and a channel's index by its frequency rounded to the hertz. */
+  list: readonly number[] = [];
+  private byHz = new Map<number, number>();
+  /** Frequencies whose bins only measure the span's noise (none on CB): a short list of channels is not noise enough. */
+  noiseRefs: number[] = [];
+  /** One mode for every channel ('' lets each transmission's measurement choose): Airband is AM. */
+  fixedMode: CbMode | '' = '';
   cbPrefs: CbPrefs = { modes: {}, clar: {} };
   private readonly txMode = new Map<number, CbMode>();
   private readonly confirmed = new Set<number>();
@@ -106,14 +126,28 @@ export class CbEngine extends ChannelWatch<CbProbe> {
   private readonly peakLevel = new Map<number, number>(); private readonly goneMs = new Map<number, number>();
   private binHz = 0;
 
-  constructor(emit: Emit, sink: (chunk: Float32Array) => void, clock: () => number = () => Date.now(), perf: () => number = () => performance.now()) {
-    super(CB_PLAN, emit, sink, clock, perf, now => new HamTracker(now, CB_TRACKER_PLAN));
-    this.centerHz = CB_CENTER;
+  constructor(plan: WatchPlan, public set: VoiceSet, emit: Emit, sink: (chunk: Float32Array) => void, clock: () => number = () => Date.now(), perf: () => number = () => performance.now()) {
+    super(plan, emit, sink, clock, perf, now => new HamTracker(now, set.tracker));
     this.params.thresholdDb = CB_OPEN_DB;
     // a weak AM voice can take the speech measure up to its 3 s check to find: only a voice found later than that
     // moves the start
     this.talkLateMs = CB_CONFIRM_MS + 1_000;
+    this.setList(set.list);
   }
+  /** A new channel list: every channel's measurement starts over (and the open ones close). */
+  setList(list: readonly number[]): void {
+    this.closeAll();
+    this.list = list; this.st = list.map(newState); this.byHz = new Map(list.map((hz, i) => [Math.round(hz), i]));
+    this.binHz = 0;
+  }
+  /** The channel number (1 on) at [hz], within 1 kHz, or 0. */
+  chOf(hz: number): number {
+    const i = this.byHz.get(Math.round(hz)); if (i !== undefined) return i + 1;
+    for (let k = 0; k < this.list.length; k++) if (Math.abs(this.list[k] - hz) < 1_000) return k + 1;
+    return 0;
+  }
+  /** Raster points land on the hertz (Airband's 8.33 kHz raster is not a whole number). */
+  protected override hzOf(k: number): number { return Math.round((this.first + k) * this.plan.raster); }
 
   /**
    * A new span (the radio started, retuned or changed rate) starts every channel's measurement over, and nothing opens
@@ -130,12 +164,12 @@ export class CbEngine extends ChannelWatch<CbProbe> {
 
   setCbPrefs(p: Partial<CbPrefs>): void {
     Object.assign(this.cbPrefs, p);
-    for (const o of this.opens.values()) if (o.probe) { o.probe.override = this.cbPrefs.modes[o.tileKey] ?? ''; o.probe.clarHz = this.cbPrefs.clar[o.tileKey] ?? 0; }
+    for (const o of this.opens.values()) if (o.probe) { o.probe.override = this.fixedMode || (this.cbPrefs.modes[o.tileKey] ?? ''); o.probe.clarHz = this.cbPrefs.clar[o.tileKey] ?? 0; }
   }
 
   protected makeProbe(hz: number, key: string): CbProbe {
-    const p = new CbProbe(this.rate, hz - this.centerHz), ch = cbChannel(hz);
-    p.override = this.cbPrefs.modes[key] ?? ''; p.clarHz = this.cbPrefs.clar[key] ?? 0;
+    const p = new CbProbe(this.rate, hz - this.centerHz), ch = this.chOf(hz);
+    p.override = this.fixedMode || (this.cbPrefs.modes[key] ?? ''); p.clarHz = this.cbPrefs.clar[key] ?? 0;
     if (ch) { p.guess = this.st[ch - 1].mode; p.noiseRatio = this.noiseOf(ch - 1); p.noiseVarIn = this.noiseVarIn; p.setNotches(this.birdies(ch - 1)); }
     return p;
   }
@@ -159,17 +193,19 @@ export class CbEngine extends ChannelWatch<CbProbe> {
   private noiseOf(i: number): number { return 1 / Math.max(1e-3, Math.pow(10, this.st[i].totDb / 10)); }
 
   protected override gate(now: number, pdb: Float32Array, binHz: number): void {
-    const N = this.nfft, W = Math.max(2, Math.round(HALF_HZ / binHz)), G = Math.max(1, Math.round(GUARD_HZ / binHz)), nb = 2 * W + 1;
+    const N = this.nfft, W = Math.max(2, Math.round(this.set.halfHz / binHz)), G = Math.max(1, Math.round(GUARD_HZ / binHz)), nb = 2 * W + 1;
     if (binHz !== this.binHz) { this.binHz = binHz; for (const s of this.st) { s.hist = []; s.mem = new Float64Array(nb); s.run = new Uint16Array(nb); s.fl = new Float32Array(nb); s.v = []; } }
     const half = this.plan.spanHalf(this.rate);
     // the raw bins of every channel heard, and the span's noise a bin: their quietest quarter
-    const raw: (Float32Array | null)[] = CB_CHANNELS.map(hz => {
+    const cut = (hz: number) => {
       if (Math.abs(hz - this.centerHz) > half) return null;
       const c = Math.round((hz - this.centerHz) / binHz) + N / 2, out = new Float32Array(nb);
       for (let b = 0; b < nb; b++) out[b] = pdb[Math.max(0, Math.min(N - 1, c - W + b))];
       return out;
-    });
+    };
+    const raw: (Float32Array | null)[] = this.list.map(cut);
     const all: number[] = []; for (const r of raw) if (r) for (let b = 0; b < nb; b++) all.push(r[b]);
+    for (const hz of this.noiseRefs) { const r = cut(hz); if (r) for (let b = 0; b < nb; b++) all.push(r[b]); }
     if (!all.length) return;
     const nbin = quietQuarter(all, all.length) || 1e-12;
     // the span's noise a sample, for the demodulators: a Hann-windowed bin holds the noise variance times 0.375 N
@@ -246,7 +282,8 @@ export class CbEngine extends ChannelWatch<CbProbe> {
     for (const o of [...this.opens.values()]) {
       // an opening that found every demodulator busy gets one as soon as one is free, and its check starts then
       if (!o.probe && this.probes() < this.cap) { this.attach(o, now); o.cut = false; this.checkFrom.set(o.id, now); }
-      const i = cbChannel(o.hz) - 1, s = this.st[i], p = o.probe;
+      const i = this.chOf(o.hz) - 1, s = this.st[i], p = o.probe;
+      if (!s) { this.close(o, now); continue; }
       // a voice is AM, FM or sideband to the demodulator: something that moves the spectrum but measures as none of
       // them in its first seconds (a burst of noise from a nearby device) is dropped, not logged, and the channel is
       // held shut a while
@@ -272,10 +309,10 @@ export class CbEngine extends ChannelWatch<CbProbe> {
     // 20 kHz with its power [SPLATTER_DB] over this one's)
     for (let i = 0; i < this.st.length; i++) {
       if (this.st[i].over < 4 || now < this.warmUntil || now - this.st[i].noVoiceMs < CB_DROP_HOLD_MS) continue;
-      const hz = CB_CHANNELS[i];
+      const hz = this.list[i];
       if ([...this.opens.values()].some(o => o.hz === hz)) continue;
-      if ([...this.opens.values()].some(o => Math.abs(o.hz - hz) <= 20_000 && this.st[cbChannel(o.hz) - 1].totDb - this.st[i].totDb > SPLATTER_DB)) continue;
-      const k = Math.round(hz / CB_RASTER) - this.first;
+      if ([...this.opens.values()].some(o => Math.abs(o.hz - hz) <= this.set.splatterHz && (this.st[this.chOf(o.hz) - 1]?.totDb ?? -99) - this.st[i].totDb > SPLATTER_DB)) continue;
+      const k = Math.round(hz / this.plan.raster) - this.first;
       if (k < 0 || k >= this.count) continue;
       this.openAt(k, now);
     }
@@ -290,8 +327,8 @@ export class CbEngine extends ChannelWatch<CbProbe> {
     const p = o.probe, hz = o.hz;
     // the audio must carry a voice too: a carrier with nothing on it measures as AM all the same
     if (!p || !o.talk || !p.readable()) return false;
-    const m = p.measuredMode(), own = this.st[cbChannel(hz) - 1];
-    const busy = (f: number) => { const ch = cbChannel(f); if (!ch) return false; const n = this.st[ch - 1];
+    const m = p.measuredMode(), own = this.st[this.chOf(hz) - 1];
+    const busy = (f: number) => { const ch = this.chOf(f); if (!ch) return false; const n = this.st[ch - 1];
       return [...this.opens.values()].some(o => o.hz === f) || (!!own && n.sigDb >= own.sigDb + SPLATTER_FACING_DB); };
     if (m === 'USB' && busy(hz + 10_000)) return false;
     if (m === 'LSB' && busy(hz - 10_000)) return false;
@@ -301,7 +338,7 @@ export class CbEngine extends ChannelWatch<CbProbe> {
   private carrierOnly(o: Open<CbProbe>): boolean { return !!o.probe && !o.talk && o.probe.readable(); }
   /** An opening that never measured as a voice: gone without a trace, and its channel held shut a while. */
   private drop(o: Open<CbProbe>, now: number): void {
-    const s = this.st[cbChannel(o.hz) - 1];
+    const s = this.st[this.chOf(o.hz) - 1];
     this.opens.delete(o.id); this.forget(o);
     if (s) { s.v = []; s.over = 0; s.noVoiceMs = now; }
     this.dropped++;
@@ -312,7 +349,7 @@ export class CbEngine extends ChannelWatch<CbProbe> {
     // (one never demodulated cannot be checked: it is not logged either)
     if (!this.confirmed.has(o.id) && !this.voiced(o)) {
       // a steady carrier going is no dropped opening: the channel reopens on whatever comes next
-      if (this.carrierOnly(o)) { this.opens.delete(o.id); this.forget(o); const s = this.st[cbChannel(o.hz) - 1]; if (s) { s.v = []; s.over = 0; } return; }
+      if (this.carrierOnly(o)) { this.opens.delete(o.id); this.forget(o); const s = this.st[this.chOf(o.hz) - 1]; if (s) { s.v = []; s.over = 0; } return; }
       this.drop(o, this.nowMs()); return;
     }
     super.close(o, endMs);
@@ -320,7 +357,7 @@ export class CbEngine extends ChannelWatch<CbProbe> {
 
   protected override closed(o: Open<CbProbe>, t: TxRec): void {
     this.peakLevel.delete(o.id); this.goneMs.delete(o.id); this.confirmed.delete(o.id); this.checkFrom.delete(o.id);
-    const i = cbChannel(o.hz) - 1;
+    const i = this.chOf(o.hz) - 1;
     // the next transmission on the channel opens on its own voice, not on what is left of this one's
     if (i >= 0) { this.st[i].v = []; this.st[i].over = 0; }
     const m = o.probe ? o.probe.mode() : this.st[i]?.mode ?? 'AM';
@@ -332,12 +369,12 @@ export class CbEngine extends ChannelWatch<CbProbe> {
   }
   override clear(): void { super.clear(); this.txMode.clear(); this.txCarriers.clear(); }
 
-  /** Each of the 40 channels as the screen shows it. */
+  /** Each channel as the screen shows it. */
   chans(now: number): CbChan[] {
     const half = this.plan.spanHalf(this.rate);
-    return CB_CHANNELS.map((hz, i) => {
+    return this.list.map((hz, i) => {
       const s = this.st[i], key = chanKey(hz), all = [...this.opens.values()].filter(x => x.hz === hz), o = all.find(x => x.talk), p = o?.probe;
-      const override = this.cbPrefs.modes[key] ?? '';
+      const override = this.fixedMode || (this.cbPrefs.modes[key] ?? '');
       // a steady line, or a carrier open with no voice heard on it (one that wanders shows no line)
       const quiet = !o ? all.find(x => !x.talk && now - x.startMs >= STEADY_SHOW_MS) : undefined;
       const steadyMs = s.lineSince ? now - s.lineSince : quiet ? now - quiet.startMs : 0, lineDb = s.lineSince ? s.lineDb : quiet ? Math.max(1, Math.round(s.sigDb > 0 ? s.sigDb : s.totDb)) : 0;
@@ -357,6 +394,14 @@ export class CbEngine extends ChannelWatch<CbProbe> {
     // a transmission still waiting for its voice check is on the air, but not yet known to be a station (pending)
     const rows = s.rows.map(r => ({ ...r, mode: live.get(r.id) ?? this.txMode.get(r.id) ?? '', pending: r.live && !this.confirmed.has(r.id) }));
     return { ...s, rows, chans: this.chans(now) };
+  }
+}
+
+/** CB: the 40 channels of the plan. */
+export class CbEngine extends VoiceWatch {
+  constructor(emit: Emit, sink: (chunk: Float32Array) => void, clock: () => number = () => Date.now(), perf: () => number = () => performance.now()) {
+    super(CB_PLAN, CB_SET, emit, sink, clock, perf);
+    this.centerHz = CB_CENTER;
   }
 }
 export type CbSnap = ReturnType<CbEngine['snapshot']>;

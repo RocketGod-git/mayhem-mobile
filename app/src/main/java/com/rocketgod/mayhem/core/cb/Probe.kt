@@ -68,8 +68,8 @@ private const val OUT_GAIN = 0.35
 private const val OFF_WIN_MS = 100.0
 private const val TWO_PI = 2 * PI
 
-class CbProbe(inRate: Double, val offsetHz: Double) : WatchProbe {
-    private val ddc = Ddc(4_500.0, CB_PROBE_RATE, 63)
+class CbProbe(inRate: Double, val offsetHz: Double, cutHz: Double = 4_500.0) : WatchProbe {
+    private val ddc = Ddc(cutHz, CB_PROBE_RATE, 63)
     val fs: Double
     override val clip = ClipWriter()
     override val means = ArrayList<Double>()
