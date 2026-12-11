@@ -5699,18 +5699,21 @@ const AIR_833 = (() => { try { return uses833(Intl.DateTimeFormat().resolvedOpti
 const airUi = {
   snap: null as AirSnap | null,
   /** The airport picked ('' SCAN BAND, null not chosen yet: the nearest one), its channels and the span's fit. */
-  airport: null as string | null, ap: null as AtlasAirport | null, aps: [] as AtlasAirport[], base: [] as { hz: number; name: string; covered?: boolean }[], missing: 0,
+  airport: null as string | null, ap: null as AtlasAirport | null, aps: [] as AtlasAirport[],
+  /** The airport last opened, kept on the device: the next visit opens straight on it while the atlas loads. */
+  lastAp: null as AtlasAirport | null, base: [] as { hz: number; name: string; covered?: boolean }[], missing: 0,
   scanCenter: 0, solo: '', mute: [] as string[], audioOn: true, gain: 1, pick: false, openRow: '',
   timer: 0, drawn: 0, pending: 0, hold: false, wired: false, press: 0,
 };
 (() => {
   try {
     const v = JSON.parse(localStorage.getItem(AIR_KEY) ?? 'null');
-    if (v) { airUi.airport = typeof v.airport === 'string' ? v.airport : null; airUi.scanCenter = Number(v.scanCenter) || 0; airUi.solo = typeof v.solo === 'string' ? v.solo : ''; airUi.mute = Array.isArray(v.mute) ? v.mute.filter((x: unknown) => typeof x === 'string') : []; airUi.audioOn = v.audioOn !== false; airUi.gain = Number(v.gain) || 1; }
+    if (v) { airUi.airport = typeof v.airport === 'string' ? v.airport : null; airUi.scanCenter = Number(v.scanCenter) || 0; airUi.solo = typeof v.solo === 'string' ? v.solo : ''; airUi.mute = Array.isArray(v.mute) ? v.mute.filter((x: unknown) => typeof x === 'string') : []; airUi.audioOn = v.audioOn !== false; airUi.gain = Number(v.gain) || 1;
+      const a = v.ap; if (a && typeof a.ident === 'string' && Array.isArray(a.chans) && a.chans.every((c: { hz: unknown }) => Number.isFinite(c?.hz))) airUi.lastAp = a; }
   } catch { /* storage blocked */ }
 })();
 function airSave(): void {
-  try { localStorage.setItem(AIR_KEY, JSON.stringify({ airport: airUi.airport, scanCenter: airUi.scanCenter, solo: airUi.solo, mute: airUi.mute, audioOn: airUi.audioOn, gain: airUi.gain })); } catch { /* storage full or blocked */ }
+  try { localStorage.setItem(AIR_KEY, JSON.stringify({ airport: airUi.airport, scanCenter: airUi.scanCenter, solo: airUi.solo, mute: airUi.mute, audioOn: airUi.audioOn, gain: airUi.gain, ap: airUi.lastAp })); } catch { /* storage full or blocked */ }
 }
 const airSend = (m: Record<string, unknown>) => worker?.postMessage({ type: 'airband', ...m });
 /** SOLO is the watcher's follow, the mutes its mutes. */
@@ -5723,15 +5726,19 @@ const AIR_NAMER = airNamer(airLabel);
 /** An airport's voice channels as the rows name them: `KLAX TWR`, one row a frequency. */
 function airChannels(ap: AtlasAirport): { hz: number; name: string }[] {
   const out: { hz: number; name: string }[] = [];
-  for (const c of ap.chans) if (!out.some(o => o.hz === c.hz)) out.push({ hz: c.hz, name: `${ap.ident} ${c.type.split(/[ /]/)[0]}` });
+  for (const c of ap.chans) if (!out.some(o => o.hz === c.hz)) out.push({ hz: c.hz, name: `${ap.ident} ${c.type === 'A/D' ? 'APP/DEP' : c.type.split(' ')[0]}` });
   return out;
 }
 /** Tunes and sets up the receiver for the airport picked (or SCAN BAND). */
 function airApply(): void {
   const p = atlasPos(), aps = atlasNow && p ? atlasNow.airports(p.lat, p.lon) : [];
   airUi.aps = aps;
-  const ap = airUi.airport === '' ? null : aps.find(a => a.ident === airUi.airport) ?? (airUi.airport === null ? aps[0] ?? null : aps[0] ?? null);
+  // with the atlas not read yet, the airport last opened (when it is still the one wanted) opens at once, so the span
+  // is set once: no SCAN BAND first and the airport's span a moment later
+  const kept = !atlasNow && airUi.lastAp && (airUi.airport === null || airUi.airport === airUi.lastAp.ident) ? airUi.lastAp : null;
+  const ap = airUi.airport === '' ? null : aps.find(a => a.ident === airUi.airport) ?? aps[0] ?? kept;
   airUi.ap = ap;
+  if (ap && ap !== airUi.lastAp) { airUi.lastAp = ap; airSave(); }
   const rates = airRates();
   if (ap) {
     airUi.base = airChannels(ap);
@@ -5763,8 +5770,11 @@ function airOpen(): void {
 function airAtlasReady(): void {
   const before = airUi.ap?.ident ?? '';
   const p = atlasPos(); airUi.aps = atlasNow && p ? atlasNow.airports(p.lat, p.lon) : [];
-  const want = airUi.airport === '' ? '' : airUi.aps.find(a => a.ident === airUi.airport)?.ident ?? airUi.aps[0]?.ident ?? '';
-  if (want !== before) { airUi.snap = null; airApply(); refreshReadout(); }
+  const wantAp = airUi.airport === '' ? null : airUi.aps.find(a => a.ident === airUi.airport) ?? airUi.aps[0] ?? null, want = wantAp?.ident ?? '';
+  // the same airport with the same channels (opened from the one kept) keeps its span: nothing is retuned
+  const chans = (a: AtlasAirport | null) => a ? airChannels(a).map(c => c.hz).join() : '';
+  if (want !== before || chans(wantAp) !== chans(airUi.ap)) { airUi.snap = null; airApply(); refreshReadout(); }
+  else if (wantAp) { airUi.ap = wantAp; airUi.lastAp = wantAp; airSave(); }
   refreshAirband(true);
 }
 function airPickAirport(ident: string): void {
