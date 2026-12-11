@@ -49,7 +49,7 @@ export interface CallRow {
   protectedHint: boolean;
   /** Vocoder frames decoded, and how many of them were past their error correction (repeated or muted). */
   decoded: number; badFrames: number;
-  /** The talker alias the radio sent (DMR), or ''. */
+  /** The talker alias the radio sent (DMR, Motorola P25), or ''. */
   alias: string;
 }
 interface Call extends CallRow { grantMs: number; voiceAt: number; audioAt: number; pcm: Float32Array[]; pcmN: number; codecInst: VoiceCodec | null; held: Uint8Array[]; hint: string; said: Said; wait: Float32Array[]; desMi: string; desPos: number; desKs: Uint8Array | null }

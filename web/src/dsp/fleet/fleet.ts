@@ -34,6 +34,7 @@ import type { TetraFrameNumbers } from '../../tea1.js';
 import { adpXor } from '../../p25adp.js';
 import { p25GpsLc } from './p25data.js';
 import { applyUnitData, type UnitData } from './unitdata.js';
+import { MotoAliasAssembler, motoAliasLcw, motoAliasMac, type MotoAliasPart } from './motoalias.js';
 import { P2Rx, p2Messages, p2Ptt, p2EndPtt, MAC_OPS, type P2Mac, type P2Seed } from './p2.js';
 import { AnalogIds, analogIdText, type AnalogId } from '../hamid/analog.js';
 import { DmrPduAssembler, dmrPduContent, dmrPayloadBits, dpfName, rate1Bytes, type DmrPdu } from '../hamid/dmrpdu.js';
@@ -113,7 +114,7 @@ export interface UnitRow {
   posVerified: boolean; trail: [number, number, number][]; groups: number[]; grants: number; carriers: number[]; reports: UnitReport[]; site: string;
   /** Talkgroups the unit was heard on, with how many times. */
   tgCounts: [number, number][];
-  /** The talker alias its radio sent (DMR), or ''. */
+  /** The talker alias its radio sent (DMR, Motorola P25), or ''. */
   alias: string;
   /** Position reports that resolved outside the system's area (left off the map), and all position reports. */
   offArea: number; fixes: number;
@@ -183,7 +184,7 @@ interface TetraSys { calls: Map<number, { tg: number; group: boolean; src: numbe
 interface Unit { key: string; sys: string; id: number; firstMs: number; lastMs: number; lonLo: number; latLo: number; posMs: number; posVerified: boolean; trail: [number, number, number][]; groups: Set<number>; grants: number; carriers: Set<number>; reports: (UnitReport & { lonLo?: number; latLo?: number })[];
   /** Every position report as sent (low 16 bits), resolved when shown: [time, lat16, lon16]. */
   fixes: [number, number, number][]; tgCounts: Map<number, number>;
-  /** The talker alias its radio sent (DMR), or ''. */
+  /** The talker alias its radio sent (DMR, Motorola P25), or ''. */
   alias?: string;
   /** A position kept from an earlier session (restored from the device), used until a report on the air replaces it. */
   fix?: [number, number];
@@ -592,7 +593,7 @@ export class FleetProcessor implements IqProcessor {
     ch.p25v.onEs = es => this.p25Sec(c, 'LDU2', es);
     ch.p25v.onHdu = hd => this.p25Sec(c, 'HDU', hd);
     ch.p25.onPdu = p => this.unitData(c, p);
-    ch.p25v.onLc = lc => { const g = p25GpsLc(lc, ch.p25v.status(ch.t).source); if (g) this.unitData(c, g); };
+    ch.p25v.onLc = lc => { const g = p25GpsLc(lc, ch.p25v.status(ch.t).source); if (g) this.unitData(c, g); this.p25MotoAlias(c, 0, motoAliasLcw(lc), 1); };
     ch.cw.onText = t => this.cwText(c, t);
     ch.osw.onOsw = (o, gap) => this.oswWord(c, ch, o, gap);
     ch.mpt.onWord = w => this.mptWord(c, ch, w);
@@ -1094,6 +1095,10 @@ export class FleetProcessor implements IqProcessor {
           const s = this.systems.get(sys);
           if (s && (t.kind === 'update' || t.kind === 'grant')) this.p25Apply(c, t, s, now);
           text += ` · ${tsbkLine(t)}`;
+        } else if (x.b === 2) {
+          const ta = motoAliasMac(b);
+          this.p25MotoAlias(c, lch, ta, 2);
+          text += ta ? ` · MOTOROLA TALKER ALIAS ${ta.kind === 'header' ? 'HEADER' : `BLOCK ${ta.n}`}` : ` · ${x.name} ${h(b[1] ?? 0, 2)}:${h(b[0], 2)}`;
         } else text += ` · ${x.name}`;
       }
     }
@@ -1775,6 +1780,25 @@ export class FleetProcessor implements IqProcessor {
     if (call && call.src) { this.unitAlias.set(`${call.sys || c.sys}/${call.src}`, name); const u = this.units.get(`${call.sys || c.sys}/${call.src}`); if (u) u.alias = name; }
     if (call && call.alias === name) this.addLog({ ms: this.now(), hz: c.hz, proto: 'DMR', name: 'TALKER ALIAS', text: `TS${slot + 1} · TALKER ALIAS · ${name}${call.src ? ` · UNIT ${call.src}` : ''}`, hex: '', ok: true });
   }
+  /** Motorola P25 talker alias pieces, per carrier and logical channel (motoalias.ts). */
+  private readonly motoAsm = new Map<string, MotoAliasAssembler>();
+  /**
+   * A piece of a Motorola P25 talker alias (Phase 1 link control or Phase 2 MAC). Once whole and checked, the name
+   * labels the unit it names and the call on that channel when that call is the same unit's (or names no unit yet).
+   */
+  private p25MotoAlias(c: Carrier, lane: number, part: MotoAliasPart | null, phase: 1 | 2): void {
+    if (!part) return;
+    const k = `${c.key}:${lane}`, asm = this.motoAsm.get(k) ?? (() => { const x = new MotoAliasAssembler(); this.motoAsm.set(k, x); return x; })();
+    const ta = asm.push(part); if (!ta) return;
+    const call = this.calls.at(c.sys, c.hz, lane), sys = call?.sys || c.sys, ukey = `${sys}/${ta.unit}`;
+    let fresh = this.unitAlias.get(ukey) !== ta.text;
+    this.unitAlias.set(ukey, ta.text);
+    const u = this.units.get(ukey); if (u) u.alias = ta.text;
+    if (call && (!call.src || call.src === ta.unit) && call.alias !== ta.text) { call.alias = ta.text; fresh = true; }
+    if (!fresh) return;
+    this.pending = true;
+    this.addLog({ ms: this.now(), hz: c.hz, proto: 'P25', name: 'TALKER ALIAS', text: `${phase === 2 ? `PHASE 2 · TS${lane + 1} · ` : ''}TALKER ALIAS · ${ta.text} · UNIT ${ta.unit}${ta.tg ? ` · TG ${ta.tg}` : ''}`, hex: '', ok: true });
+  }
   /**
    * A carrier not heard as DMR in the last 3 s has to prove it before a burst counts: the burst's own check passes (the
    * block CRC, or the RS check of a voice header or terminator), or its slot type needed no correction. A pager, an
@@ -2401,6 +2425,10 @@ export class FleetProcessor implements IqProcessor {
   feedDmr(hz: number, slot: number, cc: number, dt: number, bytes: Uint8Array): void {
     this.dmrBurst(this.carrierAt(hz), null, { burst: { slot, cc, dt, stErrs: 0, bytes, busy: 1 }, dibits: new Uint8Array(0) });
   }
+  /** A P25 Phase 1 link control word (9 octets, checked) read on [hz], as the voice decoder hands it on (the tests). */
+  feedP25Lc(hz: number, lc: Uint8Array): void { this.p25MotoAlias(this.carrierAt(hz), 0, motoAliasLcw(lc), 1); }
+  /** A Phase 2 MAC PDU (octets, CRC checked) on logical channel [lch] of [hz] (the tests). */
+  feedP2Mac(hz: number, lch: number, bytes: Uint8Array): void { this.p2Mac(this.carrierAt(hz), { lch, slot: lch, bytes, opcode: bytes[0] >> 5, offset: (bytes[0] >> 2) & 7, facch: false }); }
   /** One recorded DMR data burst as its 144 dibits (rate 3/4 and rate 1 blocks are read from the dibits). */
   feedDmrBurst(hz: number, dibits: Uint8Array): void { const b = dmrReadBurst(dibits); if (b) this.dmrBurst(this.carrierAt(hz), null, { burst: b, dibits }); }
   /** One recorded DMR voice burst (144 dibits) heard on [hz]: [n] is its place in the superframe (0 has the sync). */

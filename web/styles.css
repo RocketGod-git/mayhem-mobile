@@ -4503,3 +4503,61 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
   .hp-more { min-height: 44px; }
   .fl-ti::after { content: ''; position: absolute; inset: -12px; }
 }
+/* ---- Dispatch: who is talking, at a glance (ON AIR card WHO, TALKER, WHERE; agency and alias in rows) ---- */
+.fl-air { gap: 6px; }
+.fl-air.emerg:not(.ended) .fl-onbadge { font-size: 14px; letter-spacing: 2.5px; padding: 6px 12px; }
+.fl-who { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.fl-who-tg { font-size: 26px; line-height: 1.1; font-weight: 900; letter-spacing: 1px; color: var(--ink); cursor: pointer; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fl-air.emerg .fl-who-tg { color: var(--danger); }
+.fl-mine { display: inline-flex; align-items: baseline; gap: 6px; font-size: 13px; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; min-width: 0; }
+.fl-mine small { font-size: 8px; font-weight: 800; letter-spacing: 1.5px; color: var(--muted); white-space: nowrap; }
+.fl-who-ag { --ag: var(--sys); display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; font-size: 13px; }
+.fl-air.ps .fl-who-ag { --ag: var(--fam-safety); }
+.fl-who-ag > b { font-size: 16px; font-weight: 800; color: color-mix(in srgb, var(--ag) 55%, var(--ink)); overflow-wrap: anywhere; }
+.fl-who-ag > span { color: var(--ag); font-weight: 700; }
+.fl-who-ag > small { font-size: 10px; letter-spacing: .5px; color: var(--muted); }
+.fl-air-r { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; min-width: 0; }
+.fl-air-r > small { flex: none; width: 54px; font-size: 8px; font-weight: 800; letter-spacing: 1.5px; color: var(--muted); }
+.fl-talk { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; min-width: 0; flex: 1 1 0; }
+.fl-alias { font-size: 20px; font-weight: 900; letter-spacing: .5px; color: var(--sys); cursor: pointer; overflow-wrap: anywhere; }
+.fl-uid { font-size: 12px; font-weight: 700; color: var(--ink); cursor: pointer; font-variant-numeric: tabular-nums; }
+.fl-uid1 { font-size: 17px; font-weight: 800; color: var(--sys); cursor: pointer; font-variant-numeric: tabular-nums; }
+.fl-none { font-size: 11px; color: var(--muted); }
+.fl-where { flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fl-air-r .fl-id { flex: none; }
+.fl-air-f .pc-m { flex-wrap: wrap; }
+.fl-air-f .pc-m .fl-lockb { font-size: 10px; font-weight: 700; padding: 2px 6px; letter-spacing: 0; border: 0; background: var(--panel); color: var(--ink); }
+.fl-cag { font-weight: 700; color: color-mix(in srgb, var(--sys) 50%, var(--ink)); min-width: 0; overflow-wrap: anywhere; }
+.fl-src b { color: var(--sys); font-weight: 800; }
+.fl-np-ag { color: var(--ink); font-weight: 700; }
+:where(.glass) .fl-air.ps { border-color: color-mix(in srgb, var(--fam-safety) 55%, var(--glass-line)); }
+:where(.glass) .fl-air-f .pc-m .fl-lockb { background: var(--ctl); }
+@media (max-width: 719.98px) {
+  .fl-who-tg { font-size: 28px; }
+  .fl-air-f .pc-m .fl-lockb { min-height: 44px; min-width: 44px; padding: 0 12px; font-size: 10px; letter-spacing: 1px; border-radius: 12px; border: 1px solid var(--line); }
+}
+/* the top bar: an icon never shrinks to a sliver when the names are tight */
+.tnb svg { flex: none; }
+/* the bottom app bar: a key the edge cuts shows its glyph in the part of the key that can be seen */
+@media (max-width: 719.98px) { .appbar .hs-in button.cut .ag { transform: translateX(var(--cutx, 0px)); } .appbar .hs-in button.cut.gone .ag { visibility: hidden; } }
+.fl-call .fl-gf { align-items: center; }
+@media (max-width: 719.98px) { .fl-rsys { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; } }
+/* the Dispatch live bar on wide screens: the who line wraps to a second line rather than losing its end */
+@media (min-width: 720px) {
+  #fl-now { height: 66px; }
+  #fl-now .fl-np-r2 { white-space: normal; align-items: flex-start; }
+  #fl-now .fl-np-r2 .fl-np-t { text-overflow: clip; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+}
+.fl-air-m, .fl-air-w, .fl-air-lv { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+/* wide screens: WHO beside TALKER and WHERE, the level beside the buttons, so the whole card fits the ON AIR box */
+.view.fleet.flwide .fl-air-m { flex-direction: row; gap: 14px; }
+.view.fleet.flwide .fl-air-m > .fl-air-w:first-child { flex: 1 1 42%; }
+.view.fleet.flwide .fl-air-m > .fl-air-w:last-child { flex: 1 1 58%; justify-content: center; }
+.view.fleet.flwide .fl-who-tg { font-size: 24px; }
+.view.fleet.flwide .fl-alias { font-size: 18px; }
+.view.fleet.flwide .fl-air-lv { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.view.fleet.flwide .fl-air-lv > .fl-meter { flex: 1 1 180px; }
+.view.fleet.flwide .fl-air-lv > .fl-air-f { flex: 0 1 auto; }
+.view.fleet.flwide .fl-air-lv > .fl-air-f > small { flex: 0 1 auto; }
+/* phones: the live bar holds the talker, the agency and where on up to three lines, at one fixed height */
+@media (max-width: 719.98px) { #fl-now { height: 84px; } #fl-now .fl-np-r2 .fl-np-t { -webkit-line-clamp: 3; } }
