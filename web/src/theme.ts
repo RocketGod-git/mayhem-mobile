@@ -1,7 +1,15 @@
-/** Skins — the same set as the Android app (Mayhem firmware themes + Mayhem Mobile + Cyan). */
-export interface Skin { id: string; title: string; paper: string; surface: string; panel: string; line: string; ink: string; muted: string; accent: string; accent2: string; }
+/**
+ * Skins: Layered Glass (the default), then the same set as the Android app (Mayhem firmware themes, Mayhem Mobile,
+ * Cyan). A skin with `look: 'glass'` puts the class `glass` on <html>, which turns on the layered look in styles.css
+ * (frosted panes, raised controls, the app family colors); every other skin keeps the flat look.
+ *
+ * Layered Glass keeps Mayhem Mobile's paper, line, ink, muted and accents exactly, because the waterfall, the spectrum
+ * and the other canvases read those: only the chrome around them changes.
+ */
+export interface Skin { id: string; title: string; paper: string; surface: string; panel: string; line: string; ink: string; muted: string; accent: string; accent2: string; look?: 'glass'; bar?: string; }
 
 export const SKINS: Skin[] = [
+  { id: 'GLASS', title: 'Layered Glass', paper: '#0a0d13', surface: '#141c2b', panel: '#1c2638', line: '#2a3348', ink: '#e8ecf4', muted: '#8d97ab', accent: '#4c8dff', accent2: '#ffaf00', look: 'glass', bar: '#070a12' },
   { id: 'MAYHEM', title: 'Mayhem Mobile', paper: '#0a0d13', surface: '#121722', panel: '#1a2130', line: '#2a3348', ink: '#e8ecf4', muted: '#8d97ab', accent: '#4c8dff', accent2: '#ffaf00' },
   { id: 'CLASSIC', title: 'Mayhem Default', paper: '#000000', surface: '#141414', panel: '#1f1f1f', line: '#3f3f3f', ink: '#ffffff', muted: '#7f7f7f', accent: '#3b6cff', accent2: '#ffd200' },
   { id: 'YELLOW', title: 'Mayhem Yellow', paper: '#1f1f00', surface: '#2e2e00', panel: '#444400', line: '#666600', ink: '#ffffff', muted: '#999900', accent: '#cccc00', accent2: '#ffaf00' },
@@ -23,13 +31,20 @@ export function applySkin(s: Skin): void {
   // peak-hold color: the secondary accent unless it is too dark to read
   const lum = luminance(s.accent2);
   r.setProperty('--hold', lum < 0.15 ? s.ink : s.accent2);
-  document.querySelector('meta[name=theme-color]')?.setAttribute('content', s.paper);
+  document.documentElement.classList.toggle('glass', s.look === 'glass');
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', s.bar ?? s.paper);
   try { localStorage.setItem('skin', s.id); } catch { /* private mode */ }
 }
 
 export function loadSkin(): void {
-  let id = 'MAYHEM';
-  try { id = localStorage.getItem('skin') ?? id; } catch { /* ignore */ }
+  let id = 'GLASS';
+  try {
+    id = localStorage.getItem('skin') ?? id;
+    // Mayhem Mobile was the default, so every earlier visit saved it: move those to Layered Glass once. Picking
+    // Mayhem Mobile again in Settings after that sticks.
+    if (id === 'MAYHEM' && !localStorage.getItem('skinGlass')) id = 'GLASS';
+    localStorage.setItem('skinGlass', '1');
+  } catch { /* ignore */ }
   applySkin(SKINS.find(s => s.id === id) ?? SKINS[0]);
 }
 

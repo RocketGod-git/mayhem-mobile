@@ -9,6 +9,7 @@ import type { DmrStatus } from './dsp/ham/dmr.js';
 import type { P25Status } from './dsp/ham/p25.js';
 import { lookupCall, offlineInfo, latLonToGrid, gridToLatLon, distanceBearing, toAdif, fromAdif, bandOfHz, parseCall, type Qso, type CallInfo } from './callsign.js';
 import { SKINS, applySkin, currentSkin, loadSkin } from './theme.js';
+import { initGlassMotion } from './glass.js';
 import { glyph } from './glyphs.js';
 import { Scope, WF_ICON, centredLabels, rangeLabels, rowToSpec, setWaterfallLut } from './scope.js';
 import { btleChannelFreq } from './dsp/btle.js';
@@ -162,6 +163,27 @@ const APPS: AppDef[] = [
   { id: 'troll', title: 'Troll', blurb: 'novelty transmitters', cat: 'Transmit' },
   { id: 'settings', title: 'Settings', blurb: 'theme · about', cat: 'Tools' },
 ];
+/**
+ * Each app's family, so families read at a glance: its color lights the tile's orb, its bar key and its glow. Layered
+ * Glass gives the families their own colors (receive voice, broadcast, public safety, aviation, ham and mesh, maritime
+ * and satellites, devices, tools; transmit wears public safety's red). The flat skins map them back to the category
+ * colors they always had (styles.css, --k-*).
+ */
+type Family = 'voice' | 'bcast' | 'safety' | 'air' | 'ham' | 'sea' | 'iot' | 'tool' | 'util' | 'tx';
+const FAMILY: Record<AppId, Family> = {
+  audio: 'voice', cb: 'voice', gmrs: 'voice', prowl: 'voice',
+  hd: 'bcast', atsc: 'bcast', cell: 'bcast',
+  fleet: 'safety', pager: 'safety', trains: 'safety',
+  adsb: 'air', airband: 'air', uat: 'air', acars: 'air', vdl2: 'air',
+  ham: 'ham', hamplus: 'ham', aprs: 'ham', js8: 'ham', lora: 'ham',
+  ais: 'sea', sat: 'sea', satcom: 'sea', sondes: 'sea',
+  devices: 'iot', ert: 'iot', btle: 'iot', wlan: 'iot',
+  spectrum: 'tool', analyzer: 'tool', lookingglass: 'tool', search: 'tool',
+  capture: 'util', settings: 'util',
+  transmit: 'tx', troll: 'tx',
+};
+/** The app's family color as a CSS value (follows the skin). */
+const famColor = (id: AppId): string => `var(--k-${FAMILY[id]})`;
 /** Apps folded into another app's tile and bar key: VDL2 is the second band of Flight Messages. */
 const MERGED_INTO: Partial<Record<AppId, AppId>> = { vdl2: 'acars' };
 const keyOf = (id: AppId | null) => id ? MERGED_INTO[id] ?? id : id;
@@ -1757,7 +1779,6 @@ function refreshPacketSats(): void {
 
 // ---- rendering ------------------------------------------------------------------------------------------------
 function tint(cat: string): string { return cat === 'Receive' ? 'var(--accent)' : cat === 'Analyze' ? 'var(--accent2)' : cat === 'Transmit' ? 'var(--danger)' : 'var(--muted)'; }
-function tintHex(cat: string): string { const s = currentSkin(); return cat === 'Receive' ? s.accent : cat === 'Analyze' ? s.accent2 : cat === 'Transmit' ? '#ff5b52' : s.muted; }
 
 /**
  * The frequency readout: every digit from 1 GHz down to 1 Hz is its own control — mouse wheel over a digit, click
@@ -2202,7 +2223,7 @@ function renderLauncher(view: HTMLElement): void {
     <section class="controls launch-side"><div class="grid launch-grid">${(['Receive', 'Analyze', 'Transmit', 'Tools'] as const).map(c => {
       const apps = APPS.filter(a => a.cat === c && !MERGED_INTO[a.id]); if (!apps.length) return '';
       // each group's name over its tiles: a grid two to a row on a phone, one sideways row when wide (as on iPad)
-      return `<div class="lgrp"><div class="gcat" style="color:${tint(c)}">${c.toUpperCase()}</div><div class="lgrp-in">` + apps.map(a => `<button class="tile" data-app="${a.id}" style="--tint:${tint(a.cat)}"><span class="wm">${glyph(a.id, tintHex(a.cat), 84)}</span><div class="tile-top"><span class="badge">${glyph(a.id, tintHex(a.cat), 26)}</span><span class="cat">${a.cat.toUpperCase()}</span></div><div class="tile-title${a.title.length > 12 ? ' long' : ''}">${a.title}</div><div class="tile-blurb" data-blurb="${a.blurb}">${a.blurb}</div></button>`).join('') + '</div></div>';
+      return `<div class="lgrp"><div class="gcat" style="--gc:${tint(c)}"><span>${c}</span><small>${apps.length} ${apps.length === 1 ? 'app' : 'apps'}</small></div><div class="lgrp-in">` + apps.map(a => `<button class="tile" data-app="${a.id}" style="--tint:${famColor(a.id)}"><span class="wm">${glyph(a.id, 'currentColor', 84)}</span><div class="tile-top"><span class="badge">${glyph(a.id, 'currentColor', 26)}</span><span class="cat">${a.cat.toUpperCase()}</span></div><div class="tile-title${a.title.length > 12 ? ' long' : ''}">${a.title}</div><div class="tile-blurb" data-blurb="${a.blurb}">${a.blurb}</div></button>`).join('') + '</div></div>';
     }).join('')}</div>
     <div class="foot"><span id="version">${versionText}</span> · <a id="release-link" href="${releaseUrl}">release</a> · <a href="https://github.com/RocketGod-git/mayhem-mobile">source</a> · GPL-3.0 · a port of <a href="https://github.com/portapack-mayhem/mayhem-firmware">PortaPack Mayhem</a><br>made by <a href="https://rocketgod.dev">RocketGod</a> · The Pirates' Plunder · <a href="https://discord.gg/thepirates">discord.gg/thepirates</a></div></section>`;
   scope = attach(tunableScope('launch-scope', 70, 90));
@@ -11355,7 +11376,7 @@ function barChecklistHtml(): string {
   return barPrefs.order.map(id => {
     const a = APPS.find(x => x.id === id); if (!a) return '';
     const on = barPrefs.checked.has(id);
-    return `<div class="barrow ${on ? 'on' : ''}" data-barapp="${id}" style="--seg:${tint(a.cat)}"><button class="barck" data-bartick="${id}" role="checkbox" aria-checked="${on}" aria-label="${esc(a.title)} in the bar">${on ? '✓' : ''}</button><span class="barname" data-bartick="${id}"><b>${esc(a.title.toUpperCase())}</b><small>${esc(a.blurb)}</small></span><span class="barhandle" data-bardrag="${id}" tabindex="0" role="button" aria-label="move ${esc(a.title)}, arrow keys move it">≡</span></div>`;
+    return `<div class="barrow ${on ? 'on' : ''}" data-barapp="${id}" style="--seg:${famColor(a.id)}"><button class="barck" data-bartick="${id}" role="checkbox" aria-checked="${on}" aria-label="${esc(a.title)} in the bar">${on ? '✓' : ''}</button><span class="barname" data-bartick="${id}"><b>${esc(a.title.toUpperCase())}</b><small>${esc(a.blurb)}</small></span><span class="barhandle" data-bardrag="${id}" tabindex="0" role="button" aria-label="move ${esc(a.title)}, arrow keys move it">≡</span></div>`;
   }).join('');
 }
 /** A tick or a move: saved, the bar rebuilt, the list redrawn. */
@@ -11447,7 +11468,7 @@ function renderSettings(view: HTMLElement): void {
       <div class="sset-note">Ticked apps sit in the bar along the bottom, in this order. Drag ≡ to move one.</div>
     </section>
     <section class="sset" id="sec-look" data-keys="look skin theme color waterfall palette inferno rainbow"><div class="sset-h">LOOK</div>
-    <div class="skins">${SKINS.map(s => `<button class="skin" data-skin="${s.id}" style="background:${s.paper};border-color:${s.id === currentSkin().id ? s.accent : s.line};color:${s.ink}"><div class="skin-head"><span>${s.title}</span>${s.id === currentSkin().id ? `<span style="color:${s.accent}">●</span>` : ''}</div><div class="swatches">${[s.surface, s.panel, s.line, s.muted, s.accent, s.accent2].map(c => `<i style="background:${c}"></i>`).join('')}</div><div class="skin-readout" style="background:${s.surface};border-color:${s.accent}80;color:${s.accent}">92.3000 MHz</div></button>`).join('')}</div>
+    <div class="skins">${SKINS.map(s => `<button class="skin${s.look ? ' glassy' : ''}" data-skin="${s.id}" style="background:${s.bar ?? s.paper};border-color:${s.id === currentSkin().id ? s.accent : s.line};color:${s.ink}"><div class="skin-head"><span>${s.title}</span>${s.id === currentSkin().id ? `<span style="color:${s.accent}">●</span>` : ''}</div><div class="swatches">${[s.surface, s.panel, s.line, s.muted, s.accent, s.accent2].map(c => `<i style="background:${c}"></i>`).join('')}</div><div class="skin-readout" style="background:${s.surface};border-color:${s.accent}80;color:${s.accent}">92.3000 MHz</div></button>`).join('')}</div>
     <div class="sset-sub">WATERFALL</div><div class="wfpals">${WF_PALETTES.map(p => `<button class="wfpal ${p.id === wfPalette ? 'on' : ''}" data-wfpal="${p.id}"><span>${esc(p.title)}</span><i style="background:${wfGradient(p.id)}"></i><em>${p.id === wfPalette ? '●' : '○'}</em></button>`).join('')}</div>${fsCan() ? srow('Full screen', 'No address bar or status bar on a phone. Swipe down from the top to see them for a moment.', swHtml('fs-toggle', fsOn()), 'full screen fullscreen status bar address bar') : ''}
     ${srow('Units', 'Temperature, wind, rain, pressure, tire pressure and distances on land. Flights keep feet and knots, Ships keep knots.', segHtml((['metric', 'imperial'] as const).map(u => `<button data-setunits="${u}" class="${U.units() === u ? 'on' : ''}">${u === 'metric' ? 'METRIC' : 'IMPERIAL'}</button>`)), 'units metric imperial celsius fahrenheit km miles mph psi kpa hpa inhg')}</section>
     <section class="sset" id="sec-station"><div class="sset-h">STATION</div>
@@ -13030,7 +13051,7 @@ const wideShell = matchMedia('(min-width: 720px)');
  */
 function buildBar(): void {
   const bar = $('appbar-in');
-  const btn = (id: AppId) => { const a = APPS.find(x => x.id === id)!; return `<button data-bar="${id}" style="--seg:${tint(a.cat)}" title="${esc(a.title)} · ${esc(a.blurb)}"><span class="ag">${glyph(id, 'currentColor', 24)}</span><span class="al">${barLabel(id)}</span></button>`; };
+  const btn = (id: AppId) => { const a = APPS.find(x => x.id === id)!; return `<button data-bar="${id}" style="--seg:${famColor(id)}" title="${esc(a.title)} · ${esc(a.blurb)}"><span class="ag">${glyph(id, 'currentColor', 24)}</span><span class="al">${barLabel(id)}</span></button>`; };
   // phone: the keys sit in a hairline pill behind one fill that slides to the open app (see placeFill)
   bar.innerHTML = '<i class="afill"></i>' + barApps().map(btn).join('');
   fillPlaced = false;
@@ -13540,6 +13561,9 @@ function initUsbNote(): void {
 function init(): void {
   loadSkin();
   applyWfPalette();
+  initGlassMotion();
+  // the top bar fits its words again once the skin's font has loaded (it is wider than the fallback)
+  document.fonts?.ready.then(() => requestAnimationFrame(fitTopnav)).catch(() => undefined);
   initFullscreen();
   const supported = 'usb' in navigator;
   $<HTMLButtonElement>('connect').disabled = !supported;

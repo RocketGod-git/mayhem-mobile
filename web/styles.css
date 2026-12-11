@@ -3,6 +3,13 @@
   --paper: #0a0d13; --surface: #121722; --panel: #1a2130; --line: #2a3348;
   --ink: #e8ecf4; --muted: #8d97ab; --accent: #4c8dff; --accent2: #ffaf00; --hold: #ffaf00;
   --ok: #3ddc84; --danger: #ff5b52;
+  /* The app families (main.ts FAMILY): Layered Glass lights each family in its own color. */
+  --fam-voice: #4c9dff; --fam-bcast: #b28cff; --fam-safety: #ff6b5e; --fam-air: #ffb547;
+  --fam-ham: #3ddc84; --fam-sea: #2fd4c8; --fam-iot: #ff7ac6; --fam-tool: #8fa3c7;
+  /* A family's color as the skin shows it. The flat skins keep the category colors they always had; .glass remaps. */
+  --k-voice: var(--accent); --k-bcast: var(--accent); --k-safety: var(--accent); --k-air: var(--accent);
+  --k-ham: var(--accent); --k-sea: var(--accent); --k-iot: var(--accent);
+  --k-tool: var(--accent2); --k-util: var(--muted); --k-tx: var(--danger);
 }
 * { box-sizing: border-box; }
 /* The page itself never zooms: a pinch on the waterfall, a map or a trace is theirs, and a stray one anywhere else
@@ -1237,7 +1244,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .ctlrow > .ib { flex: none; }
 
 /* Category headers in the app grid: the phone's (Android's) grouping; a wide screen keeps its flat grid. */
-.gcat { display: none; }
+.gcat { display: none; color: var(--gc, var(--accent)); text-transform: uppercase; }
+.gcat small { display: none; }
+.tile .badge, .tile .wm { color: var(--tint); }
 /* on a phone the groups melt into the two-up grid, their names spanning it */
 @media (max-width: 719.98px) { .lgrp, .lgrp-in { display: contents; } }
 @media (min-width: 720px) { .bandhs .hs-in { overflow: visible; } }
@@ -4079,4 +4088,287 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
   /* Wi-Fi's fourteen channels wrap to a second line instead of running off the side of the page */
   .controls .row.wl-chs { flex-wrap: wrap; }
   .wl-chs .chip { flex: 1 0 40px; }
+}
+
+/* ==================================================================================================================
+ * LAYERED GLASS, the default skin (theme.ts GLASS puts .glass on <html>; every other skin skips all of this).
+ *
+ * Three planes, each visibly above the last: the ground (near-black navy with two slow color fields), frosted panes
+ * (top bar, radio line, waterfall frame, sheets, Settings, the app bar) and raised controls sitting on them (cards,
+ * chips, buttons) with their own highlight and shadow. Everything reads the tokens below, so a skin can restyle it
+ * by redefining them. Rules use :where(.glass) so they keep the specificity of the rule they restyle: a state such as
+ * .on, .sel or .live still wins over the resting look.
+ *
+ * The waterfall, the spectrum and every other canvas keep their own drawing: --paper, --line, --ink, --muted and the
+ * accents are Mayhem Mobile's exactly (theme.ts), and only the frame around a canvas changes here.
+ * Backdrop blur is used on a handful of fixed panes only (top bar, app bar, sheets), never on tiles or lists.
+ * ================================================================================================================== */
+@font-face { font-family: 'JetBrains Mono'; src: url('./assets/fonts/JetBrainsMono.ttf') format('truetype'); font-weight: 100 800; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Space Grotesk'; src: url('./assets/fonts/SpaceGrotesk-latin.woff2') format('woff2'); font-weight: 500 700; font-style: normal; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Space Grotesk'; src: url('./assets/fonts/SpaceGrotesk-latin-ext.woff2') format('woff2'); font-weight: 500 700; font-style: normal; font-display: swap; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+:root.glass {
+  --ground: #070a12;
+  --field-a: rgba(70, 110, 255, .22); --field-b: rgba(150, 80, 255, .16);
+  /* panes */
+  --glass: rgba(22, 30, 46, .62); --glass-solid: #121a29; --glass-deep: rgba(14, 20, 32, .94);
+  --glass-line: rgba(160, 190, 255, .14); --glass-line-hi: rgba(160, 190, 255, .26);
+  --glass-blur: blur(14px) saturate(140%);
+  --pane-shadow: 0 1px 0 rgba(255, 255, 255, .07) inset, 0 18px 40px rgba(0, 0, 0, .55), 0 2px 6px rgba(0, 0, 0, .3);
+  /* raised controls */
+  --raise: linear-gradient(160deg, rgba(40, 52, 78, .9), rgba(18, 24, 38, .94));
+  --raise-flat: #1a2333;
+  --raise-shadow: 0 1px 0 rgba(255, 255, 255, .09) inset, 0 8px 20px rgba(0, 0, 0, .42), 0 2px 0 rgba(0, 0, 0, .38);
+  --raise-shadow-up: 0 1px 0 rgba(255, 255, 255, .12) inset, 0 22px 40px rgba(0, 0, 0, .55), 0 4px 0 rgba(0, 0, 0, .3);
+  --raise-shadow-down: 0 1px 0 rgba(255, 255, 255, .05) inset, 0 2px 6px rgba(0, 0, 0, .45);
+  --ctl: rgba(28, 38, 58, .78); --ctl-hover: rgba(38, 51, 77, .9); --ctl-line: rgba(160, 190, 255, .17);
+  --ctl-shadow: 0 1px 0 rgba(255, 255, 255, .07) inset, 0 4px 10px rgba(0, 0, 0, .35);
+  /* recessed wells: segment bars, inputs, switches */
+  --well: rgba(4, 7, 13, .58); --well-shadow: inset 0 2px 6px rgba(0, 0, 0, .5), inset 0 0 0 1px rgba(160, 190, 255, .09);
+  /* the lit state: accent fill, dark text, a colored glow */
+  --lit: linear-gradient(180deg, color-mix(in srgb, var(--accent) 64%, #fff 36%), var(--accent));
+  --lit-ink: #06101f;
+  --lit-glow: 0 1px 0 rgba(255, 255, 255, .5) inset, 0 7px 18px -5px color-mix(in srgb, var(--accent) 70%, transparent);
+  /* text on raised surfaces, a step brighter than the canvases' --muted so it keeps 4.5:1 on the lightest card */
+  --ink-hi: #f2f5fb; --muted-hi: #a9b5ca;
+  --focus: #9cc8ff;
+  --r: 8px; --r-ctl: 12px; --r-card: 18px; --r-pane: 20px;
+  --press: 140ms; --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --font-mono: 'JetBrains Mono', ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-human: 'Space Grotesk', ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* the families in their own colors (transmit shares public safety's red, Analyze and Tools share tools gray-blue) */
+  --k-voice: var(--fam-voice); --k-bcast: var(--fam-bcast); --k-safety: var(--fam-safety); --k-air: var(--fam-air);
+  --k-ham: var(--fam-ham); --k-sea: var(--fam-sea); --k-iot: var(--fam-iot);
+  --k-tool: var(--fam-tool); --k-util: var(--fam-tool); --k-tx: var(--fam-safety);
+}
+
+/* ---- the ground: navy, with two soft color fields drifting a few percent over 40 s on their own GPU layer ---- */
+:root.glass, :root.glass body { background: var(--ground); }
+:root.glass body { background: transparent; font-family: var(--font-mono); }
+:root.glass body::before { content: ''; position: fixed; inset: -12%; z-index: -1; pointer-events: none;
+  background: radial-gradient(60% 40% at 15% 10%, var(--field-a), transparent 70%), radial-gradient(50% 35% at 88% 72%, var(--field-b), transparent 70%);
+  will-change: transform; animation: glass-drift 40s ease-in-out infinite alternate; }
+@keyframes glass-drift { 0% { transform: translate3d(0, 0, 0) scale(1); } 50% { transform: translate3d(3%, 2%, 0) scale(1.04); } 100% { transform: translate3d(-2%, 3%, 0) scale(1.02); } }
+
+/* ---- type: the instrument voice (JetBrains Mono) everywhere, the human voice (Space Grotesk) for names ---- */
+:where(.glass) button, :where(.glass) input, :where(.glass) select, :where(.glass) textarea { font-family: inherit; }
+:where(.glass) .tile-title, :where(.glass) .gcat > span, :where(.glass) .sethead b, :where(.glass) .sheet-head b, :where(.glass) .sset-h,
+:where(.glass) .csign h1, :where(.glass) .chathead b, :where(.glass) .modal-card h3, :where(.glass) .wordmark, :where(.glass) .skin-head { font-family: var(--font-human); }
+
+/* ---- focus: a 2 px accent ring with an offset, on everything a keyboard can reach ---- */
+:where(.glass) :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:where(.glass) #setview .sset-h:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }
+:where(.glass) .fd:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+/* ---- panes ---- */
+:where(.glass) .topnav { margin: 8px 10px 0; padding: 4px 6px; border: 1px solid var(--glass-line); border-radius: var(--r-pane);
+  background: var(--glass); box-shadow: var(--pane-shadow); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); position: relative; z-index: 5; }
+:where(.glass) .tnb { border-radius: 14px; color: var(--muted-hi); transition: background-color var(--press) ease, color var(--press) ease, transform var(--press) var(--ease-out); }
+:where(.glass) .tnb.on { color: var(--ink-hi); background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent), 0 0 18px color-mix(in srgb, var(--accent) 18%, transparent); }
+:where(.glass) .tnb.muted { color: var(--danger); }
+@media (min-width: 720px) {
+  :where(.glass) .topnav { justify-content: space-evenly; }
+  :where(.glass) .tnb { flex: 0 1 auto; padding: 10px 22px; }
+}
+@media (hover: hover) { :where(.glass) .tnb:hover { color: var(--ink-hi); background: rgba(160, 190, 255, .07); } }
+/* the no-radio line and the no-WebUSB note: slim panes under the top bar, the status lamp glowing */
+:where(.glass) .radiomiss { margin: 8px 10px 0; padding: 5px 6px 5px 16px; border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--glass-line)); border-radius: 16px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--danger) 14%, var(--glass-deep)), var(--glass-deep) 70%); box-shadow: var(--pane-shadow); }
+:where(.glass) .radiomiss > i { box-shadow: 0 0 10px var(--danger), 0 0 2px var(--danger); }
+:where(.glass) .radiomiss > span { color: var(--ink); }
+:where(.glass) .usbnote { margin: 8px 10px 0; border: 1px solid color-mix(in srgb, var(--accent2) 34%, var(--glass-line)); border-radius: 16px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent2) 12%, var(--glass-deep)), var(--glass-deep) 70%); box-shadow: var(--pane-shadow); }
+:where(.glass) .notice { border-radius: 14px; border-color: color-mix(in srgb, var(--accent2) 40%, var(--glass-line)); }
+/* the waterfall's frame: an inset well with a dark rim and a long shadow, the canvases inside untouched */
+:where(.glass) .visual > .scope { border-radius: 16px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .65), 0 0 0 2px var(--glass-line), 0 16px 34px rgba(0, 0, 0, .55); }
+:where(.glass) .scope .axis, :where(.glass) .scope .spanbar { background: var(--glass-solid); border-top-color: rgba(160, 190, 255, .1); }
+:where(.glass) .scope .zoomctl { border-radius: 12px; border-color: var(--glass-line); background: color-mix(in srgb, var(--glass-solid) 85%, transparent); box-shadow: 0 6px 14px rgba(0, 0, 0, .4); }
+/* the bottom app bar: a floating pane */
+:where(.glass) .appbar { margin: 6px 10px 0; padding: 6px 8px; padding-bottom: 6px; margin-bottom: max(8px, env(safe-area-inset-bottom)); height: 46px; border: 1px solid var(--glass-line); border-radius: 22px;
+  background: var(--glass); box-shadow: var(--pane-shadow); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); position: relative; z-index: 5; }
+:where(.glass) .bar-gear { border-radius: 14px; background: var(--ctl); border-color: var(--ctl-line); box-shadow: var(--ctl-shadow); }
+:where(.glass) .bar-pill { border-radius: 14px; }
+:where(.glass) .appbar .hs-in button { border-radius: 14px; background: linear-gradient(180deg, color-mix(in srgb, var(--seg) 12%, var(--ctl)), color-mix(in srgb, var(--seg) 5%, var(--ctl)));
+  border: 1px solid color-mix(in srgb, var(--seg) 30%, var(--ctl-line)); color: var(--ink); font-size: 13px; transition: transform var(--press) var(--ease-out), color .2s ease; }
+:where(.glass) .appbar .hs-in button.on, :where(.glass) .appbar .hs-in button.on .ag { color: var(--lit-ink); }
+:where(.glass) .appbar .hs-in button.on { border-color: transparent; background: transparent; }
+:where(.glass) .afill { border-radius: 14px; background: linear-gradient(180deg, color-mix(in srgb, var(--seg, var(--accent)) 66%, #fff 34%), var(--seg, var(--accent)));
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .5) inset, 0 6px 18px color-mix(in srgb, var(--seg, var(--accent)) 50%, transparent); }
+:where(.glass) .appbar .hs::before { background: linear-gradient(90deg, var(--glass-solid) 18%, color-mix(in srgb, var(--glass-solid) 70%, transparent) 55%, transparent), radial-gradient(60% 70% at 0 50%, color-mix(in srgb, var(--accent) 30%, transparent), transparent); }
+:where(.glass) .appbar .hs::after { background: linear-gradient(270deg, var(--glass-solid) 18%, color-mix(in srgb, var(--glass-solid) 70%, transparent) 55%, transparent), radial-gradient(60% 70% at 100% 50%, color-mix(in srgb, var(--accent) 30%, transparent), transparent); }
+/* Settings, Radio and Chat over the running app: a deep pane (the dimmed backdrop already blurs, so no second blur) */
+:where(.glass) .setmodal { background: rgba(3, 5, 10, .62); }
+:where(.glass) .setcard { background: var(--glass-deep); border-color: var(--glass-line); border-radius: 24px; box-shadow: 0 1px 0 rgba(255, 255, 255, .07) inset, 0 30px 90px rgba(0, 0, 0, .7), 0 0 0 1px rgba(0, 0, 0, .5); }
+:where(.glass) .sethead, :where(.glass) .chathead { background: linear-gradient(180deg, rgba(160, 190, 255, .06), transparent); border-bottom-color: var(--glass-line); }
+:where(.glass) .sethead b, :where(.glass) .sheet-head b { display: inline-block; color: var(--ink-hi); font-size: 20px; font-weight: 700; letter-spacing: .2px; text-transform: lowercase; }
+:where(.glass) .sethead b::first-letter, :where(.glass) .sheet-head b::first-letter, :where(.glass) .sset-h::first-letter, :where(.glass) .chathead b::first-letter { text-transform: uppercase; }
+:where(.glass) .chathead b { color: var(--ink-hi); font-size: 20px; font-weight: 700; letter-spacing: .2px; text-transform: lowercase; }
+:where(.glass) #radiomodal .setcard { background: color-mix(in srgb, var(--danger) 7%, var(--glass-deep)); border-color: color-mix(in srgb, var(--danger) 60%, transparent); }
+/* sheets (Faves) and modals */
+:where(.glass) .sheet { background: rgba(3, 5, 10, .55); }
+:where(.glass) .sheet-card { background: var(--glass); border-color: var(--glass-line); border-radius: 24px 24px 0 0; box-shadow: 0 -1px 0 rgba(255, 255, 255, .07) inset, 0 -18px 50px rgba(0, 0, 0, .6);
+  -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); padding: 14px; }
+:where(.glass) .modal { background: rgba(3, 5, 10, .7); }
+:where(.glass) .modal-card { background: var(--glass-deep); border-radius: 22px; box-shadow: 0 1px 0 rgba(255, 255, 255, .07) inset, 0 24px 70px rgba(0, 0, 0, .7); }
+:where(.glass) .logwin { background: var(--glass-deep); border-color: var(--glass-line); }
+:where(.glass) .logwin.pip { border-radius: 18px; }
+/* Desktop: the control column is a pane beside the waterfall */
+@media (min-width: 720px) {
+  :where(.glass) main#view { padding: 12px 12px 6px; }
+}
+
+/* ---- raised controls ---- */
+:where(.glass) .chip { border-radius: 999px; background: var(--ctl); border-color: var(--ctl-line); color: var(--ink); box-shadow: var(--ctl-shadow);
+  transition: transform var(--press) var(--ease-out), box-shadow var(--press) ease, background-color var(--press) ease; }
+:where(.glass) .chip.on, :where(.glass) .chip.primary { background: var(--lit); color: var(--lit-ink); border-color: transparent; box-shadow: var(--lit-glow); }
+:where(.glass) .chip.rec { background: linear-gradient(180deg, color-mix(in srgb, var(--danger) 80%, #fff 20%), var(--danger)); color: #1a0405; border-color: transparent; box-shadow: 0 1px 0 rgba(255, 255, 255, .4) inset, 0 6px 18px color-mix(in srgb, var(--danger) 45%, transparent); }
+:where(.glass) .chip.faded { opacity: .6; }
+:where(.glass) .modal-actions .chip.primary { background: linear-gradient(180deg, color-mix(in srgb, var(--danger) 80%, #fff 20%), var(--danger)); color: #1a0405; }
+:where(.glass) .tog { border-radius: var(--r-ctl); background: var(--ctl); border-color: var(--ctl-line); color: var(--muted-hi); box-shadow: var(--ctl-shadow);
+  transition: transform var(--press) var(--ease-out), box-shadow var(--press) ease, background-color var(--press) ease, color var(--press) ease; }
+:where(.glass) .tog.on { color: var(--ink-hi); background: color-mix(in srgb, var(--accent) 24%, var(--ctl)); border-color: color-mix(in srgb, var(--accent) 80%, transparent);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .1) inset, 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent), 0 6px 20px color-mix(in srgb, var(--accent) 32%, transparent); }
+:where(.glass) .radiomiss > .tog { background: var(--lit); color: var(--lit-ink); border-color: transparent; box-shadow: var(--lit-glow); border-radius: 999px; }
+:where(.glass) .ib { min-width: 32px; }
+:where(.glass) .ib, :where(.glass) .pill, :where(.glass) .countrow .link { border-radius: var(--r-ctl); background: var(--ctl); border-color: var(--ctl-line); box-shadow: var(--ctl-shadow); }
+:where(.glass) .pill.on, :where(.glass) .countrow .link.on { background: color-mix(in srgb, var(--accent) 24%, var(--ctl)); border-color: color-mix(in srgb, var(--accent) 80%, transparent); color: var(--ink-hi); }
+:where(.glass) .pill.only { background: var(--lit); color: var(--lit-ink); border-color: transparent; box-shadow: var(--lit-glow); }
+:where(.glass) .act { border-radius: 14px; background: var(--lit); color: var(--lit-ink); box-shadow: var(--lit-glow), 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
+:where(.glass) .stepper { border-radius: var(--r-ctl); background: var(--ctl); border-color: var(--ctl-line); box-shadow: var(--ctl-shadow); }
+/* segment bars sit in a recessed well; the chosen segment is the lit capsule */
+:where(.glass) .seg { border-radius: 14px; padding: 4px; gap: 4px; background: var(--well); border-color: transparent; box-shadow: var(--well-shadow); }
+:where(.glass) .seg > button { border-radius: 10px; color: var(--muted-hi); transition: transform var(--press) var(--ease-out), background-color var(--press) ease, color var(--press) ease; }
+:where(.glass) .seg > button.on { background: var(--lit); color: var(--lit-ink); box-shadow: var(--lit-glow); }
+:where(.glass) .seg > button.red.on { background: linear-gradient(180deg, color-mix(in srgb, var(--danger) 78%, #fff 22%), var(--danger)); color: #1a0405; box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 0 6px 18px color-mix(in srgb, var(--danger) 45%, transparent); }
+@media (hover: hover) { :where(.glass) .seg > button:not(.on):not(:disabled):hover { color: var(--ink); background: rgba(160, 190, 255, .07); } }
+/* fields and switches are wells too */
+:where(.glass) .txin, :where(.glass) .c-input, :where(.glass) .cname-box input { background: var(--well); border-color: var(--ctl-line); border-radius: var(--r-ctl); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .4); }
+:where(.glass) .txin:focus, :where(.glass) .c-input:focus, :where(.glass) .cname-box input:focus { border-color: var(--accent); box-shadow: inset 0 2px 5px rgba(0, 0, 0, .4), 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); }
+:where(.glass) .sw { border-radius: 999px; background: var(--well); border-color: var(--ctl-line); box-shadow: var(--well-shadow); }
+:where(.glass) .sw i { background: linear-gradient(180deg, #c9d3e6, #8d97ab); box-shadow: 0 2px 4px rgba(0, 0, 0, .5); }
+:where(.glass) .sw.on { background: var(--lit); border-color: transparent; box-shadow: var(--lit-glow); }
+:where(.glass) .sw.on i { background: linear-gradient(180deg, #fff, #dfe7f5); }
+/* channel, band and preset tiles in their rows */
+:where(.glass) .tl { border-radius: 14px; background: var(--raise); border-color: var(--glass-line); box-shadow: var(--raise-shadow);
+  transition: transform var(--press) var(--ease-out), box-shadow var(--press) ease, border-color var(--press) ease; }
+:where(.glass) .tl small { color: var(--muted-hi); }
+:where(.glass) .tl.on { border-color: color-mix(in srgb, var(--accent) 85%, transparent); background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 26%, #1c2640), #141b2a);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .1) inset, 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent), 0 10px 24px color-mix(in srgb, var(--accent) 28%, transparent); }
+:where(.glass) .tl.on small { color: color-mix(in srgb, var(--accent) 55%, #fff); }
+
+/* ---- Home: the app tiles are raised cards, each icon in a lit orb of its family's color ---- */
+:where(.glass) .tile { border-radius: var(--r-card); border: 1px solid var(--glass-line); color: var(--ink-hi);
+  background: radial-gradient(120% 90% at 0 0, color-mix(in srgb, var(--tint) 13%, transparent), transparent 60%), var(--raise); background-clip: border-box;
+  box-shadow: var(--raise-shadow); transform-style: flat;
+  transition: transform var(--press) var(--ease-out), box-shadow var(--press) ease, border-color var(--press) ease; }
+:where(.glass) .tile .badge { width: 44px; height: 44px; border-radius: 14px; border: 0; color: #fff;
+  background: radial-gradient(120% 120% at 30% 20%, color-mix(in srgb, var(--tint) 88%, #fff 12%), color-mix(in srgb, var(--tint) 52%, #000));
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--tint) 42%, transparent), 0 1px 0 rgba(255, 255, 255, .45) inset, 0 -2px 6px rgba(0, 0, 0, .25) inset; }
+:where(.glass) .tile-top .badge svg { width: 26px; height: 26px; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .35)); }
+:where(.glass) .tile .wm { opacity: .07; color: var(--tint); }
+:where(.glass) .tile-title { font-weight: 700; letter-spacing: .1px; color: var(--ink-hi); }
+:where(.glass) .tile-blurb { color: var(--muted-hi); }
+:where(.glass) .tile.limited .badge { background: radial-gradient(120% 120% at 30% 20%, #8d97ab, #3a4256); box-shadow: 0 1px 0 rgba(255, 255, 255, .35) inset; }
+:where(.glass) .tile.limited::after { border-radius: 999px; padding: 2px 6px; }
+/* "Receive" style group headings with a quiet count on the right */
+:where(.glass) .lgrp .gcat, :where(.glass) .launch-grid .gcat { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--ink-hi);
+  text-transform: none; letter-spacing: 0; font-size: 22px; font-weight: 700; line-height: 1.2; margin: 14px 4px 4px; }
+:where(.glass) .gcat small { display: inline; font-family: var(--font-mono); font-size: 11px; font-weight: 500; color: var(--muted-hi); white-space: nowrap; }
+:where(.glass) .launch-grid .lgrp:first-child .gcat { margin-top: 4px; }
+:where(.glass) .launch-line { color: var(--muted-hi); }
+:where(.glass) .foot { color: var(--muted-hi); }
+@media (max-width: 719.98px) {
+  :where(.glass) .launch-grid { gap: 12px; }
+  :where(.glass) .launch-grid .tile { padding: 14px; gap: 2px; }
+  :where(.glass) .launch-grid .tile-title { font-size: 18px; }
+  :where(.glass) .launch-grid .tile-blurb { font-size: 10px; }
+  :where(.glass) .launch-grid .gcat { margin: 16px 4px 0; }
+}
+@media (min-width: 720px) {
+  :where(.glass) .launch-grid { gap: 22px; padding: 2px 2px 6px; }
+  :where(.glass) .lgrp-in { gap: 10px; }
+  :where(.glass) .launch-side { padding-top: 4px; }
+  :where(.glass) .launch-side .tile { aspect-ratio: 1.12; padding: 13px; }
+  :where(.glass) .launch-side .tile-title { font-size: 16px; }
+  :where(.glass) .lgrp .gcat { margin: 6px 4px 2px; }
+}
+
+/* ---- cards in the apps: raised, softly lit, their own state glows kept ---- */
+:where(.glass) .face { border-radius: var(--r-card); border-color: var(--glass-line); box-shadow: var(--raise-shadow); }
+:where(.glass) .ftitle { color: var(--muted-hi); }
+:where(.glass) .ftech { color: color-mix(in srgb, var(--accent) 72%, #fff); }
+:where(.glass) .panel, :where(.glass) .bar { border-radius: 16px; border-color: var(--glass-line); background: var(--raise); box-shadow: var(--raise-shadow); }
+:where(.glass) .mt-card { border-radius: 16px; box-shadow: var(--raise-shadow), 0 0 calc(12px * var(--flash, 0)) color-mix(in srgb, var(--accent) 50%, transparent);
+  transition: transform var(--press) var(--ease-out), box-shadow var(--press) ease, border-color .2s ease; }
+:where(.glass) .fl-sys { border-radius: 16px; box-shadow: var(--raise-shadow); }
+:where(.glass) .fl-air { border-radius: 16px; box-shadow: var(--raise-shadow), 0 0 18px color-mix(in srgb, var(--sys) 22%, transparent); }
+:where(.glass) .fl-tile { border-radius: 14px; border-color: var(--glass-line); background: var(--raise); box-shadow: inset 3px 0 0 var(--sys), var(--raise-shadow);
+  transition: transform var(--press) var(--ease-out), box-shadow var(--press) ease, border-color .2s ease; }
+:where(.glass) .fl-tile small, :where(.glass) .fl-tile span { color: var(--muted-hi); }
+:where(.glass) .ab-row { border-radius: 14px; border-color: var(--glass-line); background: var(--raise); box-shadow: var(--raise-shadow);
+  transition: transform var(--press) var(--ease-out), box-shadow var(--press) ease, border-color .2s ease; }
+:where(.glass) .ab-row.live { background: linear-gradient(100deg, color-mix(in srgb, var(--ok) 18%, #18202f), #151c2a 70%); box-shadow: var(--raise-shadow), 0 0 18px color-mix(in srgb, var(--ok) 22%, transparent); }
+:where(.glass) .srow, :where(.glass) .radiocard { border-radius: 14px; box-shadow: var(--raise-shadow); }
+:where(.glass) .srow { background: var(--raise); border-color: var(--glass-line); }
+:where(.glass) .accard { border-radius: 16px; }
+:where(.glass) .an-card { border-radius: 16px; }
+:where(.glass) .hp-tile { border-radius: 14px; }
+/* Settings: each group a raised card, the open one edged in the accent */
+:where(.glass) #setview .sset { border-radius: var(--r-card); background: var(--raise); border-color: var(--glass-line); box-shadow: var(--raise-shadow); }
+:where(.glass) #setview .sset:not(.fold) { border-color: color-mix(in srgb, var(--accent) 45%, var(--glass-line)); }
+:where(.glass) .sset-h { color: var(--ink-hi); font-size: 17px; font-weight: 700; letter-spacing: .2px; text-transform: lowercase; }
+/* a block (not flex) heading, so its first letter can be the capital: the chevron rides on the right edge */
+:where(.glass) #setview .sset-h { display: block; position: relative; padding-right: 44px; }
+:where(.glass) #setview .sset .sset-h::after { position: absolute; right: 20px; top: calc(50% - 7px); margin: 0; }
+:where(.glass) #setview .sset.fold .sset-h::after { margin: 0; top: calc(50% - 4px); }
+:where(.glass) #setview .sset-in .srow { background: rgba(8, 12, 20, .35); box-shadow: inset 0 0 0 1px rgba(160, 190, 255, .06); border-color: transparent; }
+:where(.glass) .sset-sub, :where(.glass) .sset-note, :where(.glass) .srl small, :where(.glass) .rp-note { color: var(--muted-hi); }
+:where(.glass) .skin { border-radius: 14px; box-shadow: var(--raise-shadow); }
+:where(.glass) .skin.glassy { background: radial-gradient(80% 70% at 10% 0%, rgba(70, 110, 255, .3), transparent 70%), radial-gradient(70% 60% at 100% 100%, rgba(150, 80, 255, .24), transparent 70%), #070a12 !important; }
+:where(.glass) .skin-readout { border-radius: 10px; }
+/* Chat */
+:where(.glass) .csign-ico { border: 0; border-radius: 18px; color: #fff; background: radial-gradient(120% 120% at 30% 20%, color-mix(in srgb, var(--accent) 88%, #fff 12%), color-mix(in srgb, var(--accent) 52%, #000));
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--accent) 45%, transparent), 0 1px 0 rgba(255, 255, 255, .45) inset; }
+:where(.glass) .csign h1 { letter-spacing: -.2px; }
+:where(.glass) .csign p { color: var(--muted-hi); }
+:where(.glass) .cbtn { border-radius: 16px; box-shadow: var(--raise-shadow); transition: transform var(--press) var(--ease-out), box-shadow var(--press) ease; }
+:where(.glass) .cbtn-google { background: var(--raise); border-color: var(--glass-line); }
+:where(.glass) .cbtn-apple { background: linear-gradient(180deg, #fff, #dfe5ef); color: #0a0d13; }
+:where(.glass) .cbtn-join { background: var(--lit); color: var(--lit-ink); box-shadow: var(--lit-glow); }
+:where(.glass) .cname-box { border-radius: 18px; background: var(--raise); border-color: var(--glass-line); box-shadow: var(--raise-shadow); }
+:where(.glass) .c-compose { background: linear-gradient(0deg, rgba(160, 190, 255, .05), transparent); border-top-color: var(--glass-line); }
+:where(.glass) .c-pin { border-radius: 14px; box-shadow: var(--raise-shadow); }
+
+/* ---- physics: hover lifts and tilts toward the pointer (glass.ts sets --tx/--ty), press sinks, release springs ---- */
+@media (hover: hover) and (pointer: fine) {
+  :where(.glass) .tile:hover, :where(.glass) .mt-card:hover, :where(.glass) .fl-tile:hover, :where(.glass) .hp-tile:hover {
+    transform: perspective(700px) translateY(-4px) rotateX(var(--ty, 0deg)) rotateY(var(--tx, 0deg)); }
+  :where(.glass) .tile:hover { box-shadow: var(--raise-shadow-up), 0 14px 30px color-mix(in srgb, var(--tint) 16%, transparent); border-color: var(--glass-line-hi); }
+  :where(.glass) .tl:hover, :where(.glass) .chip:not(:disabled):hover, :where(.glass) .tog:hover, :where(.glass) .ab-row:hover, :where(.glass) .cbtn:not(:disabled):hover { transform: translateY(-2px); }
+  :where(.glass) .chip:not(.on):not(.primary):not(:disabled):hover, :where(.glass) .tog:not(.on):hover { background: var(--ctl-hover); box-shadow: 0 1px 0 rgba(255, 255, 255, .09) inset, 0 8px 18px rgba(0, 0, 0, .45); }
+  :where(.glass) .tl:not(.on):hover { box-shadow: var(--raise-shadow-up); border-color: var(--glass-line-hi); }
+  :where(.glass) .appbar .hs-in button:not(.on):hover { border-color: color-mix(in srgb, var(--seg) 55%, var(--ctl-line)); }
+}
+:where(.glass) :is(.chip, .tog, .tl, .tile, .ib, .act, .pill, .cbtn, .bar-gear, .tnb, .mt-card, .fl-tile, .hp-tile, .ab-row, .countrow .link, .sw, .skin):active:not(:disabled) {
+  transform: translateY(1px) scale(.98); transition-duration: 60ms; }
+:where(.glass) :is(.chip, .tog, .tl, .tile, .cbtn, .bar-gear):active:not(:disabled) { box-shadow: var(--raise-shadow-down); }
+:where(.glass) .seg > button:active:not(:disabled), :where(.glass) .appbar .hs-in button:active { transform: translateY(1px) scale(.97); transition-duration: 60ms; }
+@media (prefers-reduced-motion: reduce) {
+  :root.glass body::before { animation: none; }
+  :where(.glass) :is(.chip, .tog, .tl, .tile, .ib, .act, .pill, .cbtn, .bar-gear, .tnb, .mt-card, .fl-tile, .hp-tile, .ab-row, .countrow .link, .sw, .skin, .seg > button, .appbar .hs-in button):is(:hover, :active) { transform: none !important; }
+  :where(.glass) :is(.chip, .tog, .tl, .tile, .ib, .act, .pill, .cbtn, .bar-gear, .tnb, .mt-card, .fl-tile, .hp-tile, .ab-row, .seg > button, .appbar .hs-in button):active:not(:disabled) { filter: brightness(1.18); }
+}
+/* No backdrop blur in this browser: the panes go solid so text over them still reads */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :where(.glass) .topnav, :where(.glass) .appbar, :where(.glass) .sheet-card { background: var(--glass-solid); }
+}
+/* Phones: panes hug the edges a little closer, and the top bar clears the notch */
+@media (max-width: 719.98px) {
+  :where(.glass) .topnav { margin: max(6px, env(safe-area-inset-top)) 8px 0; padding: 2px 8px; }
+  :where(.glass) .tnb { letter-spacing: 1px; gap: 5px; padding-left: 4px; padding-right: 4px; }
+  /* 44 px tall on a phone: a pill would turn a short label into a circle, so chips are rounded capsules here */
+  :where(.glass) .chip { border-radius: 16px; }
+  :where(.glass) .radiomiss, :where(.glass) .usbnote { margin: 8px 8px 0; }
+  :where(.glass) .appbar { margin: 6px 8px max(8px, env(safe-area-inset-bottom)); }
+  :where(.glass) .setcard { border-radius: 0; }
+  :where(.glass) .visual.launch-visual > .launch-scope { margin-top: 2px; }
 }
