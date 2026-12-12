@@ -148,12 +148,17 @@ export class HackRfFlasher {
   async erase(): Promise<void> { await this.vout(REQ.ERASE, 0, 0, undefined, this.eraseTimeoutMs); }
   /** Writes every page that is not blank. Call erase() first. */
   async writeAll(img: Uint8Array, onProgress?: Progress): Promise<void> {
-    let first = true;
+    // The erase request returns while the chip is still erasing (a 4 MB HackRF Pro chip takes well over 5 s), and the
+    // writes queue behind it: the first page is taken into the device's buffer at once and the next one waits for the
+    // erase. Writes keep the erase's long timeout until two in a row come back quickly, which only happens once the
+    // chip is free.
+    let fast = 0;
     for (let a = 0; a < img.length; a += PAGE) {
       const page = img.subarray(a, a + PAGE);
       if (!page.every(b => b === 0xff)) {
-        await this.vout(REQ.WRITE, a >>> 16, a & 0xffff, page, first ? this.eraseTimeoutMs : this.timeoutMs);
-        first = false;
+        const t0 = Date.now();
+        await this.vout(REQ.WRITE, a >>> 16, a & 0xffff, page, fast < 2 ? this.eraseTimeoutMs : this.timeoutMs);
+        if (fast < 2) fast = Date.now() - t0 < 1000 ? fast + 1 : 0;
       }
       if ((a & 0x3fff) === 0 || a + PAGE >= img.length) onProgress?.(Math.min(img.length, a + PAGE), img.length);
     }
