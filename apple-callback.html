@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Mayhem Chat sign-in</title>
+  <style>
+    :root { --paper: #0a0d13; --surface: #121722; --line: #2a3348; --ink: #e8ecf4; --muted: #8d97ab; --accent: #4c8dff; }
+    html, body { margin: 0; background: var(--paper); color: var(--ink); font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Roboto Mono", monospace; }
+    main { max-width: 420px; margin: 0 auto; padding: 64px 24px; display: flex; flex-direction: column; gap: 16px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: 1px; }
+    p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+    a { display: inline-flex; align-items: center; justify-content: center; height: 48px; border-radius: 12px; background: var(--accent); color: var(--paper); font-weight: 700; text-decoration: none; letter-spacing: 1px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>MAYHEM CHAT</h1>
+    <p id="say">Finishing sign-in, one moment.</p>
+    <a id="back" href="mayhemchat://apple">Return to Mayhem</a>
+  </main>
+  <script>
+    // Sign in with Apple comes back here. In the web app's popup, Apple's own script finishes the sign-in, so this
+    // page does nothing. Opened any other way (the Android app's browser tab), it hands the result to the app.
+    (function () {
+      var target = 'mayhemchat://apple' + (location.hash || '');
+      document.getElementById('back').href = target;
+      if (window.opener) { document.getElementById('say').textContent = 'You can close this window.'; return; }
+      if (location.hash) location.replace(target);
+    })();
+  </script>
+</body>
+</html>
