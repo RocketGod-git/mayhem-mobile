@@ -3636,7 +3636,33 @@ main#view.view.js8.j8wide { display: grid; grid-template-columns: minmax(0, 1fr)
   border-radius: var(--r); background: color-mix(in srgb, var(--surface) 35%, transparent); }
 .view.fleet.flwide .fl-onair[hidden] { display: flex; }
 .view.fleet.flwide .fl-onair .fl-idle { margin: auto; font-size: 10px; color: var(--muted); }
-.view.fleet.flwide .fl-bottom { flex: none; height: var(--fl-wf); min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.view.fleet.flwide .fl-bottom { flex: none; height: var(--fl-bot, var(--fl-wf)); min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+/* the bar between the calls and the tabs: drag it to give the tabs more room, double-click to put it back */
+.view.fleet.flwide .fl-split { flex: none; height: 10px; margin: -5px 0; cursor: row-resize; touch-action: none; position: relative; z-index: 3; }
+.view.fleet.flwide .fl-split::after { content: ''; position: absolute; left: 50%; top: 3px; width: 44px; height: 4px; margin-left: -22px; border-radius: 2px; background: var(--line); }
+.view.fleet.flwide .fl-split:hover::after, .view.fleet.flwide .fl-split.drag::after { background: var(--accent); }
+/* the tabs filling the whole column: the calls step aside until the button brings them back */
+.view.fleet.flwide .fl-lower.bfull > .fl-onair, .view.fleet.flwide .fl-lower.bfull > .fl-split { display: none; }
+.view.fleet.flwide .fl-lower.bfull > .fl-bottom { flex: 1; height: auto; }
+.view.fleet.flwide .fl-bottom .fl-tabs { display: flex; align-items: center; gap: 6px; }
+.view.fleet.flwide .fl-bottom .fl-tabs .seg { flex: 1; min-width: 0; }
+/* the calls that ended, one line each under the ones on the air */
+.fl-rech2 { display: flex; align-items: baseline; gap: 8px; margin: 8px 2px 4px; font-size: 9px; font-weight: 800; letter-spacing: 1.5px; color: var(--muted); }
+.fl-rech2 small { font-size: 9px; font-weight: 600; letter-spacing: 0.5px; }
+.fl-rcall { --sys: var(--muted); display: flex; align-items: center; gap: 8px; min-width: 0; height: 30px; padding: 0 8px 0 10px; margin-bottom: 3px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+  background: var(--surface); border: 1px solid var(--line); box-shadow: inset 3px 0 0 var(--sys); font-size: 11px; }
+.fl-rcall:hover { border-color: color-mix(in srgb, var(--sys) 60%, var(--line)); }
+.fl-rcall.emerg { box-shadow: inset 3px 0 0 var(--danger); }
+.fl-rcall .fl-gt { color: var(--muted); font-size: 10px; flex: none; }
+.fl-rcall .fl-proto { font-size: 8px; padding: 1px 5px; flex: none; }
+.fl-rcall b { color: var(--ink); font-weight: 800; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 40px; }
+.fl-rcall .fl-rag { color: var(--accent); overflow: hidden; text-overflow: ellipsis; flex: 0 2 auto; min-width: 0; }
+.fl-rcall .fl-rsrc { color: var(--muted); overflow: hidden; text-overflow: ellipsis; flex: 0 3 auto; min-width: 0; }
+.fl-rcall .fl-rd { margin-left: auto; color: var(--muted); font-size: 10px; flex: none; }
+.fl-rcall .chip { flex: none; padding: 2px 8px; font-size: 9px; }
+.fl-rcall .fl-rrec i { display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--danger); vertical-align: 1px; }
+.view.fleet.flwide .fl-onair .fl-idle + .fl-rech2 { margin-top: 4px; }
+.view.fleet.flwide .fl-onair:has(.fl-rech2) .fl-idle { margin: 6px auto 0; flex: none; }
 .view.fleet.flwide .fl-bottom .fl-tabs { position: static; padding: 0; margin: 0; flex: none; }
 .view.fleet.flwide .fl-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .view.fleet.flwide .fl-scroll .fl-stage { margin-top: 0; }
@@ -4679,3 +4705,7 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 /* the firmware sheet scrolls inside its card like Settings does (it grew past the card and the card clipped it) */
 #fwview { flex: 1; min-height: 0; overflow-y: auto; margin: 0; display: block; }
 #fwview > .controls.fw { max-height: none; overflow: visible; flex: none; }
+
+/* an encrypted call's message indicator and privacy header, as the air sent them */
+.fl-call .fl-cmi, .fl-rcall .fl-rmi { font-size: 9px; color: var(--accent2); letter-spacing: 0.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fl-rcall .fl-rmi { flex: 0 4 auto; }

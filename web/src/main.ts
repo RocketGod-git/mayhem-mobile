@@ -6640,7 +6640,9 @@ const fleetUi = {
   windows: [] as { band: string; hz: number }[], idx: 0, dwellEnd: 0, found: false, timer: 0, scanTimer: 0, drawn: 0, pending: 0, full: false, hold: false, wired: false,
   prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(),
   /** Until when the line for calls with no talkgroup or audio keeps its place, so a call coming and going moves nothing under it. */
-  quietHold: 0, audioOn: true, gain: 0.8, following: null as { key: string; hz: number; home: number; until: number; quietAt: number } | null,
+  quietHold: 0, audioOn: true, gain: 0.8,
+  /** A wide screen's tabs region: its height when dragged (0 = as tall as the waterfall) and whether it fills the column. */
+  botH: (() => { try { return Number(localStorage.getItem('mm.fl.both')) || 0; } catch { return 0; } })(), botFull: false, following: null as { key: string; hz: number; home: number; until: number; quietAt: number } | null,
   lock: loadDispatchLock(), force: loadFleetForce() as { hz: number; proto: string } | null, vu: { key: '', db: -90 },
   ...loadFleetKeys(),
   /** Captured encrypted TETRA slots ready for the manual TEA1 key sieve, and the live sieve run. */
@@ -7231,8 +7233,35 @@ function fleetWideGrid(): void {
   const acts = box('ctlrow fl-acts'), lower = box('fl-lower'), bottom = box('fl-bottom'), scroll = box('fl-scroll');
   acts.append(audio, ...[...tabs.children].filter(c => !c.classList.contains('seg')));
   det.classList.add('fl-over');
-  scroll.append(stage, log, rec); bottom.append(tabs, scroll); lower.append(air, bottom, det);
+  scroll.append(stage, log, rec); bottom.append(tabs, scroll);
+  // the tabs region can be made taller by dragging the bar over it (double-click puts it back), or fill the column
+  const split = box('fl-split'); split.title = 'drag to resize, double-click to reset'; split.setAttribute('role', 'separator'); split.setAttribute('aria-label', 'resize the tabs');
+  const bfull = document.createElement('button'); bfull.id = 'fl-bfull'; bfull.className = 'ib';
+  tabs.append(bfull);
+  lower.append(air, split, bottom, det);
   mode.after(acts); acts.after(now); now.after(lower);
+  fleetBottomApply();
+  bfull.onclick = () => { fleetUi.botFull = !fleetUi.botFull; fleetBottomApply(); };
+  split.ondblclick = () => { fleetUi.botH = 0; fleetBottomSave(); fleetBottomApply(); };
+  split.onpointerdown = (e) => {
+    e.preventDefault(); split.setPointerCapture(e.pointerId); split.classList.add('drag');
+    const move = (m: PointerEvent) => {
+      const r = lower.getBoundingClientRect();
+      fleetUi.botH = Math.round(Math.max(110, Math.min(r.height - 90, r.bottom - m.clientY - 4)));
+      fleetBottomApply();
+    };
+    const up = () => { split.classList.remove('drag'); split.removeEventListener('pointermove', move); split.removeEventListener('pointerup', up); split.removeEventListener('pointercancel', up); fleetBottomSave(); };
+    split.addEventListener('pointermove', move); split.addEventListener('pointerup', up); split.addEventListener('pointercancel', up);
+  };
+}
+function fleetBottomSave(): void { try { localStorage.setItem('mm.fl.both', String(fleetUi.botH)); } catch { /* storage blocked */ } }
+/** The tabs region's height on a wide screen: dragged, as tall as the waterfall, or the whole column. */
+function fleetBottomApply(): void {
+  const lower = q<HTMLElement>('.fl-lower'), b = q<HTMLButtonElement>('#fl-bfull');
+  if (!lower) return;
+  lower.classList.toggle('bfull', fleetUi.botFull);
+  if (fleetUi.botH) lower.style.setProperty('--fl-bot', `${fleetUi.botH}px`); else lower.style.removeProperty('--fl-bot');
+  if (b) { b.innerHTML = fleetUi.botFull ? EXIT_SVG : FULL_SVG; b.title = fleetUi.botFull ? 'back to the calls' : 'tabs full height'; b.setAttribute('aria-label', b.title); }
 }
 /** On a phone, how far below the top of the page a section lands when its chip is tapped (clear of the chips if they are pinned). */
 const jumpOffset = () => { const j = document.querySelector<HTMLElement>('#view .fl-jump'); return (j && getComputedStyle(j).position === 'sticky' ? j.getBoundingClientRect().height : 0) + 10; };
@@ -7334,6 +7363,7 @@ function renderFleet(view: HTMLElement): void {
     const t = e.target as HTMLElement;
     const pref = t.closest<HTMLElement>('[data-fltg]'); if (pref) { const [kind, ...rest] = pref.dataset.fltg!.split(':'); dispatchPref(kind as 'mute' | 'hold' | 'prio', rest.join(':')); return; }
     const play = t.closest<HTMLElement>('[data-flplay]'); if (play) { void ensureAudio(); worker?.postMessage({ type: 'fleet', cmd: 'replay', key: play.dataset.flplay }); return; }
+    const rp = t.closest<HTMLElement>('[data-flrecplay]'); if (rp) { void dispatchRecPlay(rp.dataset.flrecplay!); return; }
     pick(e);
   };
   $('fl-onair').onclick = callClick; $('fl-calls').onclick = callClick;
@@ -7808,6 +7838,9 @@ function dispatchSecLine(c: FleetCall): string {
   if (c.secFrom) bits.push(`from the ${SEC_FROM[c.secFrom] ?? c.secFrom}`);
   return bits.length ? `<div class="fl-sec ${c.encrypted ? 'enc' : ''}">${esc(bits.join(' · '))}</div>` : '';
 }
+/** The plain-text crypto fields an encrypted call carried on the air (the P25 message indicator, the DMR privacy
+ *  header), for the one-line rows, or ''. The algorithm and key ID are in [secText]. */
+const secAir = (c: FleetCall) => !c.encrypted ? '' : [c.mi ? `MI ${c.mi.toUpperCase()}` : '', c.pi ? `PI ${c.pi.toUpperCase()}` : ''].filter(Boolean).join(' · ');
 /** The listener's own position, for distance and direction to a call. */
 const dispatchMe = () => state.home ?? lastKnownPos();
 /** A call's position as a button that shows it on the map, or '' when it has none. */
@@ -7862,7 +7895,7 @@ function dispatchCallRow(c: FleetCall, now: number, s: FleetSnap | null = fleetU
   const sel = c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`;
   const enc = c.encrypted ? secText(c).replace(/^ENCRYPTED/, 'ENC') : '';
   return `<div class="fl-call ${c.onAir ? 'live' : ''} ${c.emergency ? 'emerg' : ''} ${c.outside ? 'out' : ''}" style="--sys:${col}"><i></i><span class="fl-gt">${fleetClock(c.startMs)}</span><span class="fl-proto">${protoLabel(c.proto, c.tdma)}</span><b class="fl-tg" data-flsel="${sel}">${esc(dispatchWho(c))}</b>`
-    + `${(a => a ? `<span class="fl-cag">${esc(a)}</span>` : '')(callAgency(c, s)?.name ?? '')}<span class="fl-src">${(a => a ? `← <b>${esc(a)}</b>${c.src ? ` ${c.src}` : ''}` : c.src ? `← ${c.src}` : '')(callAlias(c, s))}</span><span class="fl-cd">${flDur(dur)}${c.voiceMs ? ` · voice ${(c.voiceMs / 1000).toFixed(1)} s` : ''}</span>`
+    + `${(a => a ? `<span class="fl-cag">${esc(a)}</span>` : '')(callAgency(c, s)?.name ?? '')}<span class="fl-src">${(a => a ? `← <b>${esc(a)}</b>${c.src ? ` ${c.src}` : ''}` : c.src ? `← ${c.src}` : '')(callAlias(c, s))}</span><span class="fl-cd">${flDur(dur)}${c.voiceMs ? ` · voice ${(c.voiceMs / 1000).toFixed(1)} s` : ''}</span>${secAir(c) ? `<span class="fl-cmi">${esc(secAir(c))}</span>` : ''}`
     + `<span class="fl-gf">${c.onAir ? flPill('ON AIR', 'ok') : ''}${c.emergency ? flPill('EMERG', 'red') : ''}${enc ? flPill(enc, 'acc') : ''}${c.cwId ? flIdChip(c.cwId, now - c.endMs) : ''}${c.audioMs ? `<button class="chip" data-flplay="${esc(c.key)}" title="replay">▶</button>` : ''}</span>${dispatchPosChip(c, false)}</div>`;
 }
 function dispatchCallsHtml(s: FleetSnap, now: number): string {
@@ -8134,11 +8167,13 @@ function refreshFleet(force = false): void {
   const quietRow = quiet.length > 0 || now < fleetUi.quietHold;
   const airEmpty = !stack.length && !others && !locked.length && !quietRow;
   air.hidden = FLEET_WIDE.matches ? false : airEmpty || view === 'log' || view === 'rec';
-  if (FLEET_WIDE.matches && airEmpty && !air.querySelector('.fl-idle')) air.innerHTML = '<div class="fl-idle">no calls on the air</div>';
+  // a wide screen keeps every call that ended under the ones on the air, one line each, newest first
+  const recent = FLEET_WIDE.matches && s ? dispatchRecentHtml(s, now) : '';
+  if (FLEET_WIDE.matches && airEmpty) { const h = '<div class="fl-idle">no calls on the air</div>' + recent; if (h !== air.dataset.drawn) { air.innerHTML = h; air.dataset.drawn = h; } }
   air.classList.toggle('onmap', onMap);
-  if (!air.hidden && s && !airEmpty) flipRender(air, stack.slice(0, max).map(c => dispatchOnAirCard(c, s, now)).join('') + (stack.length > max ? `<div class="fl-dim">${stack.length - max} more on the air</div>` : '') + (locked.length ? `<div class="fl-encrow"><small>ENCRYPTED ON THE AIR</small>${locked.map(c => `<span data-flsel="${c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`}">${esc(dispatchWhoLine(c, s))}<i>${esc(secText(c).replace(/^ENCRYPTED( · )?/, '') || 'encrypted')}</i></span>`).join('')}</div>` : '')
+  if (!air.hidden && s && !airEmpty) { delete air.dataset.drawn; flipRender(air, stack.slice(0, max).map(c => dispatchOnAirCard(c, s, now)).join('') + (stack.length > max ? `<div class="fl-dim">${stack.length - max} more on the air</div>` : '') + (locked.length ? `<div class="fl-encrow"><small>ENCRYPTED ON THE AIR</small>${locked.map(c => `<span data-flsel="${c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`}">${esc(dispatchWhoLine(c, s))}<i>${esc([secText(c).replace(/^ENCRYPTED( · )?/, '') || 'encrypted', secAir(c)].filter(Boolean).join(' · '))}</i></span>`).join('')}</div>` : '')
     + (quiet.length ? `<div class="fl-dim fl-quiet">${quiet.length} more with no talkgroup or audio yet (${[...new Set(quiet.map(c => c.proto))].join(', ')})</div>` : quietRow ? '<div class="fl-dim fl-quiet" aria-hidden="true">&nbsp;</div>' : '')
-    + (others ? `<div class="fl-dim">${others} on other systems, not heard while locked</div>` : ''));
+    + (others ? `<div class="fl-dim">${others} on other systems, not heard while locked</div>` : '') + recent); }
   const hold = fleetUi.prefs.hold;
   const holdTg = hold.slice(hold.lastIndexOf('/') + 1), holdName = /^\d+$/.test(holdTg) ? flTgName(hold.slice(0, hold.lastIndexOf('/')), Number(holdTg)) : '';
   mode.innerHTML = `<div class="fl-listen ${hold ? 'on' : ''}"><small>${hold ? 'FOLLOWING' : 'HEARING'}</small><b>${hold ? esc(tgLabel(holdName, holdTg)) : 'ALL'}</b><span>${esc(listenText(hold, fleetUi.lock))}</span>${hold ? '<button class="chip" data-flfollow="">BACK TO ALL</button>' : ''}</div>`
@@ -8188,6 +8223,25 @@ function refreshFleet(force = false): void {
   else if (onAir.length) setLamp(`${onAir.length} ON AIR`, 'ok', true);
   else if (s && s.systems.length) setLamp(`${s.systems.length} SYSTEM${s.systems.length === 1 ? '' : 'S'}`, 'ok');
   else if (s && s.carriers.some(c => c.decoding)) setLamp('LISTENING', 'amber', true);
+}
+/**
+ * The calls that ended, under the ones on the air on a wide screen: one line each, newest first, so a call that stops
+ * stays in view. A tap opens it (its recording when REC kept it, else its talkgroup or unit); ▶ plays the recording,
+ * or the audio still in memory.
+ */
+function dispatchRecentHtml(s: FleetSnap, now: number): string {
+  const ended = s.calls.filter(c => !c.onAir && c.kind === 'call' && !c.outside).sort((a, b) => b.endMs - a.endMs).slice(0, 100);
+  if (!ended.length) return '';
+  const recs = new Map(fleetUi.recRows.map(r => [r.id, r]));
+  return `<div class="fl-rech2"><span>ENDED</span><small>${ended.length} · newest first · tap one for details</small></div>` + ended.map(c => {
+    const r = recs.get(c.key), sel = r ? `rec:${escAttr(r.id)}` : c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`;
+    const ag = callAgency(c, s)?.name ?? '', who = callAlias(c, s) || (c.src ? String(c.src) : '');
+    const btn = r && r.audioMs ? `<button class="chip fl-rrec" data-flrecplay="${escAttr(r.id)}" title="play the recording"><i></i>REC ▶</button>`
+      : c.audioMs ? `<button class="chip" data-flplay="${esc(c.key)}" title="replay from memory">▶</button>`
+      : c.encrypted ? flPill(secText(c).replace(/^ENCRYPTED/, 'ENC') || 'ENC', 'acc') : '';
+    return `<div class="fl-rcall ${c.emergency ? 'emerg' : ''}" data-flsel="${sel}" style="--sys:${c.sys ? fleetColor(c.sys) : 'var(--muted)'}"><span class="fl-gt">${fleetClock(c.startMs)}</span><span class="fl-proto">${protoLabel(c.proto, c.tdma)}</span>`
+      + `<b>${esc(dispatchWho(c))}</b>${ag ? `<span class="fl-rag">${esc(ag)}</span>` : ''}${who ? `<span class="fl-rsrc">← ${esc(who)}</span>` : ''}${secAir(c) ? `<span class="fl-rmi">${esc(secAir(c))}</span>` : ''}<span class="fl-rd">${flDur(c.endMs - c.startMs)}</span>${btn}</div>`;
+  }).join('');
 }
 /** The now-playing bar: what is heard right now, with its level; tapping it opens the talkgroup. */
 function dispatchNowBar(el: HTMLElement, s: FleetSnap | null, now: number): void {
