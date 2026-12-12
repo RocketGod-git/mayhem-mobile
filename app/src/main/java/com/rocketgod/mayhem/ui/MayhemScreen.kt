@@ -68,6 +68,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -124,7 +126,9 @@ fun MayhemScreen(status: String, connected: Boolean) {
         })
     }
     if (inPip) { PipView(Apps.playing(), accent); return }
-    Box(Modifier.fillMaxSize().background(Palette.paper)) {
+    Box(Modifier.fillMaxSize().background(if (Palette.glass) Glass.ground else Palette.paper)) {
+        // Layered Glass: the ground with its two slow color fields, behind everything
+        if (Palette.glass) GlassGround()
         Column(Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding().navigationBarsPadding()) {
             TopBar(current, connected, accent, favesOpen = faves) { faves = true }
             if (!connected) RadioMissing(status)
@@ -178,7 +182,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
             }
             if (!ChatUi.open) AppScroller(current)
         }
-        NoticeBar(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = d.dp(68f)))
+        NoticeBar(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = d.dp(if (Palette.glass) 80f else 68f)))
         if (faves) FavesSheet(accent) { faves = false }
         if (LogUi.open) LogWindow(onClose = { LogUi.open = false })
         UpdateDialog()
@@ -203,12 +207,20 @@ internal fun barLabel(app: MayhemApp): String = when (app) {
 @Composable
 private fun RadioMissing(status: String) {
     val d = rememberDims()
-    Row(Modifier.fillMaxWidth().background(Palette.danger.copy(alpha = 0.12f)).padding(horizontal = d.pad, vertical = d.dp(6f)),
+    val glass = Palette.glass
+    val shape = RoundedCornerShape(16.dp)
+    // Layered Glass: a slim pane under the top bar, washed red from the left, the lamp glowing
+    Row((if (glass) Modifier.fillMaxWidth().padding(start = d.dp(8f), end = d.dp(8f), top = d.dp(8f))
+            .glassPane(shape, Glass.paneDeep, elevation = 10.dp)
+            .background(Brush.horizontalGradient(listOf(Palette.danger.copy(alpha = 0.14f), Color.Transparent)))
+            .border(1.dp, Palette.danger.copy(alpha = 0.30f), shape).padding(horizontal = d.dp(14f), vertical = d.dp(9f))
+        else Modifier.fillMaxWidth().background(Palette.danger.copy(alpha = 0.12f)).padding(horizontal = d.pad, vertical = d.dp(6f))),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(7.dp).background(Palette.danger, CircleShape))
+        Box(Modifier.size(7.dp).then(if (glass) Modifier.shadow(6.dp, CircleShape, ambientColor = Palette.danger, spotColor = Palette.danger) else Modifier).background(Palette.danger, CircleShape))
         Spacer(Modifier.width(d.dp(8f)))
+        // a phone wraps the whole line rather than cutting it off
         Text(status.ifBlank { "No radio · plug in a HackRF or an RTL-SDR over USB-OTG" }, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f),
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+            maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -226,9 +238,12 @@ private fun TopBar(current: MayhemApp?, connected: Boolean, accent: Color, faves
     fun w(label: String) = maxOf(1f, label.length / 5f)
     // tablets: a slimmer bar than the phone's, so the screen below starts higher
     val slim = d.cls != ScreenClass.COMPACT
-    Column(Modifier.fillMaxWidth().background(Palette.surface)) {
-        Box(Modifier.fillMaxWidth().height(2.dp).background(accent))
-        Row(Modifier.fillMaxWidth().height(d.dp(if (slim) 32f else 44f)).padding(horizontal = d.dp(8f)), verticalAlignment = Alignment.CenterVertically,
+    val glass = Palette.glass
+    // Layered Glass: a floating pane with rounded ends; the flat skins: an accent rule over a surface bar
+    Column(if (glass) Modifier.fillMaxWidth().padding(start = d.dp(8f), end = d.dp(8f), top = d.dp(6f)).glassPane(RoundedCornerShape(Glass.rPane))
+           else Modifier.fillMaxWidth().background(Palette.surface)) {
+        if (!glass) Box(Modifier.fillMaxWidth().height(2.dp).background(accent))
+        Row(Modifier.fillMaxWidth().height(d.dp(if (slim) 32f else if (glass) 52f else 44f)).padding(horizontal = d.dp(if (glass) 4f else 8f)), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
             TopButton(AppsIcon, "HOME", on = current == null && !radioOpen && !chatOpen, accent = accent, modifier = Modifier.weight(w("HOME"))) {
                 RadioUi.open = false; ChatUi.open = false; if (current != null) Apps.home()
@@ -251,7 +266,7 @@ private fun TopBar(current: MayhemApp?, connected: Boolean, accent: Color, faves
                 Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp).size(6.dp).background(if (connected) Palette.ok else Palette.danger, CircleShape))
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+        if (!glass) Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
     }
 }
 
@@ -260,15 +275,21 @@ private fun TopButton(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
                       warn: Boolean = false, labelTint: Color? = null, onClick: () -> Unit) {
     val d = rememberDims()
     val haptic = LocalHapticFeedback.current
-    val c = if (warn) Palette.danger else if (on) accent else Palette.ink
+    val glass = Palette.glass
+    val c = if (warn) Palette.danger else if (on) accent else if (glass) Glass.mutedHi else Palette.ink
+    val shape = RoundedCornerShape(if (glass) 14.dp else 8.dp)
+    // Layered Glass: the open one is a soft accent capsule with a hairline and a glow, every one presses
+    val look = if (glass) (if (on) Modifier.shadow(6.dp, shape, ambientColor = accent, spotColor = accent).clip(shape).background(accent.copy(alpha = 0.16f), shape)
+            .border(1.dp, accent.copy(alpha = 0.34f), shape) else Modifier.clip(shape))
+        else Modifier.clip(shape).background(if (on) Palette.panel else Color.Transparent)
     Row(
-        modifier.height(d.dp(if (d.cls != ScreenClass.COMPACT) 27f else 34f)).clip(RoundedCornerShape(8.dp)).background(if (on) Palette.panel else Color.Transparent)
-            .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
+        modifier.height(d.dp(if (d.cls != ScreenClass.COMPACT) 27f else if (glass) 44f else 34f))
+            .pressable(scale = 0.96f, look = look) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, contentDescription = null, tint = c, modifier = Modifier.size(d.dp(18f)))
-        Spacer(Modifier.width(d.dp(6f)))
-        Text(label, color = if (warn) Palette.danger else if (on) labelTint ?: Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
+        Spacer(Modifier.width(d.dp(if (glass) 4f else 6f)))
+        Text(label, color = if (warn) Palette.danger else if (on) labelTint ?: (if (glass) Glass.inkHi else Palette.ink) else if (glass) Glass.mutedHi else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
             fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
     }
 }
@@ -291,7 +312,10 @@ private fun AppScroller(current: MayhemApp?) {
     asking?.let { app -> NeedsHackRfDialog(app) { asking = null } }
     val onSettings = current == MayhemApp.SETTINGS
     val lit = (if (onSettings) Apps.settingsOver() else current)?.barKey()
-    Row(Modifier.fillMaxWidth().background(Palette.paper).height(StripGeo.band).padding(horizontal = d.pad),
+    // Layered Glass: the bar floats as a pane with rounded ends; the flat skins keep the plain strip
+    Row((if (Palette.glass) Modifier.fillMaxWidth().padding(start = d.dp(8f), end = d.dp(8f), top = d.dp(6f), bottom = d.dp(6f))
+            .glassPane(RoundedCornerShape(22.dp)).height(StripGeo.band + 4.dp).padding(horizontal = d.dp(6f))
+        else Modifier.fillMaxWidth().background(Palette.paper).height(StripGeo.band).padding(horizontal = d.pad)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StripGear { SettingsNav.open("bar") }
         StripSegments(bar, lit, Modifier.weight(1f)) { app ->
@@ -376,12 +400,12 @@ private fun StripGear(onClick: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val src = remember { MutableInteractionSource() }
     val k = pressScale(src, 0.92f)
-    val shape = RoundedCornerShape(StripGeo.corner)
+    val shape = RoundedCornerShape(if (Palette.glass) 14.dp else StripGeo.corner)
     Box(Modifier.size(StripGeo.pill, StripGeo.band).semantics { contentDescription = "Choose apps"; role = Role.Button }
         .clickable(src, indication = null) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
         contentAlignment = Alignment.Center) {
-        Box(Modifier.size(StripGeo.pill).graphicsLayer { scaleX = k; scaleY = k }.clip(shape).background(Palette.surface)
-            .border(1.dp, Palette.line, shape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(StripGeo.pill).graphicsLayer { scaleX = k; scaleY = k }
+            .then(if (Palette.glass) Modifier.glassCtl(shape) else Modifier.clip(shape).background(Palette.surface).border(1.dp, Palette.line, shape)), contentAlignment = Alignment.Center) {
             Icon(GearIcon, contentDescription = null, tint = Palette.accent, modifier = Modifier.size(24.dp))
         }
     }
@@ -392,7 +416,7 @@ private class KeySpots { var x = IntArray(0); var w = IntArray(0) }
 
 @Composable
 private fun StripSegments(apps: List<MayhemApp>, selected: MayhemApp?, modifier: Modifier, onPick: (MayhemApp) -> Unit) {
-    val pill = RoundedCornerShape(StripGeo.corner)
+    val pill = RoundedCornerShape(if (Palette.glass) 14.dp else StripGeo.corner)
     // the keys fill the bar at the gear's full height, with no container drawn around them
     BoxWithConstraints(modifier.height(StripGeo.pill).clip(pill)) {
         val density = LocalDensity.current
@@ -424,19 +448,39 @@ private fun StripSegments(apps: List<MayhemApp>, selected: MayhemApp?, modifier:
             val segMin = with(density) { StripGeo.segMin.roundToPx() }
             Layout(
                 content = {
-                    for (app in apps) StripSeg(app, barLabel(app), active = app == selected, tint = tintFor(app),
-                        dim = Radio.blockedBecause(app).isNotEmpty()) { onPick(app) }
+                    // on a phone, a key whose name runs under the bar's edge or its fading arrow shows only its glyph, so
+                    // no name is ever cut mid-word ("REPE", "D RADIO"); the bar still scrolls with the arrow as its cue
+                    val arrow = with(density) { 40.dp.roundToPx() }
+                    apps.forEachIndexed { i, app ->
+                        // read where it is drawn (after layout), so it always sees the keys' places and the scroll
+                        val cut = {
+                            val sx = scroll.value; val rw = rowW
+                            val x = spots.x.getOrNull(i); val w = spots.w.getOrNull(i)
+                            if (x == null || w == null || rw <= viewport) false else {
+                                val l = sx + (if (sx > 0) arrow else 0)
+                                val r = sx + viewport - (if (sx < rw - viewport) arrow else 0)
+                                x < l || x + w > r
+                            }
+                        }
+                        StripSeg(app, barLabel(app), active = app == selected, tint = tintFor(app),
+                            dim = Radio.blockedBecause(app).isNotEmpty(), cut = cut) { onPick(app) }
+                    }
                 },
                 modifier = Modifier.fillMaxHeight().onSizeChanged { rowW = it.width }.drawBehind {
                     if (!fillOn || selected == null) return@drawBehind
                     // the open key: filled with its tint, glowing softly
-                    val r = (StripGeo.corner - StripGeo.inset).toPx()
+                    val r = (if (Palette.glass) 14.dp else StripGeo.corner - StripGeo.inset).toPx()
                     val top = inset.toFloat(); val hh = size.height - 2 * inset
                     for (k in 3 downTo 1) {
                         val g = k * 2.dp.toPx()
                         drawRoundRect(tint.copy(alpha = 0.12f), Offset(fillX.value - g, top - g), Size(fillW.value + 2 * g, hh + 2 * g), CornerRadius(r + g))
                     }
-                    drawRoundRect(tint, Offset(fillX.value, top), Size(fillW.value, hh), CornerRadius(r))
+                    if (Palette.glass) {
+                        // the lit capsule: the color lightened at the top, a white top highlight
+                        drawRoundRect(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(tint.lifted(0.34f), tint), startY = top, endY = top + hh),
+                            Offset(fillX.value, top), Size(fillW.value, hh), CornerRadius(r))
+                        drawRoundRect(Color.White.copy(alpha = 0.5f), Offset(fillX.value + r * 0.6f, top + 0.5.dp.toPx()), Size((fillW.value - r * 1.2f).coerceAtLeast(0f), 1.dp.toPx()), CornerRadius(1f))
+                    } else drawRoundRect(tint, Offset(fillX.value, top), Size(fillW.value, hh), CornerRadius(r))
                 },
             ) { ms, c ->
                 val h = max(0, c.maxHeight - 2 * inset)
@@ -467,23 +511,32 @@ private fun StripSegments(apps: List<MayhemApp>, selected: MayhemApp?, modifier:
 
 /** One key: a single-line uppercase label on a faintly lit key of its own tint, ink-on-tint while open. */
 @Composable
-private fun StripSeg(app: MayhemApp, label: String, active: Boolean, tint: Color, dim: Boolean, onClick: () -> Unit) {
+private fun StripSeg(app: MayhemApp, label: String, active: Boolean, tint: Color, dim: Boolean, cut: () -> Boolean = { false }, onClick: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val src = remember { MutableInteractionSource() }
     val k = pressScale(src, 0.94f)
-    val key = RoundedCornerShape(StripGeo.corner - StripGeo.inset)
+    val glass = Palette.glass
+    val key = RoundedCornerShape(if (glass) 14.dp else StripGeo.corner - StripGeo.inset)
     Box(Modifier.graphicsLayer { scaleX = k; scaleY = k; alpha = if (dim && !active) 0.45f else 1f }
         .semantics { role = Role.Button; selected = active }
-        // every key: a breath of its tint and a hairline, so the strip reads as controls, not a list
-        .clip(key).background(tint.copy(alpha = 0.07f)).border(1.dp, tint.copy(alpha = 0.22f), key)
+        // every key: a breath of its tint and a hairline, so the strip reads as controls, not a list (Layered Glass: a
+        // control fill washed in the family color; the open key is drawn clear so the lit fill shows through)
+        .clip(key).then(
+            if (!glass) Modifier.background(tint.copy(alpha = 0.07f)).border(1.dp, tint.copy(alpha = 0.22f), key)
+            else if (active) Modifier
+            else Modifier.background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(lerpC(Glass.ctl, tint, 0.12f), lerpC(Glass.ctl, tint, 0.05f))))
+                .border(1.dp, lerpC(Glass.ctlLine, tint, 0.30f), key))
         .clickable(src, indication = null) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
         .padding(horizontal = StripGeo.segPad), contentAlignment = Alignment.Center) {
         // the app's own glyph (the Home tile's) beside its name, so the strip reads at a glance
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AppGlyph(app, if (active) inkOn(tint) else tint, Modifier.size(18.dp))
+            val onInk = if (glass) Glass.litInk else inkOn(tint)
+            AppGlyph(app, if (active) onInk else tint, Modifier.size(18.dp))
             Spacer(Modifier.width(7.dp))
-            Text(label, color = if (active) inkOn(tint) else Palette.ink.copy(alpha = 0.82f), fontFamily = Mono, fontWeight = FontWeight.Bold,
-                fontSize = 14.sp, letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+            // a cut key keeps its width (the layout does not move) and hides only its name
+            Text(label, color = if (active) onInk else Palette.ink.copy(alpha = if (glass) 0.92f else 0.82f), fontFamily = Mono, fontWeight = FontWeight.Bold,
+                fontSize = if (glass) 13.sp else 14.sp, letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+                modifier = Modifier.graphicsLayer { alpha = if (cut()) 0f else 1f })
         }
     }
 }
@@ -497,12 +550,15 @@ private fun FavesSheet(accent: Color, onClose: () -> Unit) {
     // a favorite saved in an app this radio hides (TX or Troll on an RTL-SDR) stays saved but is not listed
     val list = all.filter { b -> !AppVisibility.hidden(b.app?.let { MayhemApp.byName(it) }, kind) }
     androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
-        Column(Modifier.fillMaxWidth().heightIn(max = (d.heightDp * 0.75f).dp).clip(RoundedCornerShape(14.dp)).background(Palette.surface)
-            .border(1.dp, Palette.line, RoundedCornerShape(14.dp)).padding(d.dp(14f))) {
+        Column(Modifier.fillMaxWidth().heightIn(max = (d.heightDp * 0.75f).dp)
+            .then(if (Palette.glass) Modifier.glassPane(RoundedCornerShape(24.dp), Glass.paneDeep, 24.dp)
+                else Modifier.clip(RoundedCornerShape(14.dp)).background(Palette.surface).border(1.dp, Palette.line, RoundedCornerShape(14.dp)))
+            .padding(d.dp(14f))) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(StarIcon, contentDescription = null, tint = accent, modifier = Modifier.size(d.dp(18f)))
                 Spacer(Modifier.width(d.dp(8f)))
-                Text("FAVES", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 3.sp, modifier = Modifier.weight(1f))
+                if (Palette.glass) Text("Faves", color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(20f), modifier = Modifier.weight(1f))
+                else Text("FAVES", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 3.sp, modifier = Modifier.weight(1f))
                 ToggleBox("DONE", false, accent) { onClose() }
             }
             Spacer(Modifier.height(d.dp(10f)))
@@ -517,7 +573,7 @@ private fun FavesSheet(accent: Color, onClose: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text("%.4f MHz".format(b.hz / 1e6), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
                             Text(listOfNotNull(b.name.takeIf { it.isNotBlank() && it != b.mode.name }, app?.title, b.mode.name).joinToString(" · "),
-                                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         Box(Modifier.size(d.dp(44f)).clickable { com.rocketgod.mayhem.core.Bookmarks.remove(b) }, contentAlignment = Alignment.Center) {
                             Text("✕", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(14f))
@@ -528,3 +584,5 @@ private fun FavesSheet(accent: Color, onClose: () -> Unit) {
         }
     }
 }
+
+private fun lerpC(a: Color, b: Color, k: Float): Color = androidx.compose.ui.graphics.lerp(a, b, k)

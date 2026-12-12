@@ -208,11 +208,11 @@ fun Js8Screen(accent: Color) {
         } }
         LaunchedEffect(jump) { val j = jump ?: return@LaunchedEffect; val i = J8_VIEWS.indexOfFirst { it.first == j }; if (i >= 0) list.animateScrollToItem(starts[i]); jump = null }
         Column(Modifier.fillMaxWidth().weight(1f).padding(top = d.dp(4f))) {
-            Column(Modifier.fillMaxWidth().background(Palette.paper).padding(bottom = d.dp(4f))) {
-                J8Jump(J8_VIEWS.map { it.second }, J8_VIEWS.map { counts[it.first] ?: 0 }, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } }
-            }
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 var idx = 0
+                // nothing on the page sticks: the section chips (wrapping) and the live bar scroll with the rest, so they never
+                // cover what sits under them (as on the web)
+                item(key = "top:0") { J8Jump(J8_VIEWS.map { it.second }, J8_VIEWS.map { counts[it.first] ?: 0 }, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }; idx++
                 item(key = "chat:top") { J8Head(s, now, accent) }; idx++
                 starts[0] = idx; item(key = "chat:head") { J8SecHead("CHAT") }; idx++
                 idx += chatItems(s, rooms, now, sel, accent, acts, "chat")
@@ -648,22 +648,7 @@ private fun J8SecHead(text: String) {
 /** The section chips: one row that scrolls sideways, a count on each (none at 0), the section on screen lit. */
 @Composable
 private fun J8Jump(labels: List<String>, counts: List<Int>, active: Int, accent: Color, onPick: (Int) -> Unit) {
-    val d = rememberDims()
-    val shape = RoundedCornerShape(50)
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = d.dp(4f), horizontal = d.dp(2f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
-        verticalAlignment = Alignment.CenterVertically) {
-        labels.forEachIndexed { i, label ->
-            val on = i == active
-            Row(Modifier.then(if (on) Modifier.shadow(d.dp(8f), shape, ambientColor = accent, spotColor = accent) else Modifier).clip(shape)
-                .background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape).clickable { onPick(i) }
-                .padding(horizontal = d.dp(12f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                Text(label, color = if (on) inkOn(accent) else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
-                val n = counts.getOrElse(i) { 0 }
-                if (n > 0) Text(if (n > 999) "999+" else "$n", color = if (on) accent else Palette.paper, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1,
-                    modifier = Modifier.clip(shape).background(if (on) inkOn(accent) else Palette.muted).padding(horizontal = d.dp(5f), vertical = d.dp(1f)))
-            }
-        }
-    }
+    SectionChips(labels, counts, active, accent, onPick)
 }
 
 /** Choices sized to their labels that wrap onto another line rather than clip. */

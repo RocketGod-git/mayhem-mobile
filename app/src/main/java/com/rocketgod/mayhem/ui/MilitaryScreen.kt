@@ -165,15 +165,14 @@ fun MilitaryScreen(accent: Color) {
             val (where, then) = milWatchText(watch)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(where, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(then, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2)
+                    Text(where, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
+                    Text(then, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
                 }
                 if (watch.next.isNotEmpty()) {
                     Chip(if (watch.paused) "RESUME" else "PAUSE HERE", watch.paused, accent) { Military.togglePause() }
                     Chip("NEXT", false, accent) { Military.next() }
                 }
             }
-            HpLiveBar(live, now, audioOn, "", accent, acts)
             var dragging by remember { mutableStateOf<Float?>(null) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
                 ToggleBox(if (audioOn) "AUDIO ON" else "AUDIO OFF", audioOn, accent) { Military.setAudio(!audioOn) }
@@ -184,6 +183,8 @@ fun MilitaryScreen(accent: Color) {
             }
         }, body = {
             LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+                // the live bar scrolls with the lists, never pinned over them (as on the web)
+                item(key = "live") { HpLiveBar(live, now, audioOn, "", accent, acts) }
                 if (!hfOk && !aleOk && !uhfOk) item(key = "empty") { EmptyState("military", Modifier.fillMaxWidth().heightIn(min = d.dp(220f)).panel(), accent) }
                 if (hfOk) {
                     item(key = "hf:head") { HpSecHead("HFGCS VOICE") }
@@ -195,11 +196,11 @@ fun MilitaryScreen(accent: Color) {
                             Text(hfgcsNote(picks, watch.watching, onHf), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
                         }
                     }
-                    val chans = hfSnap?.chans?.filter { it.hz in watch.watching }.orEmpty()
-                    if (chans.isEmpty()) item(key = "hf:none") { Dim("no HFGCS frequency in this span") }
-                    items(chans, key = { "hf:c:${it.key}" }) { c ->
-                        val t = hfSnap?.tiles?.firstOrNull { it.key == c.key }
-                        ChanLine(Military.label(c.hz), c.open, t?.lastMs ?: 0.0, c.key in mute, hfSnap?.playing?.contains(c.key) == true, now.toDouble(), accent) { Military.toggleMute(c.key) }
+                    // one row per frequency watched, before the receiver runs too, so the rows agree with "Watching now" (web airRows)
+                    val rows = com.rocketgod.mayhem.core.military.milHfRows(hfSnap?.chans, hfSnap?.tiles, watch.watching)
+                    if (rows.isEmpty()) item(key = "hf:none") { Dim("no HFGCS frequency in this span") }
+                    items(rows, key = { "hf:c:${it.key}" }) { c ->
+                        ChanLine(Military.label(c.hz), c.open, c.lastMs, c.key in mute, hfSnap?.playing?.contains(c.key) == true, now.toDouble(), accent) { Military.toggleMute(c.key) }
                     }
                     item(key = "hf:txh") { HpSecHead("HFGCS TRANSMISSIONS") }
                     txItems(this, hfSnap, "hf", "every HFGCS transmission heard is kept here with its time, frequency and length, a tap on PLAY plays it", accent)
@@ -247,8 +248,8 @@ private fun Dim(text: String) {
 private fun BandChip(b: MilBand, picked: Boolean, why: String, accent: Color, onClick: () -> Unit) {
     val d = rememberDims()
     val on = picked && why.isEmpty(); val shape = RoundedCornerShape(d.dp(8f))
-    Column(Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.16f) else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)
-        .clickable { onClick() }.heightIn(min = d.dp(44f)).padding(horizontal = d.dp(10f), vertical = d.dp(5f)), verticalArrangement = Arrangement.Center) {
+    Column(Modifier.heightIn(min = d.dp(44f)).pressable(look = if (Palette.glass) tileLook(on, accent, RoundedCornerShape(d.dp(14f)))
+            else Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.16f) else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)) { onClick() }.padding(horizontal = d.dp(10f), vertical = d.dp(5f)), verticalArrangement = Arrangement.Center) {
         Text(Military.NAMES[b].orEmpty(), color = if (why.isNotEmpty()) Palette.muted else if (on) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
         Text(if (why.isNotEmpty()) "not on this radio" else Military.SUBS[b].orEmpty(), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
     }
@@ -257,10 +258,10 @@ private fun BandChip(b: MilBand, picked: Boolean, why: String, accent: Color, on
 /** A channel: its label, on the air or when last heard, and a mute tap. */
 @Composable
 private fun ChanLine(label: String, open: Boolean, lastMs: Double, muted: Boolean, playing: Boolean, now: Double, accent: Color, onMute: () -> Unit) {
-    val d = rememberDims(); val shape = RoundedCornerShape(d.dp(8f))
-    Row(Modifier.fillMaxWidth().clip(shape).background(if (open) Palette.ok.copy(alpha = 0.08f) else Palette.panel).border(1.dp, if (open) Palette.ok.copy(alpha = 0.6f) else Palette.line, shape)
+    val d = rememberDims(); val shape = RoundedCornerShape(d.dp(if (Palette.glass) 14f else 8f))
+    Row(Modifier.fillMaxWidth().then(milRow(open, shape))
         .padding(horizontal = d.dp(9f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-        Text(label, color = if (muted) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(label, color = if (muted) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 2, modifier = Modifier.weight(1f))
         if (playing) Text("♪", color = Palette.ok, fontFamily = Mono, fontSize = d.sp(11f))
         Text(if (open) "ON AIR" else hpHeard(now, lastMs), color = if (open) Palette.ok else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
         ToggleBox(if (muted) "MUTED" else "MUTE", muted, accent) { onMute() }
@@ -270,12 +271,12 @@ private fun ChanLine(label: String, open: Boolean, lastMs: Double, muted: Boolea
 /** A transmission kept: time, frequency, length, and PLAY from the time machine (or NO AUDIO KEPT). */
 @Composable
 private fun TxLine(r: HpTxRow, eng: String, accent: Color) {
-    val d = rememberDims(); val shape = RoundedCornerShape(d.dp(8f))
+    val d = rememberDims(); val shape = RoundedCornerShape(d.dp(if (Palette.glass) 14f else 8f))
     val name = Military.label(r.hz)
-    Row(Modifier.fillMaxWidth().clip(shape).background(Palette.panel).border(1.dp, if (r.live) Palette.ok.copy(alpha = 0.6f) else Palette.line, shape)
+    Row(Modifier.fillMaxWidth().then(milRow(r.live, shape, wash = false))
         .padding(horizontal = d.dp(9f), vertical = d.dp(5f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         Text(hpClock(r.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
-        Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 2, modifier = Modifier.weight(1f))
         Text(if (r.live) "ON AIR" else hpDur(r.endMs - r.startMs), color = if (r.live) Palette.ok else Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         if (r.recorded && !r.live) Chip("PLAY", false, accent) { if (!Military.replay(eng, r.id, name)) MIL_HOST.note("That audio is no longer kept") }
         else if (!r.live) Text("NO AUDIO KEPT", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
@@ -285,9 +286,9 @@ private fun TxLine(r: HpTxRow, eng: String, accent: Color) {
 /** One ALE call: when, the dial frequency, what it was, who called whom, and anything unreadable said so. */
 @Composable
 private fun AleLine(c: AleCall, accent: Color) {
-    val d = rememberDims(); val shape = RoundedCornerShape(d.dp(8f))
+    val d = rememberDims(); val shape = RoundedCornerShape(d.dp(if (Palette.glass) 14f else 8f))
     val (kind, who, extra) = aleCallText(c)
-    Column(Modifier.fillMaxWidth().clip(shape).background(Palette.panel).border(1.dp, if (c.live) Palette.ok.copy(alpha = 0.6f) else Palette.line, shape)
+    Column(Modifier.fillMaxWidth().then(milRow(c.live, shape, wash = false))
         .padding(horizontal = d.dp(9f), vertical = d.dp(5f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
         Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
             Text(hpClock(c.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
@@ -298,3 +299,10 @@ private fun AleLine(c: AleCall, accent: Color) {
         if (extra.isNotEmpty()) Text(extra, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
     }
 }
+
+/** A row of the Military lists: raised under Layered Glass (a live one edged green with a green wash and glow), the
+ *  flat panel otherwise. */
+private fun milRow(live: Boolean, shape: androidx.compose.ui.graphics.Shape, wash: Boolean = true): Modifier =
+    if (Palette.glass) Modifier.raised(shape, edge = if (live) Palette.ok.copy(alpha = 0.7f) else null, glow = live, elevation = 4.dp)
+        .background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Palette.ok.copy(alpha = if (live && wash) 0.16f else 0f), Color.Transparent)))
+    else Modifier.clip(shape).background(if (live && wash) Palette.ok.copy(alpha = 0.08f) else Palette.panel).border(1.dp, if (live) Palette.ok.copy(alpha = 0.6f) else Palette.line, shape)

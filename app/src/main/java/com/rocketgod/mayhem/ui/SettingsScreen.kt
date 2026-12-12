@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -212,17 +213,21 @@ fun SettingsScreen(accent: Color) {
     @Composable
     fun pill(k: String, l: String, modifier: Modifier = Modifier) {
         val shape = RoundedCornerShape(if (desk) 10.dp else 50.dp)
-        Text(l, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1,
-            modifier = modifier.clip(shape).border(1.dp, accent.copy(alpha = 0.6f), shape)
-                .clickable { SettingsNav.jump = k }.padding(horizontal = d.dp(if (desk) 14f else 12f), vertical = d.dp(if (desk) 11f else 6f)))
+        val phone = d.cls == ScreenClass.COMPACT
+        Box(modifier.then(if (phone) Modifier.heightIn(min = 44.dp) else Modifier)
+            .pressable(look = if (Palette.glass) Modifier.glassCtl(shape) else Modifier.clip(shape).border(1.dp, accent.copy(alpha = 0.6f), shape)) { SettingsNav.jump = k }
+            .padding(horizontal = d.dp(if (desk) 14f else 14f), vertical = d.dp(if (desk) 11f else 6f)), contentAlignment = Alignment.CenterStart) {
+            Text(l, color = if (Palette.glass) Glass.mutedHi else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = if (Palette.glass) 1.sp else 0.sp, maxLines = 1)
+        }
     }
     @Composable
     fun sections(showPills: Boolean) {
             SearchField(q, accent) { q = it }
             Spacer(Modifier.height(d.dp(10f)))
             RadioCard(accent)
-            val pills = rememberScrollState()
-            if (showPills && term.isEmpty()) Row(Modifier.fillMaxWidth().padding(top = d.dp(10f)).scrollGlow(pills, horizontal = true).horizontalScroll(pills), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            // the section shortcuts wrap onto a second line rather than scrolling sideways, so none hides
+            if (showPills && term.isEmpty()) androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(top = d.dp(10f)),
+                horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 for ((k, l) in keys) pill(k, l)
             }
 
@@ -319,17 +324,21 @@ private fun RadioCard(accent: Color) {
     val muted by SdrEngine.muted.collectAsState()
     val up = radio != Radio.Kind.NONE && RadioStatus.connected
     val rtl = radio == Radio.Kind.RTLSDR
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(if (Palette.glass) 16.dp else 12.dp)
     Column(
-        Modifier.fillMaxWidth().clip(shape)
-            .background(Brush.radialGradient(listOf(accent.copy(alpha = 0.20f), Color.Transparent), radius = 900f, center = androidx.compose.ui.geometry.Offset(2000f, 0f)))
-            .background(Palette.surface.copy(alpha = 0.92f)).border(1.dp, Palette.line, shape).padding(d.dp(12f)),
+        Modifier.fillMaxWidth()
+            .then(if (Palette.glass) Modifier.raised(shape, edge = if (up) null else Palette.accent2.copy(alpha = 0.7f))
+                .background(Brush.horizontalGradient(listOf((if (up) Palette.ok else Palette.accent2).copy(alpha = 0.10f), Color.Transparent)))
+            else Modifier.clip(shape)
+                .background(Brush.radialGradient(listOf(accent.copy(alpha = 0.20f), Color.Transparent), radius = 900f, center = androidx.compose.ui.geometry.Offset(2000f, 0f)))
+                .background(Palette.surface.copy(alpha = 0.92f)).border(1.dp, Palette.line, shape))
+            .padding(d.dp(if (Palette.glass) 14f else 12f)),
         verticalArrangement = Arrangement.spacedBy(d.dp(10f))
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Box(Modifier.size(8.dp).background(if (up) Palette.ok else Palette.danger, CircleShape))
             Text(if (up) Radio.label.uppercase() else "NO RADIO", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f),
-                letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                letterSpacing = if (Palette.glass) 2.sp else 1.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (rtl && Radio.rtlTuner.isNotEmpty()) Badge(Radio.rtlTuner)
         }
         if (up) Row(Modifier.fillMaxWidth()) {
@@ -345,7 +354,7 @@ private fun RadioCard(accent: Color) {
             if (muted) add("MUTED" to true)
         }
         if (badges.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) { for ((b, hot) in badges) Badge(b, hot) }
-        if (RadioStatus.text.isNotBlank()) Text(RadioStatus.text, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2)
+        if (RadioStatus.text.isNotBlank()) Text(RadioStatus.text, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 4)
     }
 }
 
@@ -734,9 +743,10 @@ private fun PpmMeasureRow(accent: Color) {
 @Composable
 private fun SearchField(value: String, accent: Color, onChange: (String) -> Unit) {
     val d = rememberDims()
-    Box(Modifier.fillMaxWidth().height(d.dp(42f)).clip(RoundedCornerShape(8.dp)).background(Palette.surface).border(1.dp, Palette.line, RoundedCornerShape(8.dp))
-        .padding(horizontal = d.dp(12f)), contentAlignment = Alignment.CenterStart) {
-        if (value.isEmpty()) Text("Search settings and apps", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(13f))
+    Box(Modifier.fillMaxWidth().height(d.dp(if (Palette.glass) 48f else 42f))
+        .then(if (Palette.glass) Modifier.well(RoundedCornerShape(Glass.rCtl)) else Modifier.clip(RoundedCornerShape(8.dp)).background(Palette.surface).border(1.dp, Palette.line, RoundedCornerShape(8.dp)))
+        .padding(horizontal = d.dp(14f)), contentAlignment = Alignment.CenterStart) {
+        if (value.isEmpty()) Text("Search settings and apps", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(13f))
         BasicTextField(value, onChange, singleLine = true, cursorBrush = SolidColor(accent),
             textStyle = TextStyle(color = Palette.ink, fontFamily = Mono, fontSize = d.sp(13f)), modifier = Modifier.fillMaxWidth())
     }
@@ -776,14 +786,19 @@ private fun SectionHead(key: String, title: String, sub: String?, tops: HashMap<
     val shape = RoundedCornerShape(14.dp)
     val edge by animateColorAsState(if (open) lerp(Palette.line, Palette.accent, 0.45f) else Palette.line, label = "setEdge")
     val turn by animateFloatAsState(if (open) 0f else -90f, label = "setChevron")
-    Column(Modifier.fillMaxWidth().onGloballyPositioned { tops[key] = it.positionInParent().y.roundToInt() }.padding(top = d.dp(8f))) {
-        Column(Modifier.fillMaxWidth().clip(shape).background(Palette.surface).border(1.dp, edge, shape)) {
-            Row(Modifier.fillMaxWidth().clickable { if (link != null) link() else folds.flip(key) }.padding(horizontal = d.dp(16f), vertical = d.dp(14f)),
+    val glass = Palette.glass
+    Column(Modifier.fillMaxWidth().onGloballyPositioned { tops[key] = it.positionInParent().y.roundToInt() }.padding(top = d.dp(if (glass) 10f else 8f))) {
+        // Layered Glass: each group a raised card, the open one edged in the accent, its title a "Radio" style heading
+        Column(Modifier.fillMaxWidth().then(if (glass) Modifier.raised(RoundedCornerShape(Glass.rCard), edge = if (open) lerp(Glass.line, Palette.accent, 0.5f) else null)
+            else Modifier.clip(shape).background(Palette.surface).border(1.dp, edge, shape))) {
+            Row(Modifier.fillMaxWidth().clickable { if (link != null) link() else folds.flip(key) }.padding(horizontal = d.dp(if (glass) 18f else 16f), vertical = d.dp(14f)),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 3.sp)
-                Text(if (sub != null) "  ·  $sub" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1,
+                if (glass) Text(title.lowercase().replaceFirstChar { it.uppercase() }, color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(17f))
+                else Text(title, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 3.sp)
+                // the note beside a title wraps on a phone rather than being cut off
+                Text(if (sub != null) "  ·  $sub" else "", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                val tint = Palette.accent
+                val tint = if (glass) Glass.inkHi else Palette.accent
                 androidx.compose.foundation.Canvas(Modifier.size(d.dp(12f)).graphicsLayer { rotationZ = turn }) {
                     val w = size.width; val h = size.height; val sw = 2.dp.toPx()
                     drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.15f, h * 0.35f), androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.7f), sw, StrokeCap.Round)
@@ -802,8 +817,9 @@ private fun Group(rows: List<SRow>) {
     val shape = RoundedCornerShape(12.dp)
     val red = LocalRadioRed.current
     // in RADIO the rows take a faint red wash and edge
-    val bg = if (red) lerp(Palette.surface, Palette.danger, 0.05f) else Palette.surface
-    val line = if (red) lerp(Palette.line, Palette.danger, 0.22f) else Palette.line
+    val glass = Palette.glass
+    val bg = if (red) lerp(Palette.surface, Palette.danger, 0.05f) else if (glass) Color(8, 12, 20).copy(alpha = 0.35f) else Palette.surface
+    val line = if (red) lerp(Palette.line, Palette.danger, 0.22f) else if (glass) Color(160, 190, 255).copy(alpha = 0.08f) else Palette.line
     Column(Modifier.fillMaxWidth().clip(shape).background(bg).border(1.dp, line, shape)) {
         if (LocalSettingsPairs.current && !red && rows.size > 1) {
             rows.chunked(2).forEachIndexed { i, pair ->
@@ -1199,13 +1215,19 @@ private fun HowRow(app: MayhemApp, open: Boolean, accent: Color, onToggle: () ->
 @Composable
 private fun SkinCard(skin: Skin, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val d = rememberDims()
+    val glass = Palette.glass
+    val shape = RoundedCornerShape(if (glass) 14.dp else 8.dp)
     Column(
-        modifier.clip(RoundedCornerShape(8.dp)).background(skin.paper)
-            .border(if (selected) 2.dp else 1.dp, if (selected) skin.accent else skin.line, RoundedCornerShape(8.dp))
-            .clickable { onClick() }.padding(d.dp(10f))
+        modifier.pressable(look = Modifier.then(if (glass) Modifier.shadow(6.dp, shape, ambientColor = Color.Black, spotColor = Color.Black) else Modifier)
+            .clip(shape).background(skin.paper)
+            // the Layered Glass card previews its ground: the two color fields over navy
+            .then(if (skin.glass) Modifier.background(Glass.ground).background(Brush.radialGradient(listOf(Color(70, 110, 255).copy(alpha = 0.3f), Color.Transparent), center = androidx.compose.ui.geometry.Offset.Zero, radius = 420f))
+                .background(Brush.radialGradient(listOf(Color(150, 80, 255).copy(alpha = 0.24f), Color.Transparent), center = androidx.compose.ui.geometry.Offset(600f, 400f), radius = 420f)) else Modifier)
+            .border(if (selected) 2.dp else 1.dp, if (selected) skin.accent else skin.line, shape)) { onClick() }.padding(d.dp(10f))
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(skin.title, color = skin.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+            // the name wraps on a narrow phone rather than being cut off
+            Text(skin.title, color = skin.ink, fontFamily = if (glass) Human else Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(if (glass) 13f else 11f), modifier = Modifier.weight(1f, fill = false))
             if (selected) Text("●", color = skin.accent, fontFamily = Mono, fontSize = d.sp(11f))
         }
         Row(Modifier.fillMaxWidth().padding(top = d.dp(8f)), horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {

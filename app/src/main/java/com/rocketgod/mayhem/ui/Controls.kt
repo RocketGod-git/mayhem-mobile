@@ -58,6 +58,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -83,13 +84,16 @@ import kotlinx.coroutines.launch
 fun Chip(label: String, selected: Boolean, accent: Color, modifier: Modifier = Modifier, dim: Boolean = false, onClick: () -> Unit) {
     val d = rememberDims()
     val haptic = LocalHapticFeedback.current
+    // a phone's chip is a 44 dp target (Layered Glass and the flat skins alike)
+    val tall = d.cls == ScreenClass.COMPACT
     Box(
-        modifier.alpha(if (dim) 0.38f else 1f).control(accent, selected).clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }.padding(vertical = d.dp(9f), horizontal = d.dp(6f)),
+        modifier.alpha(if (dim) 0.38f else 1f).then(if (tall) Modifier.heightIn(min = 44.dp) else Modifier)
+            .pressable(look = Modifier.control(accent, selected)) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }.padding(vertical = d.dp(9f), horizontal = d.dp(6f)),
         contentAlignment = Alignment.Center
     ) {
         // A label never wraps (FRS/GMRS used to break at the slash); one that does not fit steps its size down until it does.
         var fit by remember(label) { mutableFloatStateOf(1f) }
-        Text(label, color = if (selected) inkOn(accent) else Palette.ink, fontFamily = Mono, fontSize = d.sp(12f) * fit,
+        Text(label, color = if (selected) (if (Palette.glass) Glass.litInk else inkOn(accent)) else Palette.ink, fontFamily = Mono, fontSize = d.sp(12f) * fit,
             fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
             onTextLayout = { r -> if (r.didOverflowWidth && fit > 0.6f) fit *= 0.9f })
     }
@@ -130,7 +134,7 @@ internal fun BiasTeeDialog(accent: Color, volts: Double, radioName: String, onCo
 @Composable
 fun SectionLabel(text: String) {
     val d = rememberDims()
-    Text(text, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 2.sp,
+    Text(text, color = Glass.muted, fontFamily = Mono, fontWeight = if (Palette.glass) FontWeight.Bold else null, fontSize = d.sp(9f), letterSpacing = 2.sp,
         modifier = Modifier.padding(top = d.dp(8f), bottom = d.dp(4f), start = 2.dp))
 }
 
@@ -149,7 +153,8 @@ fun IconChip(icon: ImageVector, description: String, accent: Color, modifier: Mo
     val d = rememberDims()
     val haptic = LocalHapticFeedback.current
     Box(
-        modifier.control(accent, false).clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
+        modifier.then(if (d.cls == ScreenClass.COMPACT) Modifier.heightIn(min = 44.dp) else Modifier)
+            .pressable(look = Modifier.control(accent, false)) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
             .padding(vertical = d.dp(8f), horizontal = d.dp(10f)),
         contentAlignment = Alignment.Center
     ) {
@@ -412,7 +417,7 @@ fun FullscreenPanel(title: String, accent: Color, onClose: () -> Unit, actions: 
                     content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val d = rememberDims()
-        Column(Modifier.fillMaxSize().background(Palette.paper).padding(d.dp(10f))) {
+        Column(Modifier.fillMaxSize().background(if (Palette.glass) Glass.paneSolid else Palette.paper).padding(d.dp(10f))) {
             Row(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                 Text(title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 2.sp,
@@ -541,5 +546,33 @@ fun Modifier.scrollGlow(state: ScrollableState, horizontal: Boolean = false): Mo
     }
     if (state.canScrollBackward) glow(true)
     if (state.canScrollForward) glow(false)
+    }
+}
+
+/**
+ * The section chips of a one-page app (Dispatch, Repeaters, CB, GMRS, JS8): a count on each (none at 0), the section
+ * on screen lit. They wrap onto more lines rather than scrolling sideways, so none hides, and each is a 44 dp target.
+ * Under Layered Glass the lit one is the lit capsule.
+ */
+@Composable
+fun SectionChips(labels: List<String>, counts: List<Int>, active: Int, accent: Color, onPick: (Int) -> Unit) {
+    val d = rememberDims()
+    val glass = Palette.glass
+    val shape = RoundedCornerShape(if (glass) 16.dp else 50.dp)
+    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(vertical = d.dp(4f), horizontal = d.dp(2f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
+        verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        labels.forEachIndexed { i, label ->
+            val on = i == active
+            val ink = if (on) (if (glass) Glass.litInk else inkOn(accent)) else Palette.ink
+            Row(Modifier.heightIn(min = 44.dp).pressable(look = if (glass) Modifier.control(accent, on, shape)
+                    else Modifier.then(if (on) Modifier.shadow(d.dp(8f), shape, ambientColor = accent, spotColor = accent) else Modifier).clip(shape)
+                        .background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)) { onPick(i) }
+                .padding(horizontal = d.dp(12f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                Text(label, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+                val n = counts.getOrElse(i) { 0 }
+                if (n > 0) Text(if (n > 999) "999+" else "$n", color = if (on) accent else Palette.paper, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) ink else Glass.muted).padding(horizontal = d.dp(5f), vertical = d.dp(1f)))
+            }
+        }
     }
 }

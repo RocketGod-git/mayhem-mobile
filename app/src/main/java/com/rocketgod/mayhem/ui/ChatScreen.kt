@@ -65,6 +65,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -133,7 +136,7 @@ fun ChatScreen() {
     val loadedProfile by Chat.profileLoaded.collectAsState()
     val banned by Chat.banned.collectAsState()
     // opaque, and nothing under it takes a touch
-    Column(Modifier.fillMaxSize().background(Palette.paper).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }.imePadding()) {
+    Column(Modifier.fillMaxSize().background(if (Palette.glass) Glass.paneSolid else Palette.paper).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }.imePadding()) {
         when {
             uid != null && banned -> { ChatBar(null); Notice("You can't use Chat") }
             uid == null || name == null -> SignInScreen(signedIn = uid != null, loading = uid != null && !loadedProfile)
@@ -158,16 +161,21 @@ private fun SignInScreen(signedIn: Boolean, loading: Boolean) {
     var saveErr by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf(false) }
     val check = rememberNameCheck(pick, signedIn, uid != null && uid in owners, null)
-    Row(Modifier.fillMaxWidth().background(Palette.surface).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("CHAT", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
-        Box(Modifier.size(44.dp).clickable { ChatUi.open = false }, contentAlignment = Alignment.Center) { Text("✕", color = Palette.muted, fontSize = 18.sp) }
+    val glass = Palette.glass
+    Row(Modifier.fillMaxWidth().background(if (glass) Brush.verticalGradient(listOf(Color(160, 190, 255).copy(alpha = 0.06f), Color.Transparent)) else SolidColor(Palette.surface))
+        .padding(start = if (glass) 16.dp else 14.dp, end = 4.dp, top = if (glass) 4.dp else 0.dp, bottom = if (glass) 4.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (glass) Text("Chat", color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+        else Text("CHAT", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+        Box(Modifier.size(44.dp).clickable { ChatUi.open = false }, contentAlignment = Alignment.Center) { Text("✕", color = Glass.muted, fontSize = 18.sp) }
     }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+    Box(Modifier.fillMaxWidth().height(1.dp).background(if (glass) Glass.line else Palette.line))
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Box(Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(Palette.panel).border(1.dp, Palette.accent, RoundedCornerShape(18.dp)),
+        // Layered Glass: the chat glyph in a lit accent orb, the headline in Space Grotesk
+        if (glass) IconOrb(Palette.accent, 64.dp) { Icon(ChatIcon, null, tint = Color.White, modifier = Modifier.size(32.dp)) }
+        else Box(Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(Palette.panel).border(1.dp, Palette.accent, RoundedCornerShape(18.dp)),
             contentAlignment = Alignment.Center) { Icon(ChatIcon, null, tint = Palette.accent, modifier = Modifier.size(32.dp)) }
-        Text("Talk with other Mayhem users", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 30.sp)
-        Text("Sign in once to post. Only Chat needs an account, every other app works without one.", color = Palette.muted, fontFamily = Mono, fontSize = 14.sp, lineHeight = 21.sp)
+        Text("Talk with other Mayhem users", color = Glass.ink, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = if (glass) 28.sp else 24.sp, lineHeight = if (glass) 34.sp else 30.sp)
+        Text("Sign in once to post. Only Chat needs an account, every other app works without one.", color = Glass.muted, fontFamily = Mono, fontSize = 14.sp, lineHeight = 21.sp)
         if (!signedIn) {
             val apple = ChatConfig.appleReady && !busy
             val google = ChatConfig.googleReady && !busy
@@ -179,19 +187,21 @@ private fun SignInScreen(signedIn: Boolean, loading: Boolean) {
             Text(if (loading) "Opening Chat…" else "Signed in with ${if (src == "apple") "Apple" else "Google"}", color = Palette.ok, fontFamily = Mono, fontSize = 13.sp)
         }
         if (err.isNotEmpty()) Text(err, color = Palette.danger, fontFamily = Mono, fontSize = 12.sp)
-        Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp)).background(Palette.surface).border(1.dp, Palette.line, RoundedCornerShape(12.dp))
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp)
+            .then(if (glass) Modifier.raised(RoundedCornerShape(18.dp)) else Modifier.clip(RoundedCornerShape(12.dp)).background(Palette.surface).border(1.dp, Palette.line, RoundedCornerShape(12.dp)))
             .padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("THEN PICK YOUR CHAT NAME", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp)
+            Text("THEN PICK YOUR CHAT NAME", color = Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp)
             NameField(pick, enabled = !loading) { pick = it; saveErr = "" }
             if (check.first.isNotEmpty()) Text(check.first, color = check.second, fontFamily = Mono, fontSize = 12.sp)
-            Text("Others only see this name. Your email and real name are never shown.", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp, lineHeight = 17.sp)
+            Text("Others only see this name. Your email and real name are never shown.", color = Glass.muted, fontFamily = Mono, fontSize = 12.sp, lineHeight = 17.sp)
             if (saveErr.isNotEmpty()) Text(saveErr, color = Palette.danger, fontFamily = Mono, fontSize = 12.sp)
             if (signedIn && !loading) {
                 val ok = check.third && !saving
-                Box(Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(10.dp)).background(if (ok) Palette.accent else Palette.panel)
-                    .clickable(enabled = ok) { saving = true; scope.launch { saveErr = Chat.claimName(pick.trim()) ?: ""; saving = false } },
+                val jshape = RoundedCornerShape(if (glass) 16.dp else 10.dp)
+                Box(Modifier.fillMaxWidth().height(46.dp)
+                    .pressable(enabled = ok, look = if (glass && ok) Modifier.lit(Palette.accent, jshape) else Modifier.clip(jshape).background(if (ok) Palette.accent else Palette.panel)) { saving = true; scope.launch { saveErr = Chat.claimName(pick.trim()) ?: ""; saving = false } },
                     contentAlignment = Alignment.Center) {
-                    Text(if (saving) "SAVING…" else "JOIN CHAT", color = if (ok) inkOn(Palette.accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 1.sp)
+                    Text(if (saving) "SAVING…" else "JOIN CHAT", color = if (ok) (if (glass) Glass.litInk else inkOn(Palette.accent)) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 1.sp)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     Text("Sign out", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp, modifier = Modifier.clickable { Chat.signOut() }.padding(vertical = 4.dp))
@@ -208,11 +218,16 @@ private fun SignInScreen(signedIn: Boolean, loading: Boolean) {
 
 @Composable
 private fun SignInButton(label: String, light: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
+    val glass = Palette.glass
+    val shape = RoundedCornerShape(if (glass) 16.dp else 12.dp)
     val bg = if (light) Palette.ink else Palette.panel
     val fg = if (light) Palette.paper else Palette.ink
-    Box(Modifier.fillMaxWidth().height(52.dp).clip(shape).background(if (enabled) bg else bg.copy(alpha = 0.35f))
-        .then(if (light) Modifier else Modifier.border(1.dp, Palette.line, shape)).clickable(enabled = enabled) { onClick() },
+    // Layered Glass: Apple a bright raised button, Google a raised card, both press and spring back
+    val look = if (glass) (if (light) Modifier.shadow(6.dp, shape, ambientColor = Color.Black, spotColor = Color.Black).clip(shape)
+            .background(Brush.verticalGradient(listOf(Color.White, Color(0xFFDFE5EF))), alpha = if (enabled) 1f else 0.35f)
+        else Modifier.raised(shape).then(if (enabled) Modifier else Modifier.alpha(0.5f)))
+        else Modifier.clip(shape).background(if (enabled) bg else bg.copy(alpha = 0.35f)).then(if (light) Modifier else Modifier.border(1.dp, Palette.line, shape))
+    Box(Modifier.fillMaxWidth().height(52.dp).pressable(enabled = enabled, look = look) { onClick() },
         contentAlignment = Alignment.Center) {
         Text(label, color = if (enabled) fg else fg.copy(alpha = 0.5f), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp)
     }
@@ -224,8 +239,8 @@ private fun NameField(value: String, enabled: Boolean = true, onChange: (String)
         textStyle = androidx.compose.ui.text.TextStyle(color = Palette.ink, fontFamily = Mono, fontSize = 15.sp),
         cursorBrush = SolidColor(Palette.accent), keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
         decorationBox = { inner ->
-            Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp)).background(Palette.paper)
-                .border(1.dp, if (value.isNotEmpty()) Palette.accent else Palette.line, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp),
+            Box(Modifier.fillMaxWidth().height(if (Palette.glass) 48.dp else 44.dp).clip(RoundedCornerShape(if (Palette.glass) 12.dp else 10.dp)).background(if (Palette.glass) Glass.well else Palette.paper)
+                .border(1.dp, if (value.isNotEmpty()) Palette.accent else if (Palette.glass) Glass.ctlLine else Palette.line, RoundedCornerShape(if (Palette.glass) 12.dp else 10.dp)).padding(horizontal = 12.dp),
                 contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty()) Text("your_name", color = Palette.muted.copy(alpha = 0.6f), fontFamily = Mono, fontSize = 15.sp)
                 inner()
@@ -263,7 +278,8 @@ private fun rememberNameCheck(name: String, signedIn: Boolean, owner: Boolean, c
 @Composable
 private fun ChatBar(me: String?, onlineCount: Int = 0, onMe: () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("CHAT", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = 1.sp)
+        if (Palette.glass) Text("Chat", color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+        else Text("CHAT", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = 1.sp)
         Spacer(Modifier.width(10.dp))
         if (me != null) Text("$onlineCount online", color = Palette.ok, fontFamily = Mono, fontSize = 12.sp)
         Spacer(Modifier.weight(1f))

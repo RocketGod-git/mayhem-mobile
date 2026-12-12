@@ -948,7 +948,7 @@ fun WaterfallView(
             val canOut = zoom > 1.001f || (onSpanStep != null && canSpanStep?.invoke(-1) != false)
             val canIn = zoom < 31.99f
             ZoomBtn("−", enabled = canOut) { if (zoom <= 1.001f) onSpanStep?.invoke(-1) else setView(zoom / 2) }
-            Text(if (zoom > 1.001f) "${zoom.roundToInt()}×" else if (spanHz > 0) fmtSpan(spanHz) else "1×", color = Palette.muted, fontFamily = Mono, fontSize = 10.sp)
+            Text(if (zoom > 1.001f) "${zoom.roundToInt()}×" else if (spanHz > 0) fmtSpan(spanHz) else "1×", color = Palette.muted, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 10.sp)
             ZoomBtn("+", enabled = canIn) { if (zoom <= 1.001f && onSpanStep?.invoke(1) == true) return@ZoomBtn; val c = channel; setView(zoom * 2, c?.let { (it.first + it.second) / 2 }) }
         }
         if (onHide != null) WaterfallCorner(true, Modifier.align(Alignment.TopStart).padding(6.dp), onHide)
@@ -969,13 +969,13 @@ fun WaterfallCorner(shown: Boolean, modifier: Modifier, onClick: () -> Unit) {
         .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }.padding(horizontal = d.dp(10f), vertical = d.dp(5f)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         Icon(WaterfallIcon, contentDescription = "Show the waterfall", tint = Palette.muted, modifier = Modifier.size(d.dp(14f)))
-        Text("SHOW WATERFALL", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
+        Text("SHOW WATERFALL", color = Palette.muted, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
     }
 }
 
 @Composable
 private fun ZoomBtn(t: String, color: Color = Palette.ink, enabled: Boolean = true, onClick: () -> Unit) =
-    Text(t, color = if (enabled) color else color.copy(alpha = 0.3f), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+    Text(t, color = if (enabled) color else color.copy(alpha = 0.3f), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp,
         modifier = Modifier.clickable(enabled = enabled) { onClick() }.padding(horizontal = 9.dp, vertical = 4.dp))
 
 private fun fmtMhz(hz: Long, dec: Int) = "%.${dec}f".format(hz / 1e6)

@@ -71,7 +71,7 @@ fun FreqDigits(hz: Long, big: Boolean, tint: Color, preview: Boolean, glow: Colo
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     // the advance of one digit at 100 sp: the row is sized from it to fill the width it is given
-    val digit100 = remember(density) { measurer.measure("0", TextStyle(fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = 100.sp)).size.width.toFloat() }
+    val digit100 = remember(density, Mono) { measurer.measure("0", TextStyle(fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = 100.sp)).size.width.toFloat() }
     // which way the last change went, so every digit that moved flashes the same direction
     val last = remember { longArrayOf(hz) }
     val dir = if (hz > last[0]) 1 else if (hz < last[0]) -1 else 0

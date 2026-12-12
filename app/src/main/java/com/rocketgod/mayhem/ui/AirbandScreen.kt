@@ -33,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -165,13 +167,12 @@ fun AirbandScreen(accent: Color) {
         },
         controls = {
             SegBar(listOf("CIVIL VHF", "MILITARY UHF"), if (uhf) 1 else 0, accent, Modifier.fillMaxWidth()) { Airband.setBand(it == 1) }
-            HpLiveBar(s, now, audioOn, solo, accent, acts)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
                 AirportChip(view.airport, picking, accent) { picking = !picking }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
                     SegBar(listOf("MIX", "SOLO"), if (solo.isNotEmpty()) 1 else 0, accent, Modifier.fillMaxWidth()) { if (it == 0) { if (solo.isNotEmpty()) Airband.soloOn(solo) } else soloPick() }
                     Text(if (solo.isNotEmpty()) "only ${Airband.label(solo.toLongOrNull() ?: 0)}" else "every open channel, the newest talker a little louder",
-                        color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9f))
                 }
             }
             if (picking && !uhf) AirportPicker(Airband.airports(), view.airport?.icao ?: "", accent,
@@ -183,8 +184,8 @@ fun AirbandScreen(accent: Color) {
             // where the span is and how many channels it holds, and the demodulators against what the device keeps up with
             val span = if (s != null && s.rate > 0) "%.3f to %.3f MHz".format(java.util.Locale.US, s.spanLo / 1e6, s.spanHi / 1e6) else if (uhf) "225.000 to 399.975 MHz" else "118.000 to 136.975 MHz"
             Text((if (uhf) "MILITARY UHF · " else "AIRBAND · ") + if (scan) "$span · channels show as they are heard" else "$span · ${rows.size} ${if (rows.size == 1) "channel" else "channels"}",
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (s != null) Text("demodulating ${s.stats.probes} now · this device keeps up with ${s.stats.cap} at once", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 1)
+                color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
+            if (s != null) Text("demodulating ${s.stats.probes} now · this device keeps up with ${s.stats.cap} at once", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
             val sv = scanView
             if (uhf && scan && sv != null) MilScanLine(sv, accent)
             var dragging by remember { mutableStateOf<Float?>(null) }
@@ -197,6 +198,8 @@ fun AirbandScreen(accent: Color) {
             }
         }, body = {
             LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+                // the live bar scrolls with the channels, never pinned over them (as on the web)
+                item(key = "live") { HpLiveBar(s, now, audioOn, solo, accent, acts) }
                 item(key = "ch:head") { HpSecHead("CHANNELS") }
                 if (rows.isEmpty()) item(key = "ch:none") {
                     if (uhf) {
@@ -222,12 +225,13 @@ fun AirbandScreen(accent: Color) {
 @Composable
 private fun AirportChip(ap: AtlasAirport?, open: Boolean, accent: Color, onClick: () -> Unit) {
     val d = rememberDims()
-    val shape = RoundedCornerShape(d.dp(8f))
-    Row(Modifier.clip(shape).background(if (open) accent.copy(alpha = 0.16f) else Palette.surface).border(1.dp, if (open) accent else Palette.line, shape).clickable { onClick() }
+    val shape = RoundedCornerShape(d.dp(if (Palette.glass) 14f else 8f))
+    Row(Modifier.heightIn(min = 44.dp).pressable(look = if (Palette.glass) (if (open) tileLook(true, accent, shape) else Modifier.glassCtl(shape))
+            else Modifier.clip(shape).background(if (open) accent.copy(alpha = 0.16f) else Palette.surface).border(1.dp, if (open) accent else Palette.line, shape)) { onClick() }
         .padding(horizontal = d.dp(9f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Text("AIRPORT", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp)
         Text(ap?.icao ?: "SCAN BAND", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-        if (ap != null) Text(ap.name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthCap(d.dp(110f)))
+        if (ap != null) Text(ap.name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthCap(d.dp(110f)))
         Text(if (open) "⌃" else "⌄", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))
     }
 }
@@ -239,11 +243,12 @@ private fun AirportPicker(aps: List<AtlasAirport>, cur: String, accent: Color, n
     val d = rememberDims()
     @Composable
     fun row(id: String, title: String, name: String, sub: String) {
-        val on = id == cur; val shape = RoundedCornerShape(d.dp(8f))
-        Row(Modifier.fillMaxWidth().clip(shape).background(if (on) accent.copy(alpha = 0.12f) else Palette.panel).border(if (on) 2.dp else 1.dp, if (on) accent else Palette.line, shape)
-            .clickable { pick(id) }.padding(horizontal = d.dp(10f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+        val on = id == cur; val shape = RoundedCornerShape(d.dp(if (Palette.glass) 14f else 8f))
+        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).pressable(look = if (Palette.glass) tileLook(on, accent, shape)
+                else Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.12f) else Palette.panel).border(if (on) 2.dp else 1.dp, if (on) accent else Palette.line, shape)) { pick(id) }
+            .padding(horizontal = d.dp(10f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text(title, color = if (on) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-            Text(name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             if (sub.isNotEmpty()) Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
         }
     }
@@ -259,9 +264,13 @@ private fun AirportPicker(aps: List<AtlasAirport>, cur: String, accent: Color, n
 @Composable
 private fun AirRowLine(r: AirRow, now: Double, muted: Boolean, soloed: Boolean, playing: Boolean, opened: Boolean, accent: Color, onTap: () -> Unit) {
     val d = rememberDims()
-    val shape = RoundedCornerShape(d.dp(8f))
-    Column(Modifier.fillMaxWidth().clip(shape).background(if (r.open) Palette.ok.copy(alpha = 0.08f) else Palette.panel)
-        .border(if (soloed) 2.dp else 1.dp, if (soloed) accent else if (r.open) Palette.ok.copy(alpha = 0.6f) else Palette.line, shape)
+    val shape = RoundedCornerShape(d.dp(if (Palette.glass) 14f else 8f))
+    // Layered Glass: a raised row; a live one washed green from the left with a green glow
+    Column(Modifier.fillMaxWidth()
+        .then(if (Palette.glass) Modifier.raised(shape, edge = if (soloed) accent else if (r.open) Palette.ok.copy(alpha = 0.7f) else null, glow = r.open || soloed)
+            .background(Brush.horizontalGradient(listOf(Palette.ok.copy(alpha = if (r.open) 0.18f else 0f), Color.Transparent)))
+        else Modifier.clip(shape).background(if (r.open) Palette.ok.copy(alpha = 0.08f) else Palette.panel)
+            .border(if (soloed) 2.dp else 1.dp, if (soloed) accent else if (r.open) Palette.ok.copy(alpha = 0.6f) else Palette.line, shape))
         .combinedClickable(onClick = onTap, onLongClick = { Airband.soloOn(r.key) }).padding(horizontal = d.dp(9f), vertical = d.dp(6f)),
         verticalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {

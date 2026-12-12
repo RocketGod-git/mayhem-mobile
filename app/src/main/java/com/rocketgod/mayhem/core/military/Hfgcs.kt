@@ -100,3 +100,20 @@ class HfgcsEngine(
     fun restart() { synchronized(lock) { endAll(); if (rate != 0) layout() } }
     fun label(hz: Long): String = hfgcsLabel(hz)
 }
+
+/** One HFGCS frequency row on the Military screen: its channel key, the frequency, on the air now, and how long it
+ *  has been (ms since its tile opened) and when it was last heard (epoch ms, 0 never). */
+data class MilHfRow(val key: String, val hz: Long, val open: Boolean, val openMs: Double, val lastMs: Double)
+
+/**
+ * The HFGCS rows, as web airRows(snap, watching, false): the receiver's channels in the span once it runs, and before
+ * that (no radio yet, or the span not tuned yet) one row per frequency watched, so the list always agrees with the
+ * "Watching now" line above it. On the air first (the longest open first), then in the receiver's order.
+ */
+fun milHfRows(chans: List<com.rocketgod.mayhem.core.cb.CbChan>?, tiles: List<com.rocketgod.mayhem.core.hamplus.HpTile>?, watching: List<Long>): List<MilHfRow> {
+    val byKey = tiles.orEmpty().associateBy { it.key }
+    val from = chans.orEmpty().map { c -> val t = byKey[c.key]; Triple(MilHfRow(c.key, c.hz, c.open, if (t?.live == true) t.openMs else 0.0, t?.lastMs ?: 0.0), c.inSpan, 0) }
+    val rows = if (from.isNotEmpty()) from else watching.map { hz -> Triple(MilHfRow(com.rocketgod.mayhem.core.hamplus.chanKey(hz), hz, false, 0.0, 0.0), true, 0) }
+    val order = rows.mapIndexed { i, r -> r.first.key to i }.toMap()
+    return rows.filter { it.second }.map { it.first }.sortedWith(compareBy<MilHfRow>({ !it.open }, { if (it.open) it.openMs else 0.0 }, { order[it.key] ?: 0 }))
+}

@@ -147,6 +147,11 @@ private fun BleWarn(text: String, big: Boolean = false, modifier: Modifier = Mod
 /** The card style Meters and Devices use: an accent wash that flashes as something arrives, a thicker edge when picked. */
 private fun Modifier.liveCard(accent: Color, flash: Float, selected: Boolean, alert: Boolean, live: Boolean, d: Dims, onClick: () -> Unit): Modifier {
     val shape = RoundedCornerShape(d.dp(14f))
+    // Layered Glass: a raised card lit from its top-left corner in the accent, flashing brighter as a frame lands
+    if (Palette.glass) return this.fillMaxWidth().alpha(if (live) 1f else 0.8f)
+        .pressable(look = Modifier.raised(RoundedCornerShape(d.dp(16f)), edge = if (alert) Palette.danger else if (selected || flash > 0.05f) accent.copy(alpha = if (selected) 1f else 0.3f + 0.6f * flash) else null, glow = alert || selected)
+            .background(Brush.radialGradient(listOf(accent.copy(alpha = 0.10f + 0.14f * flash), Color.Transparent), center = androidx.compose.ui.geometry.Offset.Zero, radius = 900f))) { onClick() }
+        .padding(d.dp(12f))
     return this.fillMaxWidth().alpha(if (live) 1f else 0.8f).clip(shape)
         .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.10f + 0.14f * flash), Palette.panel)))
         .border(if (alert || selected) 2.dp else (1 + 1.4f * flash).dp,
@@ -637,8 +642,8 @@ private fun AcarsCard(r: AcRow, ads: Aircraft?, accent: Color, now: Long, select
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             Text(r.title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(head, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (sub.isNotEmpty()) Text(sub, color = if (ads != null) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(head, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (sub.isNotEmpty()) Text(sub, color = if (ads != null) accent else Glass.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             LiveDot(live, flash, bleAgo(age))
         }
@@ -649,15 +654,15 @@ private fun AcarsCard(r: AcRow, ads: Aircraft?, accent: Color, now: Long, select
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("$count", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-            Text(what, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(what, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
             Text(if (v != null) mhzOf(v.hz) else last?.mhz ?: "", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(3f)))
         }
         AcChips(chips, accent)
         Text(li?.summary ?: (if (v != null) "link frames with ${v.stations.size} ground station${if (v.stations.size == 1) "" else "s"}" else ""),
-            color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(if (last != null) last.text.ifEmpty { "(no text)" } else v?.events?.firstOrNull()?.text ?: "(no ACARS text)", color = Palette.muted, fontFamily = Mono,
-            fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(if (last != null) last.text.ifEmpty { "(no text)" } else v?.events?.firstOrNull()?.text ?: "(no ACARS text)", color = Glass.muted, fontFamily = Mono,
+            fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -674,7 +679,7 @@ private fun StationCard(g: VdlStation, now: Long, selected: Boolean, onClick: ()
             Text(g.addr, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
                 Text(apt?.name?.uppercase(Locale.US) ?: "AIRPORT NOT NAMED YET", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f),
-                    letterSpacing = 2.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    letterSpacing = 2.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(if (g.airport.isNotEmpty()) "${g.airport} · ${if (g.airportOwn) "from its own XID" else "from an aircraft's XID"}" else "ground station",
                     color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -939,7 +944,8 @@ private fun HfdlWatchPanel(rows: List<com.rocketgod.mayhem.core.hfdl.HfdlWatchRo
         PanelCaption("HFDL · WATCHING ${rows.size} · HEARD ${heard.size}", accent)
         if (rows.isEmpty()) Text("no HFDL frequency inside this span", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-            for (r in heard) Column(Modifier.clip(RoundedCornerShape(d.dp(8f))).background(Palette.ok.copy(alpha = 0.08f)).border(1.dp, Palette.ok.copy(alpha = 0.5f), RoundedCornerShape(d.dp(8f)))
+            for (r in heard) Column(Modifier.then(if (Palette.glass) Modifier.raised(RoundedCornerShape(d.dp(12f)), edge = Palette.ok.copy(alpha = 0.6f), elevation = 3.dp).background(Palette.ok.copy(alpha = 0.08f))
+                    else Modifier.clip(RoundedCornerShape(d.dp(8f))).background(Palette.ok.copy(alpha = 0.08f)).border(1.dp, Palette.ok.copy(alpha = 0.5f), RoundedCornerShape(d.dp(8f))))
                 .padding(horizontal = d.dp(8f), vertical = d.dp(4f))) {
                 Text("${mhz(r.khz)}  ${r.names}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
                 Text("${r.frames} frame${if (r.frames == 1) "" else "s"}${r.snr?.let { ", ${if (it >= 0) "+" else ""}$it dB" } ?: ""}, ${ago(now - r.lastMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))

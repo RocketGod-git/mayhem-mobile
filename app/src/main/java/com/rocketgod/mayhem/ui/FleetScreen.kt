@@ -83,6 +83,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -491,22 +492,24 @@ fun FleetScreen(accent: Color) {
                 val counts = listOf(pins.size, tiles.size, s?.systems?.size ?: 0, s?.calls?.count { it.kind == "call" } ?: 0, s?.grants?.size ?: 0,
                     s?.let { liveCarriers(it, now).size } ?: 0, logSnap.total, recRows.size)
                 LaunchedEffect(jumpMap) { if (jumpMap > 0) list.animateScrollToItem(starts[0]) }
-                // a card opens at the top of the page, under the controls
-                LaunchedEffect(sel) { if (sel != null) list.animateScrollToItem(1) }
+                // a card opens at the top of the page, under the controls (the chips, the live bar and the head come first)
+                LaunchedEffect(sel) { if (sel != null) list.animateScrollToItem(3) }
                 val active by remember(sections) { derivedStateOf {
                     val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > th }
                     val k = (first?.key as? String)?.substringBefore(':') ?: "map"
                     if (!list.canScrollForward && list.canScrollBackward) sections - 1 else FL_SECTIONS.indexOfFirst { it.first == k }.coerceAtLeast(0)
                 } }
                 Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f))) {
-                    Column(Modifier.fillMaxWidth().background(Palette.paper).padding(bottom = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        FlJump(FL_CHIPS.take(sections), counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } }
-                        // the live bar: always there, always one height
-                        LiveBar(s, now, audioOn, prefs.hold, lock, me, vu, colorOf, acts)
-                    }
                     Box(Modifier.fillMaxWidth().weight(1f)) {
                         LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                             var idx = 0
+                            // nothing on the page sticks: the section chips (wrapping, so none hides) and the live bar
+                            // scroll with everything else, so they never cover what sits under them (as on the web)
+                            item(key = "top:jump") { FlJump(FL_CHIPS.take(sections), counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }
+                            idx++
+                            // the live bar: always one height
+                            item(key = "top:live") { LiveBar(s, now, audioOn, prefs.hold, lock, me, vu, colorOf, acts) }
+                            idx++
                             item(key = "map:top") {
                                 Column(Modifier.fillMaxWidth().padding(top = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                                     FleetHead(s, scan, now, accent)
@@ -651,12 +654,19 @@ private fun TgTileBox(modifier: Modifier, title: String, sub: String, whenText: 
     val shape = RoundedCornerShape(d.dp(10f))
     val edge = if (emergency) Palette.danger else if (followed) accent else col
     val border = if (followed) accent else if (emergency) Palette.danger else if (live) Palette.ok.copy(alpha = 0.6f) else Palette.line
-    Box(modifier.alpha(if (muted) 0.5f else 1f).clip(shape).background(if (followed) accent.copy(alpha = 0.16f) else Palette.surface).border(1.dp, border, shape)
-        .drawBehind { drawRect(edge, size = Size(3.dp.toPx(), size.height)) }.clickable { onTap() }) {
+    val glass = Palette.glass
+    val gshape = RoundedCornerShape(d.dp(14f))
+    // Layered Glass: a raised tile lit in its system's color from the top-left corner with a tinted edge, in place of
+    // the stripe; followed and emergency keep their accent and danger edge and glow
+    val look = if (glass) Modifier.raised(gshape, edge = if (followed || emergency || live) border else lerp(Glass.line, edge, 0.35f), glow = followed || emergency)
+            .drawBehind { drawRect(Brush.radialGradient(listOf(edge.copy(alpha = if (followed) 0.30f else 0.20f), Color.Transparent), center = Offset.Zero, radius = size.width * 0.9f)) }
+        else Modifier.clip(shape).background(if (followed) accent.copy(alpha = 0.16f) else Palette.surface).border(1.dp, border, shape)
+            .drawBehind { drawRect(edge, size = Size(3.dp.toPx(), size.height)) }
+    Box(modifier.alpha(if (muted) 0.5f else 1f).pressable(look = look) { onTap() }) {
         Column(Modifier.fillMaxWidth().padding(start = d.dp(11f), end = d.dp(9f), top = d.dp(7f), bottom = d.dp(7f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
             Text(title, color = if (onInfo == null) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (title.length > 12) 12f else 14f), maxLines = 2,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = d.dp(18f)))
-            Text(sub, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, color = Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, maxLines = 3)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
                 if (onInfo != null) Box(Modifier.size(d.dp(6f)).background(if (live) Palette.ok else Palette.line, CircleShape))
                 Text(whenText, color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = if (live) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(10f), maxLines = 2)
@@ -664,8 +674,11 @@ private fun TgTileBox(modifier: Modifier, title: String, sub: String, whenText: 
             if (sec.isNotEmpty()) Text(sec, color = if (sec == "CLEAR") Palette.ok else Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp)
             if (onInfo != null && (followed || muted)) Text(if (followed) "FOLLOWING" else "MUTED", color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), letterSpacing = 1.5.sp)
         }
-        if (onInfo != null) Box(Modifier.align(Alignment.TopEnd).padding(d.dp(5f)).size(d.dp(18f)).clip(CircleShape).border(1.dp, Palette.line, CircleShape).clickable { onInfo() },
-            contentAlignment = Alignment.Center) { Text("i", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f)) }
+        // the "i" keeps its small look with a 40 dp hit area around it
+        if (onInfo != null) Box(Modifier.align(Alignment.TopEnd).size(d.dp(40f)).clip(CircleShape).clickable { onInfo() }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(d.dp(18f)).clip(CircleShape).border(1.dp, if (Palette.glass) Glass.lineHi else Palette.line, CircleShape),
+            contentAlignment = Alignment.Center) { Text("i", color = Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f)) }
+        }
     }
 }
 
@@ -701,29 +714,14 @@ private fun ListenRow(hold: String, lock: Lock?, accent: Color, onAll: () -> Uni
 @Composable
 private fun FlSecHead(text: String) {
     val d = rememberDims()
-    Text(text, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 2.sp,
+    Text(text, color = Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 2.sp,
         modifier = Modifier.padding(top = d.dp(10f), start = d.dp(2f), bottom = d.dp(2f)))
 }
 
 /** The section chips: one row that scrolls sideways, a count on each (none at 0), the section on screen lit. */
 @Composable
 private fun FlJump(chips: List<String>, counts: List<Int>, active: Int, accent: Color, onPick: (Int) -> Unit) {
-    val d = rememberDims()
-    val shape = RoundedCornerShape(50)
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = d.dp(4f), horizontal = d.dp(2f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
-        verticalAlignment = Alignment.CenterVertically) {
-        chips.forEachIndexed { i, label ->
-            val on = i == active
-            Row(Modifier.then(if (on) Modifier.shadow(d.dp(8f), shape, ambientColor = accent, spotColor = accent) else Modifier).clip(shape)
-                .background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape).clickable { onPick(i) }
-                .padding(horizontal = d.dp(12f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                Text(label, color = if (on) inkOn(accent) else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
-                val n = counts.getOrElse(i) { 0 }
-                if (n > 0) Text(if (n > 999) "999+" else "$n", color = if (on) accent else Palette.paper, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1,
-                    modifier = Modifier.clip(shape).background(if (on) inkOn(accent) else Palette.muted).padding(horizontal = d.dp(5f), vertical = d.dp(1f)))
-            }
-        }
-    }
+    SectionChips(chips, counts, active, accent, onPick)
 }
 
 private class DispatchActs(val pick: (String) -> Unit, val pref: (String, String) -> Unit, val replay: (String) -> Unit,
@@ -746,19 +744,25 @@ private fun FleetHead(s: FleetSnap?, scan: Dispatch.Scan, now: Long, accent: Col
     val scanText = Dispatch.scanText(now)
     val onAir = s?.calls?.count { it.onAir && it.kind == "call" && !it.outside } ?: 0
     Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+        val spanText = if (s != null) "${mhz(s.spanLo, 3)}–${mhz(s.spanHi, 3)} MHz · ${liveCarriers(s, now).size} carriers · ${s.slots} decoding" else ""
+        if (d.wide) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text(band?.let { "${it.name} MHz" } ?: "", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1)
-            Text(if (s != null) "${mhz(s.spanLo, 3)}–${mhz(s.spanHi, 3)} MHz · ${liveCarriers(s, now).size} carriers · ${s.slots} decoding" else "", color = Palette.muted, fontFamily = Mono,
-                fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(spanText, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
             Text(scanText, color = if (scan.found) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+        } else {
+            // a phone: the band, the span line under it (wrapping, never cut off) and the scan state on a line of its own
+            Text(band?.let { "${it.name} MHz" } ?: "", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 1.sp)
+            if (spanText.isNotEmpty()) Text(spanText, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f))
+            if (scanText.isNotEmpty()) Text(scanText, color = if (scan.found) Palette.ok else Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp,
+                textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
         }
         // step back, pause or resume, step on: by hand, through the band's windows (a row of their own, so the band and
         // the scan line above keep their whole width on a phone)
         if (scan.windows.size > 1 && Dispatch.lock.value == null && Dispatch.visit.value == null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f), Alignment.End)) {
-                Chip("‹", false, accent) { Dispatch.stepWindow(-1) }
-                Chip(if (scan.paused) "▶" else "❚❚", scan.paused, accent) { Dispatch.stepWindow(0) }
-                Chip("›", false, accent) { Dispatch.stepWindow(1) }
+                Chip("‹", false, accent, Modifier.widthIn(min = 56.dp)) { Dispatch.stepWindow(-1) }
+                Chip(if (scan.paused) "▶" else "❚❚", scan.paused, accent, Modifier.widthIn(min = 56.dp)) { Dispatch.stepWindow(0) }
+                Chip("›", false, accent, Modifier.widthIn(min = 56.dp)) { Dispatch.stepWindow(1) }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
@@ -766,8 +770,9 @@ private fun FleetHead(s: FleetSnap?, scan: Dispatch.Scan, now: Long, accent: Col
             for ((n, l) in listOf("${s?.systems?.size ?: 0}" to "SYSTEMS", "$sites" to "SITES", "${s?.units?.size ?: 0}" to "UNITS", "$onAir" to "ON AIR", "${s?.perMin ?: 0}" to "GRANTS/MIN", "${s?.blocks ?: 0}" to "BLOCKS")) {
                 val air = l == "ON AIR" && onAir > 0
                 Column(Modifier.weight(1f).panel(if (air) Palette.ok else Palette.line).padding(horizontal = d.dp(4f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(n, color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1)
-                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp, maxLines = 1)
+                    Text(n, color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1, softWrap = false)
+                    // a narrow card breaks GRANTS/MIN after the slash rather than spilling out of its card
+                    Text(l.replace("/", "/\u200B"), color = Glass.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 0.4.sp, textAlign = TextAlign.Center, lineHeight = d.sp(9f))
                 }
             }
         }
@@ -786,13 +791,16 @@ private fun LiveBar(s: FleetSnap?, now: Long, audioOn: Boolean, hold: String, lo
     val col = if (c == null) Palette.line else if (c.emergency) Palette.danger else if (c.sys.isNotEmpty()) colorOf(c.sys) else Palette.accent
     val shape = RoundedCornerShape(d.dp(12f))
     // one fixed height that holds the talker, the agency and where (two lines on a wide screen, three on a phone)
-    Column(Modifier.fillMaxWidth().height(d.dp(if (d.wide) 66f else 80f)).clip(shape).background(Brush.horizontalGradient(listOf(col.copy(alpha = if (c != null) 0.24f else 0.05f), Palette.surface)))
-        .border(1.dp, col.copy(alpha = if (c != null) 0.9f else 0.6f), shape).clickable(enabled = c != null) { c?.let { acts.pick(dispatchSel(it)) } }
+    Column(Modifier.fillMaxWidth().height(d.dp(if (d.wide) 66f else 80f))
+        .then(if (Palette.glass) Modifier.raised(RoundedCornerShape(d.dp(16f)), edge = if (c != null) col else null, glow = c != null)
+            .background(Brush.horizontalGradient(listOf(col.copy(alpha = if (c != null) 0.22f else 0f), Color.Transparent)))
+        else Modifier.clip(shape).background(Brush.horizontalGradient(listOf(col.copy(alpha = if (c != null) 0.24f else 0.05f), Palette.surface)))
+            .border(1.dp, col.copy(alpha = if (c != null) 0.9f else 0.6f), shape)).clickable(enabled = c != null) { c?.let { acts.pick(dispatchSel(it)) } }
         .padding(horizontal = d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f), Alignment.CenterVertically)) {
         if (c == null) {
             Text("LISTENING", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp)
             Text(if (!audioOn) "audio is off · the calls show below" else acts.who.silentText(s?.calls.orEmpty()).ifEmpty { "nothing clear on the air · ${DispatchView.listenText(hold, lock)}" },
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 3, lineHeight = d.sp(12.5f))
             return@Column
         }
         val blink = (now / 500) % 2 == 0L
@@ -1101,9 +1109,7 @@ private fun PrefButtons(key: String, prefs: TgPrefs, acts: DispatchActs) {
     Row(horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         for ((k, label, on) in listOf(Triple("mute", "MUTE", key in prefs.mute), Triple("hold", "FOLLOW", prefs.hold == key), Triple("prio", "PRIORITY", key in prefs.prio))) {
             val c = if (on) (if (k == "mute") Palette.muted else if (k == "prio") Palette.accent2 else Palette.ok) else Palette.line
-            Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1,
-                modifier = Modifier.clip(RoundedCornerShape(d.dp(6f))).border(1.dp, c, RoundedCornerShape(d.dp(6f))).background(if (on) c.copy(alpha = 0.18f) else Color.Transparent)
-                    .clickable { acts.pref(k, key) }.padding(horizontal = d.dp(7f), vertical = d.dp(3f)))
+            SmallKeyBox(label, on, c) { acts.pref(k, key) }
         }
     }
 }
@@ -1140,9 +1146,14 @@ private fun OnAirCard(c: CallRow, s: FleetSnap, now: Long, audioOn: Boolean, fol
     val note = dispatchAudioNote(c, s.codecs)
     val blink = (now / 500) % 2 == 1L
     val shape = RoundedCornerShape(d.dp(14f))
-    Column(Modifier.fillMaxWidth().alpha(if (c.muted || ended) 0.6f else 1f).clip(shape)
-        .background(Brush.linearGradient(listOf(col.copy(alpha = if (playing) 0.26f else 0.14f), Palette.panel)))
-        .border(if (playing || c.emergency) 2.dp else 1.dp, col.copy(alpha = if (c.emergency && blink) 1f else 0.75f), shape).padding(d.dp(10f)),
+    // Layered Glass: a raised card lit from its top-left corner in the system's color, with a tinted edge and a glow of
+    // that color; an emergency keeps its blinking red edge
+    Column(Modifier.fillMaxWidth().alpha(if (c.muted || ended) 0.6f else 1f)
+        .then(if (Palette.glass) Modifier.raised(RoundedCornerShape(d.dp(16f)), edge = col.copy(alpha = if (c.emergency && blink) 1f else if (playing) 0.9f else 0.6f), glow = true)
+            .drawBehind { drawRect(Brush.radialGradient(listOf(col.copy(alpha = if (playing) 0.30f else 0.20f), Color.Transparent), center = Offset.Zero, radius = size.width * 0.8f)) }
+        else Modifier.clip(shape)
+            .background(Brush.linearGradient(listOf(col.copy(alpha = if (playing) 0.26f else 0.14f), Palette.panel)))
+            .border(if (playing || c.emergency) 2.dp else 1.dp, col.copy(alpha = if (c.emergency && blink) 1f else 0.75f), shape)).padding(d.dp(if (Palette.glass) 12f else 10f)),
         verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(7f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f)), itemVerticalAlignment = Alignment.CenterVertically) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
@@ -1196,8 +1207,21 @@ private fun OnAirCard(c: CallRow, s: FleetSnap, now: Long, audioOn: Boolean, fol
 @Composable
 private fun SmallKey(label: String, onTap: () -> Unit) {
     val d = rememberDims()
-    Text(label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1,
-        modifier = Modifier.clip(RoundedCornerShape(d.dp(6f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(6f))).clickable { onTap() }.padding(horizontal = d.dp(7f), vertical = d.dp(3f)))
+    SmallKeyBox(label, false, Palette.line, onTap)
+}
+
+/** MUTE, FOLLOW, PRIORITY and LOCK on a card: small words, each a 44 dp target on a phone. */
+@Composable
+private fun SmallKeyBox(label: String, on: Boolean, c: Color, onTap: () -> Unit) {
+    val d = rememberDims()
+    val glass = Palette.glass
+    val shape = RoundedCornerShape(d.dp(if (glass) 12f else 6f))
+    val look = if (glass) (if (on) Modifier.clip(shape).background(lerp(Glass.ctl, c, 0.25f), shape).border(1.dp, c.copy(alpha = 0.85f), shape) else Modifier.glassCtl(shape))
+        else Modifier.clip(shape).border(1.dp, c, shape).background(if (on) c.copy(alpha = 0.18f) else Color.Transparent)
+    Box(Modifier.then(if (d.cls == ScreenClass.COMPACT) Modifier.heightIn(min = 44.dp) else Modifier).pressable(look = look) { onTap() }
+        .padding(horizontal = d.dp(if (glass) 10f else 7f), vertical = d.dp(3f)), contentAlignment = Alignment.Center) {
+        Text(label, color = if (on || label == "LOCK") Palette.ink else Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1)
+    }
 }
 
 /** The listener's own name for something, labeled as theirs (it stays on the device). */
