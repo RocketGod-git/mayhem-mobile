@@ -77,6 +77,8 @@ const PATHS: Record<string, { d: string; circles?: [number, number, number][]; d
   capture: { d: '', circles: [[50, 50, 36]], dot: [50, 50, 20] },
   troll: { d: 'M20 76 H80 M24 76 L18 40 L34 58 L50 34 L66 58 L82 40 L76 76', circles: [[18, 40, 4], [50, 34, 4], [82, 40, 4]] },
   transmit: { d: 'M50 58 L50 92 M30 92 H70 ' + arc(50, 42, 16, -140, -40) + arc(50, 42, 28, -150, -30) + arc(50, 42, 40, -155, -25), dot: [50, 42, 4] },
+  // a chip with its pins and a down arrow: firmware going onto the flash
+  firmware: { d: 'M28 28 H72 V72 H28 Z M38 18 V28 M50 18 V28 M62 18 V28 M38 72 V82 M50 72 V82 M62 72 V82 M18 38 H28 M18 50 H28 M18 62 H28 M72 38 H82 M72 50 H82 M72 62 H82 M50 38 V60 M42 52 L50 60 L58 52' },
   settings: { d: Array.from({ length: 8 }, (_, k) => { const a = k * 45 * Math.PI / 180; return `M${(50 + 28 * Math.cos(a)).toFixed(1)} ${(50 + 28 * Math.sin(a)).toFixed(1)} L${(50 + 40 * Math.cos(a)).toFixed(1)} ${(50 + 40 * Math.sin(a)).toFixed(1)}`; }).join(' '), circles: [[50, 50, 16], [50, 50, 28]] },
 };
 

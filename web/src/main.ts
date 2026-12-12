@@ -34,6 +34,7 @@ import { r433Measure, r433Value } from './devices-fmt.js';
 import * as U from './units.js';
 import { AnalyzerUi } from './analyzer-ui.js';
 import { SpectrumUi } from './spectrum-ui.js';
+import { FirmwareUi } from './firmware-ui.js';
 import type { Burst } from './dsp/analyzer/capture.js';
 import { Tx, type SigMode } from './tx.js';
 import * as Apps from './tx-apps.js';
@@ -129,7 +130,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'lookingglass' | 'search' | 'capture' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -171,6 +172,7 @@ const APPS: AppDef[] = [
   { id: 'capture', title: 'Capture', blurb: 'record raw IQ', cat: 'Tools' },
   { id: 'transmit', title: 'Transmit', blurb: 'OOK · morse · replay', cat: 'Transmit' },
   { id: 'troll', title: 'Troll', blurb: 'novelty transmitters', cat: 'Transmit' },
+  { id: 'firmware', title: 'Firmware', blurb: 'update · back up · recover', cat: 'Tools' },
   { id: 'settings', title: 'Settings', blurb: 'theme · about', cat: 'Tools' },
 ];
 /**
@@ -189,7 +191,7 @@ const FAMILY: Record<AppId, Family> = {
   ais: 'sea', sat: 'sea', satcom: 'sea', sondes: 'sea',
   devices: 'iot', ert: 'iot', btle: 'iot', wlan: 'iot',
   spectrum: 'tool', analyzer: 'tool', lookingglass: 'tool', search: 'tool',
-  capture: 'util', settings: 'util',
+  capture: 'util', firmware: 'util', settings: 'util',
   transmit: 'tx', troll: 'tx',
 };
 /** The app's family color as a CSS value (follows the skin). */
@@ -1124,6 +1126,7 @@ function open(app: AppId | null): void {
   if ((app as string) === 'subghz' || (app as string) === 'tpms') app = 'devices';      // Sub-GHz and TPMS are part of Devices now
   if (hiddenApp(app)) app = null;                         // an app this radio hides (TX and Troll on an RTL-SDR) opens Home instead
   if (app === 'settings') { openSettings(); return; }
+  if (app === 'firmware') { void openFirmware(); return; }
   noteOpened(app);
   if (app === 'acars' || app === 'vdl2' || app === 'hfdl') { try { localStorage.setItem(FLIGHT_MSGS_KEY, app); } catch { /* no storage */ } }
   if (state.capturing) { worker?.postMessage({ type: 'capture', cmd: 'stop' }); state.capturing = false; }
@@ -11999,6 +12002,7 @@ function renderSettings(view: HTMLElement): void {
       ${srow('Transmit', 'The transmit apps. Most bands need a license: use a dummy load or an antenna rated for the frequency.', swHtml('tx-toggle', tx.enabled), 'tx enable')}
     </section>
     <section class="sset" id="sec-how"><div class="sset-h">HOW IT WORKS</div>${howHtml(over)}</section>
+    <section class="sset" id="sec-fw" data-keys="firmware update mayhem stable nightly netrf flash backup restore dfu recovery brick"><div class="sset-h">FIRMWARE</div>${srow('Firmware', 'Update Mayhem, install NetRF, back up and restore the flash, or recover a HackRF that will not start', '<button id="set-fw" class="tog">OPEN</button>')}</section>
     <section class="sset" id="sec-log"><div class="sset-h">LOG</div>${srow('Log', 'Everything the radio and the decoders reported, to read, save or share', '<button id="set-log" class="tog">OPEN</button>')}</section>
     <section class="sset" id="sec-about"><div class="sset-h">ABOUT</div>
     <div class="panel about">
@@ -12056,6 +12060,7 @@ function bindSettings(view: HTMLElement): void {
   const on = (id: string, f: () => void) => { const el = q<HTMLElement>('#' + id, view); if (el) el.onclick = f; };
   on('set-connect', () => $('connect').click());
   on('set-log', () => $('log-toggle').click());
+  on('set-fw', () => void openFirmware());
   on('set-rds', () => { rdsWanted = !rdsWanted; if (!rdsWanted) lastRds = null; sendRds(); refreshSettings(); });
   on('set-hd', () => { hdWanted = !hdWanted; if (!hdWanted) lastHd = null; sendHd(); refreshSettings(); });
   const h = state.ham;
@@ -13407,6 +13412,8 @@ function scrollHints(): void {
 }
 function bindDesktop(): void {
   window.addEventListener('keydown', (e) => {
+    // The Firmware tool owns the HackRF while it is open: no shortcut may reach the radio (C would CONNECT).
+    if (firmwareOpen()) { if (e.key === 'Escape') void closeFirmware(); return; }
     if (state.app === 'analyzer' && analyzerUi.onKey(e)) { e.preventDefault(); return; }
     if (state.app === 'spectrum' && spectrumUi.onKey(e)) { e.preventDefault(); return; }
     // Any field you type into keeps its keys: a textarea or select passing a 'c' through would toggle CONNECT and
@@ -13548,7 +13555,7 @@ let versionText = 'dev build', releaseUrl = 'https://github.com/RocketGod-git/ma
 
 // ---- the phone shell: the Android app's bars ---------------------------------------------------------------------
 /** Every app the bar can hold, in the native apps' default order: by what they do (receive, analyze, transmit, tools). */
-const BAR_DEFAULT: AppId[] = (['Receive', 'Analyze', 'Transmit', 'Tools'] as const).flatMap(c => APPS.filter(a => a.cat === c && a.id !== 'settings' && !MERGED_INTO[a.id]).map(a => a.id));
+const BAR_DEFAULT: AppId[] = (['Receive', 'Analyze', 'Transmit', 'Tools'] as const).flatMap(c => APPS.filter(a => a.cat === c && a.id !== 'settings' && a.id !== 'firmware' && !MERGED_INTO[a.id]).map(a => a.id));
 const BAR_KEY = 'mm.bar';
 /** Settings, BAR: the order dragged, the apps ticked, and where Mayhem opens. */
 const barPrefs: BarState = (() => { try { return loadBar(localStorage.getItem(BAR_KEY), BAR_DEFAULT); } catch { return loadBar(null, BAR_DEFAULT); } })();
@@ -13616,6 +13623,8 @@ function initShell(): void {
   }); };
   barIn.addEventListener('scroll', markCut, { passive: true }); new ResizeObserver(markCut).observe(barIn); new MutationObserver(markCut).observe(barIn, { childList: true }); narrow.addEventListener('change', markCut);
   $('set-close').onclick = closeSettings;
+  $('fw-close').onclick = () => void closeFirmware();
+  $('fwmodal').onclick = (e) => { if (e.target === $('fwmodal')) void closeFirmware(); };
   $('setmodal').onclick = (e) => { if (e.target === $('setmodal')) closeSettings(); };
   $('nav-mute').onclick = toggleMute;
   $('nav-faves').onclick = () => showFaves(true);
@@ -13665,6 +13674,31 @@ function openSettings(): void {
   $('setmodal').hidden = false;
   $('set-over').textContent = state.app ? `· ${appName(state.app)}` : '';
   drawSettings();
+  refreshShell();
+}
+// ---- FIRMWARE: update, back up, restore and recover (firmware-ui.ts) ----------------------------------------------
+const firmwareOpen = () => !$('fwmodal').hidden;
+let firmwareUi: FirmwareUi | null = null;
+/** Whether the radio was left off by the user before the tool took the HackRF; restored on close. */
+let fwPrevUserOff = false;
+async function openFirmware(): Promise<void> {
+  closeSettings(); closeRadioPanel();
+  fwPrevUserOff = radioUserOff;
+  radioUserOff = true;                       // nothing connects on its own while the tool owns the HackRF
+  $('fwmodal').hidden = false;
+  firmwareUi ??= new FirmwareUi($('fwview'), {
+    releaseRadio: async () => { radioUserOff = true; await radioRelease(); },
+    switchPortaPack: d => portapackViaWebUsb(d),
+    log,
+  });
+  refreshShell();
+  await firmwareUi.open();
+}
+async function closeFirmware(): Promise<void> {
+  if (!firmwareOpen() || firmwareUi?.busy) return;
+  await firmwareUi?.close();
+  $('fwmodal').hidden = true;
+  radioUserOff = fwPrevUserOff;
   refreshShell();
 }
 function closeSettings(): void {
@@ -14118,6 +14152,8 @@ function init(): void {
   $('chat-btn').onclick = toggleChatPanel;
   void chatUi().then(m => m.watchUnread()).catch(() => {});
   initShell();
+  // rocketgod.dev/NetRF/ and other links open the firmware tool straight away with #firmware (or #netrf)
+  if (/^#(firmware|netrf)$/i.test(location.hash)) setTimeout(() => void openFirmware(), 0);
   $('hint').onclick = () => hideHint();
   bindDesktop();
   scrollHints();
@@ -14190,7 +14226,7 @@ function init(): void {
       const d = e.device;
       log(`USB attached: ${d.productName ?? ''}`);
       if (radioPanelOpen()) void drawRadioList();
-      if (radio?.running || radioUserOff) return;
+      if (radio?.running || radioUserOff || firmwareOpen()) return;
       // A PortaPack in Mayhem mode is switched to HackRF mode as soon as it is plugged in, and the HackRF it
       // reboots into is connected when it comes back, the same as the Android app does.
       if (isMayhemSerial(d)) { void connect(d).catch(() => undefined); return; }

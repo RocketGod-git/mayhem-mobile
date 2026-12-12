@@ -86,6 +86,11 @@
     <div class="sethead"><b>RADIO</b><span id="radio-over"></span><button id="radio-close" class="tog">DONE</button></div>
     <div id="radioview" class="view settings"></div>
   </div></div>
+  <!-- Firmware: update Mayhem, NetRF, backup, restore and DFU recovery. Owns the HackRF while open. -->
+  <div id="fwmodal" class="setmodal" hidden><div class="setcard" role="dialog" aria-modal="true" aria-label="Firmware">
+    <div class="sethead"><b>FIRMWARE</b><span>HACKRF · PORTAPACK · MAYHEM</span><button id="fw-close" class="tog">DONE</button></div>
+    <div id="fwview" class="view settings"></div>
+  </div></div>
   <div id="faves" class="sheet" hidden><div class="sheet-card"><div class="sheet-head"><b>FAVES</b><button id="faves-done" class="tog">DONE</button></div><div id="faves-list" class="sheet-list"></div></div></div>
 
   <script type="module" src="./build/app.js"></script>
