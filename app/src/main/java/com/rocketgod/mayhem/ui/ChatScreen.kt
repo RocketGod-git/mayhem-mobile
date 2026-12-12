@@ -1,0 +1,761 @@
+package com.rocketgod.mayhem.ui
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.BitmapFactory
+import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.rocketgod.mayhem.core.chat.Chat
+import com.rocketgod.mayhem.core.chat.ChatConfig
+import com.rocketgod.mayhem.core.chat.ChatImage
+import com.rocketgod.mayhem.core.chat.ChatLogic
+import com.rocketgod.mayhem.core.chat.ChatLogic.Msg
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+/** Chat over the open app (which keeps running underneath): opened by CHAT in the top bar, closed by it or back. */
+object ChatUi { var open by mutableStateOf(false) }
+
+/** A speech bubble, for CHAT in the top bar. */
+val ChatIcon: ImageVector by lazy {
+    ImageVector.Builder("Chat", 24.dp, 24.dp, 24f, 24f)
+        .addPath(addPathNodes("M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.17L4 17.17V4h16v12z"), fill = SolidColor(Color.Black))
+        .build()
+}
+
+private fun Context.activity(): Activity? { var c: Context? = this; while (c is ContextWrapper) { if (c is Activity) return c; c = c.baseContext }; return null }
+
+private val AVATARS = listOf(
+    Color(0xFF243457) to Color(0xFF9FC0FF), Color(0xFF4A1D1B) to Color(0xFFFF8A83), Color(0xFF1D3B2B) to Color(0xFF7FE9AD),
+    Color(0xFF4A3A12) to Color(0xFFFFD27A), Color(0xFF3A2350) to Color(0xFFD3A6FF), Color(0xFF173F45) to Color(0xFF7FE3F0),
+)
+
+@Suppress("DEPRECATION") // adjustResize: still what Android 8 to 10 need to hand the keyboard's inset to Compose
+@Composable
+fun ChatScreen() {
+    val ctx = LocalContext.current
+    // the keyboard resizes this screen (only while Chat is open), so the composer stays above it
+    DisposableEffect(Unit) {
+        val w = ctx.activity()?.window
+        val before = w?.attributes?.softInputMode
+        w?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        Chat.openRoom()
+        onDispose { Chat.closeRoom(); if (w != null && before != null) w.setSoftInputMode(before) }
+    }
+    val uid by Chat.uid.collectAsState()
+    val name by Chat.myName.collectAsState()
+    val loadedProfile by Chat.profileLoaded.collectAsState()
+    val banned by Chat.banned.collectAsState()
+    // opaque, and nothing under it takes a touch
+    Column(Modifier.fillMaxSize().background(Palette.paper).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }.imePadding()) {
+        when {
+            uid != null && banned -> { ChatBar(null); Notice("You can't use Chat") }
+            uid == null || name == null -> SignInScreen(signedIn = uid != null, loading = uid != null && !loadedProfile)
+            else -> Room(uid!!, name!!)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- sign-in (first open)
+
+@Composable
+private fun SignInScreen(signedIn: Boolean, loading: Boolean) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val err by Chat.authError.collectAsState()
+    val busy by Chat.signingIn.collectAsState()
+    val src by Chat.src.collectAsState()
+    val owners by Chat.owners.collectAsState()
+    val uid by Chat.uid.collectAsState()
+    var pick by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var saveErr by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val check = rememberNameCheck(pick, signedIn, uid != null && uid in owners, null)
+    Row(Modifier.fillMaxWidth().background(Palette.surface).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("CHAT", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+        Box(Modifier.size(44.dp).clickable { ChatUi.open = false }, contentAlignment = Alignment.Center) { Text("✕", color = Palette.muted, fontSize = 18.sp) }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Box(Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(Palette.panel).border(1.dp, Palette.accent, RoundedCornerShape(18.dp)),
+            contentAlignment = Alignment.Center) { Icon(ChatIcon, null, tint = Palette.accent, modifier = Modifier.size(32.dp)) }
+        Text("Talk with other Mayhem users", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 30.sp)
+        Text("Sign in once to post. Only Chat needs an account, every other app works without one.", color = Palette.muted, fontFamily = Mono, fontSize = 14.sp, lineHeight = 21.sp)
+        if (!signedIn) {
+            val apple = ChatConfig.appleReady && !busy
+            val google = ChatConfig.googleReady && !busy
+            SignInButton("Sign in with Apple", light = true, enabled = apple) { Chat.startApple(ctx) }
+            SignInButton("Sign in with Google", light = false, enabled = google) { ctx.activity()?.let { a -> scope.launch { Chat.signInGoogle(a) } } }
+            if (!ChatConfig.appleReady || !ChatConfig.googleReady) Text(ChatConfig.SETTING_UP, color = Palette.muted, fontFamily = Mono, fontSize = 12.sp)
+            if (busy) Text("Signing in…", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp)
+        } else {
+            Text(if (loading) "Opening Chat…" else "Signed in with ${if (src == "apple") "Apple" else "Google"}", color = Palette.ok, fontFamily = Mono, fontSize = 13.sp)
+        }
+        if (err.isNotEmpty()) Text(err, color = Palette.danger, fontFamily = Mono, fontSize = 12.sp)
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp)).background(Palette.surface).border(1.dp, Palette.line, RoundedCornerShape(12.dp))
+            .padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("THEN PICK YOUR CHAT NAME", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp)
+            NameField(pick, enabled = !loading) { pick = it; saveErr = "" }
+            if (check.first.isNotEmpty()) Text(check.first, color = check.second, fontFamily = Mono, fontSize = 12.sp)
+            Text("Others only see this name. Your email and real name are never shown.", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp, lineHeight = 17.sp)
+            if (saveErr.isNotEmpty()) Text(saveErr, color = Palette.danger, fontFamily = Mono, fontSize = 12.sp)
+            if (signedIn && !loading) {
+                val ok = check.third && !saving
+                Box(Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(10.dp)).background(if (ok) Palette.accent else Palette.panel)
+                    .clickable(enabled = ok) { saving = true; scope.launch { saveErr = Chat.claimName(pick.trim()) ?: ""; saving = false } },
+                    contentAlignment = Alignment.Center) {
+                    Text(if (saving) "SAVING…" else "JOIN CHAT", color = if (ok) inkOn(Palette.accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 1.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Text("Sign out", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp, modifier = Modifier.clickable { Chat.signOut() }.padding(vertical = 4.dp))
+                    Text("Delete account", color = Palette.danger, fontFamily = Mono, fontSize = 12.sp,
+                        modifier = Modifier.clickable(enabled = !saving) { confirmDelete = true }.padding(vertical = 4.dp))
+                }
+            }
+        }
+    }
+    if (confirmDelete) ConfirmDialog("Delete your chat account?", "Your messages are removed and your name is freed.", "Delete", { confirmDelete = false }) {
+        confirmDelete = false; scope.launch { saveErr = Chat.deleteAccount() ?: "" }
+    }
+}
+
+@Composable
+private fun SignInButton(label: String, light: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    val bg = if (light) Palette.ink else Palette.panel
+    val fg = if (light) Palette.paper else Palette.ink
+    Box(Modifier.fillMaxWidth().height(52.dp).clip(shape).background(if (enabled) bg else bg.copy(alpha = 0.35f))
+        .then(if (light) Modifier else Modifier.border(1.dp, Palette.line, shape)).clickable(enabled = enabled) { onClick() },
+        contentAlignment = Alignment.Center) {
+        Text(label, color = if (enabled) fg else fg.copy(alpha = 0.5f), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+    }
+}
+
+@Composable
+private fun NameField(value: String, enabled: Boolean = true, onChange: (String) -> Unit) {
+    BasicTextField(value, { onChange(it.filter { c -> !c.isWhitespace() }.take(24)) }, enabled = enabled, singleLine = true,
+        textStyle = androidx.compose.ui.text.TextStyle(color = Palette.ink, fontFamily = Mono, fontSize = 15.sp),
+        cursorBrush = SolidColor(Palette.accent), keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp)).background(Palette.paper)
+                .border(1.dp, if (value.isNotEmpty()) Palette.accent else Palette.line, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp),
+                contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text("your_name", color = Palette.muted.copy(alpha = 0.6f), fontFamily = Mono, fontSize = 15.sp)
+                inner()
+            }
+        })
+}
+
+/** The live name check: (line, its color, ok to save). Format and reserved words at once, taken after a pause. */
+@Composable
+private fun rememberNameCheck(name: String, signedIn: Boolean, owner: Boolean, current: String?): Triple<String, Color, Boolean> {
+    val n = name.trim()
+    val local = when {
+        n.isEmpty() -> Triple("", Palette.muted, false)
+        ChatLogic.checkName(n, owner) == ChatLogic.NameCheck.FORMAT -> Triple("3 to 24 letters, numbers, dash or underscore", Palette.muted, false)
+        ChatLogic.checkName(n, owner) == ChatLogic.NameCheck.RESERVED -> Triple("That name is reserved", Palette.danger, false)
+        current != null && n == current -> Triple("", Palette.muted, false)
+        else -> null
+    }
+    val remote by produceState<Boolean?>(null, n, signedIn) {
+        value = null
+        if (local != null || !signedIn) return@produceState
+        delay(400)
+        value = Chat.nameTaken(n)
+    }
+    return local ?: when {
+        !signedIn -> Triple("", Palette.muted, false)
+        remote == null -> Triple("Checking…", Palette.muted, false)
+        remote == true -> Triple("Taken", Palette.danger, false)
+        else -> Triple("Available", Palette.ok, true)
+    }
+}
+
+// ---------------------------------------------------------------- the room
+
+@Composable
+private fun ChatBar(me: String?, onlineCount: Int = 0, onMe: () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("CHAT", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = 1.sp)
+        Spacer(Modifier.width(10.dp))
+        if (me != null) Text("$onlineCount online", color = Palette.ok, fontFamily = Mono, fontSize = 12.sp)
+        Spacer(Modifier.weight(1f))
+        if (me != null) {
+            Text("as", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(me, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(14.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(14.dp))
+                    .clickable { onMe() }.padding(horizontal = 10.dp, vertical = 7.dp))
+        } else Box(Modifier.size(44.dp).clickable { ChatUi.open = false }, contentAlignment = Alignment.Center) { Text("✕", color = Palette.muted, fontSize = 18.sp) }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+}
+
+@Composable
+private fun Notice(text: String) {
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Text(text, color = Palette.muted, fontFamily = Mono, fontSize = 14.sp)
+    }
+}
+
+private sealed interface Confirm {
+    data class Delete(val m: Msg) : Confirm
+    data class Block(val m: Msg) : Confirm
+    data class Report(val m: Msg) : Confirm
+    data class Mute(val m: Msg) : Confirm
+    data class Ban(val m: Msg) : Confirm
+    data object Unpin : Confirm
+    data object DeleteAccount : Confirm
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ColumnScope.Room(me: String, myName: String) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val all by Chat.msgs.collectAsState()
+    val reacts by Chat.reactions.collectAsState()
+    val typingTree by Chat.typing.collectAsState()
+    val onlineTree by Chat.online.collectAsState()
+    val pin by Chat.pin.collectAsState()
+    val owners by Chat.owners.collectAsState()
+    val admins by Chat.admins.collectAsState()
+    val mutedSet by Chat.muted.collectAsState()
+    val blocked by Chat.blocked.collectAsState()
+    val streamStatus by Chat.status.collectAsState()
+    val loaded by Chat.loaded.collectAsState()
+    val hasOlder by Chat.hasOlder.collectAsState()
+    val now by produceState(System.currentTimeMillis()) { while (true) { delay(1_000); value = System.currentTimeMillis() } }
+
+    var draft by remember { mutableStateOf("") }
+    var replyTo by remember { mutableStateOf<Msg?>(null) }
+    var editing by remember { mutableStateOf<Msg?>(null) }
+    var sheetFor by remember { mutableStateOf<Msg?>(null) }
+    var pickEmojiFor by remember { mutableStateOf<Msg?>(null) }
+    var confirm by remember { mutableStateOf<Confirm?>(null) }
+    var meSheet by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var pinSheet by remember { mutableStateOf(false) }
+    var viewer by remember { mutableStateOf<ImageBitmap?>(null) }
+    var note by remember { mutableStateOf("") }
+    var noteSeq by remember { mutableStateOf(0) }
+    var olderBusy by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    fun say(s: String?) { if (!s.isNullOrEmpty()) { note = s; noteSeq++ } }
+    // long lines (the link errors) stay up long enough to read
+    LaunchedEffect(noteSeq) { if (note.isNotEmpty()) { delay(if (note.length > 60) 9_000 else 4_000); note = "" } }
+    val linkNote by Chat.linkNote.collectAsState()
+    LaunchedEffect(linkNote) { if (linkNote.isNotEmpty()) { say(linkNote); Chat.linkNote.value = "" } }
+    val linked by Chat.linked.collectAsState()
+    val linking by Chat.linking.collectAsState()
+    val src by Chat.src.collectAsState()
+
+    val amOwner = me in owners
+    val amStaff = amOwner || me in admins
+    val amMuted = me in mutedSet
+    val visible = remember(all, blocked) { all.filter { it.uid !in blocked } }
+    val byId = remember(all) { all.associateBy { it.id } }
+    val shown = remember(visible) { visible.asReversed() }
+    val onlineCount = remember(onlineTree, now) { ChatLogic.freshNames(onlineTree, now, ChatLogic.ONLINE_FRESH_MS, blocked).size.coerceAtLeast(1) }
+    val typingLine = remember(typingTree, now, blocked) { ChatLogic.typingLine(ChatLogic.freshNames(typingTree, now, ChatLogic.TYPING_FRESH_MS, blocked + me)) }
+
+    val list = rememberLazyListState()
+    val atBottom by remember { derivedStateOf { list.firstVisibleItemIndex <= 1 } }
+    val newest = visible.lastOrNull()
+    LaunchedEffect(newest?.id) { if (newest != null && (atBottom || newest.uid == me)) runCatching { list.animateScrollToItem(0) } }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (!Chat.photosLeftToday()) { say("That's 20 photos today, try again tomorrow"); return@rememberLauncherForActivityResult }
+        val re = replyTo?.id
+        scope.launch {
+            sending = true
+            val p = withContext(Dispatchers.Default) { ChatImage.prepare(ctx, uri) }
+            if (p == null) say("Couldn't read that photo") else { say(Chat.sendPhoto(p.first, p.second, p.third, "", re)); replyTo = null }
+            sending = false
+        }
+    }
+
+    fun jumpTo(id: String) {
+        val i = shown.indexOfFirst { it.id == id }
+        if (i < 0) say("That message is further back") else scope.launch { runCatching { list.animateScrollToItem(i) } }
+    }
+
+    fun doSend() {
+        val text = draft.trim()
+        if (text.isEmpty()) return
+        val ed = editing
+        scope.launch {
+            val err = if (ed != null) Chat.edit(ed, text) else Chat.send(text, replyTo?.id)
+            if (err == null) { draft = ""; editing = null; replyTo = null; Chat.typingChanged(false) } else say(err)
+        }
+    }
+
+    ChatBar(myName, onlineCount) { meSheet = true }
+    val line = note.ifEmpty { streamStatus }
+    if (line.isNotEmpty()) Text(line, color = Palette.danger, fontFamily = Mono, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
+    pin?.let { p -> PinCard(p, onLong = { if (amOwner) pinSheet = true }) }
+
+    Box(Modifier.weight(1f).fillMaxWidth()) {
+        if (!loaded) Notice("Loading…")
+        else if (visible.isEmpty()) Notice("No messages yet, say hi")
+        LazyColumn(state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(shown, key = { it.id }) { m ->
+                MessageRow(m, byId[m.re ?: ""], me, myName, owners, admins, ChatLogic.reactionsOf(reacts, m.id),
+                    onLong = { if (!m.deleted) sheetFor = m },
+                    onQuote = { m.re?.let { jumpTo(it) } },
+                    onReact = { k -> scope.launch { say(Chat.toggleReaction(m, k)) } },
+                    onPhoto = { viewer = it })
+            }
+            if (loaded && hasOlder && visible.isNotEmpty()) item(key = "older") {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(if (olderBusy) "Loading…" else "Older", color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).border(1.dp, Palette.line, RoundedCornerShape(12.dp))
+                            .clickable(enabled = !olderBusy) { olderBusy = true; scope.launch { say(Chat.loadOlder()); olderBusy = false } }
+                            .padding(horizontal = 14.dp, vertical = 6.dp))
+                }
+            }
+        }
+    }
+    if (typingLine.isNotEmpty()) Text(typingLine, color = Palette.muted, fontFamily = Mono, fontStyle = FontStyle.Italic, fontSize = 12.sp,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
+
+    // ---- composer
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+    Column(Modifier.fillMaxWidth().background(Palette.surface).padding(horizontal = 14.dp, vertical = 10.dp)) {
+        val ctxLine = editing?.let { "Editing message" } ?: replyTo?.let { "Replying to ${it.name}" }
+        if (ctxLine != null && !amMuted) Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(ctxLine, color = Palette.accent, fontFamily = Mono, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text("✕", color = Palette.muted, fontSize = 15.sp, modifier = Modifier.clickable { if (editing != null) draft = ""; editing = null; replyTo = null }.padding(horizontal = 8.dp))
+        }
+        if (amMuted) Text("You are muted", color = Palette.muted, fontFamily = Mono, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
+        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(12.dp))
+                .clickable(enabled = !sending && editing == null) { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                contentAlignment = Alignment.Center) { Text(if (sending) "…" else "+", color = Palette.muted, fontSize = 22.sp) }
+            BasicTextField(draft, { v -> draft = v.take(ChatLogic.MAX_TEXT); if (editing == null) Chat.typingChanged(draft.isNotBlank()) },
+                modifier = Modifier.weight(1f), maxLines = 5,
+                textStyle = androidx.compose.ui.text.TextStyle(color = Palette.ink, fontFamily = Mono, fontSize = 14.sp),
+                cursorBrush = SolidColor(Palette.accent), keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(Palette.paper)
+                        .border(1.dp, Palette.line, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
+                        if (draft.isEmpty()) Text("Message Mayhem chat", color = Palette.muted, fontFamily = Mono, fontSize = 14.sp)
+                        inner()
+                    }
+                })
+            val canSend = draft.isNotBlank()
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(if (canSend) Palette.accent else Palette.panel).clickable(enabled = canSend) { doSend() },
+                contentAlignment = Alignment.Center) {
+                Text(if (editing != null) "✓" else "➤", color = if (canSend) inkOn(Palette.accent) else Palette.muted, fontSize = 18.sp)
+            }
+        }
+    }
+
+    // ---- the long-press sheet
+    sheetFor?.let { m ->
+        val mine = m.uid == me
+        val close = { sheetFor = null }
+        val myKeys = ChatLogic.reactionsOf(reacts, m.id).filterValues { me in it }.keys
+        val acts = buildList<Triple<String, Boolean, () -> Unit>> {
+            add(Triple("Reply", false) { replyTo = m; editing = null; close() })
+            if (m.text.isNotEmpty()) add(Triple("Copy", false) {
+                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(ClipData.newPlainText("chat", m.text)); close()
+            })
+            if (mine) {
+                if (m.text.isNotEmpty() && !amMuted) add(Triple("Edit", false) { editing = m; replyTo = null; draft = m.text; close() })
+                add(Triple("Delete", true) { confirm = Confirm.Delete(m); close() })
+            } else {
+                add(Triple("Block ${m.name}", false) { confirm = Confirm.Block(m); close() })
+                add(Triple("Report", true) { confirm = Confirm.Report(m); close() })
+                val targetOwner = m.uid in owners
+                if (amStaff && !targetOwner) {
+                    add(Triple("Delete", true) { confirm = Confirm.Delete(m); close() })
+                    if (amOwner || m.uid !in admins) {
+                        if (m.uid in mutedSet) add(Triple("Unmute ${m.name}", false) { scope.launch { say(Chat.setFlag("muted", m.uid, false) ?: "Unmuted ${m.name}") }; close() })
+                        else add(Triple("Mute ${m.name}", true) { confirm = Confirm.Mute(m); close() })
+                    }
+                }
+                if (amOwner && !targetOwner) {
+                    add(Triple("Ban ${m.name}", true) { confirm = Confirm.Ban(m); close() })
+                    if (m.uid in admins) add(Triple("Remove mod", false) { scope.launch { say(Chat.setFlag("admins", m.uid, false) ?: "${m.name} is no longer a mod") }; close() })
+                    else add(Triple("Make mod", false) { scope.launch { say(Chat.setFlag("admins", m.uid, true) ?: "${m.name} is now a mod") }; close() })
+                }
+            }
+            if (amOwner && m.text.isNotEmpty()) add(Triple("Pin", false) { scope.launch { say(Chat.pinMessage(m) ?: "Pinned") }; close() })
+        }
+        ActionSheet(onDismiss = close) {
+            Column {
+                Text(m.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(ChatLogic.snippet(m, 80), color = Palette.muted, fontFamily = Mono, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (!amMuted) {
+                Text("REACT", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp, modifier = Modifier.padding(top = 4.dp))
+                ReactGrid(myKeys, onPick = { k -> close(); scope.launch { say(Chat.toggleReaction(m, k)) } }, onMore = { close(); pickEmojiFor = m })
+            }
+            ActionList(acts)
+        }
+    }
+    pickEmojiFor?.let { m -> EmojiDialog(onDismiss = { pickEmojiFor = null }) { k -> pickEmojiFor = null; scope.launch { say(Chat.toggleReaction(m, k)) } } }
+
+    if (pinSheet) ActionSheet(onDismiss = { pinSheet = false }) {
+        ActionList(listOf(Triple("Unpin", true) { pinSheet = false; confirm = Confirm.Unpin }))
+    }
+    if (meSheet) ActionSheet(onDismiss = { meSheet = false }) {
+        Text(myName, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        LaunchedEffect(Unit) { Chat.refreshLinked() }
+        LinkedRow(linked, src, linking,
+            onLink = { p -> meSheet = false; if (p == "apple.com") Chat.linkApple(ctx) else ctx.activity()?.let { a -> scope.launch { Chat.linkGoogle(a) } } })
+        ActionList(listOf(
+            Triple("Change name", false) { meSheet = false; renaming = true },
+            Triple("Sign out", false) { meSheet = false; Chat.signOut() },
+            Triple("Delete account", true) { meSheet = false; confirm = Confirm.DeleteAccount },
+        ))
+    }
+    if (renaming) RenameDialog(myName, amOwner, onDismiss = { renaming = false }) { renaming = false; say("You are now $it") }
+    viewer?.let { bmp ->
+        Dialog(onDismissRequest = { viewer = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxSize().background(Color.Black).clickable { viewer = null }, contentAlignment = Alignment.Center) {
+                Image(bmp, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            }
+        }
+    }
+
+    confirm?.let { c ->
+        val dismiss = { confirm = null }
+        when (c) {
+            is Confirm.Delete -> ConfirmDialog("Delete this message?", "Everyone sees \"message deleted\" in its place.", "Delete", dismiss) {
+                dismiss(); scope.launch { say(Chat.delete(c.m)) }; if (editing?.id == c.m.id) { editing = null; draft = "" }; if (replyTo?.id == c.m.id) replyTo = null
+            }
+            is Confirm.Block -> ConfirmDialog("Block ${c.m.name}?", "Their messages are hidden on this device.", "Block", dismiss) {
+                dismiss(); Chat.setBlocked(c.m.uid, true); say("Blocked ${c.m.name}")
+            }
+            is Confirm.Report -> ConfirmDialog("Report this message?", "The moderators will take a look.", "Report", dismiss) {
+                dismiss(); scope.launch { say(Chat.report(c.m) ?: "Reported, thanks") }
+            }
+            is Confirm.Mute -> ConfirmDialog("Mute ${c.m.name}?", "They can still read Chat but can't post or react.", "Mute", dismiss) {
+                dismiss(); scope.launch { say(Chat.setFlag("muted", c.m.uid, true) ?: "Muted ${c.m.name}") }
+            }
+            is Confirm.Ban -> ConfirmDialog("Ban ${c.m.name}?", "They can't read or post in Chat.", "Ban", dismiss) {
+                dismiss(); scope.launch { say(Chat.setFlag("banned", c.m.uid, true) ?: "Banned ${c.m.name}") }
+            }
+            Confirm.Unpin -> ConfirmDialog("Unpin this message?", "It leaves the top of Chat for everyone.", "Unpin", dismiss) {
+                dismiss(); scope.launch { say(Chat.unpin()) }
+            }
+            Confirm.DeleteAccount -> ConfirmDialog("Delete your chat account?", "Your messages are removed and your name is freed.", "Delete", dismiss) {
+                dismiss(); scope.launch { say(Chat.deleteAccount()) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinCard(p: Chat.Pin, onLong: () -> Unit) {
+    @OptIn(ExperimentalFoundationApi::class)
+    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp).clip(RoundedCornerShape(10.dp)).background(Palette.panel)
+        .border(1.dp, Palette.accent2, RoundedCornerShape(10.dp)).combinedClickable(onClick = {}, onLongClick = onLong).padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column {
+            Text("PINNED · ${p.name.uppercase()}", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp)
+            Text(p.text, color = Palette.ink, fontFamily = Mono, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+    }
+}
+
+@Composable
+private fun RoleBadge(label: String, fill: Color) {
+    Text(label, color = Palette.paper, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 9.sp, letterSpacing = 1.sp,
+        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(fill).padding(horizontal = 5.dp, vertical = 1.dp))
+}
+
+private fun timeLabel(ts: Long): String {
+    if (ts <= 0) return ""
+    val c = Calendar.getInstance(); val t = Calendar.getInstance().apply { timeInMillis = ts }
+    val today = c.get(Calendar.YEAR) == t.get(Calendar.YEAR) && c.get(Calendar.DAY_OF_YEAR) == t.get(Calendar.DAY_OF_YEAR)
+    return SimpleDateFormat(if (today) "h:mm a" else "MMM d, h:mm a", Locale.US).format(Date(ts))
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun MessageRow(
+    m: Msg, replied: Msg?, me: String, myName: String, owners: Set<String>, admins: Set<String>, reacts: Map<String, Set<String>>,
+    onLong: () -> Unit, onQuote: () -> Unit, onReact: (String) -> Unit, onPhoto: (ImageBitmap) -> Unit,
+) {
+    val owner = m.uid in owners
+    val mod = !owner && m.uid in admins
+    val (abg, afg) = AVATARS[ChatLogic.avatarIndex(m.uid, AVATARS.size)]
+    Row(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = onLong), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.size(36.dp).clip(CircleShape).background(abg), contentAlignment = Alignment.Center) {
+            Text(m.name.take(1).uppercase(), color = afg, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (m.re != null) Row(Modifier.clickable { onQuote() }) {
+                Box(Modifier.width(2.dp).height(16.dp).background(Palette.line))
+                Spacer(Modifier.width(8.dp))
+                Text("↳ ${replied?.name ?: "someone"}: ${ChatLogic.snippet(replied, 40)}", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(m.name, color = if (owner) Palette.danger else if (mod) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (owner) RoleBadge("OWNER", Palette.danger)
+                if (mod) RoleBadge("MOD", Palette.ok)
+                Text(timeLabel(m.ts), color = Palette.muted, fontFamily = Mono, fontSize = 11.sp, maxLines = 1)
+            }
+            if (m.deleted) Text("message deleted", color = Palette.muted, fontFamily = Mono, fontStyle = FontStyle.Italic, fontSize = 13.sp)
+            else {
+                if (m.img) ChatPhoto(m, onPhoto, onLong)
+                if (m.text.isNotEmpty()) {
+                    val ranges = ChatLogic.mentionRanges(m.text, myName)
+                    val body = buildAnnotatedString {
+                        var at = 0
+                        for (r in ranges) {
+                            append(m.text.substring(at, r.first))
+                            withStyle(SpanStyle(color = Palette.accent, fontWeight = FontWeight.Bold)) { append(m.text.substring(r.first, r.last + 1)) }
+                            at = r.last + 1
+                        }
+                        append(m.text.substring(at))
+                        if (m.edited > 0) withStyle(SpanStyle(color = Palette.muted, fontSize = 11.sp)) { append("  (edited)") }
+                    }
+                    Text(body, color = Palette.ink, fontFamily = Mono, fontSize = 14.sp, lineHeight = 20.sp)
+                }
+                if (reacts.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((k, uids) in reacts) {
+                        val emoji = ChatLogic.displayKey(k) ?: continue
+                        val mine = me in uids
+                        Text("$emoji ${uids.size}", color = Palette.ink, fontSize = 12.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Palette.panel)
+                                .border(1.dp, if (mine) Palette.accent else Palette.line, RoundedCornerShape(12.dp))
+                                .clickable { onReact(k) }.padding(horizontal = 8.dp, vertical = 3.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val bitmapCache = android.util.LruCache<String, ImageBitmap>(40)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatPhoto(m: Msg, onOpen: (ImageBitmap) -> Unit, onLong: () -> Unit) {
+    val bmp by produceState(bitmapCache.get(m.id), m.id) {
+        if (value != null) return@produceState
+        val b = Chat.photo(m.id) ?: return@produceState
+        value = withContext(Dispatchers.Default) { runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() }?.also { bitmapCache.put(m.id, it) }
+    }
+    val ratio = if (m.w > 0 && m.h > 0) (m.w.toFloat() / m.h).coerceIn(0.4f, 2.5f) else 4f / 3f
+    Box(Modifier.widthIn(max = 240.dp).fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(10.dp)).background(Palette.panel)
+        .combinedClickable(onClick = { bmp?.let(onOpen) }, onLongClick = onLong), contentAlignment = Alignment.Center) {
+        val b = bmp
+        if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else Text("photo", color = Palette.muted, fontFamily = Mono, fontSize = 11.sp)
+    }
+}
+
+// ---------------------------------------------------------------- sheets and dialogs
+
+/**
+ * The profile sheet's LINKED row: the providers on this account and a Link button for each one not linked yet.
+ * Until accounts:lookup answers it shows the provider this session signed in with and offers nothing.
+ */
+@Composable
+private fun LinkedRow(linked: List<String>?, src: String?, busy: Boolean, onLink: (String) -> Unit) {
+    val have = linked ?: listOfNotNull(when (src) { "apple" -> "apple.com"; "google" -> "google.com"; else -> null })
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("LINKED", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp)
+            Text(ChatLogic.linkedLine(have), color = Palette.ink, fontFamily = Mono, fontSize = 13.sp)
+        }
+        if (linked != null) for (p in ChatLogic.linkable(linked)) {
+            Box(Modifier.clip(RoundedCornerShape(10.dp)).border(1.dp, Palette.line, RoundedCornerShape(10.dp))
+                .clickable(enabled = !busy) { onLink(p) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text("Link ${ChatLogic.providerLabel(p)}", color = if (busy) Palette.muted else Palette.ink, fontFamily = Mono, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActionSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Palette.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = Palette.line) }) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
+    }
+}
+
+@Composable
+private fun ReactGrid(mine: Set<String>, onPick: (String) -> Unit, onMore: () -> Unit) {
+    val cells = ChatLogic.QUICK.map { it as String? } + listOf(null)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (row in cells.chunked(6)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (e in row) {
+                val key = e?.let { ChatLogic.reactionKey(it) }
+                val on = key != null && key in mine
+                Box(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp)).background(Palette.panel)
+                    .border(1.dp, if (on) Palette.accent else Palette.line, RoundedCornerShape(12.dp))
+                    .clickable { if (key != null) onPick(key) else onMore() }, contentAlignment = Alignment.Center) {
+                    Text(e ?: "+", color = Palette.muted, fontSize = if (e == null) 22.sp else 24.sp)
+                }
+            }
+            repeat(6 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+@Composable
+private fun ActionList(acts: List<Triple<String, Boolean, () -> Unit>>) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+        for ((label, danger, go) in acts) {
+            Row(Modifier.fillMaxWidth().height(50.dp).clickable { go() }, verticalAlignment = Alignment.CenterVertically) {
+                Text(label, color = if (danger) Palette.danger else Palette.ink, fontFamily = Mono, fontSize = 15.sp)
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+        }
+    }
+}
+
+@Composable
+private fun ConfirmDialog(title: String, body: String, action: String, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(onDismissRequest = onCancel, containerColor = Palette.surface,
+        title = { Text(title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = { Text(body, color = Palette.muted, fontFamily = Mono, fontSize = 13.sp) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(action, color = Palette.danger, fontFamily = Mono) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel", color = Palette.accent, fontFamily = Mono) } })
+}
+
+/** The + in REACT: any one emoji from the keyboard. */
+@Composable
+private fun EmojiDialog(onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    var v by remember { mutableStateOf("") }
+    val key = if (ChatLogic.looksLikeEmoji(v)) ChatLogic.reactionKey(v) else null
+    AlertDialog(onDismissRequest = onDismiss, containerColor = Palette.surface,
+        title = { Text("React with any emoji", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            BasicTextField(v, { v = it.trim().take(32) }, singleLine = true, textStyle = androidx.compose.ui.text.TextStyle(color = Palette.ink, fontSize = 28.sp),
+                cursorBrush = SolidColor(Palette.accent),
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(10.dp)).background(Palette.paper).border(1.dp, Palette.line, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                        if (v.isEmpty()) Text("Type one emoji", color = Palette.muted, fontFamily = Mono, fontSize = 14.sp)
+                        inner()
+                    }
+                })
+        },
+        confirmButton = { TextButton(onClick = { key?.let(onPick) }, enabled = key != null) { Text("React", color = if (key != null) Palette.accent else Palette.muted, fontFamily = Mono) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Palette.muted, fontFamily = Mono) } })
+}
+
+@Composable
+private fun RenameDialog(current: String, owner: Boolean, onDismiss: () -> Unit, onDone: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var v by remember { mutableStateOf(current) }
+    var err by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val check = rememberNameCheck(v, true, owner, current)
+    AlertDialog(onDismissRequest = onDismiss, containerColor = Palette.surface,
+        title = { Text("Change name", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                NameField(v) { v = it; err = "" }
+                if (check.first.isNotEmpty()) Text(check.first, color = check.second, fontFamily = Mono, fontSize = 12.sp)
+                Text("Others only see this name. Your email and real name are never shown.", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp)
+                if (err.isNotEmpty()) Text(err, color = Palette.danger, fontFamily = Mono, fontSize = 12.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { busy = true; scope.launch { val e = Chat.claimName(v.trim()); busy = false; if (e == null) onDone(v.trim()) else err = e } },
+                enabled = check.third && !busy) { Text("Save", color = if (check.third) Palette.accent else Palette.muted, fontFamily = Mono) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Palette.muted, fontFamily = Mono) } })
+}

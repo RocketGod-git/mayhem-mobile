@@ -1158,7 +1158,7 @@ private val TIPS = listOf(
     "Faves" to "Tap ☆ beside the digits to keep a frequency; FAVES in the top bar brings it back in its own app, as it was heard.",
     "Tuning" to "Drag the digits up or down, tap ⌨ to type a frequency, or press the waterfall and slide; the radio retunes when you lift.",
     "Mute" to "MUTE in the top bar silences Mayhem from any screen; the phone's volume buttons set how loud.",
-    "Gain" to "AGC sets the gain for you. To set it by hand, tap RADIO in the top bar from any app: gain, bias tee and everything else the radio can do.",
+    "Gain" to "AGC sets the gain for you. To set it by hand, tap the gain pill on any app's card, or RADIO in Settings, for gain, bias tee and everything else the radio can do.",
     "Floating window" to "Press home while an app is open and it keeps going in a small window with the waterfall and what it is hearing.",
     "Maps" to "ADS-B, AIS and APRS plot on OpenStreetMap; each map follows the traffic until you drag, and ⌖ re-arms it.",
     "Squelch and scan" to "Squelch gates audio against a tracked noise floor; SCAN in Audio hops your FAVES and holds where the squelch opens.",
