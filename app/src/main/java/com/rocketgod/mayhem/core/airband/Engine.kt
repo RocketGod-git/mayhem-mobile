@@ -44,6 +44,9 @@ class AirbandEngine(
         setChannels(list)
     }
 
+    /** New names for the channels watched (SCAN BAND when the atlas arrives): nothing is retuned or reset. */
+    fun setLabels(labels: Map<Long, String>) { names.clear(); names.putAll(labels.filterValues { it.isNotEmpty() }) }
+
     /** A short list measures its noise on idle grid points of the span too. */
     override fun layout() {
         super.layout()
