@@ -7,9 +7,12 @@
  * per address with its signal history, packet count and raw advertisements, and raises a tracker alert when a
  * tracker-type device stays with you for 20 minutes or is still there after you have moved.
  *
+ * The maker comes from the full Bluetooth SIG company list and the notable flag from devid.ts (once its table is in).
+ *
  * Twin ports: core/apps/BleDevices.kt and core/apps/BleDevices.swift (same names, same constants).
  */
 import { fmtDist } from './units.js';
+import { matchDevice, sigCompany, sigService, DEV_CAT, type DevHit } from './devid.js';
 
 const PDU_TYPES = ['ADV_IND', 'ADV_DIRECT_IND', 'ADV_NONCONN_IND', 'SCAN_REQ', 'SCAN_RSP', 'CONNECT_REQ', 'ADV_SCAN_IND'];
 
@@ -25,6 +28,8 @@ export interface BleAdv {
   /** Company identifier of the manufacturer-specific data (-1 when none) and the bytes after it. */
   mfr: number; mfrData: number[];
   uuids16: number[]; svc: BleSvcData[];
+  /** 128-bit service UUIDs, canonical lowercase. */
+  uuids128: string[];
   /** TX power level in dBm (null when not sent). */
   txPower: number | null;
   /** GAP appearance (-1 when not sent). */
@@ -49,7 +54,7 @@ export function parseAdv(pdu: ArrayLike<number>, db: number, ch: number): BleAdv
   const end = 2 + len;
   const a: BleAdv = {
     pduType: PDU_TYPES[type] ?? `PDU${type}`, mac: [7, 6, 5, 4, 3, 2].map(i => hex2(p[i])).join(':'), random: (p[0] & 0x40) !== 0,
-    db, ch, name: '', flags: -1, mfr: -1, mfrData: [], uuids16: [], svc: [], txPower: null, appearance: -1,
+    db, ch, name: '', flags: -1, mfr: -1, mfrData: [], uuids16: [], uuids128: [], svc: [], txPower: null, appearance: -1,
     raw: p.slice(0, end).map(hex2).join(''),
   };
   if (type !== 0 && type !== 2 && type !== 4 && type !== 6) return a;
@@ -61,6 +66,7 @@ export function parseAdv(pdu: ArrayLike<number>, db: number, ch: number): BleAdv
     switch (ad) {
       case 0x01: if (dl >= 1) a.flags = d[0]; break;
       case 0x02: case 0x03: for (let i = 0; i + 1 < dl; i += 2) a.uuids16.push(d[i] | (d[i + 1] << 8)); break;
+      case 0x06: case 0x07: for (let i = 0; i + 15 < dl; i += 16) a.uuids128.push(uuid128(d.slice(i, i + 16))); break;
       case 0x08: case 0x09: a.name = String.fromCharCode(...d.filter(c => c >= 0x20 && c < 0x7F)); break;
       case 0x0A: if (dl >= 1) a.txPower = (d[0] << 24) >> 24; break;
       case 0x16: if (dl >= 2) a.svc.push({ uuid: d[0] | (d[1] << 8), data: d.slice(2) }); break;
@@ -72,7 +78,13 @@ export function parseAdv(pdu: ArrayLike<number>, db: number, ch: number): BleAdv
   return a;
 }
 
-/** Bluetooth SIG company identifiers seen most often in the wild. */
+/** A 128-bit UUID sent least significant byte first, as "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx". */
+function uuid128(b: number[]): string {
+  const h = [...b].reverse().map(v => v.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** Short names for the Bluetooth SIG company identifiers seen most often in the wild (the full list answers the rest). */
 const COMPANIES: [number, string][] = [
   [0x0000, 'Ericsson'], [0x0002, 'Intel'], [0x0006, 'Microsoft'], [0x000A, 'Qualcomm'], [0x000D, 'Texas Instruments'],
   [0x000F, 'Broadcom'], [0x001D, 'Qualcomm'], [0x0046, 'MediaTek'], [0x004C, 'Apple'], [0x0057, 'Harman'],
@@ -81,10 +93,10 @@ const COMPANIES: [number, string][] = [
   [0x0171, 'Amazon'], [0x01DA, 'Logitech'], [0x027D, 'Huawei'], [0x02E5, 'Espressif'], [0x038F, 'Xiaomi'],
   [0x0499, 'Ruuvi'], [0x05A7, 'Sonos'],
 ];
-/** The maker for a company identifier ('' when unknown). */
+/** The maker for a company identifier: a short name, else its name in the full SIG list ('' when unknown). */
 export function companyName(id: number): string {
   for (const [k, v] of COMPANIES) if (k === id) return v;
-  return '';
+  return sigCompany(id);
 }
 
 /** Service UUIDs that name their maker on their own. */
@@ -147,6 +159,8 @@ export function classify(a: BleAdv): BleClass {
   const extra: { name: string; value: string }[] = [];
   let maker = a.mfr >= 0 ? companyName(a.mfr) : '';
   if (!maker) for (const s of [...a.svc.map(x => x.uuid), ...a.uuids16]) { const m = SERVICE_MAKERS.find(([u]) => u === s); if (m) { maker = m[1]; break; } }
+  // a SIG member service names its registered owner
+  if (!maker) for (const s of [...a.svc.map(x => x.uuid), ...a.uuids16]) { const m = s >= 0xFC00 ? sigService(s) : ''; if (m) { maker = m; break; } }
   const make = (kind: BleKind, why: string): BleClass => ({ maker, kind, tracker: TRACKER_KINDS.includes(kind), why, extra });
   // Apple Continuity: the first byte after the company ID is the message type
   if (a.mfr === 0x004C && a.mfrData.length >= 2) {
@@ -218,6 +232,8 @@ export interface BleDevice {
   movedM: number;
   /** Why it is flagged ('' when it is not). */
   alert: string;
+  /** The notable identity (devid.ts), kept once found and replaced only by a stronger category; null when ordinary. */
+  notable: DevHit | null;
 }
 
 /** Great-circle distance in meters. */
@@ -244,7 +260,7 @@ export class BleTracker {
     let d = this.devices.get(a.mac);
     if (!d) {
       d = { mac: a.mac, random: a.random, name: '', maker: '', kind: 'device', tracker: false, why: '', firstMs: nowMs, lastMs: nowMs, count: 0,
-        rssi: [], history: [], fields: [], firstPos: pos, lastPos: pos, movedM: 0, alert: '' };
+        rssi: [], history: [], fields: [], firstPos: pos, lastPos: pos, movedM: 0, alert: '', notable: null };
       this.devices.set(a.mac, d);
     }
     d.count++; d.lastMs = nowMs;
@@ -259,16 +275,27 @@ export class BleTracker {
       d.lastPos = pos;
       d.movedM = Math.max(d.movedM, distM(d.firstPos, pos));
     }
+    const n = bleNotable(a, d.name);
+    if (n && (!d.notable || DEV_CAT[n.cat].priority > DEV_CAT[d.notable.cat].priority)) d.notable = n;
     d.fields = advFields(a, c, d);
     d.alert = trackerAlert(d);
     return d;
   }
-  /** Devices in a steady order (cards do not jump about as packets arrive): the ones with an alert first, then in the
-   *  order they were first heard. */
+  /** Devices in a steady order (cards do not jump about as packets arrive): the ones with an alert first, then the
+   *  notable ones, strongest category first, then in the order they were first heard. */
   list(): BleDevice[] {
-    return [...this.devices.values()].sort((x, y) => (y.alert ? 1 : 0) - (x.alert ? 1 : 0) || x.firstMs - y.firstMs || (x.mac < y.mac ? -1 : 1));
+    const rank = (d: BleDevice) => d.notable ? DEV_CAT[d.notable.cat].priority : 0;
+    return [...this.devices.values()].sort((x, y) => (y.alert ? 1 : 0) - (x.alert ? 1 : 0) || rank(y) - rank(x) || x.firstMs - y.firstMs || (x.mac < y.mac ? -1 : 1));
   }
   clear(): void { this.devices.clear(); }
+}
+
+/** The notable identity from one advertisement (name: the device's name so far). The address counts only when it is
+ *  public: a random one is not a registered block. */
+export function bleNotable(a: BleAdv, name: string): DevHit | null {
+  const uuids = [...a.uuids16, ...a.svc.map(s => s.uuid)].map(u => u.toString(16).padStart(4, '0')).concat(a.uuids128);
+  const apple = a.mfr === 0x004C && a.mfrData.length ? a.mfrData[0] : null;
+  return matchDevice(name || a.name || null, a.random ? null : a.mac, a.mfr >= 0 ? a.mfr : null, uuids, apple, true);
 }
 
 /** Every field worth showing for one device. */
@@ -276,6 +303,7 @@ function advFields(a: BleAdv, c: BleClass, d: BleDevice): { name: string; value:
   const f: { name: string; value: string }[] = [];
   f.push({ name: 'Address', value: `${a.mac} · ${a.random ? 'random' : 'public'}` });
   if (d.name) f.push({ name: 'Name', value: d.name });
+  if (d.notable) f.push({ name: 'Notable', value: `${d.notable.readable} · ${d.notable.reason} · ${d.notable.source}` });
   f.push({ name: 'Maker', value: d.maker || 'unknown' });
   f.push({ name: 'Type', value: `${KIND_LABEL[d.kind]} · ${d.why}` });
   f.push({ name: 'Last PDU', value: `${a.pduType} · channel ${a.ch}` });
@@ -285,6 +313,7 @@ function advFields(a: BleAdv, c: BleClass, d: BleDevice): { name: string; value:
   if (a.appearance >= 0) f.push({ name: 'Appearance', value: `0x${hex4(a.appearance)}` });
   if (a.mfr >= 0) f.push({ name: 'Manufacturer data', value: `0x${hex4(a.mfr)}${companyName(a.mfr) ? ` ${companyName(a.mfr)}` : ''} · ${a.mfrData.map(hex2).join(' ')}` });
   if (a.uuids16.length) f.push({ name: 'Services', value: a.uuids16.map(u => `0x${hex4(u)}`).join(' ') });
+  if (a.uuids128.length) f.push({ name: '128-bit services', value: a.uuids128.join(' ') });
   for (const s of a.svc) f.push({ name: `Service data 0x${hex4(s.uuid)}`, value: s.data.map(hex2).join(' ') || '—' });
   f.push(...c.extra);
   f.push({ name: 'Packets', value: String(d.count) });

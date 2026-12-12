@@ -544,6 +544,7 @@ object Apps {
         com.rocketgod.mayhem.core.hd.HdApp.init(ctx)
         com.rocketgod.mayhem.core.atsc.AtscApp.init(ctx)
         com.rocketgod.mayhem.core.wlan.Wlan.init(ctx)
+        DeviceId.load(ctx); DevIdAlerts.bind(ctx)
         cellPrefs = ctx.getSharedPreferences("mayhem", Context.MODE_PRIVATE)
         val r = cellWantRegion()
         com.rocketgod.mayhem.core.cell.cellRegion = r; _cellRegion.value = r

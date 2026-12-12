@@ -49,6 +49,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rocketgod.mayhem.core.Apps
+import com.rocketgod.mayhem.core.DevHit
+import com.rocketgod.mayhem.core.DeviceId
 import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.wlan.Wlan
 import com.rocketgod.mayhem.core.wlan.WifiClient
@@ -93,18 +95,21 @@ private fun mhz(hz: Double) = "${(hz / 1e6).roundToInt()} MHz"
 // ---- sort and filter: the cards hold still unless asked to move (web: wlArrange in wlan-ui.ts) ----------------------
 private val WL_SORTS = listOf("NEWEST", "A-Z", "SIGNAL", "BUSIEST")
 private val WL_FILTERS = listOf(
-    listOf("all" to "ALL", "named" to "NAMED", "hidden" to "HIDDEN", "open" to "OPEN", "wps" to "WPS"),
-    listOf("all" to "ALL", "on" to "CONNECTED", "probe" to "PROBING", "rand" to "RANDOM MAC"),
+    listOf("all" to "ALL", "notable" to "NOTABLE", "named" to "NAMED", "hidden" to "HIDDEN", "open" to "OPEN", "wps" to "WPS"),
+    listOf("all" to "ALL", "notable" to "NOTABLE", "on" to "CONNECTED", "probe" to "PROBING", "rand" to "RANDOM MAC"),
     listOf("all" to "ALL", "zigbee" to "ZIGBEE", "thread" to "THREAD", "other" to "OTHER"),
 )
 /** SIGNAL and BUSIEST change with every frame, so their order is redone this often, not on every redraw. */
 private const val WL_RESORT_MS = 5_000L
-private class WlRow(val key: String, val name: String, val first: Long, val snr: Double, val busy: Int, val tags: List<String>)
-private fun netRow(n: WifiNet) = WlRow("net:${n.bssid}", if (n.ssid.isNotEmpty()) n.ssid.lowercase(Locale.US) else "\uffff${n.bssid}", n.first, n.snr,
+/** [rank]: the notable category's priority (0 when ordinary): notable cards ride at the top under every sort. */
+private class WlRow(val key: String, val name: String, val first: Long, val snr: Double, val busy: Int, val tags: List<String>, val rank: Int = 0)
+private fun netRow(n: WifiNet) = Wlan.notableOf(n).let { h -> WlRow("net:${n.bssid}", if (n.ssid.isNotEmpty()) n.ssid.lowercase(Locale.US) else "\uffff${n.bssid}", n.first, n.snr,
     n.beacons + n.probeResps + n.data, listOf(if (n.ssid.isNotEmpty()) "named" else "hidden", if (n.security == "Open") "open" else "",
-        if (n.wps?.let { !it.manufacturer.isNullOrEmpty() || !it.model.isNullOrEmpty() || !it.serial.isNullOrEmpty() } == true) "wps" else ""))
-private fun cliRow(c: WifiClient) = WlRow("cli:${c.mac}", (if (c.random) "\uffff${c.mac}" else "${Wlan.vendorOf(c.mac).ifEmpty { "\ufffe" }} ${c.mac}").lowercase(Locale.US),
-    c.first, c.snr, c.frames.values.sum(), listOf(if (c.bssid.isNotEmpty()) "on" else "", if (c.probes.isNotEmpty()) "probe" else "", if (c.random) "rand" else ""))
+        if (n.wps?.let { !it.manufacturer.isNullOrEmpty() || !it.model.isNullOrEmpty() || !it.serial.isNullOrEmpty() } == true) "wps" else "",
+        if (h != null) "notable" else ""), h?.cat?.priority ?: 0) }
+private fun cliRow(c: WifiClient) = Wlan.notableOf(c).let { h -> WlRow("cli:${c.mac}", (if (c.random) "\uffff${c.mac}" else "${Wlan.vendorOf(c.mac).ifEmpty { "\ufffe" }} ${c.mac}").lowercase(Locale.US),
+    c.first, c.snr, c.frames.values.sum(), listOf(if (c.bssid.isNotEmpty()) "on" else "", if (c.probes.isNotEmpty()) "probe" else "", if (c.random) "rand" else "",
+        if (h != null) "notable" else ""), h?.cat?.priority ?: 0) }
 private fun panRow(p: ZbPan) = WlRow("pan:${p.key}", if (p.pan >= 0) hex4(p.pan) else "\uffff${p.key}", p.first, p.snr, p.frames, listOf(stackTag(p).lowercase(Locale.US)))
 private val byNew = Comparator<WlRow> { a, b -> b.first.compareTo(a.first).takeIf { it != 0 } ?: a.key.compareTo(b.key) }
 private fun sigOf(r: WlRow) = if (r.snr.isFinite()) r.snr else -1e9
@@ -125,8 +130,8 @@ private fun wlArrange(rows: List<WlRow>, sort: Int, filter: String, held: WlHeld
             held.sort = sort; held.at = now
             held.rank = rows.sortedWith(c).withIndex().associate { (i, r) -> r.key to i }
         }
-        kept.sortedWith(compareBy<WlRow> { held.rank[it.key] ?: Int.MAX_VALUE }.then(byNew))
-    } else { held.sort = sort; kept.sortedWith(c) }
+        kept.sortedWith(compareByDescending<WlRow> { it.rank }.thenBy { held.rank[it.key] ?: Int.MAX_VALUE }.then(byNew))
+    } else { held.sort = sort; kept.sortedWith(compareByDescending<WlRow> { it.rank }.then(c)) }
     return out.map { it.key } to counts
 }
 
@@ -161,11 +166,17 @@ fun WlanScreen(accent: Color) {
     }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }.value
     val s = held ?: snap
-    // the vendor table arriving redraws the makers
-    LaunchedEffect(ouiReady) {}
+    // the vendor table and the device table arriving redraw the makers and the notable flags
+    val devReady by DeviceId.ready.collectAsState()
+    LaunchedEffect(ouiReady, devReady) {}
     val st = snap.stats
     val counts = listOf(s.nets.size, s.clients.size, s.pans.size, logSnap.total)
     val labels = listOf("NETWORKS", "CLIENTS", "ZIGBEE", "LOG").mapIndexed { i, l -> "$l ${counts[i]}" }
+    // a notable network or client is announced once per session (banner and chime), when its category's alert is on
+    LaunchedEffect(snap) {
+        for (n in snap.nets) Wlan.notableOf(n)?.let { com.rocketgod.mayhem.core.DevIdAlerts.announce("wlan", "net:${n.bssid}", it.readable, it) }
+        for (c in snap.clients) Wlan.notableOf(c)?.let { com.rocketgod.mayhem.core.DevIdAlerts.announce("wlan", "cli:${c.mac}", it.readable, it) }
+    }
 
     val wf = waterfallOn(MayhemApp.WLAN, phoneDefault = false)
     PacketFrame(accent, Wlan.log, tag = "WI-FI", title = "NETWORKS · CLIENTS · ZIGBEE", tunable = false, emptyKey = "wlan", waterfall = wf,
@@ -186,6 +197,7 @@ fun WlanScreen(accent: Color) {
                 color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.padding(top = d.dp(6f)))
         },
         body = {
+            DevBannerHost("wlan", MayhemApp.WLAN) { k -> view = if (k.startsWith("cli:")) 1 else 0; sel = k }
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
                 verticalAlignment = Alignment.CenterVertically) {
                 SegBar(labels, view, accent, Modifier.weight(1f).fillMaxHeight()) { view = it; sel = "" }
@@ -243,9 +255,9 @@ fun WlanScreen(accent: Color) {
 }
 
 /** The card style Bluetooth uses: an accent wash, a thicker edge when picked, dimmed when quiet. */
-private fun Modifier.wlCard(accent: Color, selected: Boolean, live: Boolean, d: Dims, onClick: () -> Unit): Modifier {
+private fun Modifier.wlCard(accent: Color, selected: Boolean, live: Boolean, d: Dims, hit: DevHit?, onClick: () -> Unit): Modifier {
     val shape = RoundedCornerShape(d.dp(14f))
-    return this.fillMaxWidth().alpha(if (live) 1f else 0.8f).clip(shape)
+    return this.fillMaxWidth().devEdge(hit).alpha(if (live) 1f else 0.8f).clip(shape)
         .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.10f), Palette.panel)))
         .border(if (selected) 2.dp else 1.dp, accent.copy(alpha = if (selected) 1f else 0.22f), shape)
         .clickable { onClick() }.padding(d.dp(11f))
@@ -254,9 +266,9 @@ private fun Modifier.wlCard(accent: Color, selected: Boolean, live: Boolean, d: 
 /** One card: a tag, a title and its line, the live dot, an optional extra line, the signal, and a foot. */
 @Composable
 private fun WlCard(accent: Color, selected: Boolean, live: Boolean, tag: String, hot: Boolean, title: String, sub: String, extra: String?,
-                   big: String, right: String, foot: String, age: String, onClick: () -> Unit) {
+                   big: String, right: String, foot: String, age: String, hit: DevHit? = null, onClick: () -> Unit) {
     val d = rememberDims()
-    Column(Modifier.wlCard(accent, selected, live, d, onClick), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+    Column(Modifier.wlCard(accent, selected, live, d, hit, onClick), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             val tc = if (hot) Palette.accent2 else accent
             Text(tag, color = tc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, lineHeight = d.sp(10f),
@@ -271,6 +283,7 @@ private fun WlCard(accent: Color, selected: Boolean, live: Boolean, tag: String,
                 Text(if (live) "LIVE" else age, color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
             }
         }
+        if (hit != null) DevNoteLine(hit)
         if (extra != null) Text(extra, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text(big, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
@@ -289,7 +302,7 @@ private fun NetCard(n: WifiNet, accent: Color, now: Long, selected: Boolean, onC
     val sub = listOf(bssidMaker(n), "ch ${n.ch}", n.gen, n.country).filter { it.isNotEmpty() }.joinToString(" · ")
     val right = "${n.beacons + n.probeResps} heard" + if (n.clients.isNotEmpty()) " · ${n.clients.size} client${if (n.clients.size == 1) "" else "s"}" else ""
     WlCard(accent, selected, now - n.last < WL_LIVE_MS, secTag(n.security), n.security == "Open", netTitle(n), sub, wps, db(n.snr), right,
-        "${n.bssid} · first ${wlAgo(now - n.first)}", wlAgo(now - n.last), onClick)
+        "${n.bssid} · first ${wlAgo(now - n.first)}", wlAgo(now - n.last), Wlan.notableOf(n), onClick)
 }
 
 @Composable
@@ -299,7 +312,7 @@ private fun ClientCard(c: WifiClient, s: WlanSnap, accent: Color, now: Long, sel
     val looks = probeText(c)
     WlCard(accent, selected, now - c.last < WL_LIVE_MS, if (c.random) "RANDOM" else "DEVICE", c.random, c.mac,
         listOf(maker, if (on.isNotEmpty()) "on $on" else "", "ch ${c.ch}").filter { it.isNotEmpty() }.joinToString(" · "),
-        if (looks.isNotEmpty()) "LOOKING FOR · $looks" else null, db(c.snr), "${c.frames.values.sum()} frames", "first ${wlAgo(now - c.first)}", wlAgo(now - c.last), onClick)
+        if (looks.isNotEmpty()) "LOOKING FOR · $looks" else null, db(c.snr), "${c.frames.values.sum()} frames", "first ${wlAgo(now - c.first)}", wlAgo(now - c.last), Wlan.notableOf(c), onClick)
 }
 
 @Composable
@@ -307,7 +320,7 @@ private fun PanCard(p: ZbPan, accent: Color, now: Long, selected: Boolean, onCli
     val right = "${p.frames} frames" + if (p.nodes.isNotEmpty()) " · ${p.nodes.size} node${if (p.nodes.size == 1) "" else "s"}" else ""
     val foot = if (p.secured > 0) "${p.secured} encrypted (not read) · first ${wlAgo(now - p.first)}" else "first ${wlAgo(now - p.first)}"
     WlCard(accent, selected, now - p.last < WL_LIVE_MS, stackTag(p), p.secured == 0, panTitle(p), "${stackText(p)} · ch ${p.ch} · ${mhz(zbCenter(p.ch))}",
-        null, db(p.snr), right, foot, wlAgo(now - p.last), onClick)
+        null, db(p.snr), right, foot, wlAgo(now - p.last), onClick = onClick)
 }
 
 /** A card's full detail over the cards: a title, what it is and ✕, then [content]. */
@@ -352,6 +365,7 @@ private fun NetDetail(n: WifiNet, s: WlanSnap, accent: Color, now: Long, modifie
     val d = rememberDims()
     val w = n.wps
     val rows = buildList {
+        addAll(devField(Wlan.notableOf(n)))
         add("BSSID" to n.bssid); add("Maker" to bssidMaker(n)); add("Channel" to "${n.ch} (${mhz(wifiCenter(n.ch))})")
         add("Security" to n.security); add("Standard" to n.gen)
         add("Rates" to if (n.rates.isNotEmpty()) n.rates.joinToString(", ") { if (it == Math.floor(it)) it.toInt().toString() else it.toString() } + " Mbps" else "-")
@@ -380,7 +394,7 @@ private fun NetDetail(n: WifiNet, s: WlanSnap, accent: Color, now: Long, modifie
 @Composable
 private fun ClientDetail(c: WifiClient, s: WlanSnap, accent: Color, now: Long, modifier: Modifier, onClose: () -> Unit) {
     val d = rememberDims()
-    val rows = listOf(
+    val rows = devField(Wlan.notableOf(c)) + listOf(
         "MAC" to c.mac + if (c.random) " (randomized: changes, so one phone can show up as several)" else "",
         "Maker" to if (c.random) "hidden by the random address" else Wlan.vendorOf(c.mac).ifEmpty { "unknown" },
         "Connected to" to if (c.bssid.isNotEmpty()) "${ssidOfBssid(s, c.bssid).ifEmpty { "(network not heard)" }} · ${c.bssid}" else "-",

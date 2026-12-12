@@ -267,6 +267,8 @@ fun BtleScreen(accent: Color) {
     val devs = (held ?: live).let { all -> if (chFilter != 0) all.filter { dv -> dv.history.any { it.ch == chFilter } } else all }
     val alerts = live.filter { it.alert.isNotEmpty() }
     val picked = live.firstOrNull { it.mac == sel }
+    // a notable device is announced once per session (banner and chime), when its category's alert is on
+    LaunchedEffect(live) { for (dv in live) dv.notable?.let { com.rocketgod.mayhem.core.DevIdAlerts.announce("btle", dv.mac, it.readable, it) } }
 
     // BLE advertisements are sub-millisecond hops across 2.4 GHz: a phone gives the waterfall's room to the cards
     val wf = waterfallOn(MayhemApp.BTLE, phoneDefault = false)
@@ -293,6 +295,7 @@ fun BtleScreen(accent: Color) {
             if (alerts.isNotEmpty()) BleWarn(if (alerts.size == 1) "⚠ ${alerts[0].alert}" else "⚠ ${alerts.size} TRACKERS ARE STAYING NEAR YOU", big = true)
         },
         body = {
+            DevBannerHost("btle", MayhemApp.BTLE) { mac -> view = 0; sel = mac }
             StageBar(listOf("DEVICES ${devs.size}", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
                 onPause = { if (held == null) { held = live; heldLog = snap.lines } else { held = null; heldLog = null } },
                 onClear = { Apps.bleClear(); sel = ""; if (held != null) { held = emptyList(); heldLog = emptyList() } },
@@ -330,7 +333,7 @@ private fun BleCard(dv: BleDevice, accent: Color, now: Long, selected: Boolean, 
     val live = age < BLE_LIVE_MS
     val flash = max(0f, 1 - age / 700f)
     val kind = kindLabel(dv.kind)
-    Column(Modifier.liveCard(accent, flash, selected, dv.alert.isNotEmpty(), live, d, onClick), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+    Column(Modifier.devEdge(dv.notable).liveCard(accent, flash, selected, dv.alert.isNotEmpty(), live, d, onClick), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             val tag = if (dv.tracker) Palette.accent2 else accent
             Text(kind.uppercase(Locale.US), color = tag, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, lineHeight = d.sp(10f),
@@ -346,6 +349,7 @@ private fun BleCard(dv: BleDevice, accent: Color, now: Long, selected: Boolean, 
             LiveDot(live, flash, bleAgo(age))
         }
         if (dv.alert.isNotEmpty()) BleWarn("⚠ ${dv.alert}")
+        dv.notable?.let { DevNoteLine(it) }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("${dv.rssi.lastOrNull() ?: "—"} dB", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
             Text("SIGNAL", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1,

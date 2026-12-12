@@ -2196,6 +2196,13 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .ble-warn { font-size: 10px; font-weight: 700; letter-spacing: 1px; color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); border-radius: var(--r); padding: 5px 8px; }
 .ble-warn.big { font-size: 11px; padding: 8px 10px; border: 1px solid var(--danger); }
 .ble-warn[hidden] { display: none; }
+/* notable Bluetooth and Wi-Fi devices (devid.ts): the category color rides in on --nc, as for notable aircraft */
+.mt-card.notable { border-left: 3px solid var(--nc); background: linear-gradient(135deg, color-mix(in srgb, var(--nc) 12%, var(--surface)), var(--surface)); }
+.mt-card.notable.sel { border: 2px solid var(--accent); border-left: 4px solid var(--nc); }
+.dv-note { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 10px; font-weight: 700; letter-spacing: .5px; color: var(--nc); }
+.dv-note .acnote { margin-left: 0; flex: none; }
+.dv-note > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acbanner .acb-ico .glyph { display: block; }
 .ble-raw { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; font-size: 9px; }
 .ble-raw > div { display: grid; grid-template-columns: 70px 40px 44px 110px minmax(0, 1fr); gap: 6px; color: var(--muted); }
 .ble-raw code { color: var(--ink); overflow-wrap: anywhere; user-select: text; }

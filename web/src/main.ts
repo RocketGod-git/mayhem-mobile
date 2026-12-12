@@ -14,9 +14,10 @@ import { glyph } from './glyphs.js';
 import { Scope, WF_ICON, centredLabels, rangeLabels, rowToSpec, setWaterfallLut } from './scope.js';
 import { btleChannelFreq } from './dsp/btle.js';
 import type { WlanSnap } from './dsp/wlan/model.js';
-import { WLAN_STOPS, WLAN_DWELL_MS, loadOui, netCard, netDetail, clientCard, clientDetail, panCard, panDetail, WL_SORTS, WL_FILTERS, wlArrange, wlForget } from './wlan-ui.js';
+import { WLAN_STOPS, WLAN_DWELL_MS, loadOui, netCard, netDetail, clientCard, clientDetail, panCard, panDetail, WL_SORTS, WL_FILTERS, wlArrange, wlForget, netNotable, cliNotable } from './wlan-ui.js';
 import type { WlSort, WlList } from './wlan-ui.js';
 import { BleTracker, KIND_LABEL, parseAdv, type BleDevice } from './ble.js';
+import { loadDevId, DEV_CAT, DEV_CAT_ORDER, type DevCat, type DevHit } from './devid.js';
 import { AcarsPlanes, labelMeaning, normReg, parseAcarsLine, type AcarsMsg } from './acars-planes.js';
 import { AcarsStats, Vdl2Tracker, VDL2_CHANNELS, distKm, acarsFor, airlineOf, kindLabelOf, msgInsight, numChips, planeInsight, xidSummary, type Airport, type AvlcFrame, type MsgInsight, type PlaneInsight, type VdlAircraft, type VdlStation } from './acars-insight.js';
 import { ORBCOMM_CHANNELS, type OrbcommSat } from './dsp/orbcomm.js';
@@ -4254,6 +4255,48 @@ function renderPacket(view: HTMLElement, app: AppId): void {
   refreshList(app); refreshAis(); refreshBtle();
 }
 
+// ---- notable Bluetooth and Wi-Fi devices (devid.ts): per-category alerts, a first-seen banner and chime ------------
+/** Which notable categories drop a first-seen banner, shared by the BLE and Wi-Fi apps and saved per device. Quiet
+ *  categories (home cams, health devices) are listed and never announced. */
+const devAlerts: Record<DevCat, boolean> = (() => {
+  const d = Object.fromEntries(DEV_CAT_ORDER.map(c => [c, DEV_CAT[c].alert])) as Record<DevCat, boolean>;
+  try { const v = JSON.parse(localStorage.getItem('mm.devid.alerts') ?? 'null'); if (v) for (const c of DEV_CAT_ORDER) if (c in v && !DEV_CAT[c].quiet) d[c] = !!v[c]; } catch { /* ignore */ }
+  return d;
+})();
+function saveDevAlerts(): void { try { localStorage.setItem('mm.devid.alerts', JSON.stringify(devAlerts)); } catch { /* ignore */ } }
+/** The categories Settings offers a switch for (quiet ones are never announced, so they get none). */
+const DEV_ALERT_CATS = DEV_CAT_ORDER.filter(c => !DEV_CAT[c].quiet);
+// a notable device is announced once PER SESSION (never persisted, so a reload re-arms them)
+const devSeen = new Set<string>();
+let devPending: { app: 'btle' | 'wlan'; sel: string; hit: DevHit } | null = null;
+let devBannerTimer = 0;
+/** Queue the first-seen banner for a notable device (key: unique per device; sel: what tapping it selects). */
+function devAnnounce(app: 'btle' | 'wlan', key: string, sel: string, hit: DevHit): void {
+  if (DEV_CAT[hit.cat].quiet || !devAlerts[hit.cat] || devSeen.has(key)) return;
+  devSeen.add(key);
+  devPending = { app, sel, hit };
+  if (state.app === app) showDevBanner();
+}
+/** Drop the banner in with the category color; tapping it opens that device's card. */
+function showDevBanner(): void {
+  const b = q('#dev-banner'); if (!b || !devPending || devPending.app !== state.app) return;
+  const { app, sel, hit } = devPending; devPending = null;
+  b.style.setProperty('--nc', DEV_CAT[hit.cat].color);
+  b.innerHTML = `<span class="acb-ico">${glyph(app, 'currentColor', 16)}</span><span class="acb-tag">${esc(DEV_CAT[hit.cat].label)}</span><span class="acb-call">${esc(hit.readable)}</span><span class="acb-why">${esc(hit.reason)}</span><button class="acb-x" aria-label="dismiss">✕</button>`;
+  b.hidden = false; b.classList.remove('in'); void b.offsetWidth; b.classList.add('in');
+  b.onclick = (e) => {
+    hideDevBanner();
+    if ((e.target as HTMLElement).closest('.acb-x')) return;
+    if (app === 'btle') { bleUi.view = 'cards'; bleUi.sel = sel; refreshBle(true); }
+    else { wlanUi.view = sel.startsWith('cli:') ? 'clients' : 'nets'; wlanUi.sel = sel; wlanParts(); refreshWlan(true); }
+  };
+  notableChime();
+  clearTimeout(devBannerTimer); devBannerTimer = window.setTimeout(hideDevBanner, 7000);
+}
+function hideDevBanner(): void { const b = q('#dev-banner'); if (b) { b.classList.remove('in'); b.hidden = true; } }
+/** The chip and reason line a notable card carries. */
+const devNoteHtml = (h: DevHit) => `<div class="dv-note"><span class="acnote">${esc(DEV_CAT[h.cat].label)}</span><span>${esc(h.readable)} · ${esc(h.reason)}</span></div>`;
+
 // ---- BLE RX: one card per advertiser, the raw log one tap away -----------------------------------------------
 /** The BLE screen: CARDS shows one card per device (name, maker, type, signal, packets, last heard), a tap opens every
  *  field and its raw advertisements; LOG is the decoder's line per packet. A tracker-type device that stays with you
@@ -4284,8 +4327,10 @@ const BLE_LIVE_MS = 10_000;
 function bleCard(d: BleDevice, now: number): string {
   const age = now - d.lastMs, live = age < BLE_LIVE_MS, flash = Math.max(0, 1 - age / 700);
   const title = d.name || KIND_LABEL[d.kind];
-  return `<div class="mt-card ble ${bleUi.sel === d.mac ? 'sel' : ''} ${live ? '' : 'dim'} ${d.alert ? 'alert' : ''}" data-ble="${esc(d.mac)}" style="--flash:${flash.toFixed(2)}">`
+  const nc = d.notable ? `;--nc:${DEV_CAT[d.notable.cat].color}` : '';
+  return `<div class="mt-card ble ${bleUi.sel === d.mac ? 'sel' : ''} ${live ? '' : 'dim'} ${d.alert ? 'alert' : ''} ${d.notable ? 'notable' : ''}" data-ble="${esc(d.mac)}" style="--flash:${flash.toFixed(2)}${nc}">`
     + `<div class="mt-h"><span class="ble-k ${d.tracker ? 'trk' : ''}">${esc(KIND_LABEL[d.kind].toUpperCase())}</span><span class="mt-k"><b>${esc(title)}</b><small>${esc(d.maker || 'unknown maker')}${d.name ? ` · ${esc(KIND_LABEL[d.kind])}` : ''}</small></span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : bleAgo(age)}</span></div>`
+    + (d.notable ? devNoteHtml(d.notable) : '')
     + (d.alert ? `<div class="ble-warn">⚠ ${esc(d.alert)}</div>` : '')
     + `<div class="mt-clk"><b>${d.rssi[d.rssi.length - 1] ?? '—'} dB</b><small>SIGNAL</small><em>${d.count} packets</em></div>`
     + meshSpark(d.rssi, true, '')
@@ -4309,10 +4354,11 @@ function renderBle(view: HTMLElement): void {
       <div class="row">${[37, 38, 39].map(ch => `<button class="chip" data-btle="${ch}"><i class="ble-ch c${ch}">${ch}</i>${btleChannelFreq(ch) / 1e6}</button>`).join('')}<button class="chip" data-btle="hop" title="step through the three advertising channels, ${BLE_HOP_MS / 1000} s on each">HOP</button></div>
       <div class="ctlrow"><span class="rl">SHOW</span>${segHtml([0, 37, 38, 39].map(ch => `<button data-blech="${ch}">${ch ? `CH ${ch}` : 'ALL'}</button>`))}</div>
       <div id="ble-alert" class="ble-warn big" hidden></div>
+      <div id="dev-banner" class="acbanner" hidden></div>
       <div class="ctlrow">${segHtml(['cards', 'log'].map(v => `<button data-bleview="${v}">${v.toUpperCase()}</button>`))}${pauseClearHtml('btle')}</div>
       <div id="ble-stage" class="mt-stage"><div id="ble-cards" class="mt-cards"></div><div id="ble-detail" class="mt-detail" hidden></div></div>
       <div id="ble-log">${logHtml('btle', 'listening…')}</div>
-      <div class="note about">BLE advertises on three channels, 2402, 2426 and 2480 MHz: farther apart than any radio's span, so one is heard at a time. HOP steps through all three; each card's colored tags show the channels its device was heard on, and SHOW narrows the list to one channel. One card per device, by its address: the maker from its manufacturer ID, the type from what it advertises (Find My, Tile, SmartTag, Find Hub, iBeacon, Eddystone, Fast Pair, AirPods, phones, watches). A tracker that stays near you for 20 minutes, or is still there after you move 500 m (with location allowed), is flagged. Phones and tags change their random address every 15 minutes or so, so one phone can show up as several cards over time.</div>
+      <div class="note about">BLE advertises on three channels, 2402, 2426 and 2480 MHz: farther apart than any radio's span, so one is heard at a time. HOP steps through all three; each card's colored tags show the channels its device was heard on, and SHOW narrows the list to one channel. One card per device, by its address: the maker from its manufacturer ID (the full Bluetooth SIG list), the type from what it advertises (Find My, Tile, SmartTag, Find Hub, iBeacon, Eddystone, Fast Pair, AirPods, phones, watches). A tracker that stays near you for 20 minutes, or is still there after you move 500 m (with location allowed), is flagged. Phones and tags change their random address every 15 minutes or so, so one phone can show up as several cards over time. Notable devices (surveillance and ALPR cameras, body cams, drones, attack tools, trackers and more) are flagged by their registered Bluetooth IDs, their MAC block or their name, and ride at the top in their category's color.</div>
     </section>`;
   scope = attach(new Scope($('scope'), 0, { rows: 80, spectrumHeight: 70 }));
   qa<HTMLButtonElement>('[data-btle]', view).forEach(b => b.onclick = () => { if (b.dataset.btle === 'hop') { bleSetHop(!bleUi.hop); return; } bleSetHop(false); bleSetChannel(Number(b.dataset.btle)); });
@@ -4336,10 +4382,12 @@ function renderBle(view: HTMLElement): void {
     refreshBle();
   }, 1000);
   refreshList('btle'); refreshBtle(); refreshBle(true);
+  void loadDevId().then(() => refreshBle(true));
 }
 function onBleAdv(m: { pdu: number[]; db: number; ch: number }): void {
   const a = parseAdv(m.pdu, m.db, m.ch); if (!a) return;
-  bleUi.tracker.add(a, Date.now(), bleUi.pos);
+  const d = bleUi.tracker.add(a, Date.now(), bleUi.pos);
+  if (d.notable) devAnnounce('btle', `ble:${d.mac}`, d.mac, d.notable);
   if (state.app === 'btle') refreshBle();
 }
 function refreshBle(force = false): void {
@@ -4356,6 +4404,7 @@ function refreshBle(force = false): void {
   stage.hidden = bleUi.view !== 'cards'; logEl.hidden = bleUi.view !== 'log';
   banner.hidden = !alerts.length;
   if (alerts.length) banner.textContent = alerts.length === 1 ? `⚠ ${alerts[0].alert}` : `⚠ ${alerts.length} TRACKERS ARE STAYING NEAR YOU`;
+  if (devPending) showDevBanner();
   if (bleUi.view === 'cards' && !paused.has('btle')) {
     const top = cards.scrollTop;
     cards.innerHTML = devs.length ? devs.map(d => bleCard(d, now)).join('') : emptyState('btle');
@@ -4374,6 +4423,7 @@ const wlanUi = { snap: null as (WlanSnap & { centerHz: number }) | null, view: '
 const WLAN_RATE = 20e6;
 function wlanOpen(): void {
   void loadOui().then(() => refreshWlan(true));
+  void loadDevId().then(() => refreshWlan(true));
   configure('NONE', WLAN_STOPS[wlanUi.stop].hz, WLAN_RATE, 32, 32, false, 'wlan');
   wlanSetSweep(wlanUi.sweep);
 }
@@ -4400,11 +4450,12 @@ function renderWlan(view: HTMLElement): void {
     <section class="controls">${why ? `<div class="note warn radioblock">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz at 20 Msps.</div>` : ''}
       <div class="row wl-chs">${WLAN_STOPS.map((st, i) => `<button class="chip" data-wlch="${i}" title="${(st.hz / 1e6).toFixed(0)} MHz">${st.label}</button>`).join('')}<button class="chip" data-wlch="sweep" title="step through every stop, ${WLAN_DWELL_MS / 1000} s on each">SWEEP</button></div>
       <div class="ctlrow">${segHtml((['nets', 'clients', 'zb', 'log'] as WlanView[]).map(v => `<button data-wlview="${v}">${v}</button>`))}${pauseClearHtml('wlan')}</div>
+      <div id="dev-banner" class="acbanner" hidden></div>
       <div id="wl-sort" class="row wl-sort"></div>
       <div id="wl-stage" class="mt-stage"><div id="wl-cards" class="mt-cards"></div><div id="wl-detail" class="mt-detail" hidden></div></div>
       <div id="wl-log" class="wl-log" hidden></div>
       <div id="wl-stats" class="health"></div>
-      <div class="note about">Wi-Fi at 2.4 GHz and 802.15.4 (Zigbee, Thread, Matter) from one HackRF at 20 Msps, receive only. A channel is 20 MHz wide, so only the frames centered on the tuned channel decode: SWEEP steps through channels 1 to 13 and a stop at 2480 MHz for 802.15.4 channels 25 and 26; tap a channel to stay on it. Read here: 802.11b (1 and 2 Mbps) and 802.11g (6 to 54 Mbps) frames, which carry every beacon and probe; 802.11n frames are counted. Every 802.15.4 channel inside the 20 MHz is read at once, while the ZIGBEE tab is open. Networks show their name, maker, channel, security, standard, rates, country, vendor elements, and the WPS manufacturer, model and serial when the router sends them. Clients show the networks they probe for; a randomized MAC is marked, and one phone can show up under several. Encrypted payloads are counted and named, never read.</div>
+      <div class="note about">Wi-Fi at 2.4 GHz and 802.15.4 (Zigbee, Thread, Matter) from one HackRF at 20 Msps, receive only. A channel is 20 MHz wide, so only the frames centered on the tuned channel decode: SWEEP steps through channels 1 to 13 and a stop at 2480 MHz for 802.15.4 channels 25 and 26; tap a channel to stay on it. Read here: 802.11b (1 and 2 Mbps) and 802.11g (6 to 54 Mbps) frames, which carry every beacon and probe; 802.11n frames are counted. Every 802.15.4 channel inside the 20 MHz is read at once, while the ZIGBEE tab is open. Networks show their name, maker, channel, security, standard, rates, country, vendor elements, and the WPS manufacturer, model and serial when the router sends them. Clients show the networks they probe for; a randomized MAC is marked, and one phone can show up under several. Encrypted payloads are counted and named, never read. Notable devices (surveillance and ALPR cameras, body cams, drones, attack tools, emergency services routers and more) are flagged by their registered MAC block or their network name, and ride at the top in their category's color.</div>
     </section>`;
   scope = attach(new Scope($('scope'), 0, { rows: 80, spectrumHeight: 70 }));
   qa<HTMLButtonElement>('[data-wlch]', view).forEach(b => b.onclick = () => { if (b.dataset.wlch === 'sweep') { wlanSetSweep(!wlanUi.sweep); return; } wlanSetSweep(false); wlanGo(Number(b.dataset.wlch)); });
@@ -4449,6 +4500,12 @@ function refreshWlan(force = false): void {
     const zbWhere = st.zbWorker > 0 ? ' on its own core' : st.zbWorker < 0 ? ' inline (its worker did not start)' : '';
     stats.textContent = `HEARD ${st.wifiFrames} Wi-Fi frames (${st.wifiBad} damaged, ${st.ht} 802.11n, ${st.cck} CCK) · ${st.zbFrames} 802.15.4 · CPU ${st.cpuMs} ms a second for Wi-Fi, ${st.zbCpuMs} for 802.15.4${zbWhere}${st.skipped ? ` · ${st.skipped} bursts skipped` : ''}${st.zbDropped ? ` · ${st.zbDropped} 802.15.4 buffers dropped` : ''}`;
   }
+  // a notable network or client is announced the first time it is heard this session
+  if (s) {
+    for (const x of s.nets) { const h = netNotable(x); if (h) devAnnounce('wlan', `net:${x.bssid}`, `net:${x.bssid}`, h); }
+    for (const x of s.clients) { const h = cliNotable(x); if (h) devAnnounce('wlan', `cli:${x.mac}`, `cli:${x.mac}`, h); }
+  }
+  if (devPending) showDevBanner();
   if (paused.has('wlan')) return;
   if (wlanUi.view === 'log') logEl.innerHTML = s?.log.length ? s.log.map(l => `<div>${esc(l)}</div>`).join('') : emptyState('wlan');
   else {
@@ -11860,6 +11917,8 @@ function thisAppRows(app: AppId | null): string {
     }
     case 'pager': return srow('Mode', 'MULTI decodes up to four channels across the span at once; SINGLE the tuned one', segHtml([['0', 'SINGLE'], ['1', 'MULTI']].map(([v, l]) => `<button data-setmulti="${v}" class="${(v === '1') === state.pagerMulti ? 'on' : ''}">${l}</button>`)))
       + srow('Fold repeats', 'The same text sent again within two minutes is one card with a count', swHtml('set-fold', hunt.fold));
+    case 'btle': case 'wlan': return srow('Notable alerts', 'A banner and chime the first time each kind of notable device is heard this session. Tap a color to turn it off. Home cams and health devices are listed, never announced.',
+      `<div class="notealerts">${DEV_ALERT_CATS.map(c => `<button class="notealert ${devAlerts[c] ? 'on' : ''}" data-devalert="${c}" style="--nc:${DEV_CAT[c].color}" aria-pressed="${devAlerts[c]}">${DEV_CAT[c].label}</button>`).join('')}</div>`, 'flock surveillance alpr body cam drone tracker flipper cctv fleet');
     case 'adsb': return srow('Notable alerts', 'A banner and chime the first time each kind is heard this session. Tap a color to turn it off.',
       `<div class="notealerts">${NOTABLE_ORDER.map(c => `<button class="notealert ${notableAlerts[c] ? 'on' : ''}" data-notalert="${c}" style="--nc:${NOTABLE_CAT[c].color}" aria-pressed="${notableAlerts[c]}">${NOTABLE_CAT[c].label}</button>`).join('')}</div>`);
     default: return '';
@@ -12038,6 +12097,7 @@ function renderSettings(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-setopens]', view).forEach(b => b.onclick = () => { barPrefs.opensLast = b.dataset.setopens === 'last'; saveBarPrefs(); refreshSettings(); });
   const bl = q<HTMLElement>('#barlist', view); if (bl) bindBarList(bl);
   qa<HTMLButtonElement>('[data-howopen]', view).forEach(b => b.onclick = () => { const id = b.dataset.howopen as AppId; if (hiddenApp(id)) { setStatus(appName(id) + ': transmitting needs a HackRF', false); return; } closeSettings(); openPicked(id); });
+  qa<HTMLButtonElement>('[data-devalert]', view).forEach(b => b.onclick = () => { const c = b.dataset.devalert as DevCat; devAlerts[c] = !devAlerts[c]; saveDevAlerts(); b.classList.toggle('on', devAlerts[c]); b.setAttribute('aria-pressed', String(devAlerts[c])); });
   qa<HTMLButtonElement>('[data-notalert]', view).forEach(b => b.onclick = () => { const c = b.dataset.notalert as NotableCat; notableAlerts[c] = !notableAlerts[c]; saveNotableAlerts(); b.classList.toggle('on', notableAlerts[c]); b.setAttribute('aria-pressed', String(notableAlerts[c])); });
   const tg = q('#tx-toggle'); if (tg) tg.onclick = () => { tx.setEnabled(!tx.enabled); refreshSettings(); };
   const fs = q('#fs-toggle'); if (fs) fs.onclick = () => { setFsWanted(!fsOn()); setTimeout(refreshSettings, 300); };

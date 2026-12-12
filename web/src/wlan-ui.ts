@@ -5,6 +5,7 @@
  */
 import type { WifiClient, WifiNet, WlanSnap, ZbNode, ZbPan } from './dsp/wlan/model.js';
 import { wifiCenter, zbCenter } from './dsp/wlan/model.js';
+import { matchDevice, devIdReady, DEV_CAT, type DevHit } from './devid.js';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
@@ -39,6 +40,24 @@ export function vendorOf(mac: string): string {
   return OUI.get(mac.replace(/:/g, '').slice(0, 6).toUpperCase()) ?? '';
 }
 
+// ---- notable devices (devid.ts): a network by its SSID and BSSID, a client by its MAC ---------------------------
+const noteMemo = new Map<string, DevHit | null>();
+let noteMemoReady = false;
+/** Matched once per key; forgotten when the table comes in, so what was read before it is read again. */
+function memoNote(key: string, f: () => DevHit | null): DevHit | null {
+  const ready = devIdReady();
+  if (ready !== noteMemoReady) { noteMemo.clear(); noteMemoReady = ready; }
+  if (!noteMemo.has(key)) { if (noteMemo.size > 20_000) noteMemo.clear(); noteMemo.set(key, f()); }
+  return noteMemo.get(key)!;
+}
+/** The notable identity of a network, from its SSID and BSSID. */
+export const netNotable = (n: WifiNet): DevHit | null => memoNote(`n|${n.bssid}|${n.ssid}`, () => matchDevice(n.ssid || null, n.bssid, null));
+/** The notable identity of a client, from its MAC alone. */
+export const cliNotable = (c: WifiClient): DevHit | null => memoNote(`c|${c.mac}`, () => matchDevice(null, c.mac, null));
+/** The chip, colored edge and reason line a notable card carries. */
+const noteLine = (h: DevHit) => `<div class="dv-note"><span class="acnote">${esc(DEV_CAT[h.cat].label)}</span><span>${esc(h.readable)} · ${esc(h.reason)}</span></div>`;
+const noteRow = (h: DevHit) => field('Notable', `${h.readable} · ${h.reason} · ${h.source}`);
+
 // ---- helpers ---------------------------------------------------------------------------------------------------
 export const wlAgo = (ms: number) => ms < 2_000 ? 'now' : ms < 60_000 ? `${Math.floor(ms / 1000)} s ago` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)} min ago` : `${Math.floor(ms / 3_600_000)} h ago`;
 const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 8);
@@ -51,10 +70,10 @@ const netTitle = (n: WifiNet) => n.ssid || '(hidden network)';
 const bssidMaker = (n: WifiNet) => vendorOf(n.bssid) || (n.random ? 'locally administered BSSID' : 'unknown maker');
 const ssidOfBssid = (snap: WlanSnap | null, b: string) => snap?.nets.find(n => n.bssid === b)?.ssid ?? '';
 
-function card(sel: boolean, live: boolean, key: string, kind: string, tag: string, tagCls: string, title: string, sub: string, big: string, bigLabel: string, right: string, foot: string, extra = ''): string {
-  return `<div class="mt-card wl ${sel ? 'sel' : ''} ${live ? '' : 'dim'}" data-wl="${esc(kind)}:${esc(key)}">`
+function card(sel: boolean, live: boolean, key: string, kind: string, tag: string, tagCls: string, title: string, sub: string, big: string, bigLabel: string, right: string, foot: string, extra = '', note: DevHit | null = null): string {
+  return `<div class="mt-card wl ${sel ? 'sel' : ''} ${live ? '' : 'dim'} ${note ? 'notable' : ''}" data-wl="${esc(kind)}:${esc(key)}"${note ? ` style="--nc:${DEV_CAT[note.cat].color}"` : ''}>`
     + `<div class="mt-h"><span class="ble-k ${tagCls}">${esc(tag)}</span><span class="mt-k"><b>${esc(title)}</b><small>${esc(sub)}</small></span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : ''}</span></div>`
-    + extra
+    + (note ? noteLine(note) : '') + extra
     + `<div class="mt-clk"><b>${esc(big)}</b><small>${esc(bigLabel)}</small><em>${esc(right)}</em></div>`
     + `<div class="mt-hex">${esc(foot)}</div></div>`;
 }
@@ -66,11 +85,13 @@ export function netCard(n: WifiNet, now: number, sel: boolean): string {
     ? `<div class="wl-wps">WPS · ${esc([w.manufacturer, w.model, w.modelNo && w.modelNo !== w.model ? w.modelNo : '', w.serial ? `s/n ${w.serial}` : ''].filter(Boolean).join(' · '))}</div>` : '';
   const sub = [bssidMaker(n), `ch ${n.ch}`, n.gen, n.country].filter(Boolean).join(' · ');
   const right = `${n.beacons + n.probeResps} heard${n.clients.length ? ` · ${n.clients.length} client${n.clients.length === 1 ? '' : 's'}` : ''}`;
-  return card(sel, live, n.bssid, 'net', secTag(n.security), n.security === 'Open' ? 'trk' : '', netTitle(n), sub, `${Math.round(n.snr)} dB`, 'SIGNAL', right, `${n.bssid} · first ${wlAgo(now - n.first)}`, wpsLine);
+  return card(sel, live, n.bssid, 'net', secTag(n.security), n.security === 'Open' ? 'trk' : '', netTitle(n), sub, `${Math.round(n.snr)} dB`, 'SIGNAL', right, `${n.bssid} · first ${wlAgo(now - n.first)}`, wpsLine, netNotable(n));
 }
 export function netDetail(n: WifiNet, snap: WlanSnap | null, now: number): string {
   const w = n.wps;
+  const note = netNotable(n);
   const rows = [
+    ...(note ? [noteRow(note)] : []),
     field('BSSID', n.bssid), field('Maker', bssidMaker(n)), field('Channel', `${n.ch} (${(wifiCenter(n.ch) / 1e6).toFixed(0)} MHz)`),
     field('Security', n.security), field('Standard', n.gen), field('Rates', n.rates.length ? `${n.rates.join(', ')} Mbps` : '-'),
     field('Country', n.country || '-'), field('Beacon interval', n.beaconTu ? `${n.beaconTu} TU (${Math.round(n.beaconTu * 1.024)} ms)` : '-'),
@@ -102,10 +123,12 @@ export function clientCard(c: WifiClient, snap: WlanSnap | null, now: number, se
   const looks = probeText(c);
   const extra = looks ? `<div class="wl-wps">LOOKING FOR · ${esc(looks)}</div>` : '';
   const frames = Object.values(c.frames).reduce((a, b) => a + b, 0);
-  return card(sel, live, c.mac, 'cli', c.random ? 'RANDOM' : 'DEVICE', c.random ? 'trk' : '', c.mac, [maker, on ? `on ${on}` : '', `ch ${c.ch}`].filter(Boolean).join(' · '), `${Math.round(c.snr)} dB`, 'SIGNAL', `${frames} frames`, `first ${wlAgo(now - c.first)}`, extra);
+  return card(sel, live, c.mac, 'cli', c.random ? 'RANDOM' : 'DEVICE', c.random ? 'trk' : '', c.mac, [maker, on ? `on ${on}` : '', `ch ${c.ch}`].filter(Boolean).join(' · '), `${Math.round(c.snr)} dB`, 'SIGNAL', `${frames} frames`, `first ${wlAgo(now - c.first)}`, extra, cliNotable(c));
 }
 export function clientDetail(c: WifiClient, snap: WlanSnap | null, now: number): string {
+  const note = cliNotable(c);
   const rows = [
+    ...(note ? [noteRow(note)] : []),
     field('MAC', `${c.mac}${c.random ? ' (randomized: changes, so one phone can show up as several)' : ''}`),
     field('Maker', c.random ? 'hidden by the random address' : vendorOf(c.mac) || 'unknown'),
     field('Connected to', c.bssid ? `${ssidOfBssid(snap, c.bssid) || '(network not heard)'} · ${c.bssid}` : '-'),
@@ -153,18 +176,20 @@ export type WlSort = 'new' | 'az' | 'sig' | 'busy';
 export type WlList = 'nets' | 'clients' | 'zb';
 export const WL_SORTS: [WlSort, string][] = [['new', 'NEWEST'], ['az', 'A-Z'], ['sig', 'SIGNAL'], ['busy', 'BUSIEST']];
 export const WL_FILTERS: Record<WlList, [string, string][]> = {
-  nets: [['all', 'ALL'], ['named', 'NAMED'], ['hidden', 'HIDDEN'], ['open', 'OPEN'], ['wps', 'WPS']],
-  clients: [['all', 'ALL'], ['on', 'CONNECTED'], ['probe', 'PROBING'], ['rand', 'RANDOM MAC']],
+  nets: [['all', 'ALL'], ['notable', 'NOTABLE'], ['named', 'NAMED'], ['hidden', 'HIDDEN'], ['open', 'OPEN'], ['wps', 'WPS']],
+  clients: [['all', 'ALL'], ['notable', 'NOTABLE'], ['on', 'CONNECTED'], ['probe', 'PROBING'], ['rand', 'RANDOM MAC']],
   zb: [['all', 'ALL'], ['zigbee', 'ZIGBEE'], ['thread', 'THREAD'], ['other', 'OTHER']],
 };
 /** SIGNAL and BUSIEST change with every frame, so their order is redone this often, not on every redraw. */
 export const WL_RESORT_MS = 5_000;
-interface WlRow { key: string; name: string; first: number; snr: number; busy: number; tags: string[] }
-const netRow = (n: WifiNet): WlRow => ({ key: n.bssid, name: n.ssid ? n.ssid.toLowerCase() : `\uffff${n.bssid}`, first: n.first, snr: n.snr, busy: n.beacons + n.probeResps + n.data,
-  tags: [n.ssid ? 'named' : 'hidden', n.security === 'Open' ? 'open' : '', n.wps && (n.wps.manufacturer || n.wps.model || n.wps.serial) ? 'wps' : ''] });
-const cliRow = (c: WifiClient): WlRow => ({ key: c.mac, name: (c.random ? `\uffff${c.mac}` : `${vendorOf(c.mac) || '\ufffe'} ${c.mac}`).toLowerCase(), first: c.first, snr: c.snr,
-  busy: Object.values(c.frames).reduce((a, b) => a + b, 0), tags: [c.bssid ? 'on' : '', c.probes.length ? 'probe' : '', c.random ? 'rand' : ''] });
-const panRow = (p: ZbPan): WlRow => ({ key: p.key, name: p.pan >= 0 ? hex4(p.pan) : `\uffff${p.key}`, first: p.first, snr: p.snr, busy: p.frames, tags: [stackTag(p).toLowerCase()] });
+/** rank: the notable category's priority (0 when ordinary): notable cards ride at the top under every sort. */
+interface WlRow { key: string; name: string; first: number; snr: number; busy: number; tags: string[]; rank: number }
+const rankOf = (h: DevHit | null) => h ? DEV_CAT[h.cat].priority : 0;
+const netRow = (n: WifiNet): WlRow => { const h = netNotable(n); return { key: n.bssid, name: n.ssid ? n.ssid.toLowerCase() : `\uffff${n.bssid}`, first: n.first, snr: n.snr, busy: n.beacons + n.probeResps + n.data,
+  tags: [h ? 'notable' : '', n.ssid ? 'named' : 'hidden', n.security === 'Open' ? 'open' : '', n.wps && (n.wps.manufacturer || n.wps.model || n.wps.serial) ? 'wps' : ''], rank: rankOf(h) }; };
+const cliRow = (c: WifiClient): WlRow => { const h = cliNotable(c); return { key: c.mac, name: (c.random ? `\uffff${c.mac}` : `${vendorOf(c.mac) || '\ufffe'} ${c.mac}`).toLowerCase(), first: c.first, snr: c.snr,
+  busy: Object.values(c.frames).reduce((a, b) => a + b, 0), tags: [h ? 'notable' : '', c.bssid ? 'on' : '', c.probes.length ? 'probe' : '', c.random ? 'rand' : ''], rank: rankOf(h) }; };
+const panRow = (p: ZbPan): WlRow => ({ key: p.key, name: p.pan >= 0 ? hex4(p.pan) : `\uffff${p.key}`, first: p.first, snr: p.snr, busy: p.frames, tags: [stackTag(p).toLowerCase()], rank: 0 });
 const num = (v: number) => Number.isFinite(v) ? v : -1e9;
 const cmp: Record<WlSort, (a: WlRow, b: WlRow) => number> = {
   new: (a, b) => b.first - a.first || (a.key < b.key ? -1 : 1),
@@ -177,7 +202,8 @@ const ranks: Record<WlList, { sort: WlSort | ''; at: number; rank: Map<string, n
 };
 /**
  * The cards to show, filtered and in order, with how many each filter holds. NEWEST and A-Z never reorder what is
- * already there; SIGNAL and BUSIEST hold their order for WL_RESORT_MS, newcomers after the rest.
+ * already there; SIGNAL and BUSIEST hold their order for WL_RESORT_MS, newcomers after the rest. Notable cards come
+ * first under every sort, strongest category first.
  */
 export function wlArrange<T>(list: WlList, items: T[], sort: WlSort, filter: string, now: number): { shown: T[]; counts: Record<string, number> } {
   const rowOf = (list === 'nets' ? netRow : list === 'clients' ? cliRow : panRow) as (x: T) => WlRow;
@@ -192,8 +218,8 @@ export function wlArrange<T>(list: WlList, items: T[], sort: WlSort, filter: str
       held.rank = new Map([...rows].sort((a, b) => c(a.r, b.r)).map(({ r }, i) => [r.key, i]));
     }
     const rk = (k: string) => held.rank.get(k) ?? Infinity;
-    kept.sort((a, b) => rk(a.r.key) - rk(b.r.key) || cmp.new(a.r, b.r));
-  } else { held.sort = sort; kept.sort((a, b) => c(a.r, b.r)); }
+    kept.sort((a, b) => b.r.rank - a.r.rank || rk(a.r.key) - rk(b.r.key) || cmp.new(a.r, b.r));
+  } else { held.sort = sort; kept.sort((a, b) => b.r.rank - a.r.rank || c(a.r, b.r)); }
   return { shown: kept.map(({ x }) => x), counts };
 }
 /** Forget a held order (after CLEAR). */

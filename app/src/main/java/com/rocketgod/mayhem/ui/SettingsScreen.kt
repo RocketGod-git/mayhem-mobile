@@ -187,6 +187,9 @@ fun SettingsScreen(accent: Color) {
         MayhemApp.ADSB -> listOf(
             SRow("notable alerts banner chime emergency military police medevac special vip reach squawk") { NotableAlertsRow() },
         )
+        MayhemApp.BTLE, MayhemApp.WLAN -> listOf(
+            SRow("notable alerts banner chime surveillance flock alpr body cam drone tracker flipper intercept cctv fleet radio") { DevAlertsRow() },
+        )
         else -> emptyList()
     }
     // The radio's own settings live in the RADIO panel; its heading here opens it, and a search for gain lands on it.

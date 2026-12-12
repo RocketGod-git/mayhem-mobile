@@ -33,12 +33,13 @@ object Wlan {
     val sweep: StateFlow<Boolean> = _sweep.asStateFlow()
 
     private var ctx: Context? = null
-    fun init(c: Context) { ctx = c.applicationContext }
+    fun init(c: Context) { ctx = c.applicationContext; com.rocketgod.mayhem.core.DeviceId.load(c) }
 
     fun open() {
         census.centerOf = { SdrEngine.freqHz.value.toDouble() }
         SdrEngine.configure(SdrEngine.Mode.NONE, STOPS[_stop.value].hz, RATE, 32, 32, false, census)
         loadOui()
+        ctx?.let { com.rocketgod.mayhem.core.DeviceId.load(it) }
     }
 
     fun go(i: Int) { val k = ((i % STOPS.size) + STOPS.size) % STOPS.size; _stop.value = k; SdrEngine.tune(STOPS[k].hz) }
@@ -85,6 +86,11 @@ object Wlan {
         }
         synchronized(oui) { oui.putAll(m) }
     }
+
+    /** A network's notable identity: its SSID and BSSID ([com.rocketgod.mayhem.core.DeviceId]); null when ordinary. */
+    fun notableOf(n: WifiNet): com.rocketgod.mayhem.core.DevHit? = com.rocketgod.mayhem.core.DeviceId.match(n.ssid.ifEmpty { null }, n.bssid, null)
+    /** A client's notable identity, from its MAC alone (a randomized one never matches). */
+    fun notableOf(c: WifiClient): com.rocketgod.mayhem.core.DevHit? = com.rocketgod.mayhem.core.DeviceId.match(null, c.mac, null)
 
     /** The company behind a MAC address, "" when it is randomized or unknown. */
     fun vendorOf(mac: String): String {

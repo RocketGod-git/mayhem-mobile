@@ -1,5 +1,7 @@
 package com.rocketgod.mayhem.core.apps
 
+import com.rocketgod.mayhem.core.DevHit
+import com.rocketgod.mayhem.core.DeviceId
 import com.rocketgod.mayhem.core.Units
 import java.util.Locale
 import kotlin.math.PI
@@ -19,6 +21,8 @@ import kotlin.math.sqrt
  * tracker services, Eddystone, Fast Pair, the GAP appearance, and last of all the name); BleTracker keeps one device
  * per address with its signal history, packet count and raw advertisements, and raises a tracker alert when a
  * tracker-type device stays with you for 20 minutes or is still there after you have moved.
+ *
+ * The maker comes from the full Bluetooth SIG company list and the notable flag from [DeviceId] (once its table is in).
  *
  * Twin ports: web/src/ble.ts and core/apps/BleDevices.swift (same names, same constants).
  */
@@ -41,6 +45,8 @@ data class BleAdv(
     /** Company identifier of the manufacturer-specific data (-1 when none) and the bytes after it. */
     var mfr: Int = -1, var mfrData: List<Int> = emptyList(),
     val uuids16: MutableList<Int> = mutableListOf(), val svc: MutableList<BleSvcData> = mutableListOf(),
+    /** 128-bit service UUIDs, canonical lowercase. */
+    val uuids128: MutableList<String> = mutableListOf(),
     /** TX power level in dBm (null when not sent). */
     var txPower: Int? = null,
     /** GAP appearance (-1 when not sent). */
@@ -78,6 +84,7 @@ fun parseAdv(pdu: IntArray, db: Double, ch: Int): BleAdv? {
         when (ad) {
             0x01 -> if (dl >= 1) a.flags = d[0]
             0x02, 0x03 -> { var i = 0; while (i + 1 < dl) { a.uuids16.add(d[i] or (d[i + 1] shl 8)); i += 2 } }
+            0x06, 0x07 -> { var i = 0; while (i + 15 < dl) { a.uuids128.add(uuid128(d.subList(i, i + 16))); i += 16 } }
             0x08, 0x09 -> a.name = String(d.filter { it in 0x20 until 0x7F }.map { it.toChar() }.toCharArray())
             0x0A -> if (dl >= 1) a.txPower = d[0].toByte().toInt()
             0x16 -> if (dl >= 2) a.svc.add(BleSvcData(d[0] or (d[1] shl 8), d.drop(2)))
@@ -92,7 +99,13 @@ fun parseAdv(pdu: IntArray, db: Double, ch: Int): BleAdv? {
 /** The same, for the bytes the decoder hands over. */
 fun parseAdv(pdu: ByteArray, db: Double, ch: Int): BleAdv? = parseAdv(IntArray(pdu.size) { pdu[it].toInt() and 0xFF }, db, ch)
 
-/** Bluetooth SIG company identifiers seen most often in the wild. */
+/** A 128-bit UUID sent least significant byte first, as "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx". */
+private fun uuid128(b: List<Int>): String {
+    val h = b.asReversed().joinToString("") { "%02x".format(Locale.ROOT, it and 0xFF) }
+    return "${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}"
+}
+
+/** Short names for the Bluetooth SIG company identifiers seen most often in the wild (the full list answers the rest). */
 private val COMPANIES: List<Pair<Int, String>> = listOf(
     0x0000 to "Ericsson", 0x0002 to "Intel", 0x0006 to "Microsoft", 0x000A to "Qualcomm", 0x000D to "Texas Instruments",
     0x000F to "Broadcom", 0x001D to "Qualcomm", 0x0046 to "MediaTek", 0x004C to "Apple", 0x0057 to "Harman",
@@ -102,10 +115,10 @@ private val COMPANIES: List<Pair<Int, String>> = listOf(
     0x0499 to "Ruuvi", 0x05A7 to "Sonos",
 )
 
-/** The maker for a company identifier ("" when unknown). */
+/** The maker for a company identifier: a short name, else its name in the full SIG list ("" when unknown). */
 fun companyName(id: Int): String {
     for ((k, v) in COMPANIES) if (k == id) return v
-    return ""
+    return DeviceId.sigCompany(id)
 }
 
 /** Service UUIDs that name their maker on their own. */
@@ -176,6 +189,8 @@ fun classify(a: BleAdv): BleClass {
     val extra = mutableListOf<BleField>()
     var maker = if (a.mfr >= 0) companyName(a.mfr) else ""
     if (maker.isEmpty()) for (s in a.svc.map { it.uuid } + a.uuids16) { val m = SERVICE_MAKERS.firstOrNull { it.first == s }; if (m != null) { maker = m.second; break } }
+    // a SIG member service names its registered owner
+    if (maker.isEmpty()) for (s in a.svc.map { it.uuid } + a.uuids16) { val m = if (s >= 0xFC00) DeviceId.sigService(s) else ""; if (m.isNotEmpty()) { maker = m; break } }
     fun make(kind: BleKind, why: String) = BleClass(maker, kind, kind in TRACKER_KINDS, why, extra)
     // Apple Continuity: the first byte after the company ID is the message type
     if (a.mfr == 0x004C && a.mfrData.size >= 2) {
@@ -255,6 +270,8 @@ data class BleDevice(
     var movedM: Double,
     /** Why it is flagged ("" when it is not). */
     var alert: String,
+    /** The notable identity ([DeviceId]), kept once found and replaced only by a stronger category; null when ordinary. */
+    var notable: DevHit? = null,
 ) {
     /** A copy whose lists the tracker no longer writes to, for a screen to read while packets keep arriving. */
     fun snapshot(): BleDevice = copy(rssi = rssi.toMutableList(), history = history.toMutableList())
@@ -299,17 +316,28 @@ class BleTracker {
             d.lastPos = pos
             d.movedM = max(d.movedM, distM(first, pos))
         }
+        val n = bleNotable(a, d.name)
+        if (n != null && (d.notable == null || n.cat.priority > d.notable!!.cat.priority)) d.notable = n
         d.fields = advFields(a, c, d)
         d.alert = trackerAlert(d)
         return d
     }
 
-    /** Devices in a steady order (cards do not jump about as packets arrive): the ones with an alert first, then in the
-     *  order they were first heard. */
+    /** Devices in a steady order (cards do not jump about as packets arrive): the ones with an alert first, then the
+     *  notable ones, strongest category first, then in the order they were first heard. */
     fun list(): List<BleDevice> = devices.values.sortedWith(
-        compareByDescending<BleDevice> { if (it.alert.isNotEmpty()) 1 else 0 }.thenBy { it.firstMs }.thenBy { it.mac })
+        compareByDescending<BleDevice> { if (it.alert.isNotEmpty()) 1 else 0 }.thenByDescending { it.notable?.cat?.priority ?: 0 }
+            .thenBy { it.firstMs }.thenBy { it.mac })
 
     fun clear() { devices.clear() }
+}
+
+/** The notable identity from one advertisement ([name]: the device's name so far). The address counts only when it is
+ *  public: a random one is not a registered block. */
+fun bleNotable(a: BleAdv, name: String): DevHit? {
+    val uuids = (a.uuids16 + a.svc.map { it.uuid }).map { "%04x".format(Locale.ROOT, it) } + a.uuids128
+    val apple = if (a.mfr == 0x004C && a.mfrData.isNotEmpty()) a.mfrData[0] else null
+    return DeviceId.match(name.ifEmpty { a.name }.ifEmpty { null }, if (a.random) null else a.mac, if (a.mfr >= 0) a.mfr else null, uuids, apple, true)
 }
 
 /** Every field worth showing for one device. */
@@ -317,6 +345,7 @@ private fun advFields(a: BleAdv, c: BleClass, d: BleDevice): List<BleField> {
     val f = mutableListOf<BleField>()
     f.add(BleField("Address", "${a.mac} · ${if (a.random) "random" else "public"}"))
     if (d.name.isNotEmpty()) f.add(BleField("Name", d.name))
+    d.notable?.let { f.add(BleField("Notable", "${it.readable} · ${it.reason} · ${it.source}")) }
     f.add(BleField("Maker", d.maker.ifEmpty { "unknown" }))
     f.add(BleField("Type", "${kindLabel(d.kind)} · ${d.why}"))
     f.add(BleField("Last PDU", "${a.pduType} · channel ${a.ch}"))
@@ -326,6 +355,7 @@ private fun advFields(a: BleAdv, c: BleClass, d: BleDevice): List<BleField> {
     if (a.appearance >= 0) f.add(BleField("Appearance", "0x${hex4(a.appearance)}"))
     if (a.mfr >= 0) f.add(BleField("Manufacturer data", "0x${hex4(a.mfr)}${companyName(a.mfr).let { if (it.isNotEmpty()) " $it" else "" }} · ${a.mfrData.joinToString(" ") { hex2(it) }}"))
     if (a.uuids16.isNotEmpty()) f.add(BleField("Services", a.uuids16.joinToString(" ") { "0x${hex4(it)}" }))
+    if (a.uuids128.isNotEmpty()) f.add(BleField("128-bit services", a.uuids128.joinToString(" ")))
     for (s in a.svc) f.add(BleField("Service data 0x${hex4(s.uuid)}", s.data.joinToString(" ") { hex2(it) }.ifEmpty { "—" }))
     f.addAll(c.extra)
     f.add(BleField("Packets", d.count.toString()))
