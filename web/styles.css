@@ -4709,3 +4709,4 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 /* an encrypted call's message indicator and privacy header, as the air sent them */
 .fl-call .fl-cmi, .fl-rcall .fl-rmi { font-size: 9px; color: var(--accent2); letter-spacing: 0.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .fl-rcall .fl-rmi { flex: 0 4 auto; }
+.fl-rcall.nosel { cursor: default; }
