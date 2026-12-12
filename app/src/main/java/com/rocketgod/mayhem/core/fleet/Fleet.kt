@@ -772,7 +772,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         ch.p25v.onEs = { es -> p25Sec(c, "LDU2", es.algId, es.keyId, es.mi) }
         ch.p25v.onHdu = { hd -> p25Sec(c, "HDU", hd.algId, hd.keyId, hd.mi) }
         ch.p25.onPdu = { p -> unitData(c, p) }
-        ch.p25v.onLc = { lc -> P25Data.gpsLc(lc, ch.p25v.status(ch.t).source)?.let { unitData(c, it) } }
+        ch.p25v.onLc = { lc -> P25Data.gpsLc(lc, ch.p25v.status(ch.t).source)?.let { unitData(c, it) }; p25MotoAlias(c, 0, MotoAlias.lcw(lc), 1) }
         ch.cw.onText = { t -> cwText(c, t) }
         ch.osw.onOsw = { o, gap -> oswWord(c, ch, o, gap) }
         ch.mpt.onWord = { w -> mptWord(c, ch, w) }
@@ -1316,6 +1316,10 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
                     val s = systems[sys]
                     if (s != null && (t.kind == "update" || t.kind == "grant")) p25Apply(c, t, s, now)
                     text.append(" · ${Tsbks.line(t)}")
+                } else if (x.b == 2) {
+                    val ta = MotoAlias.mac(b)
+                    p25MotoAlias(c, lch, ta, 2)
+                    text.append(if (ta != null) " · MOTOROLA TALKER ALIAS ${if (ta.header) "HEADER" else "BLOCK ${ta.n}"}" else " · ${x.name} ${hx(b.getOrElse(1) { 0 }, 2)}:${hx(b[0], 2)}")
                 } else text.append(" · ${x.name}")
             }
         }
@@ -2052,6 +2056,26 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         if (call.src != 0) { val uk = "${call.sys.ifEmpty { c.sys }}/${call.src}"; unitAlias[uk] = name; units[uk]?.alias = name }
         addLog(LogRow(now(), c.hz, "DMR", "TALKER ALIAS", "TS${slot + 1} · TALKER ALIAS · $name${if (call.src != 0) " · UNIT ${call.src}" else ""}", "", true))
     }
+    /** Motorola P25 talker alias pieces, per carrier and logical channel (MotoAlias.kt). */
+    private val motoAsm = HashMap<String, MotoAliasAssembler>()
+    /**
+     * A piece of a Motorola P25 talker alias (Phase 1 link control or Phase 2 MAC). Once whole and checked, the name
+     * labels the unit it names and the call on that channel when that call is the same unit's (or names no unit yet).
+     */
+    private fun p25MotoAlias(c: Carrier, lane: Int, part: MotoAliasPart?, phase: Int) {
+        if (part == null) return
+        val k = "${c.key}:$lane"
+        if (motoAsm.size > 400 && k !in motoAsm) motoAsm.clear()
+        val ta = motoAsm.getOrPut(k) { MotoAliasAssembler() }.push(part) ?: return
+        val call = calls.at(c.sys, c.hz, lane); val sys = call?.sys?.ifEmpty { null } ?: c.sys; val ukey = "$sys/${ta.unit}"
+        var fresh = unitAlias[ukey] != ta.text
+        unitAlias[ukey] = ta.text
+        units[ukey]?.alias = ta.text
+        if (call != null && (call.src == 0 || call.src == ta.unit) && call.alias != ta.text) { call.alias = ta.text; fresh = true }
+        if (!fresh) return
+        pending = true
+        addLog(LogRow(now(), c.hz, "P25", "TALKER ALIAS", "${if (phase == 2) "PHASE 2 · TS${lane + 1} · " else ""}TALKER ALIAS · ${ta.text} · UNIT ${ta.unit}${if (ta.tg != 0) " · TG ${ta.tg}" else ""}", "", true))
+    }
     /** Packet data being put together, per carrier and slot. */
     private val pdus = HashMap<String, DmrPduAssembler>()
     private fun pduFor(c: Carrier, slot: Int): DmrPduAssembler {
@@ -2648,6 +2672,12 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         p25Frame(c, nac, 7)
         p25Block(c, P25Block(nac, 0, bytes, Codes.crc12Ok(bytes), 0, 0))
     }
+    /** A P25 Phase 1 link control word (9 octets, checked) read on [hz], as the voice decoder hands it on (the tests). */
+    @Synchronized fun feedP25Lc(hz: Long, lc: IntArray) { p25MotoAlias(carrierAt(hz.toDouble()), 0, MotoAlias.lcw(lc), 1) }
+    /** A Phase 2 MAC PDU (octets, CRC checked) on logical channel [lch] of [hz] (the tests). */
+    @Synchronized fun feedP2Mac(hz: Long, lch: Int, bytes: IntArray) {
+        p2Mac(carrierAt(hz.toDouble()), P2Mac(lch, lch, bytes, bytes[0] shr 5, (bytes[0] shr 2) and 7, false))
+    }
     /** One recorded DMR burst's contents heard on [hz]. */
     @Synchronized fun feedDmr(hz: Long, slot: Int, cc: Int, dt: Int, bytes: IntArray) {
         dmrBurst(carrierAt(hz.toDouble()), DmrEvent(Codes.DmrBurst(slot, cc, dt, 0, bytes, 1), IntArray(0)))
@@ -2746,7 +2776,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
         _snap.value = buildSnapshot()
     }
     @Synchronized fun clear() {
-        carriers.clear(); systems.clear(); sites.clear(); units.clear(); anchorsDirty = true; embAsm.clear(); aliases.clear(); unitAlias.clear(); tgs.clear(); grants = ArrayList(); logRows.clear(); logSeen.clear()
+        carriers.clear(); systems.clear(); sites.clear(); units.clear(); anchorsDirty = true; embAsm.clear(); aliases.clear(); motoAsm.clear(); unitAlias.clear(); tgs.clear(); grants = ArrayList(); logRows.clear(); logSeen.clear()
         chans.clear(); bbFir.clear(); blocks = 0; colorNext = 0; calls.clear(); pendingGrants = ArrayList(); nxdnPending = ArrayList(); nxdnCrackBuf.clear(); tea1Slots = ArrayList(); tea1SlotsSys = ""; _tea1Ready.value = 0; adpKs.clear(); oswParsers.clear(); oswLearners.clear(); pdus.clear()
         chanPlans.clear(); edacsMode.clear(); edacsLast.clear(); ppBand.clear()
         post(true)
