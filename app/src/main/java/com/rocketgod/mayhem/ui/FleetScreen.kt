@@ -9,6 +9,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -136,6 +142,7 @@ import com.rocketgod.mayhem.core.fleet.hx
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 /** One color per system, used on the cards, the map, the feed and the frequency list. */
 private val FLEET_COLORS = listOf(0xFF4C8DFF, 0xFFFFAF00, 0xFF3DDC84, 0xFFFF5BD2, 0xFF00D5FF, 0xFFFF7A45, 0xFFB18CFF, 0xFFE8E14A, 0xFFFF5B52, 0xFF52FFB8).map { Color(it) }
@@ -173,7 +180,13 @@ private fun flDur(ms: Long): String { val t = max(0L, Math.round(ms / 1000.0)); 
 /** The talkgroup key the preferences use ("sys/tg", "sys/uN" for a unit). */
 private fun dispatchKey(c: CallRow) = if (c.group) "${c.sys}/${c.tg}" else "${c.sys}/u${c.tg}"
 /** What tapping a call's talkgroup opens. */
-private fun dispatchSel(c: CallRow) = if (c.group) "tg:${dispatchKey(c)}" else "unit:${c.sys}/${c.tg}"
+/** What a tap on a call opens: its talkgroup (or the unit it called); with no talkgroup known, the talking unit, else its
+ *  system. */
+private fun dispatchSel(c: CallRow) = when {
+    c.tg != 0 -> if (c.group) "tg:${dispatchKey(c)}" else "unit:${c.sys}/${c.tg}"
+    c.src != 0 && c.sys.isNotEmpty() -> "unit:${c.sys}/${c.src}"
+    else -> "sys:${c.sys}"
+}
 /** Why a call has no audio, in a few words, or "" when it has some. */
 private fun dispatchAudioNote(c: CallRow, codecs: List<String>): String = when {
     c.encrypted -> "encrypted, no audio"
@@ -229,6 +242,11 @@ fun FleetScreen(accent: Color) {
     var jumpMap by remember { mutableIntStateOf(0) }
     var focusAt by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var keysOpen by remember { mutableStateOf(false) }
+    /** A wide screen's tabs region: its height in dp when dragged (0 = as tall as the waterfall, remembered) and whether it fills the column. */
+    val flPrefs = remember { ctx.getSharedPreferences("mayhem", android.content.Context.MODE_PRIVATE) }
+    var botH by remember { mutableStateOf(flPrefs.getFloat(K_BOT_H, 0f)) }
+    var botFull by remember { mutableStateOf(false) }
+    fun saveBotH(v: Float) { flPrefs.edit().putFloat(K_BOT_H, v).apply() }
     // a key an auto-crack recovered: persist it and show it in the dialog
     val recovered by Apps.fleet.recovered.collectAsState()
     LaunchedEffect(recovered) { recovered?.let { Dispatch.onRecovered(it.first, it.second) } }
@@ -334,7 +352,7 @@ fun FleetScreen(accent: Color) {
     }
 
     @Composable
-    fun switcher(withFull: Boolean, modifier: Modifier = Modifier, actions: Boolean = true, onTab: () -> Unit = {}) {
+    fun switcher(withFull: Boolean, modifier: Modifier = Modifier, actions: Boolean = true, trailing: (@Composable () -> Unit)? = null, onTab: () -> Unit = {}) {
         val counts = listOf("${s?.systems?.size ?: 0}", "${s?.calls?.size ?: 0}", "${pins.size}", "${s?.grants?.size ?: 0}", "${s?.let { liveCarriers(it, now).size } ?: 0}", "${logSnap.total}", "${tiles.size}", "${recRows.size}")
         Row(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.Top) {
             FlSeg(tabs.map { if (it == V_LOG) VIEWS[it] else "${VIEWS[it]} ${counts[it]}" }, tabs.indexOf(view), accent, Modifier.weight(1f)) {
@@ -349,6 +367,7 @@ fun FleetScreen(accent: Color) {
                 IconBox(ClearIcon, "Clear") { Apps.fleet.clear(); Apps.fleetLog.clear(); Dispatch.forget(); held = null; sel = null }
                 if (withFull && !wide) IconBox(FullscreenIcon, "Full screen") { full = true }
             }
+            trailing?.invoke()
         }
     }
 
@@ -573,17 +592,39 @@ fun FleetScreen(accent: Color) {
                 }
                 RecStatus(recStatus)
                 LiveBar(s, now, audioOn, prefs.hold, lock, me, vu, colorOf, acts)
-                Box(Modifier.fillMaxWidth().weight(1f)) {
-                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        val anyOnAir = s?.calls.orEmpty().any { it.onAir && it.kind == "call" }
-                        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(d.dp(12f))).background(Palette.surface.copy(alpha = 0.35f))) {
-                            if (!anyOnAir) Text("no calls on the air", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.align(Alignment.Center))
-                            else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(d.dp(6f))) {
-                                if (s != null) OnAirStack(s, now, 12, audioOn, following?.key, me, vu, prefs, lock, colorOf, acts, Modifier.fillMaxWidth().animateContentSize())
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                    // the tabs region: as tall as the waterfall, or dragged taller by the bar over it (110 dp at least,
+                    // 90 dp kept for the calls), or the whole column with the full-height button
+                    val colH = maxHeight.value
+                    val bottomH = (if (botH > 0f) botH else d.dp(flBottom).value).coerceAtMost(colH - 90f).coerceAtLeast(min(110f, colH))
+                    Column(Modifier.fillMaxSize()) {
+                        if (!botFull) {
+                            val anyOnAir = s?.calls.orEmpty().any { it.onAir && it.kind == "call" }
+                            val ended = remember(s) { s?.let { DispatchView.endedCalls(it.calls) } ?: emptyList() }
+                            val recs = remember(recRows) { DispatchRecs.byCall(recRows) }
+                            Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(d.dp(12f))).background(Palette.surface.copy(alpha = 0.35f))) {
+                                if (!anyOnAir && ended.isEmpty()) Text("no calls on the air", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.align(Alignment.Center))
+                                // the calls on the air, then every call that ended, one line each, newest first, in one scroll
+                                else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(d.dp(6f))) {
+                                    item(key = "air") {
+                                        if (!anyOnAir) Text("no calls on the air", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth().padding(top = d.dp(4f)))
+                                        else if (s != null) OnAirStack(s, now, 12, audioOn, following?.key, me, vu, prefs, lock, colorOf, acts, Modifier.fillMaxWidth().animateContentSize())
+                                    }
+                                    if (ended.isNotEmpty()) {
+                                        item(key = "ended:head") { EndedHead(ended.size) }
+                                        items(ended, key = { "ended:${it.key}" }) { c -> EndedLine(c, recs[DispatchRecs.matchKey(c)], if (c.sys.isNotEmpty()) colorOf(c.sys) else Palette.muted, acts) }
+                                    }
+                                }
                             }
+                            // the bar between the calls and the tabs: drag it up to give the tabs more room, double-tap to put it back
+                            SplitBar(accent, onDrag = { dy -> botH = ((if (botH > 0f) botH else bottomH) - dy).coerceAtMost(colH - 90f).coerceAtLeast(min(110f, colH)) },
+                                onDragEnd = { saveBotH(botH) }, onReset = { botH = 0f; saveBotH(0f) })
                         }
-                        Column(Modifier.fillMaxWidth().height(d.dp(flBottom)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                            switcher(true, Modifier.fillMaxWidth(), actions = false)
+                        Column((if (botFull) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(bottomH.dp)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                            switcher(true, Modifier.fillMaxWidth(), actions = false, trailing = {
+                                IconBox(if (botFull) FullscreenExitIcon else FullscreenIcon, if (botFull) "back to the calls" else "tabs full height") { botFull = !botFull }
+                            })
                             LaunchedEffect(view) { list.scrollToItem(0) }
                             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) { wideStage(s, view, tiles, now) }
                         }
@@ -603,6 +644,85 @@ fun FleetScreen(accent: Color) {
 /** A wide screen's waterfall under the map, and the region beside it with the tabs: one height, so the columns line up;
  *  230 dp, 22% of the screen's height, 120 to 230 dp, so the calls keep room. */
 private fun flWideBottom(screenHeightDp: Int) = (screenHeightDp * 0.22f).coerceIn(120f, 230f)
+/** Where the dragged height of a wide screen's tabs region is kept, in dp (0 = as tall as the waterfall). */
+private const val K_BOT_H = "fleet.botH"
+
+/** The bar between the calls and the tabs on a wide screen: a drag moves it ([onDrag] gets the move in dp), a double-tap resets it. */
+@Composable
+private fun SplitBar(accent: Color, onDrag: (Float) -> Unit, onDragEnd: () -> Unit, onReset: () -> Unit) {
+    var dragging by remember { mutableStateOf(false) }
+    val density = LocalDensity.current.density
+    val drag by androidx.compose.runtime.rememberUpdatedState(onDrag)
+    val end by androidx.compose.runtime.rememberUpdatedState(onDragEnd)
+    val reset by androidx.compose.runtime.rememberUpdatedState(onReset)
+    Box(Modifier.fillMaxWidth().height(14.dp)
+        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { reset() }) }
+        .pointerInput(Unit) {
+            detectVerticalDragGestures(onDragStart = { dragging = true }, onDragEnd = { dragging = false; end() }, onDragCancel = { dragging = false; end() }) { ch, dy ->
+                ch.consume(); drag(dy / density)
+            }
+        }
+        .semantics { contentDescription = "resize the tabs, drag, or double-tap to reset" }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(44.dp, 4.dp).background(if (dragging) accent else Palette.line, RoundedCornerShape(2.dp)))
+    }
+}
+
+/** The ENDED header over a wide screen's one-line rows of calls that ended. */
+@Composable
+private fun EndedHead(n: Int) {
+    val d = rememberDims()
+    Row(Modifier.fillMaxWidth().padding(start = d.dp(2f), end = d.dp(2f), top = d.dp(8f), bottom = d.dp(4f)), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
+        Text("ENDED", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(9f), letterSpacing = 1.5.sp)
+        Text("$n · newest first · tap one for details", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.SemiBold, fontSize = d.sp(9f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * A call that ended, one line under the ones on the air on a wide screen: start, protocol, talkgroup or unit, agency,
+ * talker, the MI and privacy header an encrypted call sent, length, then REC ▶ (its recording), ▶ (the audio still in
+ * memory) or its ENC pill. A tap opens its recording when REC kept it, else its talkgroup or unit.
+ */
+@Composable
+private fun EndedLine(c: CallRow, r: RecRow?, col: Color, acts: DispatchActs) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(d.dp(8f))
+    val bar = if (c.emergency) Palette.danger else col
+    Row(Modifier.fillMaxWidth().padding(bottom = d.dp(3f)).height(d.dp(30f)).clip(shape).background(Palette.surface).border(1.dp, Palette.line, shape)
+        .drawBehind { drawRect(bar, size = Size(3.dp.toPx(), size.height)) }
+        .clickable { acts.pick(if (r != null) "rec:${r.id}" else dispatchSel(c)) }.padding(start = d.dp(10f), end = d.dp(8f)),
+        horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
+        Text(flClock(c.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+        FlPill(DispatchView.protoLabel(c.proto, c.tdma), col)
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
+            Text(DispatchView.callWho(c), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(4f, fill = false).widthIn(min = d.dp(40f)))
+            val ag = acts.who.agency(c)?.name.orEmpty()
+            if (ag.isNotEmpty()) Text(ag, color = Palette.accent, fontFamily = Mono, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(3f, fill = false))
+            val who = acts.who.alias(c).ifEmpty { if (c.src != 0) "${c.src}" else "" }
+            if (who.isNotEmpty()) Text("← $who", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(2f, fill = false))
+            val mi = DispatchView.secAir(c)
+            if (mi.isNotEmpty()) Text(mi, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        }
+        Text(flDur(c.endMs - c.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+        when {
+            r != null && r.audioMs > 0 && r.audio.isNotEmpty() -> RecPlayChip { DispatchRec.play(r) }
+            c.audioMs > 0 -> ToggleBox("▶", false, col) { acts.replay(c.key) }
+            c.encrypted -> FlPill(DispatchView.secText(c).replaceFirst("ENCRYPTED", "ENC").ifEmpty { "ENC" }, Palette.accent2)
+        }
+    }
+}
+
+/** REC ▶ with its red dot: plays the call's recording. */
+@Composable
+private fun RecPlayChip(onTap: () -> Unit) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(50)
+    Row(Modifier.clip(shape).border(1.dp, Palette.line, shape).clickable { onTap() }.semantics { contentDescription = "play the recording" }
+        .padding(horizontal = d.dp(8f), vertical = d.dp(2f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
+        Box(Modifier.size(6.dp).background(Palette.danger, CircleShape))
+        Text("REC ▶", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1)
+    }
+}
 
 /** The phone page's sections: the key its rows carry and the header. */
 private val FL_SECTIONS = listOf("map" to "MAP", "tgs" to "TALKGROUPS", "sys" to "SYSTEMS", "calls" to "CALLS", "grants" to "GRANTS", "freqs" to "FREQUENCIES", "log" to "LOG", "rec" to "RECORDED")
@@ -1064,7 +1184,7 @@ private fun OnAirStack(s: FleetSnap, now: Long, max: Int, audioOn: Boolean, foll
         if (locked.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().panel(Palette.accent2.copy(alpha = 0.5f)).padding(d.dp(7f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
             verticalArrangement = Arrangement.spacedBy(d.dp(4f)), itemVerticalAlignment = Alignment.CenterVertically) {
             Text("ENCRYPTED ON THE AIR", color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp)
-            for (c in locked) Text("${acts.who.whoLine(c)} · ${DispatchView.secText(c).removePrefix("ENCRYPTED").removePrefix(" · ").ifEmpty { "encrypted" }}",
+            for (c in locked) Text("${acts.who.whoLine(c)} · ${listOf(DispatchView.secText(c).removePrefix("ENCRYPTED").removePrefix(" · ").ifEmpty { "encrypted" }, DispatchView.secAir(c)).filter { it.isNotEmpty() }.joinToString(" · ")}",
                 color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1,
                 modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, Palette.accent2.copy(alpha = 0.6f), RoundedCornerShape(50)).clickable { acts.pick(dispatchSel(c)) }
                     .padding(horizontal = d.dp(7f), vertical = d.dp(2f)))
@@ -1334,6 +1454,8 @@ private fun CallLine(c: CallRow, now: Long, me: Pair<Double, Double>?, col: Colo
         }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         else if (c.src != 0) Text("← ${c.src}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1)
         Text(flDur((if (c.onAir) now else c.endMs) - c.startMs) + if (c.voiceMs > 0) " · voice %.1f s".format(java.util.Locale.US, c.voiceMs / 1000.0) else "", color = col, fontFamily = Mono, fontSize = d.sp(9.5f))
+        // an encrypted call's message indicator and privacy header, as the air sent them
+        DispatchView.secAir(c).takeIf { it.isNotEmpty() }?.let { Text(it, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         if (c.onAir) FlPill("ON AIR", Palette.ok)
         if (c.emergency) FlPill("EMERG", Palette.danger)
         if (c.encrypted) FlPill(DispatchView.secText(c).replaceFirst("ENCRYPTED", "ENC"), Palette.accent2)

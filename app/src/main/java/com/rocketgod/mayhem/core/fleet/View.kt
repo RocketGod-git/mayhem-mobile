@@ -88,6 +88,13 @@ object DispatchView {
     fun unnamedQuiet(c: CallRow, playing: String): Boolean = !c.encrypted && c.tg == 0 && c.audioMs <= 0 && c.key != playing && !c.emergency
     /** What the now-playing bar names, or null when nothing is heard. */
     fun nowPlaying(calls: List<CallRow>, playing: String): CallRow? = if (playing.isNotEmpty()) calls.firstOrNull { it.key == playing && it.onAir } else null
+    /**
+     * The plain-text crypto fields an encrypted call carried on the air (the P25 message indicator, the DMR privacy
+     * header), for the one-line rows, or "". The algorithm and key ID are in [secText].
+     */
+    fun secAir(c: CallRow): String = if (!c.encrypted) "" else listOf(if (c.mi.isNotEmpty()) "MI ${c.mi.uppercase()}" else "", if (c.pi.isNotEmpty()) "PI ${c.pi.uppercase()}" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+    /** The calls that ended (not CW IDs, not outside the lock), newest end first, at most [max]: a wide screen's ENDED rows. */
+    fun endedCalls(calls: List<CallRow>, max: Int = 100): List<CallRow> = calls.filter { !it.onAir && it.kind == "call" && !it.outside }.sortedByDescending { it.endMs }.take(max)
     /** The talkgroup or unit a call is to, as the cards name it ("NAME · TG 1234" when the talkgroup has a name). */
     fun callWho(c: CallRow): String = if (c.tg == 0) "UNKNOWN TALKGROUP" else if (c.group) TgNames.label(c.sys, c.tg) else "UNIT ${tgText(c.sys, c.tg)}"
     /**

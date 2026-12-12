@@ -58,6 +58,15 @@ object DispatchRecs {
             o.optBoolean("encrypted"), o.optString("audio"), o.optLong("audioMs"), o.optLong("bytes"), o.optString("agency"))
     }
     /** The rows of calls.jsonl, oldest first; lines that do not read are skipped. */
+    /**
+     * What ties a recorded row to the call it was kept from: the system, talkgroup or unit, the talker and the start.
+     * A row's [RecRow.id] is its file name, not the call's key, so a call finds its recording by these.
+     */
+    fun matchKey(sys: String, tg: Int, group: Boolean, unit: Int, startMs: Long): String = "$sys|$tg|$group|$unit|$startMs"
+    fun matchKey(r: RecRow): String = matchKey(r.sys, r.tg, r.group, r.unit, r.startMs)
+    fun matchKey(c: CallRow): String = matchKey(c.sys, c.tg, c.group, c.src, c.startMs)
+    /** The recorded rows by [matchKey], the newest kept when two share one. */
+    fun byCall(rows: List<RecRow>): Map<String, RecRow> { val m = HashMap<String, RecRow>(); for (r in rows) m.putIfAbsent(matchKey(r), r); return m }
     fun parseRows(text: String): List<RecRow> = text.lineSequence().filter { it.isNotBlank() }.mapNotNull { l -> runCatching { fromJson(JSONObject(l)) }.getOrNull() }.toList()
 
     /** calls.csv's columns, in order (the same on every platform). */
