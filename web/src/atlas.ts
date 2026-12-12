@@ -200,7 +200,23 @@ export class Atlas {
     }
     return [...by.values()].filter(p => p.km <= km && p.chans.length).map(p => ({ ...p, chans: p.chans.sort((x, y) => x.hz - y.hz) })).sort((a, b) => a.km - b.km);
   }
+  /**
+   * The airfields within [km] that publish military UHF channels (225 to 400 MHz), nearest first, every row in the band
+   * whatever its type (military fields name them TWR, GND, APP, OPS, PMSV, RDO and more).
+   */
+  uhfAirports(lat: number, lon: number, km = AIRPORT_PICK_KM): Airport[] {
+    const by = new Map<string, Airport>();
+    for (const a of this.air) {
+      if (a.hz < MIL_AIR_LO || a.hz > MIL_AIR_HI) continue;
+      let p = by.get(a.ident);
+      if (!p) { p = { ident: a.ident, name: a.name, lat: a.lat, lon: a.lon, km: kmBetween(lat, lon, a.lat, a.lon), chans: [] }; by.set(a.ident, p); }
+      if (!p.chans.some(c => c.hz === a.hz && c.type === a.type)) p.chans.push({ hz: a.hz, type: a.type, desc: a.desc });
+    }
+    return [...by.values()].filter(p => p.km <= km && p.chans.length).map(p => ({ ...p, chans: p.chans.sort((x, y) => x.hz - y.hz) })).sort((a, b) => a.km - b.km);
+  }
 }
+/** The military aviation UHF range (Hz). */
+export const MIL_AIR_LO = 225_000_000, MIL_AIR_HI = 400_000_000;
 
 /** A grouping decision for Dispatch's systems list: confident enough to put a system under an agency header. */
 export function confident(m: AtlasMatch | undefined): boolean {

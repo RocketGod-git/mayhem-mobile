@@ -54,11 +54,16 @@ import { loadTalkgroups, loadBrandmeisterRepeaters, lookupWanted, lookupWantedId
 import type { CbSnap } from './dsp/cb/engine.js';
 import { CB_CENTER, type CbMode } from './dsp/cb/plan.js';
 import type { AirSnap } from './dsp/airband/engine.js';
-import { AIR_HI, AIR_LO, AIR_SCAN_NARROW, HACKRF_AIR_RATES, RTL_AIR_RATES, airFit, airMhz, airScanLabels, airScanList, airSpanHalf, airTypeName, airWide, uses833 } from './dsp/airband/plan.js';
+import { AIR_DC_HZ, AIR_HI, AIR_LO, AIR_SCAN_NARROW, HACKRF_AIR_RATES, RTL_AIR_RATES, airFit, airMhz, airScanLabels, airScanList, airSpanHalf, airTypeName, airWide, uses833 } from './dsp/airband/plan.js';
 import { HFDL_HACKRF_RATES, HFDL_RTL_RATES, hfdlPlan, hfdlScores, worthRetune, type HfdlActive, type HfdlFit } from './dsp/hfdl/plan.js';
 import { HFDL_ALL_KHZ, hfdlStation, type HfdlStation } from './dsp/hfdl/stations.js';
 import { hfdlWatchHtml, hfdlWatchRows, type HfdlChanState, type HfdlSquitterSeen } from './hfdl-ui.js';
-import { airChipHtml, airHeadHtml, airMissingText, airModeHtml, airNamer, airPickerHtml, airRows, airRowsHtml } from './airband-ui.js';
+import { HFGCS_FREQS, HFGCS_PREF, HF_TOP_HZ, hfInSpan, hfgcsFit, khz, type HfgcsSnap } from './dsp/military/hfgcs.js';
+import { MIL_BANDS, type MilBand } from './dsp/military/engine.js';
+import type { AleSnap } from './dsp/military/ale-rx.js';
+import { MIL_BAND_NAMES, aleCallsHtml, aleHeadText, hfgcsChipsHtml, milBandsHtml, milTxHtml, milWatchHtml, milWhyHtml } from './military-ui.js';
+import { airBandHtml, airChipHtml, airHeadHtml, airMissingText, airModeHtml, airNamer, airPickerHtml, airRows, airRowsHtml, milRows, milScanHtml } from './airband-ui.js';
+import { GUARD_HZ, GUARD_LABEL, MIL_DWELL_MS, MIL_HANG_MS, MIL_HI, MIL_LO, MilScan, milAirportChans, milLabels, milScanList, milWindowChans, milWindowOf, milWindowStep, milWindows } from './dsp/airband/uhf.js';
 import { CB_NAMER, CB_CLAR_MAX, cbBoardHtml, cbCardHtml, cbHeadHtml, cbHeatHtml, cbListenHtml, cbTilesHtml, cbTitle } from './cb-ui.js';
 import type { GmrsSnap } from './dsp/gmrs/engine.js';
 import { GMRS_RATE, MURS_RATE, NARROW_RATE, centerOf as gmrsCenter, type GmrsBand } from './dsp/gmrs/plan.js';
@@ -124,7 +129,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'lookingglass' | 'search' | 'capture' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'lookingglass' | 'search' | 'capture' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -138,6 +143,7 @@ const APPS: AppDef[] = [
   { id: 'airband', title: 'Airband', blurb: 'every tower channel at once', cat: 'Receive' },
   { id: 'uat', title: 'Flight UAT', blurb: 'UAT 978 · weather · small planes', cat: 'Receive' },
   { id: 'acars', title: 'Flight Msgs', blurb: 'ACARS · VDL2 · HFDL', cat: 'Receive' },
+  { id: 'military', title: 'Military', blurb: 'HFGCS · ALE · UHF air', cat: 'Receive' },
   // VDL2 and HFDL have no tile or bar key of their own: they are the 136.975 and HF bands of Flight Messages (see MERGED_INTO)
   { id: 'vdl2', title: 'Flight Msgs', blurb: 'VDL Mode 2 · 136.975 MHz', cat: 'Receive' },
   { id: 'hfdl', title: 'Flight Msgs', blurb: 'HFDL · HF data link', cat: 'Receive' },
@@ -177,7 +183,7 @@ type Family = 'voice' | 'bcast' | 'safety' | 'air' | 'ham' | 'sea' | 'iot' | 'to
 const FAMILY: Record<AppId, Family> = {
   audio: 'voice', cb: 'voice', gmrs: 'voice', prowl: 'voice',
   hd: 'bcast', atsc: 'bcast', cell: 'bcast',
-  fleet: 'safety', pager: 'safety', trains: 'safety',
+  fleet: 'safety', pager: 'safety', trains: 'safety', military: 'safety',
   adsb: 'air', airband: 'air', uat: 'air', acars: 'air', vdl2: 'air', hfdl: 'air',
   ham: 'ham', hamplus: 'ham', aprs: 'ham', js8: 'ham', lora: 'ham',
   ais: 'sea', sat: 'sea', satcom: 'sea', sondes: 'sea',
@@ -430,8 +436,9 @@ function tune(hz: number, hold = false): void {
   // HAM+ measures every channel against the radio's center: it moves with it
   if (state.app === 'hamplus') { hpSend({ cmd: 'spurs', step: hpOwnSpurStep() }); hpSend({ cmd: 'center', hz: state.freq }); }
   if (state.app === 'cb') cbSend({ cmd: 'center', hz: state.freq });
-  if (state.app === 'airband') { airSend({ cmd: 'center', hz: state.freq }); if (!airUi.ap) { airUi.scanCenter = state.freq; airSave(); } }
+  if (state.app === 'airband') { airSend({ cmd: 'center', hz: state.freq }); if (airUi.band === 'uhf') milAirTuned(state.freq); else if (!airUi.ap) { airUi.scanCenter = state.freq; airSave(); } }
   if (state.app === 'gmrs') gmrsSend({ cmd: 'center', hz: state.freq });
+  if (state.app === 'military') milTuned(state.freq);
   // A tap on the launcher waterfall holds the channel inside the span so the view does not jerk out from under
   // the finger that just picked something (`hold`). Explicit tuning — the dial, the keypad, the step keys — is
   // free to go anywhere the radio reaches: the view follows it, so you are never walled inside the band you
@@ -1185,6 +1192,7 @@ function open(app: AppId | null): void {
     case 'hamplus': hpOpen(); break;
     case 'cb': cbOpen(); break;
     case 'airband': airOpen(); break;
+    case 'military': milOpen(); break;
     case 'gmrs': gmrsOpen(); break;
     case 'cell': cellOpen(); break;
     case 'atsc': atscOpen(); break;
@@ -1943,6 +1951,7 @@ const EMPTY: Record<string, [string, string, string[]]> = {
   atsc: ['atsc', 'No stations yet', ['AUTO looks at every channel for an ATSC pilot and stays on each station it finds', 'An antenna up high, or outside, hears stations 60+ miles away', 'A HackRF decodes the channels, the guide and a picture of each; an RTL-SDR finds the stations']],
   ham: ['ham', 'Nothing open', ['Every channel in the span is watched; one that opens shows up here with its tone', 'Try 2 m near 146.520, or set the threshold to +6 dB']],
   hamplus: ['hamplus', 'Nothing on the air yet', ['Every channel that keys up shows up here at once, repeaters, simplex and their inputs', 'Each transmission is recorded, so a tap on it later plays it back', 'AUTO looks at 10 m, 6 m, 2 m, 1.25 m and 70 cm and stays where the voice is', 'A HackRF at 8 MHz hears all of 2 m at once']],
+  military: ['military', 'Nothing heard yet', ['HFGCS voice comes and goes: a few transmissions an hour is normal, 8992 and 11175 kHz are on day and night', 'ALE calls are short bursts heard anywhere in the HF span, leave it running', 'HF needs an antenna outside, a long wire does well', 'MIL AIR UHF steps through 225 to 400 MHz and lists every channel heard, 243.000 is GUARD']],
   airband: ['airband', 'No airport channels yet', ['A HackRF watches the whole band and names each channel for the nearest airport that uses it, a narrower radio opens on the nearest airport once the location is on', 'Every voice channel in the span is heard at once, the newest talker a little louder', 'A long press on a channel plays it alone, MUTE leaves it out', 'An RTL-SDR at 2.4 MS/s hears about 2 MHz of the band, a HackRF up to 17 MHz']],
   cb: ['cb', 'Nothing on the air yet', ['All 40 channels are heard at once, each in its own mode', 'A channel opens on a voice, so a steady carrier from a charger or a computer stays shut', 'Daytime skip brings far stations, and the activity map shows when the band opens', 'A HackRF at 2 MS/s or an RTL-SDR at 2.4 MS/s hears the whole band']],
   gmrs: ['gmrs', 'Nothing on the air yet', ['All 30 FRS and GMRS channels are heard at once: 1 to 22 and the eight repeater inputs, 467.550 to 467.725', 'Each keyup is played, logged and kept with its tone; one through a repeater shows the repeater and both tones', 'Morse IDs are read and their callsigns listed; MDC-1200, FleetSync and other data bursts are flagged', 'A HackRF at 8 MS/s hears all 30; an RTL-SDR hears the 15 channels at 462 MHz (1 to 7 and 15 to 22)']],
@@ -2183,6 +2192,7 @@ function render(app: AppId | null): void {
     case 'hamplus': renderHamPlus(view); break;
     case 'cb': renderCb(view); break;
     case 'airband': renderAirband(view); break;
+    case 'military': renderMilitary(view); break;
     case 'gmrs': renderGmrs(view); break;
     case 'hd': renderHd(view); break;
     case 'cell': renderCell(view); break;
@@ -5833,7 +5843,14 @@ const airUi = {
   scanLabels: new Map<number, string>(),
   scanCenter: 0, solo: '', mute: [] as string[], audioOn: true, gain: 1, pick: false, openRow: '',
   timer: 0, drawn: 0, pending: 0, hold: false, wired: false, press: 0,
+  /** The band: civil VHF (the default) or military UHF, remembered on the device like Flight Msgs' band. */
+  band: 'vhf' as 'vhf' | 'uhf',
+  /** UHF: the field picked ('' SCAN BAND), its channels and fit, the fields near, the scan's labels, and the scan. */
+  uhfAirport: '', uhfAp: null as AtlasAirport | null, uhfAps: [] as AtlasAirport[], uhfBase: [] as { hz: number; name: string; covered?: boolean }[], uhfMissing: 0,
+  uhfLabels: new Map<number, string>([[GUARD_HZ, GUARD_LABEL]]), uhfScan: null as MilScan | null, uhfWins: [] as number[], uhfRate: 0, stepping: false,
 };
+const AIR_BAND_KEY = 'mm.airband.band', AIR_UHF_KEY = 'mm.airband.uhf';
+try { airUi.band = localStorage.getItem(AIR_BAND_KEY) === 'uhf' ? 'uhf' : 'vhf'; airUi.uhfAirport = localStorage.getItem(AIR_UHF_KEY) ?? ''; } catch { /* storage blocked */ }
 (() => {
   try {
     const v = JSON.parse(localStorage.getItem(AIR_KEY) ?? 'null');
@@ -5850,7 +5867,7 @@ const airPushPrefs = () => airSend({ cmd: 'prefs', prefs: { hold: airUi.solo, mu
 const airPushParams = () => airSend({ cmd: 'params', params: { mode: 'mix', volume: airUi.audioOn ? airUi.gain : 0 } });
 /** The sample rates the radio offers Airband: an RTL-SDR runs at 2.4 MS/s, a HackRF picks the smallest span that fits. */
 const airRates = () => radio?.kind === 'hackrf' ? HACKRF_AIR_RATES.filter(r => radioCan(r)) : RTL_AIR_RATES;
-const airLabel = (hz: number) => { const n = airUi.ap ? airUi.base.find(x => Math.abs(x.hz - hz) < 1_000)?.name : airUi.scanLabels.get(Math.round(hz)); return n ? `${n} ${airMhz(hz)}` : airMhz(hz); };
+const airLabel = (hz: number) => { if (airUi.band === 'uhf') return milAirLabel(hz); const n = airUi.ap ? airUi.base.find(x => Math.abs(x.hz - hz) < 1_000)?.name : airUi.scanLabels.get(Math.round(hz)); return n ? `${n} ${airMhz(hz)}` : airMhz(hz); };
 const AIR_NAMER = airNamer(airLabel);
 /** An airport's voice channels as the rows name them: `KLAX TWR`, one row a frequency. */
 function airChannels(ap: AtlasAirport): { hz: number; name: string }[] {
@@ -5860,6 +5877,7 @@ function airChannels(ap: AtlasAirport): { hz: number; name: string }[] {
 }
 /** Tunes and sets up the receiver for the airport picked (or SCAN BAND). */
 function airApply(): void {
+  if (airUi.band === 'uhf') { milAirApply(); return; }
   const p = atlasPos(), aps = atlasNow && p ? atlasNow.airports(p.lat, p.lon) : [];
   airUi.aps = aps;
   // with the atlas not read yet, the airport last opened (when it is still the one wanted) opens at once, so the span
@@ -5906,6 +5924,7 @@ function airOpen(): void {
 }
 /** The atlas arrived (or changed): the airport list fills and, with none picked by hand, the nearest airport is opened. */
 function airAtlasReady(): void {
+  if (airUi.band === 'uhf') { milAirAtlas(); return; }
   const before = airUi.ap?.ident ?? '';
   const p = atlasPos(); airUi.aps = atlasNow && p ? atlasNow.airports(p.lat, p.lon) : [];
   const wantAp = airTarget(airUi.aps, null), want = wantAp?.ident ?? '';
@@ -5922,6 +5941,7 @@ function airAtlasReady(): void {
   refreshAirband(true);
 }
 function airPickAirport(ident: string): void {
+  if (airUi.band === 'uhf') { airUi.uhfAirport = ident; airUi.pick = false; airUi.snap = null; try { localStorage.setItem(AIR_UHF_KEY, ident); } catch { /* storage blocked */ } airApply(); refreshReadout(); refreshAirband(true); return; }
   airUi.airport = ident; airUi.pick = false; airUi.snap = null; airSave(); airApply(); refreshReadout(); refreshAirband(true);
 }
 function airSolo(key: string): void {
@@ -5930,15 +5950,108 @@ function airSolo(key: string): void {
 function airMute(key: string): void {
   airUi.mute = airUi.mute.includes(key) ? airUi.mute.filter(k => k !== key) : [...airUi.mute, key]; airSave(); airPushPrefs(); refreshAirband(true);
 }
-const AIR_ABOUT = 'Airband hears every aviation voice channel inside the radio\'s span at once. A HackRF, whose span covers most of the band, opens on SCAN BAND: every channel from 118.000 to 136.975 MHz in the span is watched (8.33 kHz channels too where the region uses them), and each one heard is named for the nearest airport that uses it. A narrower radio opens on the nearest airport with known frequencies and fits its tower, ground, approach, departure, ATIS, clearance, CTAF and UNICOM channels into the smallest span that holds them. An airport picked from the AIRPORT list is remembered until SCAN BAND is picked again. Each channel opens on a voice against its own noise floor and is demodulated as AM. MIX plays every open channel with the newest talker a little louder, SOLO plays one. Talking channels float to the top. An RTL-SDR at 2.4 MS/s hears about 2 MHz of the band, a HackRF up to 17 MHz.';
+// ---- Airband's military UHF band: 225 to 400 MHz AM, a field's published channels or the band window by window
+/** UHF: a channel's label, GUARD and the fields' own names, else the frequency. */
+function milAirLabel(hz: number): string {
+  const h = Math.round(hz);
+  const n = airUi.uhfAp ? airUi.uhfBase.find(x => Math.abs(x.hz - hz) < 1_000)?.name ?? (h === GUARD_HZ ? GUARD_LABEL : undefined) : airUi.uhfLabels.get(h);
+  return n ? `${n} ${airMhz(hz)}` : airMhz(hz);
+}
+/** SCAN BAND on UHF runs at the radio's widest Airband rate. */
+const milAirRate = () => { const r = airRates(); return r[r.length - 1] ?? 2_400_000; };
+/** The fields near that publish UHF channels (OurAirports, through the atlas), nearest first. */
+function milAirFields(): AtlasAirport[] { const p = atlasPos(); return atlasNow && p ? atlasNow.uhfAirports(p.lat, p.lon) : []; }
+/** Tunes and sets up the receiver for UHF: the field picked, or SCAN BAND (the window holding GUARD first). */
+function milAirApply(): void {
+  airUi.uhfAps = milAirFields();
+  airUi.uhfLabels = milLabels(airUi.uhfAps);
+  const ap = airUi.uhfAirport ? airUi.uhfAps.find(a => a.ident === airUi.uhfAirport) ?? null : null;
+  airUi.uhfAp = ap;
+  if (ap) {
+    airUi.uhfScan = null;
+    airUi.uhfBase = milAirportChans(ap);
+    const fit = airFit(airUi.uhfBase.map(c => c.hz), airRates());
+    airUi.uhfMissing = fit.missing.length;
+    for (const c of airUi.uhfBase) c.covered = fit.covered.includes(Math.round(c.hz));
+    // GUARD joins the field's channels whenever the span holds it
+    const d = Math.abs(GUARD_HZ - fit.centerHz);
+    if (!airUi.uhfBase.some(c => c.hz === GUARD_HZ) && d <= airSpanHalf(fit.rate) - 12_500 && d >= AIR_DC_HZ) { airUi.uhfBase.push({ hz: GUARD_HZ, name: GUARD_LABEL, covered: true }); airUi.uhfBase.sort((a, b) => a.hz - b.hz); }
+    configure('NONE', fit.centerHz, fit.rate, 32, 40, true, 'airband');
+    airSend({ cmd: 'chans', chans: airUi.uhfBase.filter(c => c.covered).map(c => ({ hz: c.hz, label: c.name })), scan: false, band: 'uhf' });
+    airSend({ cmd: 'center', hz: fit.centerHz });
+  } else {
+    airUi.uhfBase = []; airUi.uhfMissing = 0;
+    const rate = milAirRate(), wins = milWindows(rate), now = Date.now();
+    const idx = airUi.uhfScan && airUi.uhfRate === rate ? airUi.uhfScan.idx : Math.max(0, milWindowOf(GUARD_HZ, rate));
+    airUi.uhfRate = rate; airUi.uhfWins = wins; airUi.uhfScan = new MilScan(wins.length, now, idx);
+    configure('NONE', wins[airUi.uhfScan.idx], rate, 32, 40, true, 'airband');
+    milAirWindow(wins[airUi.uhfScan.idx]);
+  }
+  airPushPrefs(); airPushParams();
+}
+/** The receiver on one window of the band: its channels, named where the data names them. */
+function milAirWindow(center: number): void {
+  airSend({ cmd: 'chans', chans: milWindowChans(center, airUi.uhfRate).map(hz => ({ hz, label: airUi.uhfLabels.get(hz) ?? '' })), scan: true, band: 'uhf' });
+  airSend({ cmd: 'center', hz: center });
+}
+/** The span moved by hand on UHF (the waterfall, the keypad): SCAN BAND pauses there, on every channel in the span. */
+function milAirTuned(hz: number): void {
+  const sc = airUi.uhfScan;
+  if (airUi.stepping || airUi.uhfAp || !sc) return;
+  sc.paused = true; sc.moved(Math.max(0, milWindowOf(hz, airUi.uhfRate)), Date.now());
+  const half = airSpanHalf(airUi.uhfRate) - 4_000;
+  airSend({ cmd: 'chans', chans: milScanList().filter(h => Math.abs(h - hz) <= half && Math.abs(h - hz) >= AIR_DC_HZ).map(h => ({ hz: h, label: airUi.uhfLabels.get(h) ?? '' })), scan: true, band: 'uhf' });
+  airSend({ cmd: 'center', hz });
+  refreshAirband(true);
+}
+/** SCAN BAND on UHF, twice a second: the next window once this one has had its time and nothing in it is on the air. */
+function milAirStep(): void {
+  const sc = airUi.uhfScan;
+  if (airUi.band !== 'uhf' || airUi.uhfAp || !sc) return;
+  const s = airUi.snap, open = !!s && s.chans.some(c => c.open);
+  const to = sc.step(Date.now(), open);
+  if (to !== null) milAirGo(to);
+}
+function milAirGo(idx: number): void {
+  const c = airUi.uhfWins[idx]; if (c === undefined) return;
+  airUi.stepping = true; tune(c); airUi.stepping = false;
+  milAirWindow(c); refreshReadout(); refreshAirband(true);
+}
+/** PAUSE HERE / RESUME SCAN, and NEXT WINDOW. */
+function milAirScanCtl(what: string): void {
+  const sc = airUi.uhfScan; if (!sc) return;
+  if (what === 'pause') { sc.paused = !sc.paused; if (!sc.paused) { sc.moved(sc.idx, Date.now()); milAirGo(sc.idx); } refreshAirband(true); return; }
+  const to = (sc.idx + 1) % sc.n; sc.moved(to, Date.now()); milAirGo(to);
+}
+/** The atlas arrived on UHF: the fields list fills and the labels update in place (nothing is retuned on SCAN BAND). */
+function milAirAtlas(): void {
+  airUi.uhfAps = milAirFields(); airUi.uhfLabels = milLabels(airUi.uhfAps);
+  if (airUi.uhfAirport && airUi.uhfAp?.ident !== airUi.uhfAirport && airUi.uhfAps.some(a => a.ident === airUi.uhfAirport)) { airUi.snap = null; milAirApply(); refreshReadout(); }
+  else if (!airUi.uhfAp) airSend({ cmd: 'labels', chans: [...airUi.uhfLabels].map(([hz, label]) => ({ hz, label })) });
+  refreshAirband(true);
+}
+/** CIVIL VHF or MILITARY UHF: remembered on the device; the receiver moves to the band picked. */
+function airSetBand(b: 'vhf' | 'uhf'): void {
+  if (b === airUi.band) return;
+  airUi.band = b; airUi.snap = null; airUi.pick = false; airUi.openRow = '';
+  try { localStorage.setItem(AIR_BAND_KEY, b); } catch { /* storage blocked */ }
+  airApply(); refreshReadout(); refreshAirband(true);
+}
+/** The rows on screen for the band and mode. */
+function airCurRows() {
+  if (airUi.band !== 'uhf') return airRows(airUi.snap, airUi.base, !airUi.ap);
+  return airUi.uhfAp ? airRows(airUi.snap, airUi.uhfBase, false) : milRows(airUi.snap, airLabel, MIL_LO, MIL_HI);
+}
+const AIR_ABOUT = 'Airband hears every aviation voice channel inside the radio\'s span at once. A HackRF, whose span covers most of the band, opens on SCAN BAND: every channel from 118.000 to 136.975 MHz in the span is watched (8.33 kHz channels too where the region uses them), and each one heard is named for the nearest airport that uses it. A narrower radio opens on the nearest airport with known frequencies and fits its tower, ground, approach, departure, ATIS, clearance, CTAF and UNICOM channels into the smallest span that holds them. An airport picked from the AIRPORT list is remembered until SCAN BAND is picked again. Each channel opens on a voice against its own noise floor and is demodulated as AM. MIX plays every open channel with the newest talker a little louder, SOLO plays one. Talking channels float to the top. An RTL-SDR at 2.4 MS/s hears about 2 MHz of the band, a HackRF up to 17 MHz. MILITARY UHF switches to military aviation, 225.000 to 399.975 MHz AM on 25 kHz channels: SCAN BAND steps the span through the band a window at a time (10 windows on a HackRF, about 86 on an RTL-SDR), staying while a channel is on the air, and lists every channel heard. 243.000 MHz is GUARD, the international military aviation emergency channel. Channels are named only where OurAirports publishes UHF frequencies for a field near you, else they show their frequency. Military aircraft often use encrypted or digital modes that AM does not decode.';
 function renderAirband(view: HTMLElement): void {
   view.innerHTML = `
     <section class="${visCls('airband')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
     <section class="controls">
+      <div class="ctlrow ab-bandrow" id="ab-bandrow"></div>
       <div class="ctlrow ab-top"><span id="ab-chip"></span><div id="ab-modebox" class="ab-modebox"></div></div>
       <div id="ab-picker" hidden></div>
       <div id="ab-live" class="fl-now hp-live"></div>
-      <div id="ab-head" class="hp-head"></div>
+      <div id="ab-head" class="hp-head"></div><div id="ab-scan" hidden></div>
       <div class="ctlrow hp-audio"><button class="chip" id="ab-aud"></button><span class="rl">VOLUME</span><input id="ab-vol" type="range" min="0" max="150" value="${Math.round(airUi.gain * 100)}" aria-label="volume"><span id="ab-volv" class="hp-volv"></span></div>
       <div class="fl-sech">CHANNELS</div><div id="ab-rows"></div><div id="ab-miss" class="ab-miss" hidden></div>
       <div class="fl-sech">LOG</div><div id="ab-log" class="hp-logs"></div>
@@ -5948,11 +6061,13 @@ function renderAirband(view: HTMLElement): void {
   const longPress = 500;
   view.onclick = (e) => {
     const t = e.target as HTMLElement;
+    const bd = t.closest<HTMLElement>('[data-abband]'); if (bd) { airSetBand(bd.dataset.abband === 'uhf' ? 'uhf' : 'vhf'); return; }
+    const scn = t.closest<HTMLElement>('[data-abscan]'); if (scn) { milAirScanCtl(scn.dataset.abscan!); return; }
     if (t.closest('[data-abpick]')) { airUi.pick = !airUi.pick; refreshAirband(true); return; }
     const ap = t.closest<HTMLElement>('[data-abap]'); if (ap) { airPickAirport(ap.dataset.abap ?? ''); return; }
     const md = t.closest<HTMLElement>('[data-abmode]'); if (md) {
       if (md.dataset.abmode === 'mix') { if (airUi.solo) airSolo(airUi.solo); return; }
-      if (!airUi.solo) { const r = airRows(airUi.snap, airUi.base, !airUi.ap).filter(x => x.lastMs || x.open).sort((a, b) => Number(b.open) - Number(a.open) || b.lastMs - a.lastMs)[0] ?? airRows(airUi.snap, airUi.base, !airUi.ap)[0]; if (r) airSolo(r.key); else setStatus('Airband: pick a channel to SOLO', false); }
+      if (!airUi.solo) { const r = airCurRows().filter(x => x.lastMs || x.open).sort((a, b) => Number(b.open) - Number(a.open) || b.lastMs - a.lastMs)[0] ?? airCurRows()[0]; if (r) airSolo(r.key); else setStatus('Airband: pick a channel to SOLO', false); }
       return;
     }
     const mu = t.closest<HTMLElement>('[data-abmute]'); if (mu) { airMute(mu.dataset.abmute!); return; }
@@ -5975,7 +6090,7 @@ function renderAirband(view: HTMLElement): void {
   const release = () => { if (!airUi.hold) return; setTimeout(() => { airUi.hold = false; refreshAirband(true); }, 0); };
   if (!airUi.wired) { airUi.wired = true; window.addEventListener('pointerup', release); window.addEventListener('pointercancel', release); }
   clearInterval(airUi.timer);
-  airUi.timer = window.setInterval(() => { if (state.app !== 'airband') { clearInterval(airUi.timer); return; } refreshAirband(); }, 500);
+  airUi.timer = window.setInterval(() => { if (state.app !== 'airband') { clearInterval(airUi.timer); return; } milAirStep(); refreshAirband(); }, 500);
   refreshAirband(true);
 }
 function refreshAirband(force = false): void {
@@ -5983,27 +6098,258 @@ function refreshAirband(force = false): void {
   const now = Date.now();
   if (!force && now - airUi.drawn < 240) { clearTimeout(airUi.pending); airUi.pending = window.setTimeout(() => refreshAirband(true), 250); return; }
   airUi.drawn = now;
-  const s = airUi.snap, scan = !airUi.ap;
+  const uhf = airUi.band === 'uhf', s = airUi.snap, scan = uhf ? !airUi.uhfAp : !airUi.ap;
   const set = (id: string, html: string) => { const el = q<HTMLElement>(`#${id}`); if (el && el.innerHTML !== html) { const top = el.scrollTop; el.innerHTML = html; el.scrollTop = top; } };
-  set('ab-chip', airChipHtml(airUi.ap, airUi.pick));
-  const rows = airRows(s, airUi.base, scan);
+  set('ab-bandrow', airBandHtml(airUi.band));
+  set('ab-chip', airChipHtml(uhf ? airUi.uhfAp : airUi.ap, airUi.pick));
+  const rows = airCurRows();
   const soloRow = rows.find(r => r.key === airUi.solo);
   set('ab-modebox', airModeHtml(airUi.solo, soloRow?.label ?? airLabel(Number(airUi.solo))));
   const pk = q<HTMLElement>('#ab-picker');
-  if (pk) { pk.hidden = !airUi.pick; if (airUi.pick) set('ab-picker', airPickerHtml(airUi.aps, airUi.ap?.ident ?? '', km => U.fmtDist(km), !atlasPos() ? 'Turn on location to list the airports near you' : '')); }
-  set('ab-head', airHeadHtml(s, scan, rows.length));
+  if (pk) { pk.hidden = !airUi.pick; if (airUi.pick) set('ab-picker', uhf
+    ? airPickerHtml(airUi.uhfAps, airUi.uhfAp?.ident ?? '', km => U.fmtDist(km), !atlasPos() ? 'Turn on location to list the airfields near you' : !airUi.uhfAps.length ? 'No airfield within 150 km publishes UHF channels in OurAirports, SCAN BAND names GUARD and shows every other channel by its frequency' : '', 'every channel from 225.000 to 399.975 MHz, the span stepping through the band')
+    : airPickerHtml(airUi.aps, airUi.ap?.ident ?? '', km => U.fmtDist(km), !atlasPos() ? 'Turn on location to list the airports near you' : '')); }
+  set('ab-head', airHeadHtml(s, scan, rows.length, uhf));
+  { const el = q<HTMLElement>('#ab-scan'), sc = airUi.uhfScan, show = uhf && scan && !!sc;
+    if (el) { el.hidden = !show; if (show && sc) { const half = milWindowStep(airUi.uhfRate) / 2, c = s && s.rate ? s.centerHz : airUi.uhfWins[sc.idx] ?? 0, t = Date.now(); set('ab-scan', milScanHtml(sc.idx, sc.n, sc.left(t), sc.paused, c - half, c + half - 25_000, sc.hold > t)); } } }
   const lb = hpLiveHtml(s, now, airUi.audioOn, airUi.solo, '', AIR_NAMER), live = q<HTMLElement>('#ab-live');
   if (live) { live.className = `fl-now hp-live ${lb.cls}`; live.style.setProperty('--sys', lb.col); if (live.innerHTML !== lb.html) live.innerHTML = lb.html; }
   const aud = q<HTMLButtonElement>('#ab-aud'); if (aud) { aud.textContent = airUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', airUi.audioOn); }
   const vv = q('#ab-volv'); if (vv) vv.textContent = `${Math.round(airUi.gain * 100)}%`;
-  set('ab-rows', airRowsHtml(rows, now, airUi.mute, airUi.solo, s?.playing ?? [], airUi.openRow, emptyState('airband', scan ? 'Nothing on the air yet' : undefined)));
-  const miss = q<HTMLElement>('#ab-miss'); if (miss) { const t = airMissingText(airUi.missing); miss.hidden = !t; miss.textContent = t; }
-  set('ab-log', hpLogHtml(s, AIR_NAMER));
+  const empty = uhf ? emptyState('airband', scan ? 'Nothing heard on UHF yet' : 'Nothing on the air yet', [scan ? `The span steps through 225 to 400 MHz, ${airUi.uhfWins.length} ${airUi.uhfWins.length === 1 ? 'window' : 'windows'} on this radio, and lists every channel heard` : 'Every channel this field publishes in the span is heard at once', '243.000 MHz is GUARD, the international military aviation emergency channel', 'Military aircraft use AM on 25 kHz channels, and often encrypted or digital modes that AM does not decode'])
+    : emptyState('airband', scan ? 'Nothing on the air yet' : undefined);
+  set('ab-rows', airRowsHtml(rows, now, airUi.mute, airUi.solo, s?.playing ?? [], airUi.openRow, empty));
+  const miss = q<HTMLElement>('#ab-miss'); if (miss) { const t = airMissingText(uhf ? airUi.uhfMissing : airUi.missing); miss.hidden = !t; miss.textContent = t; }
+  set('ab-log', hpLogHtml(s && { ...s, rows: s.rows.filter(r => uhf ? r.hz >= MIL_LO - 5_000 : r.hz < MIL_LO - 5_000) }, AIR_NAMER));
   { const r = q('#capr'); const t = hpCountText(s); if (r && r.textContent !== t) r.textContent = t; }
   const onAir = s?.stats.onAir ?? 0;
   if (s?.replay.active) setLamp('REPLAYING', 'amber', true);
   else if (onAir) setLamp(`${onAir} ON AIR`, 'ok', true);
   else setLamp('LISTENING', 'amber', true);
+}
+
+// ---- Military: HFGCS voice, ALE and military air UHF, the bands picked watched in turn ------------------------------
+const MIL_KEY = 'mm.military.v1';
+/** On HF the span stays this long before a UHF window gets its turn, and a UHF window [MIL_DWELL_MS]; either stays
+ *  while traffic is on the air there and [MIL_HANG_MS] after. */
+const MIL_HF_DWELL_MS = 20_000;
+const milUi = {
+  on: { hfgcs: true, ale: true, uhf: false } as Record<MilBand, boolean>,
+  /** The HFGCS frequencies picked, and an HF center set by hand (0: the one that fits the picks). */
+  hf: [...HFGCS_FREQS] as number[], hfCenter: 0,
+  audioOn: true, gain: 1, mute: [] as string[],
+  snapHf: null as HfgcsSnap | null, snapAle: null as AleSnap | null, snapUhf: null as AirSnap | null,
+  /** Where the radio is: HF, or a UHF window (its index); until when, held by traffic until when, paused. */
+  cur: '' as 'hf' | 'uhf' | '', uhfIdx: 0, until: 0, hold: 0, paused: false, stepping: false,
+  rate: 0, hfC: 0, watching: [] as number[], uhfWins: [] as number[], uhfLabels: new Map<number, string>([[GUARD_HZ, GUARD_LABEL]]),
+  timer: 0, drawn: 0, pending: 0, hold2: false, wired: false, note: '', noteAt: 0,
+};
+(() => {
+  try {
+    const v = JSON.parse(localStorage.getItem(MIL_KEY) ?? 'null');
+    if (v) {
+      if (v.on && typeof v.on === 'object') for (const b of MIL_BANDS) milUi.on[b] = !!v.on[b];
+      if (Array.isArray(v.hf)) milUi.hf = HFGCS_FREQS.filter(h => v.hf.includes(h));
+      milUi.hfCenter = Number(v.hfCenter) || 0; milUi.audioOn = v.audioOn !== false; milUi.gain = Number(v.gain) || 1;
+      milUi.mute = Array.isArray(v.mute) ? v.mute.filter((x: unknown) => typeof x === 'string') : [];
+    }
+  } catch { /* storage blocked */ }
+})();
+function milSave(): void {
+  try { localStorage.setItem(MIL_KEY, JSON.stringify({ on: milUi.on, hf: milUi.hf, hfCenter: milUi.hfCenter, audioOn: milUi.audioOn, gain: milUi.gain, mute: milUi.mute })); } catch { /* storage full or blocked */ }
+}
+const milSend = (m: Record<string, unknown>) => worker?.postMessage({ type: 'military', ...m });
+const milPushParams = () => milSend({ cmd: 'params', params: { mode: 'mix', volume: milUi.audioOn ? milUi.gain : 0 } });
+const milPushPrefs = () => { for (const eng of ['hf', 'uhf']) milSend({ cmd: 'prefs', eng, prefs: { hold: '', mute: milUi.mute, prio: [] }, labels: {} }); };
+/** The rate the Military app runs at: a HackRF's widest Airband rate (20 MS/s holds every HFGCS frequency), an RTL-SDR 2.4 MS/s. */
+const milRate = () => { const r = airRates(); return r[r.length - 1] ?? 2_400_000; };
+/** Why a band is not on this radio ('' when it is): HF needs a radio that tunes below 24 MHz. */
+function milWhy(b: MilBand): string {
+  if (!radio) return '';
+  const lo = b === 'uhf' ? MIL_LO : HFGCS_FREQS[0];
+  if (canTune(radio.limits, lo)) return '';
+  const range = `outside this radio's ${(radio.limits.minHz / 1e6).toFixed(0)}–${(radio.limits.maxHz / 1e6).toFixed(0)} MHz`;
+  return b !== 'uhf' && radio.kind === 'rtlsdr' && radio.caps.directSampling ? `${range}, turn on Direct sampling in the radio settings to reach HF` : range;
+}
+const milWhyAll = (): Record<MilBand, string> => ({ hfgcs: milWhy('hfgcs'), ale: milWhy('ale'), uhf: milWhy('uhf') });
+const milHfOn = () => (milUi.on.hfgcs && !milWhy('hfgcs')) || (milUi.on.ale && !milWhy('ale'));
+const milUhfOn = () => milUi.on.uhf && !milWhy('uhf');
+/** HFGCS labels its channels by frequency, UHF by GUARD and the fields near that publish theirs. */
+const milLabel = (hz: number) => hz < HF_TOP_HZ ? `HFGCS ${khz(hz)} kHz` : (() => { const n = milUi.uhfLabels.get(Math.round(hz)); return n ? `${n} ${airMhz(hz)}` : airMhz(hz); })();
+const MIL_NAMER = airNamer(milLabel);
+/** The HF span: the HFGCS picks fitted at the app's rate (or the center set by hand), and which picks it holds. */
+function milHfPlan(): { centerHz: number; watching: number[] } {
+  const rate = milUi.rate, picks = milUi.hf.length ? milUi.hf : HFGCS_PREF.slice(0, 1);
+  const centerHz = milUi.hfCenter || hfgcsFit(picks, [rate]).centerHz;
+  return { centerHz, watching: milUi.on.hfgcs ? hfInSpan(milUi.hf, centerHz, rate) : [] };
+}
+function milFields(): AtlasAirport[] { const p = atlasPos(); return atlasNow && p ? atlasNow.uhfAirports(p.lat, p.lon) : []; }
+/** Sets the radio up for the bands picked and starts where it should: HF when picked, else the UHF window holding GUARD. */
+function milApply(): void {
+  milUi.rate = milRate(); milUi.uhfWins = milWindows(milUi.rate);
+  milUi.uhfLabels = milLabels(milFields());
+  milSend({ cmd: 'bands', on: { hfgcs: milUi.on.hfgcs && !milWhy('hfgcs'), ale: milUi.on.ale && !milWhy('ale'), uhf: milUhfOn() } });
+  if (milUi.uhfIdx >= milUi.uhfWins.length) milUi.uhfIdx = 0;
+  if (!milUi.uhfIdx) milUi.uhfIdx = Math.max(0, milWindowOf(GUARD_HZ, milUi.rate));
+  const first = milHfOn() ? 'hf' : milUhfOn() ? 'uhf' : '';
+  milUi.cur = '';
+  const hz = first === 'uhf' ? milUi.uhfWins[milUi.uhfIdx] : milHfPlan().centerHz;
+  configure('NONE', hz, milUi.rate, 32, 40, true, 'military');
+  milPushParams(); milPushPrefs();
+  milGo(first);
+}
+/** The radio to HF or to the current UHF window, with that band's channels. */
+function milGo(kind: 'hf' | 'uhf' | ''): void {
+  const now = Date.now();
+  milUi.cur = kind; milUi.hold = 0;
+  milUi.until = now + (kind === 'hf' ? MIL_HF_DWELL_MS : MIL_DWELL_MS);
+  if (!kind) { milUi.watching = []; return; }
+  let hz: number;
+  if (kind === 'hf') {
+    const p = milHfPlan(); hz = p.centerHz; milUi.hfC = hz; milUi.watching = p.watching;
+    milSend({ cmd: 'hfChans', hzs: p.watching });
+  } else {
+    hz = milUi.uhfWins[milUi.uhfIdx];
+    milSend({ cmd: 'uhfChans', chans: milWindowChans(hz, milUi.rate).map(h => ({ hz: h, label: milUi.uhfLabels.get(h) ?? '' })), scan: true });
+  }
+  milUi.stepping = true; tune(hz); milUi.stepping = false;
+  milSend({ cmd: 'center', hz });
+  refreshReadout();
+}
+/** Where to go next: HF and UHF take turns when both are picked; UHF alone steps through its windows. */
+function milNext(): void {
+  const hf = milHfOn(), uhf = milUhfOn();
+  if (milUi.cur === 'hf') { if (uhf) milGo('uhf'); else milGo(hf ? 'hf' : ''); return; }
+  if (milUi.cur === 'uhf') { milUi.uhfIdx = (milUi.uhfIdx + 1) % Math.max(1, milUi.uhfWins.length); milGo(hf ? 'hf' : uhf ? 'uhf' : ''); return; }
+  milGo(hf ? 'hf' : uhf ? 'uhf' : '');
+}
+/** What comes after this, as the screen says it ('' when the radio stays). */
+function milNextName(): string {
+  const hf = milHfOn(), uhf = milUhfOn();
+  if (milUi.cur === 'hf') return uhf ? 'UHF' : '';
+  if (milUi.cur === 'uhf') return hf ? 'HF' : milUi.uhfWins.length > 1 ? 'the next UHF window' : '';
+  return '';
+}
+/** Twice a second: stay while traffic is on the air (and a little after), else move on when this turn is over. */
+function milStep(): void {
+  if (!milUi.cur) return;
+  const now = Date.now();
+  const busy = milUi.cur === 'hf'
+    ? !!milUi.snapHf?.chans.some(c => c.open) || !!milUi.snapAle?.readers.some(r => r.locked)
+    : !!milUi.snapUhf?.chans.some(c => c.open);
+  if (busy) milUi.hold = now + MIL_HANG_MS;
+  if (milUi.paused || !milNextName() || now < milUi.until || now < milUi.hold) return;
+  milNext(); refreshMilitary(true);
+}
+/** The span moved by hand: on HF that center is kept (and the HFGCS picks it holds are watched); on UHF the window there. */
+function milTuned(hz: number): void {
+  if (milUi.stepping || !milUi.cur) return;
+  if (hz < HF_TOP_HZ) {
+    milUi.hfCenter = hz; milSave();
+    const p = milHfPlan(); milUi.hfC = hz; milUi.watching = p.watching;
+    milSend({ cmd: 'hfChans', hzs: p.watching }); milSend({ cmd: 'center', hz });
+    if (milUi.cur !== 'hf') { milUi.cur = 'hf'; milUi.until = Date.now() + MIL_HF_DWELL_MS; }
+  } else {
+    const i = milWindowOf(hz, milUi.rate); if (i < 0) return;
+    milUi.uhfIdx = i; milUi.paused = true; milGo('uhf');
+  }
+  refreshMilitary(true);
+}
+function milOpen(): void {
+  milUi.snapHf = null; milUi.snapAle = null; milUi.snapUhf = null; milUi.paused = false;
+  requestGeo();
+  milApply();
+  if (milUi.audioOn) void ensureAudio();
+  void atlasEnsure().then(() => { if (state.app === 'military') { milUi.uhfLabels = milLabels(milFields()); if (milUi.cur === 'uhf') milSend({ cmd: 'uhfLabels', chans: [...milUi.uhfLabels].map(([hz, label]) => ({ hz, label })) }); refreshMilitary(true); } });
+}
+/** A band chip: toggles in or out; at least one stays picked. */
+function milSetBand(b: MilBand): void {
+  if (milWhy(b)) { setStatus(`${MIL_BAND_NAMES[b]}, ${milWhy(b)}`, true); return; }
+  const next = { ...milUi.on, [b]: !milUi.on[b] };
+  if (!MIL_BANDS.some(x => next[x] && !milWhy(x))) return;
+  milUi.on = next; milSave(); milUi.paused = false; milApply(); refreshMilitary(true);
+}
+/** An HFGCS frequency chip: in or out of the picks; the HF span refits to them (a center set by hand is let go). */
+function milSetHf(hz: number): void {
+  milUi.hf = milUi.hf.includes(hz) ? milUi.hf.filter(h => h !== hz) : HFGCS_FREQS.filter(h => h === hz || milUi.hf.includes(h));
+  milUi.hfCenter = 0; milSave();
+  if (milUi.cur === 'hf') milGo('hf');
+  refreshMilitary(true);
+}
+const MIL_ABOUT = 'Military follows the bands picked together. HFGCS VOICE is the US Air Force High Frequency Global Communications System, heard worldwide on upper sideband at 4724, 6712, 6739, 8992, 11175, 13200 and 15016 kHz: every picked frequency inside the span is heard at once, each opening on a voice and closing when it ends, and every transmission is kept to play back. A HackRF at 20 MS/s holds all of them, a narrower radio the ones that fit, 8992 and 11175 first as they are on day and night. ALE reads MIL-STD-188-141 2G calls (8 tones, 125 baud) anywhere in the HF span, on any channel, and lists who called whom, on what frequency and when; words that are protected or too damaged to read are counted and labeled, not hidden. MIL AIR UHF is Airband\'s military band, 225.000 to 399.975 MHz AM, stepping through it a window at a time, with 243.000 MHz as GUARD. With HF and UHF both picked the radio takes turns, staying while anything is on the air. HF needs a radio that tunes below 24 MHz, a HackRF, or an RTL-SDR with direct sampling or an HF upconverter.';
+function renderMilitary(view: HTMLElement): void {
+  view.innerHTML = `
+    <section class="${visCls('military')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
+    <section class="controls">
+      <div id="ml-bands"></div><div id="ml-why"></div>
+      <div id="ml-watch"></div>
+      <div id="ml-live" class="fl-now hp-live"></div>
+      <div class="ctlrow hp-audio"><button class="chip" id="ml-aud"></button><span class="rl">VOLUME</span><input id="ml-vol" type="range" min="0" max="150" value="${Math.round(milUi.gain * 100)}" aria-label="volume"><span id="ml-volv" class="hp-volv"></span></div>
+      <div id="ml-sec-hfgcs"><div class="fl-sech">HFGCS VOICE</div><div id="ml-hfc"></div><div id="ml-hfrows"></div><div class="fl-sech">HFGCS TRANSMISSIONS</div><div id="ml-hftx"></div></div>
+      <div id="ml-sec-ale"><div class="fl-sech">ALE CALLS</div><div id="ml-alehead" class="hp-cost"></div><div id="ml-ale"></div></div>
+      <div id="ml-sec-uhf"><div class="fl-sech">MIL AIR UHF</div><div id="ml-uhfrows"></div><div class="fl-sech">UHF TRANSMISSIONS</div><div id="ml-uhftx"></div></div>
+      <div class="note about">${esc(MIL_ABOUT)}</div>
+    </section>`;
+  scope = attach(tunableScope('scope', 80, 70));
+  view.onclick = (e) => {
+    const t = e.target as HTMLElement;
+    const b = t.closest<HTMLElement>('[data-mlband]'); if (b) { milSetBand(b.dataset.mlband as MilBand); return; }
+    const h = t.closest<HTMLElement>('[data-mlhf]'); if (h) { milSetHf(Number(h.dataset.mlhf)); return; }
+    if (t.closest('[data-mlpause]')) { milUi.paused = !milUi.paused; if (!milUi.paused) milUi.until = Date.now() + MIL_DWELL_MS; refreshMilitary(true); return; }
+    if (t.closest('[data-mlnext]')) { milNext(); refreshMilitary(true); return; }
+    const mu = t.closest<HTMLElement>('[data-abmute]'); if (mu) { const k = mu.dataset.abmute!; milUi.mute = milUi.mute.includes(k) ? milUi.mute.filter(x => x !== k) : [...milUi.mute, k]; milSave(); milPushPrefs(); refreshMilitary(true); return; }
+    const pl = t.closest<HTMLElement>('[data-mlplay]'); if (pl) { void ensureAudio(); milSend({ cmd: 'replay', eng: pl.dataset.mleng, ids: [Number(pl.dataset.mlplay)], label: pl.dataset.mllabel ?? '', kind: 'tx' }); return; }
+    if (t.closest('[data-hpstop]')) { milSend({ cmd: 'stop' }); return; }
+  };
+  view.onpointerdown = () => { milUi.hold2 = true; };
+  const release = () => { if (!milUi.hold2) return; setTimeout(() => { milUi.hold2 = false; refreshMilitary(true); }, 0); };
+  if (!milUi.wired) { milUi.wired = true; window.addEventListener('pointerup', release); window.addEventListener('pointercancel', release); }
+  $('ml-aud').onclick = () => { milUi.audioOn = !milUi.audioOn; milSave(); milPushParams(); if (milUi.audioOn) void ensureAudio(); refreshMilitary(true); };
+  $('ml-vol').oninput = (e) => { milUi.gain = Number((e.target as HTMLInputElement).value) / 100; milSave(); milPushParams(); refreshMilitary(true); };
+  clearInterval(milUi.timer);
+  milUi.timer = window.setInterval(() => { if (state.app !== 'military') { clearInterval(milUi.timer); return; } milStep(); refreshMilitary(); }, 500);
+  refreshMilitary(true);
+}
+function refreshMilitary(force = false): void {
+  if (state.app !== 'military' || milUi.hold2) return;
+  const now = Date.now();
+  if (!force && now - milUi.drawn < 240) { clearTimeout(milUi.pending); milUi.pending = window.setTimeout(() => refreshMilitary(true), 250); return; }
+  milUi.drawn = now;
+  const set = (id: string, html: string) => { const el = q<HTMLElement>(`#${id}`); if (el && el.innerHTML !== html) { const top = el.scrollTop; el.innerHTML = html; el.scrollTop = top; } };
+  const why = milWhyAll(), onHf = milUi.cur === 'hf';
+  set('ml-bands', milBandsHtml(milUi.on, why));
+  set('ml-why', milWhyHtml(why));
+  const half = (milUi.rate ? airSpanHalf(milUi.rate) : 0), c = milUi.cur === 'hf' ? milUi.hfC : milUi.uhfWins[milUi.uhfIdx] ?? 0, wh = milUi.cur === 'uhf' ? milWindowStep(milUi.rate) / 2 : half;
+  set('ml-watch', milWatchHtml({ kind: milUi.cur, lo: c - wh, hi: c + wh, next: milNextName(), left: Math.max(0, Math.ceil((milUi.until - now) / 1000)), held: milUi.hold > now, paused: milUi.paused }));
+  // the live bar: what is on the air in the band the radio is on
+  const live = milUi.cur === 'uhf' ? milUi.snapUhf : milUi.snapHf;
+  const lb = hpLiveHtml(live, now, milUi.audioOn, '', milUi.note && now - milUi.noteAt < 4_000 ? milUi.note : '', MIL_NAMER), lv = q<HTMLElement>('#ml-live');
+  if (lv) { lv.className = `fl-now hp-live ${lb.cls}`; lv.style.setProperty('--sys', lb.col); if (lv.innerHTML !== lb.html) lv.innerHTML = lb.html; }
+  const aud = q<HTMLButtonElement>('#ml-aud'); if (aud) { aud.textContent = milUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', milUi.audioOn); }
+  const vv = q('#ml-volv'); if (vv) vv.textContent = `${Math.round(milUi.gain * 100)}%`;
+  const show = (id: string, on: boolean) => { const el = q<HTMLElement>(`#${id}`); if (el) el.hidden = !on; };
+  const hfOk = milUi.on.hfgcs && !why.hfgcs, aleOk = milUi.on.ale && !why.ale, uhfOk = milUi.on.uhf && !why.uhf;
+  show('ml-sec-hfgcs', hfOk); show('ml-sec-ale', aleOk); show('ml-sec-uhf', uhfOk);
+  if (hfOk) {
+    set('ml-hfc', hfgcsChipsHtml(milUi.hf, milHfPlan().watching, onHf));
+    const rows = airRows(milUi.snapHf as unknown as AirSnap | null, milHfPlan().watching.map(hz => ({ hz, name: 'HFGCS' })), false).map(r => ({ ...r, name: 'HFGCS', label: milLabel(r.hz) }));
+    set('ml-hfrows', airRowsHtml(rows, now, milUi.mute, '', milUi.snapHf?.playing ?? [], '', '<div class="fl-dim">no HFGCS frequency in this span</div>'));
+    set('ml-hftx', milTxHtml(milUi.snapHf, 'hf', milLabel, 'every HFGCS transmission heard is kept here with its time, frequency and length, a tap on PLAY plays it'));
+  }
+  if (aleOk) {
+    set('ml-alehead', esc(onHf ? aleHeadText(milUi.snapAle) : 'ALE is read while the span is on HF'));
+    set('ml-ale', aleCallsHtml(milUi.snapAle, 'ALE calls heard anywhere in the HF span show here, who called whom, the frequency and the time'));
+  }
+  if (uhfOk) {
+    const rows = milRows(milUi.snapUhf, milLabel, MIL_LO, MIL_HI);
+    set('ml-uhfrows', airRowsHtml(rows, now, milUi.mute, '', milUi.snapUhf?.playing ?? [], '', `<div class="fl-dim">${esc(`nothing heard on UHF yet, the span steps through 225 to 400 MHz in ${milUi.uhfWins.length} ${milUi.uhfWins.length === 1 ? 'window' : 'windows'} on this radio, 243.000 is GUARD`)}</div>`));
+    set('ml-uhftx', milTxHtml(milUi.snapUhf as unknown as HfgcsSnap | null, 'uhf', milLabel, 'every UHF transmission heard is kept here with its time, frequency and length'));
+  }
+  const s = milUi.cur === 'uhf' ? milUi.snapUhf : milUi.snapHf, onAir = (s?.stats.onAir ?? 0) + (onHf ? milUi.snapAle?.readers.filter(r => r.locked).length ?? 0 : 0);
+  { const r = q('#capr'); const n = (milUi.snapHf?.rows.filter(x => !x.live).length ?? 0) + (milUi.snapAle?.calls.length ?? 0) + (milUi.snapUhf?.rows.filter(x => !x.live).length ?? 0); const t = n ? `${n} heard` : 'nothing heard yet'; if (r && r.textContent !== t) r.textContent = t; }
+  if (s?.replay.active) setLamp('REPLAYING', 'amber', true);
+  else if (onAir) setLamp(`${onAir} ON AIR`, 'ok', true);
+  else setLamp(milUi.cur ? 'LISTENING' : 'IDLE', 'amber', !!milUi.cur);
 }
 
 // ---- GMRS: all 30 FRS / GMRS channels (or the five MURS ones) at once on HAM+'s watcher, receive only -------------
@@ -11943,14 +12289,14 @@ function scheduleList(id: string): void {
   setTimeout(() => { listDue.delete(id); refreshList(id); }, 150);
 }
 /** Apps whose own refresh writes the lamp (devices, aircraft, cells...); a decoded line must not swap it for its count. */
-const OWN_LAMP = new Set(['btle', 'wlan', 'acars', 'vdl2', 'hfdl', 'ert', 'satcom', 'trains', 'hamplus', 'cb', 'airband', 'gmrs', 'fleet', 'cell', 'atsc', 'lora', 'sondes', 'uat']);
+const OWN_LAMP = new Set(['btle', 'wlan', 'acars', 'vdl2', 'hfdl', 'ert', 'satcom', 'trains', 'hamplus', 'cb', 'airband', 'military', 'gmrs', 'fleet', 'cell', 'atsc', 'lora', 'sondes', 'uat']);
 function refreshList(id: string): void {
   const c = q(`#count-${id}`); if (c) c.textContent = `${counts[id] ?? 0} DECODED`;
   if (id === state.app) {
     const n = counts[id] ?? 0;
     if (!OWN_LAMP.has(id)) { if (n > 0) setLamp(`${n} DECODED`, 'ok'); else setLamp(state.connected ? 'LISTENING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected); }
     // (Repeaters and CB Radio count transmissions, which their own refresh writes here)
-    const r = q('#capr'); if (r && id !== 'hamplus' && id !== 'cb' && id !== 'airband' && id !== 'gmrs') r.textContent = n > 0 ? `${n} decoded` : 'nothing decoded yet';
+    const r = q('#capr'); if (r && id !== 'hamplus' && id !== 'cb' && id !== 'airband' && id !== 'military' && id !== 'gmrs') r.textContent = n > 0 ? `${n} decoded` : 'nothing decoded yet';
   }
   const el = q(`#list-${id}`); if (!el || paused.has(id)) return;
   // a log behind another view (cards, map) is not rebuilt: it is looked at again shortly and drawn once it shows
@@ -12613,6 +12959,10 @@ function ensureWorker(): Worker {
       case 'hamplusNote': hpNote(String(m.text)); break;
       case 'cb': cbUi.snap = m as unknown as CbSnap; refreshCb(); break;
       case 'airband': airUi.snap = m as unknown as AirSnap; refreshAirband(); break;
+      case 'hfgcs': milUi.snapHf = m as unknown as HfgcsSnap; refreshMilitary(); break;
+      case 'ale': milUi.snapAle = m as unknown as AleSnap; refreshMilitary(); break;
+      case 'milair': milUi.snapUhf = m as unknown as AirSnap; refreshMilitary(); break;
+      case 'militaryNote': milUi.note = String(m.text ?? ''); milUi.noteAt = Date.now(); refreshMilitary(true); break;
       case 'cbNote': cbNote(String(m.text)); break;
       case 'cbSaved': try { localStorage.setItem(CB_KNOWN, JSON.stringify(m.saved)); } catch { /* storage full or blocked */ } break;
       case 'gmrs': if (m.band === gmrsUi.band) { gmrsUi.snap = m as unknown as GmrsSnap; refreshGmrs(); } break;
@@ -13277,7 +13627,7 @@ function initShell(): void {
 /** Each app's card tag and title (the Android app's). */
 const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
   js8: ['JS8', 'HF MESSAGING'],
-  hamplus: ['REPEATERS', 'EVERY CHANNEL · EVERY TALKER'], cb: ['CB RADIO', 'ALL 40 CHANNELS'], airband: ['AIRBAND', 'EVERY TOWER CHANNEL'], gmrs: ['GMRS', 'ALL 30 CHANNELS · MURS'], pager: ['PAGER', 'PAGER MESSAGES'], hd: ['HD RADIO', 'STATION DATA · ART · TRAFFIC'], vdl2: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], hfdl: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], acars: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], trains: ['TRAINS', 'END OF TRAIN · TRAIN CONTROL'], fleet: ['DISPATCH', 'TRUNKED DISPATCH · CALLS'], cell: ['CELL', 'CELL TOWERS · ALERTS'], atsc: ['TV', 'DIGITAL TV'],
+  hamplus: ['REPEATERS', 'EVERY CHANNEL · EVERY TALKER'], cb: ['CB RADIO', 'ALL 40 CHANNELS'], airband: ['AIRBAND', 'EVERY TOWER CHANNEL'], military: ['MILITARY', 'HFGCS · ALE · UHF AIR'], gmrs: ['GMRS', 'ALL 30 CHANNELS · MURS'], pager: ['PAGER', 'PAGER MESSAGES'], hd: ['HD RADIO', 'STATION DATA · ART · TRAFFIC'], vdl2: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], hfdl: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], acars: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], trains: ['TRAINS', 'END OF TRAIN · TRAIN CONTROL'], fleet: ['DISPATCH', 'TRUNKED DISPATCH · CALLS'], cell: ['CELL', 'CELL TOWERS · ALERTS'], atsc: ['TV', 'DIGITAL TV'],
   ert: ['METERS', 'UTILITY METERS'], lora: ['MESH', 'MESH RADIO TEXT'], sondes: ['BALLOONS', 'WEATHER BALLOONS'], btle: ['BLUETOOTH', 'BLUETOOTH DEVICES'], wlan: ['WI-FI', 'NETWORKS · CLIENTS · ZIGBEE'], adsb: ['AIRCRAFT', 'AIRCRAFT OVERHEAD'], ais: ['SHIPS', 'SHIPS NEARBY'], aprs: ['HAM MAP', 'STATIONS ON THE MAP'], uat: ['FLIGHT UAT', 'FLIGHT WEATHER · SMALL PLANES'],
   devices: ['DEVICES', 'KEYS · REMOTES · SENSORS'], spectrum: ['SPECTRUM', 'ANALYZER · ZERO SPAN'], analyzer: ['ANALYZER', 'CAPTURE · DEMOD · COMPARE'], capture: ['CAPTURE', 'RAW IQ TO FILE'], prowl: ['PROWL', 'HUNTING FOR VOICE'], lookingglass: ['GLASS', 'WIDEBAND SWEEP'],
   search: ['SEARCH', 'ACTIVE FREQUENCIES'], transmit: ['TX', 'IDLE'], troll: ['TROLL', 'IDLE'],
@@ -13293,7 +13643,7 @@ const APP_TECH: Partial<Record<AppId, string>> = {
   uat: 'UAT · FIS-B · 978 MHZ', acars: 'ACARS · VHF AIRBAND', vdl2: 'VDL MODE 2 · 136.975 MHZ', hfdl: 'HFDL · HF DATA LINK · 2.9–22 MHZ', trains: 'EOT · HOT · PTC 220 MHZ',
   ais: 'AIS · 161.975 / 162.025 MHZ', satcom: 'INMARSAT · STD-C EGC · AERO · L-BAND', cell: 'LTE · SIB · WEA · ETWS', devices: 'OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ',
   js8: 'JS8 · 8-FSK · HF USB', ham: 'SSB · CW · FM · FT8 · SSTV',
-  hamplus: 'FM · DMR · D-STAR · FUSION · P25 · NXDN · M17', cb: 'CB · 26.965–27.405 MHZ · AM · FM · SSB', airband: 'AM · 118–137 MHZ · 25 KHZ · 8.33 KHZ', gmrs: 'GMRS · FRS · MURS · NFM · CTCSS · DCS', aprs: 'APRS · AX.25 · 144.390 MHZ',
+  hamplus: 'FM · DMR · D-STAR · FUSION · P25 · NXDN · M17', cb: 'CB · 26.965–27.405 MHZ · AM · FM · SSB', airband: 'AM · 118–137 MHZ · 225–400 MHZ · 25 KHZ · 8.33 KHZ', military: 'HFGCS USB · ALE 2G 8-FSK · UHF AM 225–400 MHZ', gmrs: 'GMRS · FRS · MURS · NFM · CTCSS · DCS', aprs: 'APRS · AX.25 · 144.390 MHZ',
   ert: 'ERT · R900 · ORION · M-BUS · GRIDSTREAM', btle: 'BLE · ADVERTISING · 2.4 GHZ', wlan: '802.11B/G · 802.15.4 · 2.4 GHZ', sat: 'SGP4 · DOPPLER · APT · LRPT · AX.25',
   sondes: 'RS41 · DFM · M10 · 400–406 MHZ', atsc: 'ATSC 1.0 · 8VSB · PSIP', prowl: 'NFM · VOICE ACTIVITY HUNT',
   spectrum: 'FFT ANALYZER · ZERO SPAN', analyzer: 'OOK · FSK · BURST DEMOD', lookingglass: 'WIDEBAND FFT SWEEP',

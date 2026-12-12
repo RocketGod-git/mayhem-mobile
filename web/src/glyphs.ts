@@ -59,6 +59,8 @@ const PATHS: Record<string, { d: string; circles?: [number, number, number][]; d
   fleet: { d: 'M30 32 H54 Q60 32 60 38 V86 Q60 92 54 92 H30 Q24 92 24 86 V38 Q24 32 30 32 Z M32 32 V8 M32 50 H52 M32 62 H52 M32 74 H52 ' + arc(60, 52, 16, -40, 40, 10) + arc(60, 52, 30, -40, 40, 10) },
   // Airband: a control tower, its cab and the call going out from its mast
   airband: { d: 'M42 92 L45 50 M58 92 L55 50 M34 92 H66 M30 50 H70 L64 32 H36 Z M40 41 H60 M50 32 V16 ' + arc(50, 16, 12, -60, 0, 10) + arc(50, 16, 12, 180, 240, 10) + arc(50, 16, 22, -55, -5, 10) + arc(50, 16, 22, 185, 235, 10) },
+  // Military: three rank chevrons under the call going out
+  military: { d: 'M18 50 L50 32 L82 50 M18 68 L50 50 L82 68 M18 86 L50 68 L82 86 ' + arc(50, 26, 12, 200, 340, 14) + arc(50, 26, 24, 210, 330, 12) },
   // CB: the same handheld radio, a transceiver on a channel
   cb: { d: 'M30 32 H54 Q60 32 60 38 V86 Q60 92 54 92 H30 Q24 92 24 86 V38 Q24 32 30 32 Z M32 32 V8 M32 50 H52 M32 62 H52 M32 74 H52 ' + arc(60, 52, 16, -40, 40, 10) + arc(60, 52, 30, -40, 40, 10) },
   // GMRS: a family handheld, its stubby antenna and a channel readout over the speaker
