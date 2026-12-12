@@ -4669,3 +4669,6 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 @media (max-width: 560px) { .fw-stage { grid-template-columns: 96px 1fr 40px; } .fw-bk { flex-wrap: wrap; } }
 /* phone: the firmware sheet keeps a 12 px gutter (the phone .controls rule zeroes its side padding) */
 @media (max-width: 719.98px) { #fwview > .controls.fw { padding-left: 12px; padding-right: 12px; } }
+/* the firmware sheet scrolls inside its card like Settings does (it grew past the card and the card clipped it) */
+#fwview { flex: 1; min-height: 0; overflow-y: auto; margin: 0; display: block; }
+#fwview > .controls.fw { max-height: none; overflow: visible; flex: none; }
