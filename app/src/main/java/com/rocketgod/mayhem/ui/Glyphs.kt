@@ -133,7 +133,7 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 path.m(0.22f, 0.54f); path.l(0.6f, 0.54f)
                 path.m(0.7f, 0.66f); path.l(0.78f, 0.66f)
             }
-            MayhemApp.VDL2 -> {
+            MayhemApp.VDL2, MayhemApp.HFDL -> {
                 // the ACARS envelope with a data trace across it
                 val a = p(0.1f, 0.3f); val b = p(0.9f, 0.78f)
                 path.addRoundRect(RoundRect(a.x, a.y, b.x, b.y, s * 0.06f, s * 0.06f))
@@ -145,6 +145,14 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 path.addRoundRect(RoundRect(a.x, a.y, b.x, b.y, s * 0.06f, s * 0.06f))
                 path.m(0.1f, 0.32f); path.l(0.5f, 0.56f); path.l(0.9f, 0.32f)
                 path.m(0.5f, 0.06f); path.l(0.5f, 0.2f); path.m(0.38f, 0.14f); path.l(0.62f, 0.14f)
+            }
+            MayhemApp.MILITARY -> {
+                // Military: three rank chevrons under the call going out (the web's glyph)
+                for (k in 0 until 3) { val y = 0.5f + 0.18f * k; path.m(0.18f, y); path.l(0.5f, y - 0.18f); path.l(0.82f, y) }
+                for ((r, a0, a1) in listOf(Triple(0.12, 200.0, 340.0), Triple(0.24, 210.0, 330.0))) {
+                    var a = a0; var first = true
+                    while (a <= a1) { val x = 0.5f + r.toFloat() * cos(Math.toRadians(a)).toFloat(); val y = 0.26f + r.toFloat() * sin(Math.toRadians(a)).toFloat(); if (first) { path.m(x, y); first = false } else path.l(x, y); a += 10.0 }
+                }
             }
             MayhemApp.TRAINS -> {
                 // a locomotive head-on: the cab, its windshield, two headlights, and the rails running away under it

@@ -148,6 +148,7 @@ class MainActivity : ComponentActivity() {
         com.rocketgod.mayhem.core.HamPlus.init(this)
         com.rocketgod.mayhem.core.Cb.init(this)
         com.rocketgod.mayhem.core.Airband.init(this)
+        com.rocketgod.mayhem.core.Military.init(this)
         com.rocketgod.mayhem.core.atlas.Atlas.init(this)
         com.rocketgod.mayhem.core.Geo.init(this)
         com.rocketgod.mayhem.core.atlas.Atlas.update(com.rocketgod.mayhem.core.Geo.fix.value ?: com.rocketgod.mayhem.core.Geo.lastKnownPos())

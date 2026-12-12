@@ -402,7 +402,8 @@ private object AcReads {
     @Synchronized fun of(m: AcarsMsg, home: LatLon?, loaded: Boolean): MsgInsight {
         val v = "$loaded|${home?.let { "%.1f,%.1f".format(Locale.US, it.lat, it.lon) } ?: ""}"
         if (v != version || cache.size > 20_000) { cache.clear(); version = v }
-        return cache.getOrPut(m) { msgInsight(m, if (loaded) Apps.airportLookup else null, home) }
+        // HF reaches across oceans: an HFDL position thousands of kilometers from here is still the aircraft's
+        return cache.getOrPut(m) { msgInsight(m, if (loaded) Apps.airportLookup else null, if (m.hf) null else home) }
     }
 }
 
@@ -415,6 +416,26 @@ private fun acRows(vdl: Boolean, planes: List<AcarsPlane>, vdlAc: List<VdlAircra
         val p = acarsFor(a, byKey)
         mk("A:${a.addr}", a.reg.ifEmpty { p?.reg ?: "" }, a.flight.ifEmpty { p?.flight ?: "" }, a.addr, a.firstMs, a.lastMs, p?.msgs ?: emptyList(), a)
     }
+}
+
+/**
+ * HFDL: the ACARS aircraft, each placed by its newest position report when that is newer than its messages'; a flight
+ * heard only by its position reports gets a card of its own (web acRows for hfdl).
+ */
+private fun acRowsHf(planes: List<AcarsPlane>, pos: Map<String, com.rocketgod.mayhem.core.hfdl.HfdlPosSeen>, read: (AcarsMsg) -> MsgInsight): List<AcRow> {
+    fun mk(key: String, reg: String, flight: String, icao: String, first: Long, last: Long, msgs: List<AcarsMsg>) =
+        AcRow(key, reg, flight, icao, first, last, msgs, null, planeInsight(msgs, read), airlineOf(flight))
+    val rows = planes.map { mk(it.key, it.reg, it.flight, it.icao, it.firstMs, it.lastMs, it.msgs) }.toMutableList()
+    val ws = Regex("\\s")
+    for ((flight, w) in pos) {
+        var i = rows.indexOfFirst { it.flight.replace(ws, "") == flight.replace(ws, "") }
+        if (i < 0) { rows.add(mk("F:$flight", "", flight, w.icao, w.ms, w.ms, emptyList())); i = rows.size - 1 }
+        var r = rows[i]
+        if (r.ins.pos == null || r.ins.posMs < w.ms) r = r.copy(ins = r.ins.copy(pos = LatLon(w.lat, w.lon), posMs = w.ms, posHdg = null))
+        if (r.icao.isEmpty() && w.icao.isNotEmpty()) r = r.copy(icao = w.icao)
+        rows[i] = r
+    }
+    return rows.sortedByDescending { it.lastMs }
 }
 
 /** The same aircraft in the ADS-B list: VDL2 by its own address; ACARS by the ICAO address a US registration gives,
@@ -443,14 +464,19 @@ private val ACARS_CHANNELS = listOf("131.550", "131.525", "131.725", "131.450", 
 /** ACARS (and VDL2, which carries ACARS): one card per aircraft, a map, the activity and the log. VDL2 keys aircraft
  *  by their ICAO address (ACARS or not) and lists the ground stations. A tap opens every message, read into plain words. */
 @Composable
-fun AcarsScreen(accent: Color, vdl: Boolean = false) {
+fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
     val d = rememberDims()
     val ctx = LocalContext.current
-    val shift = if (vdl) 0L else AcarsDecoder.LO_SHIFT
-    val app = if (vdl) MayhemApp.VDL2 else MayhemApp.ACARS
-    val plog = if (vdl) Apps.vdl2Log else Apps.acarsLog
-    val key = if (vdl) "vdl2" else "acars"
-    val tick by (if (vdl) Apps.vdl2Tick else Apps.acarsTick).collectAsState()
+    val shift = if (vdl || hf) 0L else AcarsDecoder.LO_SHIFT
+    val app = if (hf) MayhemApp.HFDL else if (vdl) MayhemApp.VDL2 else MayhemApp.ACARS
+    val plog = if (hf) com.rocketgod.mayhem.core.Hfdl.log else if (vdl) Apps.vdl2Log else Apps.acarsLog
+    val key = if (hf) "hfdl" else if (vdl) "vdl2" else "acars"
+    val tick by (if (hf) Apps.hfdlTick else if (vdl) Apps.vdl2Tick else Apps.acarsTick).collectAsState()
+    // HFDL: the plan, the decoder's channels, the stations heard by squitter, the positions reported
+    val hfFit by com.rocketgod.mayhem.core.Hfdl.fit.collectAsState()
+    val hfStats by com.rocketgod.mayhem.core.Hfdl.decoder.statsFlow.collectAsState()
+    val hfSq by com.rocketgod.mayhem.core.Hfdl.decoder.book.sq.collectAsState()
+    val hfPos by com.rocketgod.mayhem.core.Hfdl.decoder.book.pos.collectAsState()
     val logCount by plog.count.collectAsState()
     val snap by plog.snapshot.collectAsState()
     val aircraft by AdsbStore.flow.collectAsState()
@@ -478,9 +504,14 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false) {
     val home = fix?.let { LatLon(it.first, it.second) }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }.value
     val stations = remember(tick, vdl, airportsLoaded) { if (vdl) Apps.vdl2Stations() else emptyList() }
-    val live = remember(tick, vdl, airportsLoaded, home) {
-        acRows(vdl, if (vdl) Apps.vdl2PlaneList() else Apps.acarsPlaneList(), if (vdl) Apps.vdl2Aircraft() else emptyList()) { AcReads.of(it, home, airportsLoaded) }
+    val live = remember(tick, vdl, hf, airportsLoaded, home, hfPos) {
+        if (hf) acRowsHf(Apps.hfdlPlaneList(), hfPos) { AcReads.of(it, home, airportsLoaded) }
+        else acRows(vdl, if (vdl) Apps.vdl2PlaneList() else Apps.acarsPlaneList(), if (vdl) Apps.vdl2Aircraft() else emptyList()) { AcReads.of(it, home, airportsLoaded) }
     }
+    // HFDL: the ground stations heard by their own squitters, on the map at their place; a new fix may move the plan
+    val hfGs = if (hf) hfSq.keys.mapNotNull { com.rocketgod.mayhem.core.hfdl.hfdlStation(it) } else emptyList()
+    if (hf) LaunchedEffect(fix) { com.rocketgod.mayhem.core.Hfdl.replan(fix != null) }
+    if (hf) LaunchedEffect(now / 30_000) { com.rocketgod.mayhem.core.Hfdl.replan() }
     val rows = held ?: live
     val adsOf = remember(rows, aircraft) { rows.associate { it.key to acarsAdsbMatch(it, aircraft) } }
     val where = remember(rows) { rows.mapNotNull { r -> acWhere(r)?.let { r.key to it } }.toMap() }
@@ -493,19 +524,28 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false) {
         onWaterfall = { Apps.setWaterfall(app, !wf) },
         lamp = { if (live.isNotEmpty()) Lamp("${live.size} AIRCRAFT", Palette.ok) else Lamp("LISTENING", Palette.accent2, blink = true) },
         controls = {
-            SegBar(listOf("ACARS 131", "VDL2 136.975"), if (vdl) 1 else 0, accent) { i -> if ((i == 1) != vdl) Apps.open(if (i == 1) MayhemApp.VDL2 else MayhemApp.ACARS) }
-            if (!vdl) PresetTiles(accent, listOf(Preset("131.550", "US", 131_550_000L), Preset("131.525", "EU", 131_525_000L), Preset("131.725", "EU 2", 131_725_000L),
+            val hfWhy = if (hf) com.rocketgod.mayhem.core.Hfdl.why() else ""
+            if (hfWhy.isNotEmpty()) Text(hfWhy, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(10f))
+            val bands = listOf(MayhemApp.ACARS, MayhemApp.VDL2, MayhemApp.HFDL)
+            SegBar(listOf("ACARS 131", "VDL2 136.975", "HFDL HF"), bands.indexOf(app), accent) { i -> if (bands[i] != app) Apps.open(bands[i]) }
+            if (hf) HfdlWatchPanel(com.rocketgod.mayhem.core.hfdl.hfdlWatchRows(com.rocketgod.mayhem.core.hfdl.hfdlWatched(hfFit?.khz ?: emptyList(), hfStats.chans), hfStats.chans, hfSq, now), hfSq, now, accent)
+            if (!vdl && !hf) PresetTiles(accent, listOf(Preset("131.550", "US", 131_550_000L), Preset("131.525", "EU", 131_525_000L), Preset("131.725", "EU 2", 131_725_000L),
                 Preset("131.450", "JP", 131_450_000L), Preset("130.025", "US 2", 130_025_000L)), shift = shift)
         },
         body = {
-            StageBar(listOf("AIRCRAFT ${live.size}", "MAP ${where.size + placedStations.size}", "STATS", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
+            StageBar(listOf("AIRCRAFT ${live.size}", "MAP ${where.size + placedStations.size + hfGs.size}", "STATS", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
                 onPause = { if (held == null) { held = live; heldLog = snap.lines } else { held = null; heldLog = null } },
-                onClear = { if (vdl) Apps.vdl2Clear() else Apps.acarsClear(); sel = ""; if (held != null) { held = emptyList(); heldLog = emptyList() } },
+                onClear = { if (hf) Apps.hfdlClear() else if (vdl) Apps.vdl2Clear() else Apps.acarsClear(); sel = ""; if (held != null) { held = emptyList(); heldLog = emptyList() } },
             )
             if (view == 3) {
                 LogList(heldLog ?: snap.lines, Modifier.fillMaxWidth().weight(1f), total = if (heldLog == null) snap.total else null, accent = accent, emptyKey = key)
             } else Box(Modifier.fillMaxWidth().weight(1f)) {
-                val note = if (vdl) "VDL Mode 2, the digital link that carries most airline ACARS now: every channel from 136.10 to 136.975 MHz at once, " +
+                val note = if (hf) "HFDL, the HF data link aircraft use over oceans and remote land. Ground stations around the world each work several frequencies " +
+                    "from 2.9 to 22 MHz, and the frequencies watched here are picked for where you are and the hour (higher by day, lower by night), then for " +
+                    "what the stations say in their squitters is in use. Every HFDL frequency inside the span is decoded at once, at all four rates, each frame " +
+                    "checked. ACARS messages become cards like the other bands, and position reports put flights on the MAP with the stations heard. Aircraft " +
+                    "heard on HF can be thousands of kilometers away."
+                else if (vdl) "VDL Mode 2, the digital link that carries most airline ACARS now: every channel from 136.10 to 136.975 MHz at once, " +
                     "each frame checked. One card per aircraft by its ICAO address (exact, so ADS-B links straight to it), ACARS or not, with its " +
                     "registration and flight once it sends ACARS; ground stations below, placed at the airport their XIDs name. MAP plots the aircraft " +
                     "where their own messages put them, with lines to the stations they work."
@@ -513,8 +553,8 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false) {
                     "weather, ATIS, free text, engine data. MAP plots them where their own messages put them. ADS-B links " +
                     "to the same aircraft when ADS-B has seen it (by its ICAO address, its registration or its flight)."
                 when (view) {
-                    1 -> AcarsMap(rows, stations, where, vdl, accent, fix, sel, focusKey, now) { id -> sel = if (sel == id.removePrefix("dest:")) "" else id.removePrefix("dest:") }
-                    2 -> AcarsStatsView(vdl, rows.size, accent, now, tick)
+                    1 -> AcarsMap(rows, stations, where, vdl, accent, fix, sel, focusKey, now, hfGs) { id -> sel = if (sel == id.removePrefix("dest:")) "" else id.removePrefix("dest:") }
+                    2 -> AcarsStatsView(vdl, rows.size, accent, now, tick, hf = hf, hfKhz = hfFit?.khz ?: emptyList(), hfFrames = hfStats.chans.sumOf { it.frames }, hfStations = hfSq.size)
                     else -> if (rows.isEmpty() && stations.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
                         val stageH = maxHeight
                         // the empty state fills the stage, and keeps its room on a short phone (then the stage scrolls to the note)
@@ -686,7 +726,7 @@ private fun AcarsDetail(r: AcRow, ads: Aircraft?, stations: List<VdlStation>, ac
             ?: "not seen (open ADS-B to look for it)"))
     }
     val kind = listOfNotNull(r.airline.takeIf { it.isNotEmpty() }?.uppercase(Locale.US), r.flight.takeIf { it.isNotEmpty() }?.let { "FLIGHT $it" }, r.icao.takeIf { it.isNotEmpty() }?.let { "ICAO $it" })
-        .joinToString(" · ").ifEmpty { if (v != null) "VDL2" else "ACARS" }
+        .joinToString(" · ").ifEmpty { if (v != null) "VDL2" else if (r.msgs.firstOrNull()?.hf == true || (r.key.startsWith("F:") && r.msgs.isEmpty())) "HFDL" else "ACARS" }
     CardPanel(r.title, kind, accent, modifier,
         actions = if (onMap != null || onAdsb != null) ({
             if (onMap != null) ToggleBox("MAP", false, accent, Modifier.fillMaxHeight()) { onMap() }
@@ -757,8 +797,9 @@ private fun StationDetail(g: VdlStation, rows: List<AcRow>, now: Long, modifier:
  *  in the last ten minutes, the picked aircraft's destination; the aircraft with no position listed under it. */
 @Composable
 private fun AcarsMap(rows: List<AcRow>, stations: List<VdlStation>, where: Map<String, AcWhere>, vdl: Boolean, accent: Color, fix: Pair<Double, Double>?,
-                     sel: String, focusKey: Int, now: Long, onPick: (String) -> Unit) {
+                     sel: String, focusKey: Int, now: Long, hfGs: List<com.rocketgod.mayhem.core.hfdl.HfdlStation> = emptyList(), onPick: (String) -> Unit) {
     val items = ArrayList<GeoItem>(); val at = HashMap<String, Pair<Double, Double>>(); val paths = ArrayList<GeoPath>()
+    for (g in hfGs) items.add(GeoItem("H:${g.id}", g.lat, g.lon, "HFDL ${g.short}", GeoItem.Kind.TOWER))
     for (g in stations) {
         val apt = (if (g.airport.isNotEmpty()) Apps.airportLookup(g.airport) else null) ?: continue
         items.add(GeoItem("G:${g.addr}", apt.lat, apt.lon, "GS ${g.addr} · ${g.airport}", GeoItem.Kind.TOWER)); at[g.addr] = apt.lat to apt.lon
@@ -802,17 +843,20 @@ private fun NoPositionList(none: List<AcRow>, sel: String, accent: Color, onPick
 
 /** STATS: totals, messages a minute over the last 30 minutes, and bars by channel, airline and message kind. */
 @Composable
-private fun AcarsStatsView(vdl: Boolean, aircraft: Int, accent: Color, now: Long, tick: Long) {
+private fun AcarsStatsView(vdl: Boolean, aircraft: Int, accent: Color, now: Long, tick: Long,
+                           hf: Boolean = false, hfKhz: List<Int> = emptyList(), hfFrames: Int = 0, hfStations: Int = 0) {
     val d = rememberDims()
-    val stats = remember(tick, vdl, now / 10_000) { if (vdl) Apps.vdl2StatsSnap() else Apps.acarsStatsSnap() }
+    val stats = remember(tick, vdl, hf, now / 10_000) { if (hf) Apps.hfdlStatsSnap() else if (vdl) Apps.vdl2StatsSnap() else Apps.acarsStatsSnap() }
     val chans = remember(tick, vdl) { if (vdl) Apps.vdl2Chans() else emptyMap() }
     val stations = remember(tick, vdl) { if (vdl) Apps.vdl2Stations().size else 0 }
     val per = stats.minutes(now); val peak = per.max(); val sum = per.sum()
     val tiles = buildList {
         add("MESSAGES" to stats.total); add("AIRCRAFT" to aircraft); add("LAST 30 MIN" to sum); add("PEAK / MIN" to peak)
         if (vdl) { add("FRAMES" to chans.values.sum()); add("GROUND STATIONS" to stations) }
+        if (hf) { add("FRAMES" to hfFrames); add("GROUND STATIONS" to hfStations) }
     }
     val chanRows = if (vdl) VDL2_CHANNELS.sorted().map { mhzOf(it) to (chans[it] ?: 0) }
+    else if (hf) (hfKhz.map { "%.3f".format(Locale.US, it / 1000.0) } + stats.chans.keys).distinct().sortedBy { it.replace(',', '.').toDoubleOrNull() ?: 0.0 }.map { it to (stats.chans[it] ?: 0) }
     else (ACARS_CHANNELS + stats.chans.keys).distinct().sorted().map { it to (stats.chans[it] ?: 0) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -875,6 +919,45 @@ private fun AcBars(title: String, rows: List<Pair<String, Int>>, empty: String, 
                 Box(Modifier.fillMaxHeight().fillMaxWidth(n / top.toFloat()).clip(RoundedCornerShape(4.dp)).background(accent))
             }
             Text("$n", color = if (n > 0) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, modifier = Modifier.width(d.dp(36f)))
+        }
+    }
+}
+
+/**
+ * HFDL's watch panel (web hfdlWatchHtml): every frequency being decoded, heard ones as a card each (frames, SNR, when,
+ * IN USE BY SQUITTER, failed checks), the rest in one compact NOT HEARD YET list so the aircraft stay close on a phone,
+ * then the stations heard by their squitters with the frequencies they say are in use.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HfdlWatchPanel(rows: List<com.rocketgod.mayhem.core.hfdl.HfdlWatchRow>, sq: Map<Int, com.rocketgod.mayhem.core.hfdl.HfdlSquitterSeen>, now: Long, accent: Color) {
+    val d = rememberDims()
+    fun mhz(k: Int) = "%.3f".format(Locale.US, k / 1000.0)
+    fun ago(ms: Long) = if (ms < 60_000) "${max(0L, Math.round(ms / 1000.0))} s ago" else if (ms < 3_600_000) "${Math.round(ms / 60_000.0)} min ago" else "${Math.round(ms / 3_600_000.0)} h ago"
+    val heard = rows.filter { it.heard }; val quiet = rows.filter { !it.heard }
+    Column(Modifier.fillMaxWidth().heightIn(max = d.dp(260f)).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+        PanelCaption("HFDL · WATCHING ${rows.size} · HEARD ${heard.size}", accent)
+        if (rows.isEmpty()) Text("no HFDL frequency inside this span", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+            for (r in heard) Column(Modifier.clip(RoundedCornerShape(d.dp(8f))).background(Palette.ok.copy(alpha = 0.08f)).border(1.dp, Palette.ok.copy(alpha = 0.5f), RoundedCornerShape(d.dp(8f)))
+                .padding(horizontal = d.dp(8f), vertical = d.dp(4f))) {
+                Text("${mhz(r.khz)}  ${r.names}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+                Text("${r.frames} frame${if (r.frames == 1) "" else "s"}${r.snr?.let { ", ${if (it >= 0) "+" else ""}$it dB" } ?: ""}, ${ago(now - r.lastMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+                if (r.listed) Text("IN USE BY SQUITTER", color = accent, fontFamily = Mono, fontSize = d.sp(8f))
+                if (r.bad > 0) Text("${r.bad} failed check", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f))
+            }
+        }
+        if (quiet.isNotEmpty()) {
+            Text("NOT HEARD YET", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+                for (r in quiet) AcChip("${mhz(r.khz)} ${r.names}${if (r.listed) " · in use" else ""}${if (r.bad > 0) " · ${r.bad} failed check" else ""}", if (r.listed) accent else Palette.ink, if (r.listed) accent.copy(alpha = 0.6f) else Palette.line)
+            }
+        }
+        PanelCaption("STATIONS BY SQUITTER · ${sq.size}", accent)
+        if (sq.isEmpty()) Text("no squitter heard yet, each station sends one about every 32 s on every frequency it uses", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+        for ((id, s) in sq.entries.sortedByDescending { it.value.ms }) {
+            Text("${com.rocketgod.mayhem.core.hfdl.hfdlStationName(id)}  " + (if (s.khz.isNotEmpty()) "in use ${s.khz.joinToString(", ") { mhz(it) }}" else "frequencies in use not known (another system table)") + ", heard on ${mhz(s.heardOn)} ${ago(now - s.ms)}",
+                color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f))
         }
     }
 }
