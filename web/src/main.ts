@@ -2284,6 +2284,13 @@ function refreshLauncherLimits(): void {
   // a group whose every tile is hidden (TRANSMIT on an RTL-SDR) goes too, name and all
   qa<HTMLElement>('.lgrp').forEach(g => { g.style.display = qa<HTMLElement>('[data-app]', g).every(b => b.style.display === 'none') ? 'none' : ''; });
   applyRadioApps();
+  // the open app's "cannot receive this" note is drawn with the app, so a radio change redraws the app when it turns
+  // that note on or off (an RTL-SDR swapped for a HackRF must not keep saying it cannot receive)
+  const app = state.app;
+  if (app) {
+    const blocked = !!(radio && blockedBecause(APP_NEEDS[app], radio.limits));
+    if (blocked !== !!q('.note.radioblock')) render(app);
+  }
 }
 /** What the bar was last built for: whether the transmit apps were hidden. */
 let barTxHidden = false;
@@ -4237,7 +4244,7 @@ function renderPacket(view: HTMLElement, app: AppId): void {
   }
   // A radio that cannot reach this app's band says so right on the screen, not just in a passing status line.
   const why = radio ? blockedBecause(APP_NEEDS[app], radio.limits) : '';
-  if (why) controls = `<div class="note warn">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz.</div>` + controls;
+  if (why) controls = `<div class="note warn radioblock">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz.</div>` + controls;
   view.innerHTML = `
     <section class="visual">${readoutHtml()}<div id="scope" class="panel short"></div></section>
     <section class="controls">${controls}${logHtml(app, why ? 'out of range for this radio' : 'listening…')}</section>`;
@@ -4298,7 +4305,7 @@ function renderBle(view: HTMLElement): void {
   const why = radio ? blockedBecause(APP_NEEDS.btle, radio.limits) : '';
   view.innerHTML = `
     <section class="${visCls('btle')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
-    <section class="controls">${why ? `<div class="note warn">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz.</div>` : ''}
+    <section class="controls">${why ? `<div class="note warn radioblock">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz.</div>` : ''}
       <div class="row">${[37, 38, 39].map(ch => `<button class="chip" data-btle="${ch}"><i class="ble-ch c${ch}">${ch}</i>${btleChannelFreq(ch) / 1e6}</button>`).join('')}<button class="chip" data-btle="hop" title="step through the three advertising channels, ${BLE_HOP_MS / 1000} s on each">HOP</button></div>
       <div class="ctlrow"><span class="rl">SHOW</span>${segHtml([0, 37, 38, 39].map(ch => `<button data-blech="${ch}">${ch ? `CH ${ch}` : 'ALL'}</button>`))}</div>
       <div id="ble-alert" class="ble-warn big" hidden></div>
@@ -4390,7 +4397,7 @@ function renderWlan(view: HTMLElement): void {
   const why = radio ? blockedBecause(APP_NEEDS.wlan, radio.limits) : '';
   view.innerHTML = `
     <section class="${visCls('wlan')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
-    <section class="controls">${why ? `<div class="note warn">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz at 20 Msps.</div>` : ''}
+    <section class="controls">${why ? `<div class="note warn radioblock">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz at 20 Msps.</div>` : ''}
       <div class="row wl-chs">${WLAN_STOPS.map((st, i) => `<button class="chip" data-wlch="${i}" title="${(st.hz / 1e6).toFixed(0)} MHz">${st.label}</button>`).join('')}<button class="chip" data-wlch="sweep" title="step through every stop, ${WLAN_DWELL_MS / 1000} s on each">SWEEP</button></div>
       <div class="ctlrow">${segHtml((['nets', 'clients', 'zb', 'log'] as WlanView[]).map(v => `<button data-wlview="${v}">${v}</button>`))}${pauseClearHtml('wlan')}</div>
       <div id="wl-sort" class="row wl-sort"></div>
@@ -4687,7 +4694,7 @@ function renderAcars(view: HTMLElement, id: AcarsApp): void {
   if (!state.home) requestGeo();
   view.innerHTML = `
     <section class="${visCls(id)}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
-    <section class="controls">${why ? `<div class="note warn">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz.</div>` : ''}${hfWhy ? `<div class="note warn">${esc(hfWhy)}</div>` : ''}
+    <section class="controls">${why ? `<div class="note warn radioblock">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz.</div>` : ''}${hfWhy ? `<div class="note warn">${esc(hfWhy)}</div>` : ''}
       <div class="ctlrow">${segHtml([['acars', 'ACARS 131'], ['vdl2', 'VDL2 136.975'], ['hfdl', 'HFDL HF']].map(([k, t]) => `<button data-acband="${k}" class="${k === id ? 'on' : ''}">${t}</button>`))}</div>
       ${hf ? '<div id="hf-watch" class="hf-panel"></div>' : ''}
       ${vdl || hf ? '' : presetHtml('CHANNEL · MHz', [['131.550 US', 131_550_000], ['131.525 EU', 131_525_000], ['131.725 EU2', 131_725_000], ['131.450 JP', 131_450_000], ['130.025', 130_025_000]])}
