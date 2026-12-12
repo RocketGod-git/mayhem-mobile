@@ -92,16 +92,19 @@ export interface FlasherOptions {
   eraseTimeoutMs?: number;
   /** Each page write (default 30 s): a write can wait on the chip too. */
   writeTimeoutMs?: number;
+  /** The pause between probes while the chip erases (default 3 s). */
+  probeGapMs?: number;
 }
 export type Progress = (done: number, total: number) => void;
 
 /** A HackRF (or a PortaPack in HackRF mode) and its SPI flash. */
 export class HackRfFlasher {
-  private timeoutMs: number; private eraseTimeoutMs: number; private writeTimeoutMs: number;
+  private timeoutMs: number; private eraseTimeoutMs: number; private writeTimeoutMs: number; private probeGapMs: number;
   constructor(private dev: ControlDevice, opts: FlasherOptions = {}) {
     this.timeoutMs = opts.timeoutMs ?? 5000;
     this.eraseTimeoutMs = opts.eraseTimeoutMs ?? 120_000;
     this.writeTimeoutMs = opts.writeTimeoutMs ?? 30_000;
+    this.probeGapMs = opts.probeGapMs ?? 3000;
   }
   async vin(req: number, value: number, index: number, len: number, ms = this.timeoutMs): Promise<Uint8Array> {
     if (req === REQ.READ && !safeReadLength(len)) throw new Error(`Internal error: a flash read of ${len} bytes would stall the device.`);
@@ -148,12 +151,18 @@ export class HackRfFlasher {
     }
     return img;
   }
-  /** Erases the whole chip and waits for it. The firmware starts the erase and answers at once, and every flash request
-   * after it waits inside the device until the erase is done (well over 5 s on a HackRF Pro's 4 MB chip), so a short read
-   * with the erase's long timeout waits it out. */
+  /** Erases the whole chip and waits for it. The firmware starts the erase and answers at once, and any flash request
+   * after it waits inside the device until the erase is done (well over 5 s on a HackRF Pro's 4 MB chip). Windows fails
+   * a control transfer that takes 5 s (measured 2026-12-12 on a Pro: "transfer error" at 5.0 s), so nothing may wait that
+   * long: a short read probes the chip every few seconds until it answers. A probe that fails only means still busy. */
   async erase(): Promise<void> {
-    await this.vout(REQ.ERASE, 0, 0, undefined, this.eraseTimeoutMs);
-    await this.vin(REQ.READ, 0, 0, 16, this.eraseTimeoutMs);
+    await this.vout(REQ.ERASE, 0, 0, undefined, this.timeoutMs);
+    const end = Date.now() + this.eraseTimeoutMs;
+    for (;;) {
+      await sleep(this.probeGapMs);
+      try { await this.vin(REQ.READ, 0, 0, 16, Math.max(this.timeoutMs, 8000)); return; }
+      catch (e) { if ((e as Error)?.name === 'NotFoundError' || Date.now() > end) throw e; }
+    }
   }
   /** Writes every page that is not blank. Call erase() first. Each write has a long timeout of its own (libhackrf's
    * hackrf_spiflash waits forever), since a write can also wait on the chip. */
