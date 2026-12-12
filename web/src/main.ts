@@ -3789,7 +3789,7 @@ function renderAnalyzer(view: HTMLElement): void {
 
 function renderR433(view: HTMLElement): void {
   view.innerHTML = `
-    <section class="visual">${readoutHtml()}<div id="scope" class="panel short"></div></section>
+    <section class="${visCls('devices')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
     <section class="controls">
       ${presetHtml('BAND', R433_BANDS)}
       <div class="ctlrow">${segHtml((['all', 'key', 'remote', 'sensor'] as R433Filter[]).map(f => `<button data-r433f="${f}"></button>`))}<button id="r433-hop" class="tog">HOP</button></div>
@@ -5175,7 +5175,7 @@ const WF_PHONE: Partial<Record<AppId, boolean>> = { hamplus: false, cb: false, g
 const WF_SVG = WF_ICON;
 /** The apps whose waterfall can be put away. The button is the scope's own (Scope.setHide, top left corner), wired
  *  for these apps in wireCommon, so no screen draws one of its own. */
-const WF_HIDE = new Set<AppId>(['adsb', 'uat', 'btle', 'wlan', 'acars', 'vdl2', 'hfdl', 'ert', 'lora', 'sondes', 'trains', 'fleet', 'hd', 'cell', 'atsc']);
+const WF_HIDE = new Set<AppId>(['adsb', 'devices', 'uat', 'btle', 'wlan', 'acars', 'vdl2', 'hfdl', 'ert', 'lora', 'sondes', 'trains', 'fleet', 'hd', 'cell', 'atsc']);
 function wfShown(app: AppId): boolean {
   let v: string | null = null;
   try { v = localStorage.getItem('mm.wf.' + app); } catch { /* storage blocked */ }

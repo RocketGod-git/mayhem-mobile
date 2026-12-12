@@ -56,6 +56,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rocketgod.mayhem.core.Apps
+import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.SdrEngine
 import com.rocketgod.mayhem.core.r433.Devices
 import com.rocketgod.mayhem.core.r433.HeardDevice
@@ -91,9 +93,12 @@ fun DevicesScreen(accent: Color) {
     val onPreview: (Float?) -> Unit = { f -> Tuning.previewHz = f?.let { spanHz(freq, SdrEngine.currentRate(), it) } }
     val onTune: (Float) -> Unit = { frac -> SdrEngine.tune(spanHz(freq, SdrEngine.currentRate(), frac)) }
     val level by SdrEngine.levelDb.collectAsState()
+    // the waterfall can be put away (its corner button) and the SHOW WATERFALL strip brings it back, as in the other apps
+    val wf = waterfallOn(MayhemApp.DEVICES, phoneDefault = true)
+    val onWaterfall = { Apps.setWaterfall(MayhemApp.DEVICES, !wf) }
     AdaptivePane(
         // the card keeps its height; the waterfall and the device cards split the rest evenly
-        share = true,
+        share = true, noVisual = !wf,
         face = {
             FreqCard(accent, tag = "DEVICES", title = if (rep.span > 0) "${rep.protocols} PROTOCOLS · ${rep.decoded} DECODED" else "KEYS · REMOTES · SENSORS",
                 freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level), right = if (rep.span > 0) "${rep.followed} bursts followed" else "listening",
@@ -109,10 +114,11 @@ fun DevicesScreen(accent: Color) {
             Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) {
                 WaterfallView(spec, SdrEngine.SPEC_BINS, accent, Modifier.fillMaxSize(),
                     rows = if (d.wide) 160 else 80, traceFrac = 0.26f, labels = centredLabels(freq, SdrEngine.currentRate()),
-                    onPreviewFrac = onPreview, onTapFrac = onTune)
+                    onPreviewFrac = onPreview, onHide = onWaterfall, onTapFrac = onTune)
             }
         }
     ) {
+        if (!wf) WaterfallCorner(false, Modifier.fillMaxWidth().padding(top = d.dp(6f)), onWaterfall)
         Column(Modifier.fillMaxWidth().padding(top = d.dp(6f), bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             // 315 and 433.92 are 119 MHz apart, further than any radio here spans, so HOP takes turns
             TileRow(Devices.BANDS.map { (label, hz) -> label.split(" · ").let { Tile(it[0], it.getOrElse(1) { "MHz" }, freq == hz) } }, accent, width = 84.dp) { Devices.pickFreq(Devices.BANDS[it].second) }
