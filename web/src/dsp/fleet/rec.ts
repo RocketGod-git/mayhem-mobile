@@ -31,6 +31,10 @@ export interface RecRow {
   crc?: number;
   /** The agency the system was labeled with when the call ended ('' or absent when none: rows kept before agencies). */
   agency?: string;
+  /** Security fields kept from the live call. */
+  algId?: number; keyId?: number; mi?: string; pi?: string; secFrom?: string; sec?: string;
+  codec?: string; levelDb?: number; peakDb?: number; audioDb?: number; decoded?: number; badFrames?: number;
+  cwId?: string; lpcn?: number; chDerived?: boolean;
 }
 
 /** A call's row at the moment it ended, with what the page knows about it (system name, talkgroup name, unit alias). */
@@ -41,6 +45,9 @@ export function recRow(c: CallRow, ctx: { system: string; tgName: string; unitAl
     unit: c.src, unitAlias: c.alias || ctx.unitAlias, emergency: c.emergency, encrypted: c.encrypted,
     audio: '', bytes: ctx.audioMs > 0 ? ctx.bytes : 0, audioMs: ctx.audioMs > 0 && !c.encrypted ? ctx.audioMs : 0,
     agency: ctx.agency ?? '',
+    algId: c.algId, keyId: c.keyId, mi: c.mi, pi: c.pi, secFrom: c.secFrom, sec: c.sec,
+    codec: c.codec, levelDb: c.levelDb, peakDb: c.peakDb, audioDb: c.audioDb, decoded: c.decoded, badFrames: c.badFrames,
+    cwId: c.cwId, lpcn: c.lpcn, chDerived: c.chDerived,
   };
   if (r.audioMs) r.audio = recWavName(r);
   else r.bytes = 0;

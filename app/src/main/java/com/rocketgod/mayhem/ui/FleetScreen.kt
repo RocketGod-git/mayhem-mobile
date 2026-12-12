@@ -689,7 +689,7 @@ private fun EndedLine(c: CallRow, r: RecRow?, col: Color, acts: DispatchActs) {
     val bar = if (c.emergency) Palette.danger else col
     Row(Modifier.fillMaxWidth().padding(bottom = d.dp(3f)).height(d.dp(30f)).clip(shape).background(Palette.surface).border(1.dp, Palette.line, shape)
         .drawBehind { drawRect(bar, size = Size(3.dp.toPx(), size.height)) }
-        .clickable { acts.pick(if (r != null) "rec:${r.id}" else dispatchSel(c)) }.padding(start = d.dp(10f), end = d.dp(8f)),
+        .clickable { acts.pick("call:${c.key}") }.padding(start = d.dp(10f), end = d.dp(8f)),
         horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
         Text(flClock(c.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
         FlPill(DispatchView.protoLabel(c.proto, c.tdma), col)
@@ -1446,7 +1446,7 @@ private fun CallLine(c: CallRow, now: Long, me: Pair<Double, Double>?, col: Colo
             Text("CW ID · ${mhz(c.hz)} MHz", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             return@FlowRow
         }
-        Text(DispatchView.callWho(c), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, modifier = Modifier.clickable { acts.pick(dispatchSel(c)) })
+        Text(DispatchView.callWho(c), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, modifier = Modifier.clickable { acts.pick("call:${c.key}") })
         acts.who.agency(c)?.name?.takeIf { it.isNotEmpty() }?.let { Text(it, color = lerp(col, Palette.ink, 0.5f), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f)) }
         val alias = acts.who.alias(c)
         if (alias.isNotEmpty()) Text(buildAnnotatedString {
@@ -1948,6 +1948,82 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
     val id: String; val kindLabel: String; val label: String; val col: Color; val chips = ArrayList<CardChip>()
     var mapBtn = false; var tgKey: String? = null
     when (kind) {
+        "call" -> {
+            // one call, everything the air said about it: when, where, who, and the security fields as sent
+            val c = s.calls.firstOrNull { it.key == key }
+            if (c == null) {
+                // the call has dropped out of the live snapshot: fall back to its recording when one is kept
+                val r = DispatchRec.rows.value.firstOrNull { it.id == key } ?: return
+                FleetCard(s, "rec:${r.id}", now, view, wide, prefs, me, colorOf, acts, modifier, inline, onMap, onClose); return
+            }
+            val sys = s.systems.firstOrNull { it.key == c.sys }
+            val rec = DispatchRecs.byCall(DispatchRec.rows.value)[DispatchRecs.matchKey(c)]
+            val ag = acts.who.agency(c)
+            col = if (c.sys.isNotEmpty()) colorOf(c.sys) else Palette.muted
+            id = DispatchView.callWho(c); kindLabel = "CALL"; label = listOf(sys?.let { Dispatch.sysTitle(it) } ?: c.sys, if (c.site.isNotEmpty()) "SITE ${c.site}" else "").filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { DispatchView.protoLabel(c.proto, c.tdma) }
+            if (c.onAir) chips.add(CardChip(if (s.playing == c.key) "PLAYING" else "ON THE AIR", ChipTone.OK, true))
+            if (c.emergency) chips.add(CardChip("EMERGENCY", ChipTone.RED))
+            DispatchView.secText(c).takeIf { it.isNotEmpty() }?.let { chips.add(CardChip(it, if (c.encrypted) ChipTone.ACC else ChipTone.OK)) }
+            // play the recording when one has audio, else replay the audio still in memory
+            if (rec != null && rec.audioMs > 0 && rec.audio.isNotEmpty()) secs.add(CardSec("AUDIO", true) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToggleBox("▶ PLAY RECORDING", false, col) { DispatchRec.play(rec) }
+                    CardNote("${flDur(rec.audioMs)} · ${rec.audio}")
+                }
+            }) else if (c.audioMs > 0) secs.add(CardSec("AUDIO", true) { ToggleBox("▶ REPLAY", false, col) { acts.replay(c.key) } })
+            secs.add(CardSec("CALL", true) {
+                CardKv(kvOf("STARTED" to flDate(c.startMs), "ENDED" to (if (!c.onAir && c.endMs > 0) "${flClock(c.endMs)}${if (c.end.isNotEmpty()) " · ${c.end}" else ""}" else null),
+                    "LENGTH" to flDur((if (c.onAir) now else c.endMs) - c.startMs), "VOICE" to (if (c.voiceMs > 0) "%.1f s · ${c.frames} frames".format(java.util.Locale.US, c.voiceMs / 1000.0) else null),
+                    "PROTOCOL" to DispatchView.protoLabel(c.proto, c.tdma), "FREQUENCY" to (if (c.hz > 0) "${mhz(c.hz)} MHz" else null), "SLOT" to (if (c.tdma || c.proto == "DMR") "${c.slot + 1}" else null),
+                    "AGENCY" to (ag?.name?.ifEmpty { ag.own } ?: ag?.own),
+                    (if (c.group) "TALKGROUP" else "UNIT CALLED") to (if (c.tg != 0) "${DispatchView.tgText(c.sys, c.tg)} · 0x${hex(c.tg).padStart(4, '0')}" else "not sent"),
+                    "TALKGROUP NAME" to (if (c.group && c.tg != 0) TgNames.name(c.sys, c.tg) else ""),
+                    "TALKER" to acts.who.talker(c), "UNITS HEARD" to (if (c.srcs.size > 1) c.srcs.joinToString(", ") else ""),
+                    "WHERE" to (c.pos?.let { DispatchView.posText(it, me) } ?: ""),
+                    "AUDIO" to (if (c.audioMs > 0) "${flDur(c.audioMs)} kept" else if (c.encrypted) "encrypted, not played" else "none decoded"),
+                    "RECORDED" to (if (rec != null) (if (rec.audioMs > 0) "yes · ${rec.audio}" else "yes, no audio") else "")))
+            })
+            secs.add(CardSec("SECURITY AS SENT", true) {
+                CardKv(kvOf("STATE" to DispatchView.secText(c).ifEmpty { if (c.encrypted) "ENCRYPTED" else "CLEAR" },
+                    "ALGORITHM" to (if (c.algId >= 0) "${DispatchView.algName(c.algId)} · ALGID 0x${hex(c.algId).padStart(2, '0')}" else null),
+                    "KEY ID" to (if (c.keyId >= 0) "0x${hex(c.keyId).padStart(4, '0')}" else null),
+                    "MESSAGE INDICATOR" to (if (c.mi.isNotEmpty()) c.mi.uppercase() else null), "PRIVACY HEADER" to (if (c.pi.isNotEmpty()) c.pi.uppercase() else null),
+                    "READ FROM" to (if (c.secFrom.isNotEmpty()) DispatchView.SEC_FROM[c.secFrom] ?: c.secFrom else null),
+                    "GRANTED ENCRYPTED" to (if (c.protectedHint && !c.encrypted) "grant said protected, not confirmed by encryption sync" else null),
+                    "LINK CONTROL" to (if (c.lcVerified) "confirmed by voice link control" else if (c.granted) "from grant only" else null)))
+            })
+            val site = sys?.sites?.firstOrNull { it.key == c.site }
+            val sysKv = kvOf(
+                "NAC" to (if (sys?.proto == "P25" && site != null && site.nac >= 0) site.nac.toString(16).uppercase().padStart(3, '0') else null),
+                "WACN" to (if (sys != null && sys.wacn != 0) sys.wacn.toString(16).uppercase().padStart(5, '0') else null),
+                "SYSTEM ID" to (if (sys != null && sys.sysId != 0) sys.sysId.toString(16).uppercase().padStart(3, '0') else null),
+                "RFSS" to (if (site != null && site.rfss != 0) "${site.rfss}" else null),
+                "SITE" to (site?.site?.takeIf { it != 0 }?.toString() ?: c.site.ifEmpty { null }),
+                "COLOR CODE" to (if (sys?.proto == "DMR" || sys?.proto == "TETRA") "${sys.cc}" else null),
+                "NETWORK" to (if (sys != null && sys.net >= 0) "${sys.net}" else null),
+                "MANUFACTURER ID" to (if (sys != null && sys.fid != 0) "0x${sys.fid.toString(16).uppercase().padStart(2, '0')}" else null),
+                "MODEL" to sys?.model?.ifEmpty { null },
+                "TRUNKING" to sys?.trunk?.ifEmpty { null },
+                "SECURITY" to sys?.security?.ifEmpty { null },
+                "CW ID" to (c.cwId.ifEmpty { sys?.cwId }?.ifEmpty { null }),
+            )
+            if (sysKv.isNotEmpty()) secs.add(CardSec("SYSTEM", true) { CardKv(sysKv) })
+            val codecLabel = mapOf("imbe" to "IMBE (P25 Phase 1)", "ambe2" to "AMBE+2 (half rate)", "tetra" to "TETRA ACELP", "fm" to "analog FM", "provoice" to "ProVoice")
+            val sigKv = kvOf(
+                "CODEC" to (codecLabel[c.codec] ?: c.codec).ifEmpty { null },
+                "SIGNAL LEVEL" to (if (c.levelDb != 0.0) "%.1f dB".format(java.util.Locale.US, c.levelDb) else null),
+                "PEAK LEVEL" to (if (c.peakDb != 0.0) "%.1f dB".format(java.util.Locale.US, c.peakDb) else null),
+                "AUDIO LEVEL" to (if (c.audioDb != 0.0) "%.1f dBFS".format(java.util.Locale.US, c.audioDb) else null),
+                "VOCODER FRAMES" to (if (c.decoded > 0) "${c.decoded}${if (c.badFrames > 0) " · ${c.badFrames} errors" else ""}" else null),
+                "LOGICAL CHANNEL" to (if (c.lpcn != 0) "${c.lpcn}${if (c.chDerived) " (derived)" else ""}" else null),
+            )
+            if (sigKv.isNotEmpty()) secs.add(CardSec("SIGNAL", true) { CardKv(sigKv) })
+            val open = ArrayList<Triple<String, String, String>>()
+            if (c.tg != 0) open.add(Triple(DispatchView.callWho(c), if (c.group) "TALKGROUP" else "UNIT CALLED", if (c.group) "tg:${c.sys}/${c.tg}" else "unit:${c.sys}/${c.tg}"))
+            for (u in c.srcs.take(12)) open.add(Triple("$u", "UNIT", "unit:${c.sys}/$u"))
+            if (c.sys.isNotEmpty()) open.add(Triple(sys?.let { Dispatch.sysTitle(it) } ?: c.sys, "SYSTEM", "sys:${c.sys}"))
+            if (open.isNotEmpty()) secs.add(CardSec("OPEN") { CardTags(open, col, acts) })
+        }
         "unit" -> {
             val u = s.units.firstOrNull { it.key == key } ?: return
             val sys = s.systems.firstOrNull { it.key == u.sys }; val dmr = sys?.proto == "DMR"

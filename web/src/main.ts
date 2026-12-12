@@ -6744,12 +6744,20 @@ function dispatchRecDetail(r: RecRow, kv: (f: [string, string | number | null | 
   const why = recNoAudio(r), chips = (r.emergency ? `<span class="flc-chip red">EMERGENCY</span>` : '') + `<span class="flc-chip ${r.encrypted ? 'acc' : why ? '' : 'ok'}">${esc(why || 'AUDIO KEPT')}</span>`;
   const play = r.audioMs ? `<button class="chip" data-flrecplay="${escAttr(r.id)}">▶ PLAY</button>` : '';
   const d = new Date(r.startMs);
+  const rhex = (v: number | undefined, n: number) => v !== undefined && v >= 0 ? `0x${v.toString(16).toUpperCase().padStart(n, '0')}` : '';
+  const rCodecLabel = (id?: string) => !id ? '' : ({ imbe: 'IMBE (P25 Phase 1)', ambe2: 'AMBE+2 (half rate)', tetra: 'TETRA ACELP', fm: 'analog FM', provoice: 'ProVoice' })[id] ?? id;
   return `<div class="flc">${head(dispatchRecWho(r), 'RECORDED CALL', [r.system, r.site ? `SITE ${r.site}` : ''].filter(Boolean).join(' · ') || r.proto, r.sys ? fleetColor(r.sys) : 'var(--muted)', chips, play)}<div class="flc-grid"><section class="flc-sec wide"><h4>CALL</h4>`
     + kv([['STARTED', `${d.toLocaleDateString()} ${fleetClock(r.startMs)} · ${d.toISOString().slice(0, 19).replace('T', ' ')} UTC`], ['ENDED', fleetClock(r.endMs)], ['LENGTH', flDur(r.ms)],
       ['PROTOCOL', protoLabel(r.proto as FleetCall['proto'], r.tdma)], ['SYSTEM', r.system], ['AGENCY', r.agency ?? ''], ['SYSTEM KEY', r.sys], ['SITE', r.site], ['FREQUENCY', r.hz ? `${fleetMhz(r.hz)} MHz` : ''],
       [r.group ? 'TALKGROUP' : 'UNIT CALLED', r.tg ? `${tgText(r.sys, r.tg)} · 0x${r.tg.toString(16).toUpperCase()}` : ''], ['TALKGROUP NAME', r.tgName || (r.group ? flTgName(r.sys, r.tg) : '')],
       ['UNIT', r.unit ? `${r.unit}` : ''], ['UNIT ALIAS', r.unitAlias], ['EMERGENCY', r.emergency && 'yes'], ['ENCRYPTED', r.encrypted && 'yes'],
-      ['AUDIO', r.audioMs ? `${flDur(r.audioMs)} · ${r.audio}` : why]]) + `</section></div></div>`;
+      ['AUDIO', r.audioMs ? `${flDur(r.audioMs)} · ${r.audio}` : why]])
+    + (r.algId !== undefined && r.algId >= 0 || r.mi || r.pi ? kv([['ALGORITHM', r.algId !== undefined && r.algId >= 0 ? `${algName(r.algId)} · ALGID ${rhex(r.algId, 2)}` : ''], ['KEY ID', rhex(r.keyId, 4)],
+      ['MESSAGE INDICATOR', r.mi ? r.mi.toUpperCase() : ''], ['PRIVACY HEADER', r.pi ? r.pi.toUpperCase() : ''], ['READ FROM', r.secFrom ? SEC_FROM[r.secFrom] ?? r.secFrom : '']]) : '')
+    + kv([['CODEC', rCodecLabel(r.codec)], ['SIGNAL LEVEL', r.levelDb ? `${r.levelDb.toFixed(1)} dB` : ''], ['PEAK LEVEL', r.peakDb ? `${r.peakDb.toFixed(1)} dB` : ''],
+      ['AUDIO LEVEL', r.audioDb ? `${r.audioDb.toFixed(1)} dBFS` : ''], ['VOCODER FRAMES', r.decoded ? `${r.decoded}${r.badFrames ? ` · ${r.badFrames} errors` : ''}` : ''],
+      ['CW ID', r.cwId || ''], ['LOGICAL CHANNEL', r.lpcn ? `${r.lpcn}${r.chDerived ? ' (derived)' : ''}` : '']])
+    + `</section></div></div>`;
 }
 /** Replays a recorded call through the usual replay path, a few seconds at a time so a long call never floods the output. */
 let recPlay = { token: 0, timer: 0 };
@@ -7993,13 +8001,39 @@ function fleetDetail(snap: FleetSnap | null, now: number): string {
     const open = [c.tg ? `<span data-flsel="${c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`}"><b>${esc(c.group ? 'TALKGROUP' : 'UNIT CALLED')}</b><i>${esc(dispatchWho(c))}</i></span>` : '',
       ...c.srcs.slice(0, 12).map(u => `<span data-flsel="unit:${esc(c.sys)}/${u}"><b>UNIT</b><i>${u}</i></span>`),
       c.sys ? `<span data-flsel="sys:${esc(c.sys)}"><b>SYSTEM</b><i>${esc(sys ? fleetSysTitle(sys) : c.sys)}</i></span>` : ''].join('');
+    const site = sys?.sites.find(x => x.key === c.site);
+    const codecLabel = (id: string) => ({ imbe: 'IMBE (P25 Phase 1)', ambe2: 'AMBE+2 (half rate)', tetra: 'TETRA ACELP', fm: 'analog FM', provoice: 'ProVoice' })[id] ?? id;
     return `<div class="flc">${head(dispatchWho(c), 'CALL', [sys ? fleetSysTitle(sys) : c.sys, c.site ? `SITE ${c.site}` : ''].filter(Boolean).join(' · ') || c.proto, c.sys ? fleetColor(c.sys) : 'var(--muted)', chips, play)}<div class="flc-grid">`
       + sec('CALL', kv([['STARTED', `${d.toLocaleDateString()} ${fleetClock(c.startMs)}`], ['ENDED', !c.onAir && c.endMs ? `${fleetClock(c.endMs)}${c.end ? ` · ${c.end}` : ''}` : ''], ['LENGTH', flDur((c.onAir ? now : c.endMs) - c.startMs)],
         ['VOICE', c.voiceMs ? `${(c.voiceMs / 1000).toFixed(1)} s · ${c.frames} frames` : ''], ['PROTOCOL', protoLabel(c.proto, c.tdma)], ['FREQUENCY', c.hz ? `${fleetMhz(c.hz)} MHz` : ''], ['SLOT', c.tdma || c.proto === 'DMR' ? `${c.slot + 1}` : ''],
         ['AGENCY', ag?.name || ag?.own || ''], [c.group ? 'TALKGROUP' : 'UNIT CALLED', c.tg ? `${tgText(c.sys, c.tg)} · ${hex(c.tg, 4)}` : 'not sent'], ['TALKGROUP NAME', c.group && c.tg ? flTgName(c.sys, c.tg) : ''],
         ['TALKER', talkerText(c, s)], ['UNITS HEARD', c.srcs.length > 1 ? c.srcs.join(', ') : ''], ['WHERE', c.pos ? posText(c.pos, dispatchMe()) : ''], ['AUDIO', c.audioMs ? `${flDur(c.audioMs)} kept` : c.encrypted ? 'encrypted, not played' : 'none decoded'], ['RECORDED', r ? (r.audioMs ? `yes · ${r.audio}` : 'yes, no audio') : '']]), true)
       + sec('SECURITY AS SENT', kv([['STATE', secText(c) || (c.encrypted ? 'ENCRYPTED' : 'CLEAR')], ['ALGORITHM', c.algId >= 0 ? `${algName(c.algId)} · ALGID ${hex(c.algId, 2)}` : ''], ['KEY ID', hex(c.keyId, 4)],
-        ['MESSAGE INDICATOR', c.mi ? c.mi.toUpperCase() : ''], ['PRIVACY HEADER', c.pi ? c.pi.toUpperCase() : ''], ['READ FROM', c.secFrom ? SEC_FROM[c.secFrom] ?? c.secFrom : '']]), true)
+        ['MESSAGE INDICATOR', c.mi ? c.mi.toUpperCase() : ''], ['PRIVACY HEADER', c.pi ? c.pi.toUpperCase() : ''], ['READ FROM', c.secFrom ? SEC_FROM[c.secFrom] ?? c.secFrom : ''],
+        ['GRANTED ENCRYPTED', c.protectedHint && !c.encrypted ? 'grant said protected, not confirmed by encryption sync' : ''],
+        ['LINK CONTROL', c.lcVerified ? 'confirmed by voice link control' : c.granted ? 'from grant only' : '']]), true)
+      + sec('SYSTEM', kv([
+        ['NAC', sys?.proto === 'P25' && site?.nac !== undefined && site.nac >= 0 ? site.nac.toString(16).toUpperCase().padStart(3, '0') : ''],
+        ['WACN', sys?.wacn ? sys.wacn.toString(16).toUpperCase().padStart(5, '0') : ''],
+        ['SYSTEM ID', sys?.sysId ? sys.sysId.toString(16).toUpperCase().padStart(3, '0') : ''],
+        ['RFSS', site?.rfss ? `${site.rfss}` : ''],
+        ['SITE', site?.site !== undefined ? `${site.site}` : c.site || ''],
+        ['COLOR CODE', sys?.proto === 'DMR' || sys?.proto === 'TETRA' ? `${sys.cc}` : ''],
+        ['NETWORK', sys?.net !== undefined && sys.net >= 0 ? `${sys.net}` : ''],
+        ['MANUFACTURER ID', sys?.fid ? `0x${sys.fid.toString(16).toUpperCase().padStart(2, '0')}` : ''],
+        ['MODEL', sys?.model || ''],
+        ['TRUNKING', sys?.trunk || ''],
+        ['SECURITY', sys?.security || ''],
+        ['CW ID', c.cwId || sys?.cwId || ''],
+      ]), true)
+      + sec('SIGNAL', kv([
+        ['CODEC', codecLabel(c.codec)],
+        ['SIGNAL LEVEL', c.levelDb ? `${c.levelDb.toFixed(1)} dB` : ''],
+        ['PEAK LEVEL', c.peakDb ? `${c.peakDb.toFixed(1)} dB` : ''],
+        ['AUDIO LEVEL', c.audioDb ? `${c.audioDb.toFixed(1)} dBFS` : ''],
+        ['VOCODER FRAMES', c.decoded ? `${c.decoded}${c.badFrames ? ` · ${c.badFrames} errors` : ''}` : ''],
+        ['LOGICAL CHANNEL', c.lpcn ? `${c.lpcn}${c.chDerived ? ' (derived)' : ''}` : ''],
+      ]), true)
       + (open ? sec('OPEN', `<div class="flc-tags">${open}</div>`, true) : '') + `</div></div>`;
   }
 
