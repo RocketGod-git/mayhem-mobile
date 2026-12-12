@@ -70,7 +70,7 @@ import { CB_NAMER, CB_CLAR_MAX, cbBoardHtml, cbCardHtml, cbHeadHtml, cbHeatHtml,
 import type { GmrsSnap } from './dsp/gmrs/engine.js';
 import { GMRS_RATE, MURS_RATE, NARROW_RATE, centerOf as gmrsCenter, type GmrsBand } from './dsp/gmrs/plan.js';
 import { GMRS_NAMER, gmrsBandsHtml, gmrsBoardHtml, gmrsCallsHtml, gmrsCardHtml, gmrsChanTitle, gmrsHeadHtml, gmrsHeatHtml, gmrsListenHtml, gmrsLogHtml, gmrsTilesHtml } from './gmrs-ui.js';
-import { secText, SEC_FROM, posText, onAirOrder, nowPlaying, callWho, unnamedQuiet, trackStats, sparkSvg, tgTiles, followTap, listenText, protoLabel, activityBuckets, encShare, agoShort, distBearing as flDistBearing, distText, tgText, chanWord } from './dsp/fleet/view.js';
+import { secText, algName, SEC_FROM, posText, onAirOrder, nowPlaying, callWho, unnamedQuiet, trackStats, sparkSvg, tgTiles, followTap, listenText, protoLabel, activityBuckets, encShare, agoShort, distBearing as flDistBearing, distText, tgText, chanWord } from './dsp/fleet/view.js';
 import { enteredPlan } from './dsp/fleet/smartnet.js';
 import { NAMES_KEY, mergeNames, namesFrom, parseTgCsv, setTgName, tgLabel, tgName as tgNameOf, type TgNames } from './dsp/fleet/names.js';
 import { REC_KEY, crc32, recCsv, recFileNames, recFloat, recHeader, recNoAudio, recPcm16, recRow, recStamp, wavBytes, wavPcm, zipParts, type RecRow, type ZipFile } from './dsp/fleet/rec.js';
@@ -6633,7 +6633,7 @@ function loadFleetForce(): { hz: number; proto: string } | null {
 /** One color per system, used on the cards, the map, the feed and the frequency list. */
 const FLEET_COLORS = ['#4c8dff', '#ffaf00', '#3ddc84', '#ff5bd2', '#00d5ff', '#ff7a45', '#b18cff', '#e8e14a', '#ff5b52', '#52ffb8'];
 type FleetView = 'tgs' | 'systems' | 'calls' | 'map' | 'grants' | 'freqs' | 'log' | 'rec';
-type FleetSel = { kind: 'unit' | 'tg' | 'sys' | 'car' | 'rec'; key: string } | null;
+type FleetSel = { kind: 'unit' | 'tg' | 'sys' | 'car' | 'rec' | 'call'; key: string } | null;
 const fleetUi = {
   snap: null as FleetSnap | null, view: 'tgs' as FleetView, band: loadFleetBands(), span: 8_000_000, sel: null as FleetSel,
   unit: null as { key: string; reports: FleetUnitReport[]; trail: [number, number, number][]; offArea: number } | null,
@@ -7841,9 +7841,6 @@ function dispatchSecLine(c: FleetCall): string {
 /** The plain-text crypto fields an encrypted call carried on the air (the P25 message indicator, the DMR privacy
  *  header), for the one-line rows, or ''. The algorithm and key ID are in [secText]. */
 const secAir = (c: FleetCall) => !c.encrypted ? '' : [c.mi ? `MI ${c.mi.toUpperCase()}` : '', c.pi ? `PI ${c.pi.toUpperCase()}` : ''].filter(Boolean).join(' · ');
-/** What a tap on a call opens: its talkgroup (or the unit it called); with no talkgroup known, the talking unit, else
- *  its system ('' when nothing is known to open). */
-const callSel = (c: FleetCall) => c.tg ? (c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`) : c.src && c.sys ? `unit:${esc(c.sys)}/${c.src}` : c.sys ? `sys:${esc(c.sys)}` : '';
 /** The listener's own position, for distance and direction to a call. */
 const dispatchMe = () => state.home ?? lastKnownPos();
 /** A call's position as a button that shows it on the map, or '' when it has none. */
@@ -7895,9 +7892,9 @@ function dispatchOnAirCard(c: FleetCall, s: FleetSnap, now: number): string {
 function dispatchCallRow(c: FleetCall, now: number, s: FleetSnap | null = fleetUi.snap): string {
   if (c.kind === 'id') return `<div class="fl-call idrow" style="--sys:${c.sys ? fleetColor(c.sys) : 'var(--muted)'}"><i></i><span class="fl-gt">${fleetClock(c.startMs)}</span>${flIdChip(c.cwId, now - c.startMs, c.hz)}<span class="fl-src">CW ID</span><span class="fl-cd">${fleetMhz(c.hz)} MHz</span></div>`;
   const col = c.sys ? fleetColor(c.sys) : 'var(--muted)', dur = (c.onAir ? now : c.endMs) - c.startMs;
-  const sel = callSel(c);
+  const sel = `call:${esc(c.key)}`;
   const enc = c.encrypted ? secText(c).replace(/^ENCRYPTED/, 'ENC') : '';
-  return `<div class="fl-call ${c.onAir ? 'live' : ''} ${c.emergency ? 'emerg' : ''} ${c.outside ? 'out' : ''}" style="--sys:${col}"><i></i><span class="fl-gt">${fleetClock(c.startMs)}</span><span class="fl-proto">${protoLabel(c.proto, c.tdma)}</span><b class="fl-tg" ${sel ? `data-flsel="${sel}"` : ''}>${esc(dispatchWho(c))}</b>`
+  return `<div class="fl-call ${c.onAir ? 'live' : ''} ${c.emergency ? 'emerg' : ''} ${c.outside ? 'out' : ''}" data-flsel="${sel}" style="--sys:${col}"><i></i><span class="fl-gt">${fleetClock(c.startMs)}</span><span class="fl-proto">${protoLabel(c.proto, c.tdma)}</span><b class="fl-tg">${esc(dispatchWho(c))}</b>`
     + `${(a => a ? `<span class="fl-cag">${esc(a)}</span>` : '')(callAgency(c, s)?.name ?? '')}<span class="fl-src">${(a => a ? `← <b>${esc(a)}</b>${c.src ? ` ${c.src}` : ''}` : c.src ? `← ${c.src}` : '')(callAlias(c, s))}</span><span class="fl-cd">${flDur(dur)}${c.voiceMs ? ` · voice ${(c.voiceMs / 1000).toFixed(1)} s` : ''}</span>${secAir(c) ? `<span class="fl-cmi">${esc(secAir(c))}</span>` : ''}`
     + `<span class="fl-gf">${c.onAir ? flPill('ON AIR', 'ok') : ''}${c.emergency ? flPill('EMERG', 'red') : ''}${enc ? flPill(enc, 'acc') : ''}${c.cwId ? flIdChip(c.cwId, now - c.endMs) : ''}${c.audioMs ? `<button class="chip" data-flplay="${esc(c.key)}" title="replay">▶</button>` : ''}</span>${dispatchPosChip(c, false)}</div>`;
 }
@@ -7985,6 +7982,26 @@ function fleetDetail(snap: FleetSnap | null, now: number): string {
   if (sel.kind === 'rec') { const r = fleetUi.recRows.find(x => x.id === sel.key); return r ? dispatchRecDetail(r, kv, head) : ''; }
   if (!snap) return '';
   const s = snap;
+  if (sel.kind === 'call') {
+    // one call, everything the air said about it: when, where, who, and the security fields as sent
+    const c = s.calls.find(x => x.key === sel.key);
+    if (!c) { const r = fleetUi.recRows.find(x => x.id === sel.key); return r ? dispatchRecDetail(r, kv, head) : ''; }
+    const sys = sysOf(c.sys), r = fleetUi.recRows.find(x => x.id === c.key), d = new Date(c.startMs), ag = callAgency(c, s);
+    const hex = (v: number, n: number) => v >= 0 ? `0x${v.toString(16).toUpperCase().padStart(n, '0')}` : '';
+    const chips = (c.onAir ? chip(s.playing === c.key ? 'PLAYING' : 'ON THE AIR', 'ok live') : '') + (c.emergency ? chip('EMERGENCY', 'red') : '') + (secText(c) ? chip(secText(c), c.encrypted ? 'acc' : 'ok') : '');
+    const play = r && r.audioMs ? `<button class="chip" data-flrecplay="${escAttr(r.id)}">▶ PLAY RECORDING</button>` : c.audioMs ? `<button class="chip" data-flplay="${esc(c.key)}">▶ REPLAY</button>` : '';
+    const open = [c.tg ? `<span data-flsel="${c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`}"><b>${esc(c.group ? 'TALKGROUP' : 'UNIT CALLED')}</b><i>${esc(dispatchWho(c))}</i></span>` : '',
+      ...c.srcs.slice(0, 12).map(u => `<span data-flsel="unit:${esc(c.sys)}/${u}"><b>UNIT</b><i>${u}</i></span>`),
+      c.sys ? `<span data-flsel="sys:${esc(c.sys)}"><b>SYSTEM</b><i>${esc(sys ? fleetSysTitle(sys) : c.sys)}</i></span>` : ''].join('');
+    return `<div class="flc">${head(dispatchWho(c), 'CALL', [sys ? fleetSysTitle(sys) : c.sys, c.site ? `SITE ${c.site}` : ''].filter(Boolean).join(' · ') || c.proto, c.sys ? fleetColor(c.sys) : 'var(--muted)', chips, play)}<div class="flc-grid">`
+      + sec('CALL', kv([['STARTED', `${d.toLocaleDateString()} ${fleetClock(c.startMs)}`], ['ENDED', !c.onAir && c.endMs ? `${fleetClock(c.endMs)}${c.end ? ` · ${c.end}` : ''}` : ''], ['LENGTH', flDur((c.onAir ? now : c.endMs) - c.startMs)],
+        ['VOICE', c.voiceMs ? `${(c.voiceMs / 1000).toFixed(1)} s · ${c.frames} frames` : ''], ['PROTOCOL', protoLabel(c.proto, c.tdma)], ['FREQUENCY', c.hz ? `${fleetMhz(c.hz)} MHz` : ''], ['SLOT', c.tdma || c.proto === 'DMR' ? `${c.slot + 1}` : ''],
+        ['AGENCY', ag?.name || ag?.own || ''], [c.group ? 'TALKGROUP' : 'UNIT CALLED', c.tg ? `${tgText(c.sys, c.tg)} · ${hex(c.tg, 4)}` : 'not sent'], ['TALKGROUP NAME', c.group && c.tg ? flTgName(c.sys, c.tg) : ''],
+        ['TALKER', talkerText(c, s)], ['UNITS HEARD', c.srcs.length > 1 ? c.srcs.join(', ') : ''], ['WHERE', c.pos ? posText(c.pos, dispatchMe()) : ''], ['AUDIO', c.audioMs ? `${flDur(c.audioMs)} kept` : c.encrypted ? 'encrypted, not played' : 'none decoded'], ['RECORDED', r ? (r.audioMs ? `yes · ${r.audio}` : 'yes, no audio') : '']]), true)
+      + sec('SECURITY AS SENT', kv([['STATE', secText(c) || (c.encrypted ? 'ENCRYPTED' : 'CLEAR')], ['ALGORITHM', c.algId >= 0 ? `${algName(c.algId)} · ALGID ${hex(c.algId, 2)}` : ''], ['KEY ID', hex(c.keyId, 4)],
+        ['MESSAGE INDICATOR', c.mi ? c.mi.toUpperCase() : ''], ['PRIVACY HEADER', c.pi ? c.pi.toUpperCase() : ''], ['READ FROM', c.secFrom ? SEC_FROM[c.secFrom] ?? c.secFrom : '']]), true)
+      + (open ? sec('OPEN', `<div class="flc-tags">${open}</div>`, true) : '') + `</div></div>`;
+  }
 
   if (sel.kind === 'unit') {
     const u = s.units.find(x => x.key === sel.key); if (!u) return '';
@@ -8237,12 +8254,12 @@ function dispatchRecentHtml(s: FleetSnap, now: number): string {
   if (!ended.length) return '';
   const recs = new Map(fleetUi.recRows.map(r => [r.id, r]));
   return `<div class="fl-rech2"><span>ENDED</span><small>${ended.length} · newest first · tap one for details</small></div>` + ended.map(c => {
-    const r = recs.get(c.key), sel = r ? `rec:${escAttr(r.id)}` : callSel(c);
+    const r = recs.get(c.key), sel = `call:${esc(c.key)}`;
     const ag = callAgency(c, s)?.name ?? '', who = callAlias(c, s) || (c.src ? String(c.src) : '');
     const btn = r && r.audioMs ? `<button class="chip fl-rrec" data-flrecplay="${escAttr(r.id)}" title="play the recording"><i></i>REC ▶</button>`
       : c.audioMs ? `<button class="chip" data-flplay="${esc(c.key)}" title="replay from memory">▶</button>`
       : c.encrypted ? flPill(secText(c).replace(/^ENCRYPTED/, 'ENC') || 'ENC', 'acc') : '';
-    return `<div class="fl-rcall ${c.emergency ? 'emerg' : ''} ${sel ? '' : 'nosel'}" ${sel ? `data-flsel="${sel}"` : ''} style="--sys:${c.sys ? fleetColor(c.sys) : 'var(--muted)'}"><span class="fl-gt">${fleetClock(c.startMs)}</span><span class="fl-proto">${protoLabel(c.proto, c.tdma)}</span>`
+    return `<div class="fl-rcall ${c.emergency ? 'emerg' : ''}" data-flsel="${sel}" style="--sys:${c.sys ? fleetColor(c.sys) : 'var(--muted)'}"><span class="fl-gt">${fleetClock(c.startMs)}</span><span class="fl-proto">${protoLabel(c.proto, c.tdma)}</span>`
       + `<b>${esc(dispatchWho(c))}</b>${ag ? `<span class="fl-rag">${esc(ag)}</span>` : ''}${who ? `<span class="fl-rsrc">← ${esc(who)}</span>` : ''}${secAir(c) ? `<span class="fl-rmi">${esc(secAir(c))}</span>` : ''}<span class="fl-rd">${flDur(c.endMs - c.startMs)}</span>${btn}</div>`;
   }).join('');
 }
