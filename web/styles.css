@@ -615,7 +615,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   body { box-sizing: border-box; min-height: 0; display: flex; flex-direction: column; overflow: hidden; height: 100dvh; }
   header.bar, #hint, #unsupported, #log-panel { flex: none; }
   main#view { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; margin: 0; padding: 10px 10px 6px; }
-  .view.launcher, .view.audio, .view.prowl, .view.sat, .view.ham, .view.adsb, .view.sat, .view.ais, .view.aprs, .view.pager, .view.ert, .view.lora, .view.sondes, .view.uat, .view.btle, .view.wlan, .view.tpms, .view.acars, .view.vdl2, .view.subghz, .view.devices, .view.lookingglass, .view.search, .view.capture, .view.trains, .view.satcom, .view.fleet, .view.hd, .view.cell, .view.atsc {
+  .view.launcher, .view.audio, .view.prowl, .view.sat, .view.ham, .view.adsb, .view.sat, .view.ais, .view.aprs, .view.pager, .view.ert, .view.lora, .view.sondes, .view.uat, .view.btle, .view.wlan, .view.tpms, .view.acars, .view.vdl2, .view.subghz, .view.devices, .view.lookingglass, .view.search, .view.capture, .view.trains, .view.satcom, .view.fleet, .view.hd, .view.cell, .view.atsc, .view.airband, .view.military, .view.hfdl {
     display: flex; flex-direction: column; overflow: hidden;
   }
   .visual { flex: 1 0 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -708,7 +708,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   #hint, #unsupported, #log-panel { flex: none; }
   /* main#view IS the .view.* element, so its display comes from the per-app rules below; it just flexes to fill. */
   main#view { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 8px 12px 6px; }
-  .view.audio, .view.prowl, .view.sat, .view.ham, .view.adsb, .view.sat, .view.ais, .view.aprs, .view.pager, .view.ert, .view.lora, .view.sondes, .view.uat, .view.btle, .view.wlan, .view.tpms, .view.acars, .view.vdl2, .view.subghz, .view.devices, .view.lookingglass, .view.search, .view.capture, .view.trains, .view.satcom, .view.fleet, .view.hd, .view.cell, .view.atsc {
+  .view.audio, .view.prowl, .view.sat, .view.ham, .view.adsb, .view.sat, .view.ais, .view.aprs, .view.pager, .view.ert, .view.lora, .view.sondes, .view.uat, .view.btle, .view.wlan, .view.tpms, .view.acars, .view.vdl2, .view.subghz, .view.devices, .view.lookingglass, .view.search, .view.capture, .view.trains, .view.satcom, .view.fleet, .view.hd, .view.cell, .view.atsc, .view.airband, .view.military, .view.hfdl {
     display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); gap: 12px; flex: 1; min-height: 0; align-items: stretch;
   }
   .visual { display: flex; flex-direction: column; min-height: 0; }
@@ -770,7 +770,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   .chip { font-size: 13px; }
   .view.launcher { grid-template-columns: minmax(0, 1fr) minmax(330px, 500px); }
   /* Controls stop growing past ~560 px so an ultra-wide monitor turns into waterfall, not a wall of chips. */
-  .view.audio, .view.prowl, .view.sat, .view.ham, .view.adsb, .view.sat, .view.ais, .view.aprs, .view.pager, .view.ert, .view.lora, .view.sondes, .view.uat, .view.btle, .view.wlan, .view.tpms, .view.acars, .view.vdl2, .view.subghz, .view.devices, .view.lookingglass, .view.search, .view.capture, .view.trains, .view.satcom, .view.fleet, .view.hd, .view.cell, .view.atsc {
+  .view.audio, .view.prowl, .view.sat, .view.ham, .view.adsb, .view.sat, .view.ais, .view.aprs, .view.pager, .view.ert, .view.lora, .view.sondes, .view.uat, .view.btle, .view.wlan, .view.tpms, .view.acars, .view.vdl2, .view.subghz, .view.devices, .view.lookingglass, .view.search, .view.capture, .view.trains, .view.satcom, .view.fleet, .view.hd, .view.cell, .view.atsc, .view.airband, .view.military, .view.hfdl {
     grid-template-columns: minmax(0, 1fr) minmax(360px, 560px);
   }
   .view.transmit { grid-template-columns: minmax(0, 820px); }
