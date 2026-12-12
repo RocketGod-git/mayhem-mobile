@@ -33,9 +33,14 @@ const mhz = (khz: number) => (khz / 1000).toFixed(3);
 /** The panel: a card a frequency, then the stations heard by their squitters. */
 export function hfdlWatchHtml(rows: HfdlWatchRow[], sq: Map<number, HfdlSquitterSeen>, now: number): string {
   const heard = rows.filter(r => r.heard).length;
-  const cards = rows.map(r => `<div class="hf-ch${r.heard ? ' heard' : ''}"><b>${mhz(r.khz)}</b><span>${esc(r.names)}</span>`
-    + `<em>${r.heard ? `${r.frames} frame${r.frames === 1 ? '' : 's'}${r.snr !== null ? `, ${r.snr >= 0 ? '+' : ''}${r.snr} dB` : ''}, ${ago(now - r.lastMs)}` : 'not heard yet'}</em>`
-    + `${r.listed ? '<small>IN USE BY SQUITTER</small>' : ''}${r.bad ? `<small>${r.bad} failed check</small>` : ''}</div>`).join('');
+  // Frequencies that have been heard get a card each; the rest wait in one compact wrapped list, so a wide span does not
+  // push the aircraft a screen down on a phone.
+  const card = (r: HfdlWatchRow) => `<div class="hf-ch heard"><b>${mhz(r.khz)}</b><span>${esc(r.names)}</span>`
+    + `<em>${r.frames} frame${r.frames === 1 ? "" : "s"}${r.snr !== null ? `, ${r.snr >= 0 ? "+" : ""}${r.snr} dB` : ""}, ${ago(now - r.lastMs)}</em>`
+    + `${r.listed ? "<small>IN USE BY SQUITTER</small>" : ""}${r.bad ? `<small>${r.bad} failed check</small>` : ""}</div>`;
+  const quiet = rows.filter(r => !r.heard).map(r => `<span class="hf-q${r.listed ? " listed" : ""}"><b>${mhz(r.khz)}</b> ${esc(r.names)}${r.listed ? " · in use" : ""}${r.bad ? ` · ${r.bad} failed check` : ""}</span>`).join("");
+  const cards = rows.filter(r => r.heard).map(card).join("")
+    + (quiet ? `<div class="hf-quiet"><div class="hf-qh">NOT HEARD YET</div>${quiet}</div>` : "");
   const gs = [...sq.entries()].sort((a, b) => b[1].ms - a[1].ms).map(([id, s]) =>
     `<div class="ac-ev"><b>${esc(hfdlStationName(id))}</b><span>${s.khz.length ? `in use ${s.khz.map(mhz).join(', ')}` : 'frequencies in use not known (another system table)'}, heard on ${mhz(s.heardOn)} ${ago(now - s.ms)}</span></div>`).join('');
   return `<div class="caption">HFDL · WATCHING ${rows.length} · HEARD ${heard}</div><div class="hf-watch">${cards || '<div class="hf-ch"><span>no HFDL frequency inside this span</span></div>'}</div>`

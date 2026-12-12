@@ -2265,6 +2265,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .hf-ch small { font-size: 9px; letter-spacing: 1px; color: var(--accent); overflow-wrap: anywhere; }
 .hf-ch.heard { border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, var(--surface)), var(--surface)); }
 .hf-ch.heard em { color: var(--accent); }
+.hf-quiet { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 8px; border-radius: var(--r); border: 1px solid var(--line); background: var(--surface); font-size: 11px; color: var(--muted); }
+.hf-qh { flex-basis: 100%; font-size: 9px; letter-spacing: 1px; }
+.hf-q b { color: var(--ink); font-weight: 600; }
+.hf-q.listed b { color: var(--accent); }
 .hf-panel .caption { white-space: normal; }
 /* STATS: tiles, the messages-a-minute spark, bars by channel, airline and kind */
 .ac-stats { max-height: 60vh; overflow-y: auto; padding: 2px 0 6px; display: flex; flex-direction: column; gap: 6px; }
