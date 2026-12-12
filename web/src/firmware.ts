@@ -88,17 +88,20 @@ export const safeReadLength = (n: number): boolean => n > 0 && n <= PAGE && n % 
 export interface FlasherOptions {
   /** Any ordinary request. */
   timeoutMs?: number;
-  /** The erase request, and the first page write after it (the chip may still be erasing then: tens of seconds). */
+  /** The erase request and the wait for the chip to finish erasing (tens of seconds on a 4 MB chip). */
   eraseTimeoutMs?: number;
+  /** Each page write (default 30 s): a write can wait on the chip too. */
+  writeTimeoutMs?: number;
 }
 export type Progress = (done: number, total: number) => void;
 
 /** A HackRF (or a PortaPack in HackRF mode) and its SPI flash. */
 export class HackRfFlasher {
-  private timeoutMs: number; private eraseTimeoutMs: number;
+  private timeoutMs: number; private eraseTimeoutMs: number; private writeTimeoutMs: number;
   constructor(private dev: ControlDevice, opts: FlasherOptions = {}) {
     this.timeoutMs = opts.timeoutMs ?? 5000;
     this.eraseTimeoutMs = opts.eraseTimeoutMs ?? 120_000;
+    this.writeTimeoutMs = opts.writeTimeoutMs ?? 30_000;
   }
   async vin(req: number, value: number, index: number, len: number, ms = this.timeoutMs): Promise<Uint8Array> {
     if (req === REQ.READ && !safeReadLength(len)) throw new Error(`Internal error: a flash read of ${len} bytes would stall the device.`);
@@ -145,21 +148,19 @@ export class HackRfFlasher {
     }
     return img;
   }
-  async erase(): Promise<void> { await this.vout(REQ.ERASE, 0, 0, undefined, this.eraseTimeoutMs); }
-  /** Writes every page that is not blank. Call erase() first. */
+  /** Erases the whole chip and waits for it. The firmware starts the erase and answers at once, and every flash request
+   * after it waits inside the device until the erase is done (well over 5 s on a HackRF Pro's 4 MB chip), so a short read
+   * with the erase's long timeout waits it out. */
+  async erase(): Promise<void> {
+    await this.vout(REQ.ERASE, 0, 0, undefined, this.eraseTimeoutMs);
+    await this.vin(REQ.READ, 0, 0, 16, this.eraseTimeoutMs);
+  }
+  /** Writes every page that is not blank. Call erase() first. Each write has a long timeout of its own (libhackrf's
+   * hackrf_spiflash waits forever), since a write can also wait on the chip. */
   async writeAll(img: Uint8Array, onProgress?: Progress): Promise<void> {
-    // The erase request returns while the chip is still erasing (a 4 MB HackRF Pro chip takes well over 5 s), and the
-    // writes queue behind it: the first page is taken into the device's buffer at once and the next one waits for the
-    // erase. Writes keep the erase's long timeout until two in a row come back quickly, which only happens once the
-    // chip is free.
-    let fast = 0;
     for (let a = 0; a < img.length; a += PAGE) {
       const page = img.subarray(a, a + PAGE);
-      if (!page.every(b => b === 0xff)) {
-        const t0 = Date.now();
-        await this.vout(REQ.WRITE, a >>> 16, a & 0xffff, page, fast < 2 ? this.eraseTimeoutMs : this.timeoutMs);
-        if (fast < 2) fast = Date.now() - t0 < 1000 ? fast + 1 : 0;
-      }
+      if (!page.every(b => b === 0xff)) await this.vout(REQ.WRITE, a >>> 16, a & 0xffff, page, this.writeTimeoutMs);
       if ((a & 0x3fff) === 0 || a + PAGE >= img.length) onProgress?.(Math.min(img.length, a + PAGE), img.length);
     }
   }
