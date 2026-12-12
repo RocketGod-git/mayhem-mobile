@@ -25,21 +25,33 @@ class AirbandEngine(
     clock: () -> Double = { System.currentTimeMillis().toDouble() },
     perf: () -> Double = { System.nanoTime() / 1e6 },
     private val names: MutableMap<Long, String> = java.util.concurrent.ConcurrentHashMap(),
-) : CbEngine(clock, perf, CbBand("Airband", emptyList(), AIR_STEP, AIR_HALF_HZ, maxHalf = 10_000_000.0, mode = CbMode.AM,
+    /** The receiver's name: "Airband", or "Military air" for the Military app's own UHF receiver. */
+    name: String = "Airband",
+) : CbEngine(clock, perf, CbBand(name, emptyList(), AIR_STEP, AIR_HALF_HZ, maxHalf = 10_000_000.0, mode = CbMode.AM,
     infoOf = { PlanInfo(names[it] ?: "", "", emptyList()) }, rowOf = { chanKey(it) }, splatterHz = AIR_SPLATTER_HZ)) {
     /** SCAN BAND: the whole grid is watched and only channels heard are reported. */
     @Volatile var scan = false; private set
 
+    /** The band the channels are in: civil VHF, or military UHF (225 to 400 MHz). */
+    @Volatile var uhf = false; private set
+
     init { olderGain = AIR_OLDER_GAIN; centerHz = AIR_SCAN_NARROW }
 
     /** The channels to watch, with their names ("" for a plain frequency), and whether this is SCAN BAND. */
-    fun setChannels(chans: List<Pair<Long, String>>, scan: Boolean) {
+    fun setChannels(chans: List<Pair<Long, String>>, scan: Boolean, uhf: Boolean = false) {
         val list = chans.map { it.first }.distinct().sorted()
         names.clear(); for ((hz, n) in chans) if (n.isNotEmpty()) names[hz] = n
-        val fine = list.any { is833(it) }
-        // 8.33 kHz channels: the raster is the 8.33 kHz grid itself (25 000 / 3 Hz), so each lands on its own frequency
-        band.raster = AIR_STEP; band.rasterHz = if (fine) AIR_STEP_833 else AIR_STEP.toDouble()
-        band.halfHz = if (fine) AIR_HALF_833_HZ else AIR_HALF_HZ
+        this.uhf = uhf
+        if (uhf) {
+            // UHF: the 25 kHz grid, or 5 kHz when a field publishes a channel between
+            val r = if (list.all { it % AIR_STEP == 0L }) AIR_STEP else MIL_TUNE_STEP
+            band.raster = r; band.rasterHz = r.toDouble(); band.halfHz = AIR_HALF_HZ
+        } else {
+            val fine = list.any { is833(it) }
+            // 8.33 kHz channels: the raster is the 8.33 kHz grid itself (25 000 / 3 Hz), so each lands on its own frequency
+            band.raster = AIR_STEP; band.rasterHz = if (fine) AIR_STEP_833 else AIR_STEP.toDouble()
+            band.halfHz = if (fine) AIR_HALF_833_HZ else AIR_HALF_HZ
+        }
         this.scan = scan
         setChannels(list)
     }

@@ -144,6 +144,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
                     MayhemApp.SATCOM -> SatcomScreen(accent)
                     MayhemApp.ADSB -> AdsbScreen(accent)
                     MayhemApp.AIRBAND -> AirbandScreen(accent)
+                    MayhemApp.MILITARY -> MilitaryScreen(accent)
                     MayhemApp.AIS -> AisScreen(accent)
                     MayhemApp.APRS -> AprsScreen(accent)
                     MayhemApp.PAGER -> PagerScreen(accent)
@@ -152,6 +153,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
                     MayhemApp.BTLE -> BtleScreen(accent)
                     MayhemApp.WLAN -> WlanScreen(accent)
                     MayhemApp.VDL2 -> AcarsScreen(accent, vdl = true)
+                    MayhemApp.HFDL -> AcarsScreen(accent, hf = true)
                     MayhemApp.ACARS -> AcarsScreen(accent)
                     MayhemApp.TRAINS -> TrainsScreen(accent)
                     MayhemApp.FLEET -> FleetScreen(accent)
@@ -191,7 +193,7 @@ internal fun barLabel(app: MayhemApp): String = when (app) {
     MayhemApp.TRANSMIT -> "TX"
     MayhemApp.UAT -> "FLIGHT UAT"
     MayhemApp.ERT -> "METERS"
-    MayhemApp.ACARS, MayhemApp.VDL2 -> "FLIGHT MSGS"
+    MayhemApp.ACARS, MayhemApp.VDL2, MayhemApp.HFDL -> "FLIGHT MSGS"
     MayhemApp.ADSB -> "FLIGHTS"
     MayhemApp.SONDES -> "BALLOONS"
     else -> app.title.uppercase()

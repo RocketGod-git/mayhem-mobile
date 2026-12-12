@@ -41,7 +41,7 @@ object NavBar {
 
     /** Every app the bar can hold: all of them but Settings (it has its own button), and Troll only where it ships. */
     fun all(): List<MayhemApp> = MayhemApp.entries.filter {
-        it != MayhemApp.SETTINGS && it != MayhemApp.VDL2 && (it != MayhemApp.TROLL || com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL)
+        it != MayhemApp.SETTINGS && it != MayhemApp.VDL2 && it != MayhemApp.HFDL && (it != MayhemApp.TROLL || com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL)
     }
 
     private val _order = MutableStateFlow(defaultOrder())
@@ -149,9 +149,17 @@ object NavBar {
 
     fun lastApp(): MayhemApp? = prefs()?.getString(KEY_LAST, null)?.let { n -> MayhemApp.byName(n)?.takeIf { it.barKey() in all() } }
 
-    /** The band Flight Messages was last on: true for VDL2 (136.975), false for ACARS (131). */
-    fun flightBandVdl(): Boolean = prefs()?.getBoolean("flight_band_vdl", false) ?: false
-    fun setFlightBandVdl(vdl: Boolean) { prefs()?.edit()?.putBoolean("flight_band_vdl", vdl)?.apply() }
+    /** The band Flight Messages was last on: ACARS (131), VDL2 (136.975) or HFDL (HF). A choice saved before HFDL (VDL2 or not) is read too. */
+    fun flightBand(): MayhemApp {
+        val p = prefs() ?: return MayhemApp.ACARS
+        return when (p.getString("flight_band", null)) {
+            "VDL2" -> MayhemApp.VDL2
+            "HFDL" -> MayhemApp.HFDL
+            "ACARS" -> MayhemApp.ACARS
+            else -> if (p.getBoolean("flight_band_vdl", false)) MayhemApp.VDL2 else MayhemApp.ACARS
+        }
+    }
+    fun setFlightBand(app: MayhemApp) { prefs()?.edit()?.putString("flight_band", app.name)?.putBoolean("flight_band_vdl", app == MayhemApp.VDL2)?.apply() }
 
     private fun prefs() = ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 

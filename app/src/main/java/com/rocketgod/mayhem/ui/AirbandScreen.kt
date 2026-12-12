@@ -57,10 +57,10 @@ import kotlin.math.min
 
 /** Airband names a channel by its label (the airport's name for it, or the frequency), and every transmission is AM. */
 private val AIR_NAMER = object : HpNamer {
-    override fun chan(hz: Long) = Airband.engine.label(hz)
-    override fun name(t: HpTile) = Airband.engine.label(t.hz)
+    override fun chan(hz: Long) = Airband.label(hz)
+    override fun name(t: HpTile) = Airband.label(t.hz)
     override fun meta(r: HpTxRow) = "AM"
-    override fun waiting(hold: String) = Airband.engine.label(hold.toLongOrNull() ?: 0)
+    override fun waiting(hold: String) = Airband.label(hold.toLongOrNull() ?: 0)
 }
 private val AIR_NOTE = MutableStateFlow("" to 0L)
 private val AIR_HOST = object : HpHost {
@@ -83,7 +83,7 @@ private fun airRows(s: CbSnap?, scan: Boolean): List<AirRow> {
     val tiles = s.tiles.associateBy { it.key }
     val rows = Airband.engine.rows(s).filter { it.inSpan }.map { c ->
         val t = tiles[c.key]
-        AirRow(c.key, c.hz, Airband.engine.nameOf(c.hz), Airband.engine.label(c.hz), c.open, c.sigDb, t?.lastMs ?: 0.0, if (t?.live == true) t.openMs else 0.0, t?.txs ?: 0, c.steady)
+        AirRow(c.key, c.hz, Airband.nameOf(c.hz), Airband.label(c.hz), c.open, c.sigDb, t?.lastMs ?: 0.0, if (t?.live == true) t.openMs else 0.0, t?.txs ?: 0, c.steady)
     }
     val order = rows.withIndex().associate { it.value.key to it.index }
     return rows.sortedWith { a, b ->
@@ -94,6 +94,22 @@ private fun airRows(s: CbSnap?, scan: Boolean): List<AirRow> {
             else -> order[a.key]!!.compareTo(order[b.key]!!)
         }
     }
+}
+
+/**
+ * MILITARY UHF SCAN BAND's rows: the channels heard in the window the span is on (on the air first), then the ones heard
+ * in other windows, the most recent first, with when they were last heard. Only channels actually heard are listed
+ * (web milRows).
+ */
+private fun milRows(s: CbSnap?): List<AirRow> {
+    if (s == null) return emptyList()
+    val lo = com.rocketgod.mayhem.core.airband.MIL_LO; val hi = com.rocketgod.mayhem.core.airband.MIL_HI
+    val here = airRows(s, true).filter { it.hz in lo..hi }
+    val keys = here.map { it.key }.toSet()
+    val away = s.tiles.filter { it.hz in lo..hi && it.key !in keys && it.lastMs > 0 }.map { t ->
+        AirRow(t.key, t.hz, Airband.nameOf(t.hz), Airband.label(t.hz), false, 0.0, t.lastMs, 0.0, t.txs, false)
+    }.sortedByDescending { it.lastMs }
+    return here + away
 }
 
 /** The line under the rows when the airport has channels this radio's span cannot hold. */
@@ -115,6 +131,8 @@ fun AirbandScreen(accent: Color) {
     val prefs by Airband.prefs.collectAsState()
     val audioOn by Airband.audioOn.collectAsState()
     val gain by Airband.gain.collectAsState()
+    val uhf by Airband.uhf.collectAsState()
+    val scanView by Airband.uhfScanView.collectAsState()
     val fix by Geo.fix.collectAsState()
     @Suppress("UNUSED_VARIABLE") val atlas by Atlas.data.collectAsState()
     var picking by remember { mutableStateOf(false) }
@@ -122,9 +140,13 @@ fun AirbandScreen(accent: Color) {
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
     // the atlas arrived or changed: the airport list fills, and the nearest airport (or SCAN BAND's labels) follows
     LaunchedEffect(atlas) { Airband.atlasReady() }
+    // MILITARY UHF SCAN BAND steps through the band twice a second's look
+    LaunchedEffect(Unit) { while (true) { delay(500); Airband.tick() } }
     val wf = waterfallOn(MayhemApp.AIRBAND, phoneDefault = false)
     val scan = view.airport == null
-    val rows = airRows(s, scan)
+    val rows = if (uhf && scan) milRows(s) else airRows(s, scan)
+    // the log shows the band picked only (the receiver remembers the other band's transmissions)
+    val logSnap = s?.let { x -> CbSnap(x, x.rows.filter { r -> if (uhf) r.hz >= com.rocketgod.mayhem.core.airband.MIL_LO - 5_000 else r.hz < com.rocketgod.mayhem.core.airband.MIL_LO - 5_000 }, x.chans) }
     val acts = HpActs({ Airband.soloOn(it) }, {}, { ids, label, k -> Airband.engine.replayTx(ids, label, k) }, { Airband.engine.replayFrom(it) }, { _, _ -> }, AIR_HOST, AIR_NAMER)
     val onAir = s?.stats?.onAir ?: 0
     val solo = prefs.hold
@@ -142,22 +164,29 @@ fun AirbandScreen(accent: Color) {
             else Lamp("LISTENING", Palette.accent2, blink = true)
         },
         controls = {
+            SegBar(listOf("CIVIL VHF", "MILITARY UHF"), if (uhf) 1 else 0, accent, Modifier.fillMaxWidth()) { Airband.setBand(it == 1) }
             HpLiveBar(s, now, audioOn, solo, accent, acts)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
                 AirportChip(view.airport, picking, accent) { picking = !picking }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
                     SegBar(listOf("MIX", "SOLO"), if (solo.isNotEmpty()) 1 else 0, accent, Modifier.fillMaxWidth()) { if (it == 0) { if (solo.isNotEmpty()) Airband.soloOn(solo) } else soloPick() }
-                    Text(if (solo.isNotEmpty()) "only ${Airband.engine.label(solo.toLongOrNull() ?: 0)}" else "every open channel, the newest talker a little louder",
+                    Text(if (solo.isNotEmpty()) "only ${Airband.label(solo.toLongOrNull() ?: 0)}" else "every open channel, the newest talker a little louder",
                         color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (picking) AirportPicker(Airband.airports(), view.airport?.icao ?: "", accent,
+            if (picking && !uhf) AirportPicker(Airband.airports(), view.airport?.icao ?: "", accent,
                 if (fix == null && Geo.lastKnownPos() == null) "Turn on location to list the airports near you" else "") { id -> picking = false; Airband.pick(id.ifEmpty { Airband.SCAN }) }
+            if (picking && uhf) { val fields = Airband.uhfAirports(); AirportPicker(fields, view.airport?.icao ?: "", accent,
+                if (fix == null && Geo.lastKnownPos() == null) "Turn on location to list the airfields near you"
+                else if (fields.isEmpty()) "No airfield within 150 km publishes UHF channels in OurAirports, SCAN BAND names GUARD and shows every other channel by its frequency" else "",
+                scanText = "every channel from 225.000 to 399.975 MHz, the span stepping through the band", distinct = true) { id -> picking = false; Airband.pick(id.ifEmpty { Airband.SCAN }) } }
             // where the span is and how many channels it holds, and the demodulators against what the device keeps up with
-            val span = if (s != null && s.rate > 0) "%.3f to %.3f MHz".format(java.util.Locale.US, s.spanLo / 1e6, s.spanHi / 1e6) else "118.000 to 136.975 MHz"
-            Text("AIRBAND · " + if (scan) "$span · channels show as they are heard" else "$span · ${rows.size} ${if (rows.size == 1) "channel" else "channels"}",
+            val span = if (s != null && s.rate > 0) "%.3f to %.3f MHz".format(java.util.Locale.US, s.spanLo / 1e6, s.spanHi / 1e6) else if (uhf) "225.000 to 399.975 MHz" else "118.000 to 136.975 MHz"
+            Text((if (uhf) "MILITARY UHF · " else "AIRBAND · ") + if (scan) "$span · channels show as they are heard" else "$span · ${rows.size} ${if (rows.size == 1) "channel" else "channels"}",
                 color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (s != null) Text("demodulating ${s.stats.probes} now · this device keeps up with ${s.stats.cap} at once", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 1)
+            val sv = scanView
+            if (uhf && scan && sv != null) MilScanLine(sv, accent)
             var dragging by remember { mutableStateOf<Float?>(null) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
                 ToggleBox(if (audioOn) "AUDIO ON" else "AUDIO OFF", audioOn, accent) { Airband.setAudio(!audioOn) }
@@ -169,7 +198,14 @@ fun AirbandScreen(accent: Color) {
         }, body = {
             LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                 item(key = "ch:head") { HpSecHead("CHANNELS") }
-                if (rows.isEmpty()) item(key = "ch:none") { EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing on the air yet" else null) }
+                if (rows.isEmpty()) item(key = "ch:none") {
+                    if (uhf) {
+                        val n = Airband.uhfWindowCount()
+                        EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing heard on UHF yet" else "Nothing on the air yet",
+                            tips = listOf(if (scan) "The span steps through 225 to 400 MHz, $n ${if (n == 1) "window" else "windows"} on this radio, and lists every channel heard" else "Every channel this field publishes in the span is heard at once",
+                                "243.000 MHz is GUARD, the international military aviation emergency channel", "Military aircraft use AM on 25 kHz channels, and often encrypted or digital modes that AM does not decode"))
+                    } else EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing on the air yet" else null)
+                }
                 items(rows, key = { "ch:${it.key}" }) { r ->
                     AirRowLine(r, now.toDouble(), r.key in prefs.mute, solo == r.key, s?.playing?.contains(r.key) == true, openRow == r.key, accent,
                         onTap = { openRow = if (openRow == r.key) "" else r.key })
@@ -177,7 +213,7 @@ fun AirbandScreen(accent: Color) {
                 val miss = airMissingText(view.outside)
                 if (miss.isNotEmpty()) item(key = "ch:miss") { Text(miss, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(d.dp(6f))) }
                 item(key = "log:head") { HpSecHead("LOG") }
-                hpLogItems(s, now, AIR_NAMER)
+                hpLogItems(logSnap, now, AIR_NAMER)
             }
         })
 }
@@ -199,7 +235,7 @@ private fun Modifier.widthCap(w: androidx.compose.ui.unit.Dp): Modifier = this.t
 
 /** The picker: SCAN BAND, then the airports within reach, nearest first (none without a position or the atlas). */
 @Composable
-private fun AirportPicker(aps: List<AtlasAirport>, cur: String, accent: Color, note: String, pick: (String) -> Unit) {
+private fun AirportPicker(aps: List<AtlasAirport>, cur: String, accent: Color, note: String, scanText: String = "every channel from 118.000 to 136.975 MHz in the span", distinct: Boolean = false, pick: (String) -> Unit) {
     val d = rememberDims()
     @Composable
     fun row(id: String, title: String, name: String, sub: String) {
@@ -212,8 +248,8 @@ private fun AirportPicker(aps: List<AtlasAirport>, cur: String, accent: Color, n
         }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-        row("", "SCAN BAND", "every channel from 118.000 to 136.975 MHz in the span", "")
-        for (a in aps) row(a.icao, a.icao, a.name, "${Units.fmtDist(a.km)} · ${a.freqs.size} ${if (a.freqs.size == 1) "channel" else "channels"}")
+        row("", "SCAN BAND", scanText, "")
+        for (a in aps) { val n = if (distinct) a.freqs.map { it.hz }.distinct().size else a.freqs.size; row(a.icao, a.icao, a.name, "${Units.fmtDist(a.km)} · $n ${if (n == 1) "channel" else "channels"}") }
         if (note.isNotEmpty()) Text(note, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(d.dp(4f)))
     }
 }
@@ -249,4 +285,23 @@ private fun AirRowLine(r: AirRow, now: Double, muted: Boolean, soloed: Boolean, 
             if (r.txs > 0) Text("${r.txs} ${if (r.txs == 1) "transmission" else "transmissions"} heard", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
     }
+}
+
+/** SCAN BAND on UHF: which window of the band the span is on, and when it moves on (or that it is paused there), with PAUSE HERE and NEXT WINDOW. */
+@Composable
+private fun MilScanLine(v: Airband.UhfScanView, accent: Color) {
+    val d = rememberDims()
+    val where = "%.3f to %.3f MHz".format(java.util.Locale.US, v.lo / 1e6, v.hi / 1e6)
+    Text(milScanText(v.idx, v.n, v.left, v.paused, where, v.held), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
+    if (v.n > 1) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
+        Chip(if (v.paused) "RESUME SCAN" else "PAUSE HERE", v.paused, accent) { Airband.scanCtl("pause") }
+        Chip("NEXT WINDOW", false, accent) { Airband.scanCtl("next") }
+    }
+}
+/** The scan line's words (web milScanHtml). */
+internal fun milScanText(idx: Int, n: Int, left: Int, paused: Boolean, where: String, held: Boolean): String = when {
+    n < 2 -> "$where · the whole band in one span"
+    paused -> "PAUSED · window ${idx + 1} of $n · $where"
+    held -> "window ${idx + 1} of $n · $where · staying while a channel is on the air"
+    else -> "window ${idx + 1} of $n · $where · next in $left s"
 }
