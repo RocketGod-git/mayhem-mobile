@@ -15,7 +15,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import com.rocketgod.mayhem.R
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -29,8 +33,11 @@ import androidx.compose.ui.unit.sp
  */
 enum class Skin(
     val title: String, val paper: Color, val surface: Color, val panel: Color, val line: Color,
-    val ink: Color, val muted: Color, val accent: Color, val accent2: Color
+    val ink: Color, val muted: Color, val accent: Color, val accent2: Color, val glass: Boolean = false
 ) {
+    // Layered Glass, the default: Mayhem Mobile's paper, line, ink, muted and accents exactly (the waterfall and the
+    // other canvases read those), with the surfaces lifted a step and the layered look switched on (see Glass).
+    GLASS("Layered Glass", Color(0xFF0A0D13), Color(0xFF141C2B), Color(0xFF1C2638), Color(0xFF2A3348), Color(0xFFE8ECF4), Color(0xFF8D97AB), Color(0xFF4C8DFF), Color(0xFFFFAF00), glass = true),
     MAYHEM("Mayhem Mobile", Color(0xFF0A0D13), Color(0xFF121722), Color(0xFF1A2130), Color(0xFF2A3348), Color(0xFFE8ECF4), Color(0xFF8D97AB), Color(0xFF4C8DFF), Color(0xFFFFAF00)),
     CLASSIC("Mayhem Default", Color(0xFF000000), Color(0xFF141414), Color(0xFF1F1F1F), Color(0xFF3F3F3F), Color(0xFFFFFFFF), Color(0xFF7F7F7F), Color(0xFF3B6CFF), Color(0xFFFFD200)),
     YELLOW("Mayhem Yellow", Color(0xFF1F1F00), Color(0xFF2E2E00), Color(0xFF444400), Color(0xFF666600), Color(0xFFFFFFFF), Color(0xFF999900), Color(0xFFCCCC00), Color(0xFFFFAF00)),
@@ -43,14 +50,16 @@ enum class Skin(
 
 /** The live palette. State-backed so a skin change recomposes every screen. */
 object Palette {
-    var paper by mutableStateOf(Skin.MAYHEM.paper); private set
-    var surface by mutableStateOf(Skin.MAYHEM.surface); private set
-    var panel by mutableStateOf(Skin.MAYHEM.panel); private set
-    var line by mutableStateOf(Skin.MAYHEM.line); private set
-    var ink by mutableStateOf(Skin.MAYHEM.ink); private set
-    var muted by mutableStateOf(Skin.MAYHEM.muted); private set
-    var accent by mutableStateOf(Skin.MAYHEM.accent); private set
-    var accent2 by mutableStateOf(Skin.MAYHEM.accent2); private set
+    var paper by mutableStateOf(Skin.GLASS.paper); private set
+    var surface by mutableStateOf(Skin.GLASS.surface); private set
+    var panel by mutableStateOf(Skin.GLASS.panel); private set
+    var line by mutableStateOf(Skin.GLASS.line); private set
+    var ink by mutableStateOf(Skin.GLASS.ink); private set
+    var muted by mutableStateOf(Skin.GLASS.muted); private set
+    var accent by mutableStateOf(Skin.GLASS.accent); private set
+    var accent2 by mutableStateOf(Skin.GLASS.accent2); private set
+    /** The layered look is on (Layered Glass): panes, raised controls, family colors and the two typefaces. */
+    var glass by mutableStateOf(true); private set
     val danger = Color(0xFFFF5B52)
     val ok = Color(0xFF3DDC84)
     /** Peak-hold trace colour: the secondary accent unless it is too dark to read over the spectrum. */
@@ -58,17 +67,23 @@ object Palette {
 
     fun apply(s: Skin) {
         paper = s.paper; surface = s.surface; panel = s.panel; line = s.line
-        ink = s.ink; muted = s.muted; accent = s.accent; accent2 = s.accent2
+        ink = s.ink; muted = s.muted; accent = s.accent; accent2 = s.accent2; glass = s.glass
     }
 }
 
 /** Skin selection + persistence. */
 object Skins {
-    var current by mutableStateOf(Skin.MAYHEM); private set
+    var current by mutableStateOf(Skin.GLASS); private set
 
     fun load(ctx: Context) {
-        val name = ctx.getSharedPreferences("mayhem", Context.MODE_PRIVATE).getString("skin", null)
-        set(ctx, runCatching { Skin.valueOf(name ?: "") }.getOrDefault(Skin.MAYHEM), persist = false)
+        val prefs = ctx.getSharedPreferences("mayhem", Context.MODE_PRIVATE)
+        var name = prefs.getString("skin", null)
+        // Mayhem Mobile was the default, so a saved MAYHEM moves to Layered Glass once (as on the web). Picking Mayhem
+        // Mobile again in Settings after that sticks.
+        if (name == Skin.MAYHEM.name && !prefs.getBoolean("skinGlass", false)) name = Skin.GLASS.name
+        if (!prefs.getBoolean("skinGlass", false)) prefs.edit().putBoolean("skinGlass", true).apply()
+        Motion.load(ctx)
+        set(ctx, runCatching { Skin.valueOf(name ?: "") }.getOrDefault(Skin.GLASS), persist = false)
     }
 
     fun set(ctx: Context, skin: Skin, persist: Boolean = true) {
@@ -78,7 +93,28 @@ object Skins {
     }
 }
 
-val Mono: FontFamily = FontFamily.Monospace
+/** The instrument voice: JetBrains Mono under Layered Glass, the system monospace on the flat skins. */
+val Mono: FontFamily get() = if (Palette.glass) JetBrainsMono else FontFamily.Monospace
+/** The human voice, for titles and tile names: Space Grotesk under Layered Glass, the instrument voice otherwise. */
+val Human: FontFamily get() = if (Palette.glass) SpaceGrotesk else FontFamily.Monospace
+
+/** Both bundled with their SIL Open Font License (assets/fonts), the same files as the web app. Variable fonts: each
+ *  weight is the font's own wght axis, not a faked bold. */
+@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+private fun variable(res: Int, vararg weights: Int): FontFamily = FontFamily(weights.map { w ->
+    Font(res, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))
+})
+val JetBrainsMono: FontFamily by lazy { variable(R.font.jetbrains_mono, 400, 500, 700, 800) }
+val SpaceGrotesk: FontFamily by lazy { variable(R.font.space_grotesk, 400, 500, 700) }
+
+/** Reduced motion: the phone's animations are off (Developer options or Accessibility, "Remove animations"). The
+ *  ground stops drifting and a press shows as a brightness change instead of a movement. */
+object Motion {
+    var reduced by mutableStateOf(false); private set
+    fun load(ctx: Context) {
+        reduced = runCatching { android.provider.Settings.Global.getFloat(ctx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
+    }
+}
 
 /** Text colour that reads on a filled [bg]. */
 fun inkOn(bg: Color): Color = if (bg.luminance() > 0.45f) Color(0xFF05080A) else Color(0xFFF4F6F8)
@@ -109,15 +145,29 @@ fun rememberDims(): Dims {
     }
 }
 
-// ---- Surfaces (flat, Mayhem-like: solid fills, 1 px edges, small radii) -------------------------------------
-/** A control surface: [selected] fills with the tint, otherwise a surface with a thin tinted edge. */
-fun Modifier.control(tint: Color, selected: Boolean, shape: Shape = RoundedCornerShape(6.dp)): Modifier = this
-    .clip(shape)
-    .background(if (selected) tint else Palette.surface, shape)
-    .border(1.dp, if (selected) tint else tint.copy(alpha = 0.45f), shape)
+// ---- Surfaces ----------------------------------------------------------------------------------------------
+// Flat skins: Mayhem-like solid fills, 1 px edges, small radii. Layered Glass: raised controls on panes (Glass.kt).
 
-/** A content panel: surface fill with a line edge. */
-fun Modifier.panel(tint: Color = Palette.line, shape: Shape = RoundedCornerShape(8.dp)): Modifier = this
-    .clip(shape)
-    .background(Palette.surface, shape)
-    .border(1.dp, tint.copy(alpha = 0.6f), shape)
+/** A control surface: [selected] fills with the tint, otherwise a surface with a thin tinted edge. Under Layered
+ *  Glass a capsule: resting on a translucent control fill, selected as the lit capsule (the tint, dark text, a glow). */
+fun Modifier.control(tint: Color, selected: Boolean, shape: Shape? = null): Modifier =
+    if (Palette.glass) {
+        val sh = shape ?: RoundedCornerShape(Glass.rChip)
+        if (selected) this.lit(tint, sh) else this.glassCtl(sh)
+    } else {
+        val sh = shape ?: RoundedCornerShape(6.dp)
+        this.clip(sh)
+            .background(if (selected) tint else Palette.surface, sh)
+            .border(1.dp, if (selected) tint else tint.copy(alpha = 0.45f), sh)
+    }
+
+/** A content panel: surface fill with a line edge. Under Layered Glass a raised card, its edge in [tint] when that is
+ *  a state color rather than the plain line. */
+fun Modifier.panel(tint: Color = Palette.line, shape: Shape? = null): Modifier =
+    if (Palette.glass) this.raised(shape ?: RoundedCornerShape(16.dp), edge = if (tint == Palette.line) null else tint.copy(alpha = 0.6f))
+    else {
+        val sh = shape ?: RoundedCornerShape(8.dp)
+        this.clip(sh)
+            .background(Palette.surface, sh)
+            .border(1.dp, tint.copy(alpha = 0.6f), sh)
+    }

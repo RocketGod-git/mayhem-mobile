@@ -442,7 +442,8 @@ fun p2Messages(pdu: IntArray): List<P2Msg> {
     while (i < pdu.size) {
         val b = pdu[i] shr 6; val mco = pdu[i] and 0x3f; val key = "$b:$mco"
         if (b == 0 && mco == 0) break   // null information: the rest is fill
-        val len = P2_LEN[key] ?: (if (b == 2 && i + 1 < pdu.size) pdu[i + 1] and 0x3f else 0)
+        // manufacturer messages (B1 B2 = 2): opcode, manufacturer ID, then the length in octets in the low six bits
+        val len = P2_LEN[key] ?: (if (b == 2 && i + 2 < pdu.size) pdu[i + 2] and 0x3f else 0)
         if (len == 0 || i + len > pdu.size) break
         out.add(P2Msg(b, mco, pdu.copyOfRange(i, i + len), P2_NAMES[key] ?: (if (b == 2) "MANUFACTURER" else "MCO $b:${"%02X".format(mco)}")))
         i += len

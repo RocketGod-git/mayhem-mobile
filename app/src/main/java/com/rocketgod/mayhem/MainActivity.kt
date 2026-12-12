@@ -148,12 +148,14 @@ class MainActivity : ComponentActivity() {
         com.rocketgod.mayhem.core.HamPlus.init(this)
         com.rocketgod.mayhem.core.Cb.init(this)
         com.rocketgod.mayhem.core.Airband.init(this)
+        com.rocketgod.mayhem.core.Military.init(this)
         com.rocketgod.mayhem.core.atlas.Atlas.init(this)
         com.rocketgod.mayhem.core.Geo.init(this)
         com.rocketgod.mayhem.core.atlas.Atlas.update(com.rocketgod.mayhem.core.Geo.fix.value ?: com.rocketgod.mayhem.core.Geo.lastKnownPos())
         com.rocketgod.mayhem.core.Gmrs.init(this)
         com.rocketgod.mayhem.core.ham.HamSpots.init(this)
         com.rocketgod.mayhem.core.analyzer.Analyzer.init(filesDir)
+        com.rocketgod.mayhem.core.chat.Chat.init(this)
         if (savedInstanceState == null) {
             // Land on the launcher (the front door), not Audio, and arm the auto-pick so it tunes the strongest
             // signal in view the moment the radio delivers one — the landing comes up alive, like Audio does.
@@ -544,9 +546,16 @@ class MainActivity : ComponentActivity() {
         }, "radio-switch").start()
     }
 
+    /** Chat's streams run only while Mayhem is in front. */
+    override fun onStart() {
+        super.onStart()
+        com.rocketgod.mayhem.core.chat.Chat.setForeground(true)
+    }
+
     override fun onStop() {
         super.onStop()
         com.rocketgod.mayhem.core.lora.LoraHistory.flush()
+        com.rocketgod.mayhem.core.chat.Chat.setForeground(false)
     }
 
     private companion object {

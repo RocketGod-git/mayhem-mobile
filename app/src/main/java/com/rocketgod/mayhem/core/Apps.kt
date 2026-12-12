@@ -32,9 +32,12 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     ADSB("Flights", "ADS-B · 1090 MHz", "Receive"),
     AIRBAND("Airband", "every tower channel at once", "Receive"),
     UAT("Flight UAT", "UAT 978 · weather · small planes", "Receive"),
-    ACARS("Flight Msgs", "ACARS · VDL2", "Receive"),
+    ACARS("Flight Msgs", "ACARS · VDL2 · HFDL", "Receive"),
+    MILITARY("Military", "HFGCS · ALE · UHF air", "Receive"),
     // no tile or bar key of its own: the 136.975 band of Flight Messages (see barKey)
     VDL2("Flight Msgs", "VDL Mode 2 · 136.975 MHz", "Receive"),
+    // no tile or bar key of its own either: the HF band of Flight Messages
+    HFDL("Flight Msgs", "HFDL · HF data link", "Receive"),
     TRAINS("Trains", "EOT · PTC", "Receive"),
     AIS("Ships", "AIS · 162 MHz", "Receive"),
     CELL("Cell", "LTE alerts · cell info", "Receive"),
@@ -79,10 +82,12 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         PAGER -> "POCSAG · FLEX"
         LORA -> "LORA · MESHTASTIC · MESHCORE · LORAWAN"
         ADSB -> "ADS-B · MODE S · 1090 MHZ"
-        AIRBAND -> "AIRBAND · 118–137 MHZ · AM · EVERY CHANNEL IN THE SPAN"
+        AIRBAND -> "AIRBAND · 118–137 MHZ · 225–400 MHZ · AM · EVERY CHANNEL IN THE SPAN"
         UAT -> "UAT · FIS-B · 978 MHZ"
         ACARS -> "ACARS · VHF AIRBAND"
         VDL2 -> "VDL MODE 2 · 136.975 MHZ"
+        HFDL -> "HFDL · HF DATA LINK · 2.9–22 MHZ"
+        MILITARY -> "HFGCS USB · ALE 2G 8-FSK · UHF AM 225–400 MHZ"
         TRAINS -> "EOT · HOT · PTC 220 MHZ"
         AIS -> "AIS · 161.975 / 162.025 MHZ"
         CELL -> "LTE · SIB · WEA · ETWS"
@@ -112,8 +117,8 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         SETTINGS -> ""
     }
 
-    /** The tile and bar key this app sits under: VDL2 is the second band of Flight Messages. */
-    fun barKey(): MayhemApp = if (this == VDL2) ACARS else this
+    /** The tile and bar key this app sits under: VDL2 and HFDL are the second and third bands of Flight Messages. */
+    fun barKey(): MayhemApp = if (this == VDL2 || this == HFDL) ACARS else this
 }
 
 /** Wires each app to its engine configuration and baseband processor (Mayhem's receiver_model per app). */
@@ -197,6 +202,14 @@ object Apps {
     fun vdl2Aircraft(): List<com.rocketgod.mayhem.core.apps.VdlAircraft> = synchronized(vdl2Planes) { vdl2Tracker.list().map { it.snapshot() } }
     fun vdl2Stations(): List<com.rocketgod.mayhem.core.apps.VdlStation> = synchronized(vdl2Planes) { vdl2Tracker.stationList().map { it.snapshot() } }
     fun vdl2Chans(): Map<Long, Int> = synchronized(vdl2Planes) { LinkedHashMap(vdl2Tracker.chans) }
+    /** HFDL: the HF band's ACARS messages grouped like ACARS's, apart from the other bands (the decoder and its plan are [Hfdl]). */
+    private val hfdlPlanes = AcarsPlanes()
+    private val hfdlStats = com.rocketgod.mayhem.core.apps.AcarsStats()
+    private val _hfdlTick = MutableStateFlow(0L)
+    val hfdlTick: StateFlow<Long> = _hfdlTick.asStateFlow()
+    fun hfdlPlaneList(): List<AcarsPlane> = synchronized(hfdlPlanes) { hfdlPlanes.list().map { it.snapshot() } }
+    fun hfdlStatsSnap(): com.rocketgod.mayhem.core.apps.AcarsStats = synchronized(hfdlPlanes) { hfdlStats.snapshot() }
+    fun hfdlClear() { synchronized(hfdlPlanes) { hfdlPlanes.clear(); hfdlStats.clear() }; Hfdl.log.clear(); Hfdl.clear(); _hfdlTick.value++ }
     /** An aircraft ADS-B should open on (ACARS's ADS-B button): ADS-B keeps what it has heard instead of starting clean. */
     @Volatile var adsbPick: String? = null
     init {
@@ -211,6 +224,10 @@ object Apps {
         vdl2Log.onAdd = { line ->
             val m = com.rocketgod.mayhem.core.apps.parseAcarsLine(line, System.currentTimeMillis())
             if (m != null) { synchronized(vdl2Planes) { val p = vdl2Planes.add(m); countMsg(vdl2Stats, m, p) }; _vdl2Tick.value++ }
+        }
+        Hfdl.log.onAdd = { line ->
+            val m = com.rocketgod.mayhem.core.apps.parseAcarsLine(line, System.currentTimeMillis())
+            if (m != null) { synchronized(hfdlPlanes) { val p = hfdlPlanes.add(m); countMsg(hfdlStats, m, p) }; _hfdlTick.value++ }
         }
         // every frame, ACARS or not: the aircraft and ground stations by address (the decoder's lines are unchanged)
         vdl2.onFrame = { f -> synchronized(vdl2Planes) { vdl2Tracker.add(f, System.currentTimeMillis()) }; _vdl2Tick.value++ }
@@ -617,13 +634,13 @@ object Apps {
     fun settingsOver(): MayhemApp? = if (_current.value == MayhemApp.SETTINGS) under else null
 
     /** Open an app from its tile or bar key: Flight Messages opens on the band used last. */
-    fun openPicked(app: MayhemApp) = open(if (app == MayhemApp.ACARS && NavBar.flightBandVdl()) MayhemApp.VDL2 else app)
+    fun openPicked(app: MayhemApp) = open(if (app == MayhemApp.ACARS) NavBar.flightBand() else app)
 
     fun open(app: MayhemApp) {
         // an app this radio hides (TX and Troll on an RTL-SDR) is not opened by anything: a favorite, the last app,
         // SEND TO TX; Home instead
         if (AppVisibility.hidden(app)) { home(); return }
-        if (app == MayhemApp.ACARS || app == MayhemApp.VDL2) NavBar.setFlightBandVdl(app == MayhemApp.VDL2)
+        if (app == MayhemApp.ACARS || app == MayhemApp.VDL2 || app == MayhemApp.HFDL) NavBar.setFlightBand(app)
         if (app == MayhemApp.SETTINGS) {
             if (_current.value != MayhemApp.SETTINGS) under = _current.value
             _current.value = app
@@ -747,6 +764,7 @@ object Apps {
                 vdl2.centerOf = { SdrEngine.freqHz.value }
                 vdl2.onNote = { com.rocketgod.mayhem.Diag.log(it) }
             }
+            MayhemApp.HFDL -> Hfdl.open()
             MayhemApp.ACARS -> {
                 SdrEngine.configure(SdrEngine.Mode.AM, 131_550_000L + AcarsDecoder.LO_SHIFT, r, 32, 32, false, acars)
                 SdrEngine.setOffset(-AcarsDecoder.LO_SHIFT.toInt())
@@ -759,6 +777,7 @@ object Apps {
             MayhemApp.HAMPLUS -> HamPlus.open()
             MayhemApp.CB -> Cb.open()
             MayhemApp.AIRBAND -> Airband.open()
+            MayhemApp.MILITARY -> Military.open()
             MayhemApp.GMRS -> Gmrs.open()
             MayhemApp.CELL -> startCell()
             MayhemApp.ATSC -> com.rocketgod.mayhem.core.atsc.AtscApp.start()

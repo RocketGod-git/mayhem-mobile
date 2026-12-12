@@ -199,15 +199,15 @@ fun CbScreen(accent: Color) {
                     val k = (first?.key as? String)?.substringBefore(':') ?: "ch"
                     if (!list.canScrollForward && list.canScrollBackward) HP_SECTIONS.size - 1 else HP_SECTIONS.indexOfFirst { it.first == k }.coerceAtLeast(0)
                 } }
-                LaunchedEffect(sel) { if (sel != null) list.animateScrollToItem(1) }
+                LaunchedEffect(sel) { if (sel != null) list.animateScrollToItem(3) }
                 val counts = listOf(tiles.size, s?.rows?.count { now - it.startMs < HP_TL_MS || it.live } ?: 0, s?.convs?.size ?: 0, 0, s?.rows?.size ?: 0)
                 Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f))) {
-                    Column(Modifier.fillMaxWidth().background(Palette.paper).padding(bottom = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        HpJump(counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } }
-                        HpLiveBar(s, now, audioOn, prefs.hold, accent, acts)
-                    }
                     LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                         var idx = 0
+                        // nothing on the page sticks: the section chips (wrapping) and the live bar scroll with the rest, so they never
+                        // cover what sits under them (as on the web)
+                        item(key = "top:0") { HpJump(counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }; idx++
+                        item(key = "top:1") { HpLiveBar(s, now, audioOn, prefs.hold, accent, acts) }; idx++
                         item(key = "ch:top") {
                             Column(Modifier.fillMaxWidth().padding(top = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                                 CbHead(s, accent)

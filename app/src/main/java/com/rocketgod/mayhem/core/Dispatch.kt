@@ -4,6 +4,8 @@ import android.content.Context
 import com.rocketgod.mayhem.core.atlas.Atlas
 import com.rocketgod.mayhem.core.fleet.AUTO_HANG_MS
 import com.rocketgod.mayhem.core.fleet.Agencies
+import com.rocketgod.mayhem.core.fleet.DispatchWho
+import com.rocketgod.mayhem.core.atlas.atlasModeOf
 import com.rocketgod.mayhem.core.fleet.AutoCall
 import com.rocketgod.mayhem.core.fleet.FollowChan
 import com.rocketgod.mayhem.core.fleet.followStays
@@ -124,15 +126,18 @@ object Dispatch {
     }
     /** The listener's position for the agency lookups: the GPS fix, else the last one this device had (never a guess). */
     fun agencyPos(): Pair<Double, Double>? = Geo.fix.value ?: Geo.lastKnownPos()
-    /** The agency name of a call's system now (its single frequency when it has no system), or "" (for RECORDED). */
+    /**
+     * The agency name of a call's system now (its single frequency when it has no system), or "" (for RECORDED): the
+     * atlas as true data, the listener's own name for it only when the atlas has none.
+     */
     fun agencyName(sys: String, hz: Long): String {
         val pos = agencyPos(); val data = Atlas.data.value
         val s = Apps.fleet.snap.value
         val x = if (sys.isNotEmpty()) s?.systems?.firstOrNull { it.key == sys } else null
-        if (x != null) return Agencies.labels(listOf(x), data, pos)[x.key]?.name ?: ""
-        if (sys.isNotEmpty()) return Agencies.label(sys, emptyList())?.name ?: ""
-        if (pos == null || hz <= 0) return ""
-        return data.at(hz, pos.first, pos.second).firstOrNull()?.name ?: ""
+        val who = DispatchWho(s, { k -> if (x == null || k != x.key || pos == null || data.empty) emptyList() else data.forSystem(Agencies.freqsOf(x), atlasModeOf(x.proto), pos.first, pos.second) },
+            { f -> if (pos == null || data.empty) emptyList() else data.at(f, pos.first, pos.second) }, { Agencies.pin(it) }, { Agencies.name(it) })
+        val a = who.agency(sys, hz) ?: return ""
+        return a.name.ifEmpty { a.own }
     }
     private fun strs(a: JSONArray?): List<String> = if (a == null) emptyList() else (0 until a.length()).map { a.optString(it) }
     private fun put(k: String, v: String?) { ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.apply { if (v == null) remove(k) else putString(k, v) }?.apply() }

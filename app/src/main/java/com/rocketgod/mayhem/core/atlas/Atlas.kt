@@ -167,6 +167,9 @@ fun isVoiceType(type: String): Boolean = VOICE.containsMatchIn(type.uppercase().
 /** The VHF airband voice range (Hz). */
 const val ATLAS_AIR_LO = 118_000_000L
 const val ATLAS_AIR_HI = 136_975_000L
+/** The military aviation UHF range (Hz). */
+const val MIL_AIR_LO = 225_000_000L
+const val MIL_AIR_HI = 400_000_000L
 /**
  * The frequency a published channel name is tuned to. An 8.33 kHz channel is published by its name (132.005 is
  * 132.000 MHz on the 8.33 kHz grid, 132.010 is 132.00833): names ending 05, 10, 15 (and 30, 35, 40 and so on) in a
@@ -241,6 +244,21 @@ class AtlasData(val tiles: List<AtlasTile>) {
             if (hz < ATLAS_AIR_LO - 5_000 || hz > ATLAS_AIR_HI + 5_000 || !isVoiceType(a.type)) continue
             val p = by.getOrPut(a.icao) { a to ArrayList() }
             if (p.second.none { it.hz == hz && it.type == a.type }) p.second.add(a.copy(hz = hz))
+        }
+        return by.map { (id, p) -> AtlasAirport(id, p.first.airport, p.first.lat, p.first.lon, atlasKm(lat, lon, p.first.lat, p.first.lon), p.second.sortedBy { it.hz }) }
+            .filter { it.km <= km && it.freqs.isNotEmpty() }.sortedBy { it.km }
+    }
+
+    /**
+     * The airfields within [km] that publish military UHF channels (225 to 400 MHz), nearest first, every row in the band
+     * whatever its type (military fields name them TWR, GND, APP, OPS, PMSV, RDO and more). Twin of web atlas.ts uhfAirports.
+     */
+    fun uhfAirports(lat: Double, lon: Double, km: Double = 150.0): List<AtlasAirport> {
+        val by = LinkedHashMap<String, Pair<AtlasAir, ArrayList<AtlasAir>>>()
+        for (a in airs) {
+            if (a.hz < MIL_AIR_LO || a.hz > MIL_AIR_HI) continue
+            val p = by.getOrPut(a.icao) { a to ArrayList() }
+            if (p.second.none { it.hz == a.hz && it.type == a.type }) p.second.add(a)
         }
         return by.map { (id, p) -> AtlasAirport(id, p.first.airport, p.first.lat, p.first.lon, atlasKm(lat, lon, p.first.lat, p.first.lon), p.second.sortedBy { it.hz }) }
             .filter { it.km <= km && it.freqs.isNotEmpty() }.sortedBy { it.km }

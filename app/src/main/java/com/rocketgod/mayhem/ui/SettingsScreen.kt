@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -212,17 +213,21 @@ fun SettingsScreen(accent: Color) {
     @Composable
     fun pill(k: String, l: String, modifier: Modifier = Modifier) {
         val shape = RoundedCornerShape(if (desk) 10.dp else 50.dp)
-        Text(l, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1,
-            modifier = modifier.clip(shape).border(1.dp, accent.copy(alpha = 0.6f), shape)
-                .clickable { SettingsNav.jump = k }.padding(horizontal = d.dp(if (desk) 14f else 12f), vertical = d.dp(if (desk) 11f else 6f)))
+        val phone = d.cls == ScreenClass.COMPACT
+        Box(modifier.then(if (phone) Modifier.heightIn(min = 44.dp) else Modifier)
+            .pressable(look = if (Palette.glass) Modifier.glassCtl(shape) else Modifier.clip(shape).border(1.dp, accent.copy(alpha = 0.6f), shape)) { SettingsNav.jump = k }
+            .padding(horizontal = d.dp(if (desk) 14f else 14f), vertical = d.dp(if (desk) 11f else 6f)), contentAlignment = Alignment.CenterStart) {
+            Text(l, color = if (Palette.glass) Glass.mutedHi else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = if (Palette.glass) 1.sp else 0.sp, maxLines = 1)
+        }
     }
     @Composable
     fun sections(showPills: Boolean) {
             SearchField(q, accent) { q = it }
             Spacer(Modifier.height(d.dp(10f)))
             RadioCard(accent)
-            val pills = rememberScrollState()
-            if (showPills && term.isEmpty()) Row(Modifier.fillMaxWidth().padding(top = d.dp(10f)).scrollGlow(pills, horizontal = true).horizontalScroll(pills), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            // the section shortcuts wrap onto a second line rather than scrolling sideways, so none hides
+            if (showPills && term.isEmpty()) androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(top = d.dp(10f)),
+                horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 for ((k, l) in keys) pill(k, l)
             }
 
@@ -319,17 +324,21 @@ private fun RadioCard(accent: Color) {
     val muted by SdrEngine.muted.collectAsState()
     val up = radio != Radio.Kind.NONE && RadioStatus.connected
     val rtl = radio == Radio.Kind.RTLSDR
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(if (Palette.glass) 16.dp else 12.dp)
     Column(
-        Modifier.fillMaxWidth().clip(shape)
-            .background(Brush.radialGradient(listOf(accent.copy(alpha = 0.20f), Color.Transparent), radius = 900f, center = androidx.compose.ui.geometry.Offset(2000f, 0f)))
-            .background(Palette.surface.copy(alpha = 0.92f)).border(1.dp, Palette.line, shape).padding(d.dp(12f)),
+        Modifier.fillMaxWidth()
+            .then(if (Palette.glass) Modifier.raised(shape, edge = if (up) null else Palette.accent2.copy(alpha = 0.7f))
+                .background(Brush.horizontalGradient(listOf((if (up) Palette.ok else Palette.accent2).copy(alpha = 0.10f), Color.Transparent)))
+            else Modifier.clip(shape)
+                .background(Brush.radialGradient(listOf(accent.copy(alpha = 0.20f), Color.Transparent), radius = 900f, center = androidx.compose.ui.geometry.Offset(2000f, 0f)))
+                .background(Palette.surface.copy(alpha = 0.92f)).border(1.dp, Palette.line, shape))
+            .padding(d.dp(if (Palette.glass) 14f else 12f)),
         verticalArrangement = Arrangement.spacedBy(d.dp(10f))
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Box(Modifier.size(8.dp).background(if (up) Palette.ok else Palette.danger, CircleShape))
             Text(if (up) Radio.label.uppercase() else "NO RADIO", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f),
-                letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                letterSpacing = if (Palette.glass) 2.sp else 1.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (rtl && Radio.rtlTuner.isNotEmpty()) Badge(Radio.rtlTuner)
         }
         if (up) Row(Modifier.fillMaxWidth()) {
@@ -345,7 +354,7 @@ private fun RadioCard(accent: Color) {
             if (muted) add("MUTED" to true)
         }
         if (badges.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) { for ((b, hot) in badges) Badge(b, hot) }
-        if (RadioStatus.text.isNotBlank()) Text(RadioStatus.text, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2)
+        if (RadioStatus.text.isNotBlank()) Text(RadioStatus.text, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 4)
     }
 }
 
@@ -734,9 +743,10 @@ private fun PpmMeasureRow(accent: Color) {
 @Composable
 private fun SearchField(value: String, accent: Color, onChange: (String) -> Unit) {
     val d = rememberDims()
-    Box(Modifier.fillMaxWidth().height(d.dp(42f)).clip(RoundedCornerShape(8.dp)).background(Palette.surface).border(1.dp, Palette.line, RoundedCornerShape(8.dp))
-        .padding(horizontal = d.dp(12f)), contentAlignment = Alignment.CenterStart) {
-        if (value.isEmpty()) Text("Search settings and apps", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(13f))
+    Box(Modifier.fillMaxWidth().height(d.dp(if (Palette.glass) 48f else 42f))
+        .then(if (Palette.glass) Modifier.well(RoundedCornerShape(Glass.rCtl)) else Modifier.clip(RoundedCornerShape(8.dp)).background(Palette.surface).border(1.dp, Palette.line, RoundedCornerShape(8.dp)))
+        .padding(horizontal = d.dp(14f)), contentAlignment = Alignment.CenterStart) {
+        if (value.isEmpty()) Text("Search settings and apps", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(13f))
         BasicTextField(value, onChange, singleLine = true, cursorBrush = SolidColor(accent),
             textStyle = TextStyle(color = Palette.ink, fontFamily = Mono, fontSize = d.sp(13f)), modifier = Modifier.fillMaxWidth())
     }
@@ -776,14 +786,19 @@ private fun SectionHead(key: String, title: String, sub: String?, tops: HashMap<
     val shape = RoundedCornerShape(14.dp)
     val edge by animateColorAsState(if (open) lerp(Palette.line, Palette.accent, 0.45f) else Palette.line, label = "setEdge")
     val turn by animateFloatAsState(if (open) 0f else -90f, label = "setChevron")
-    Column(Modifier.fillMaxWidth().onGloballyPositioned { tops[key] = it.positionInParent().y.roundToInt() }.padding(top = d.dp(8f))) {
-        Column(Modifier.fillMaxWidth().clip(shape).background(Palette.surface).border(1.dp, edge, shape)) {
-            Row(Modifier.fillMaxWidth().clickable { if (link != null) link() else folds.flip(key) }.padding(horizontal = d.dp(16f), vertical = d.dp(14f)),
+    val glass = Palette.glass
+    Column(Modifier.fillMaxWidth().onGloballyPositioned { tops[key] = it.positionInParent().y.roundToInt() }.padding(top = d.dp(if (glass) 10f else 8f))) {
+        // Layered Glass: each group a raised card, the open one edged in the accent, its title a "Radio" style heading
+        Column(Modifier.fillMaxWidth().then(if (glass) Modifier.raised(RoundedCornerShape(Glass.rCard), edge = if (open) lerp(Glass.line, Palette.accent, 0.5f) else null)
+            else Modifier.clip(shape).background(Palette.surface).border(1.dp, edge, shape))) {
+            Row(Modifier.fillMaxWidth().clickable { if (link != null) link() else folds.flip(key) }.padding(horizontal = d.dp(if (glass) 18f else 16f), vertical = d.dp(14f)),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 3.sp)
-                Text(if (sub != null) "  ·  $sub" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1,
+                if (glass) Text(title.lowercase().replaceFirstChar { it.uppercase() }, color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(17f))
+                else Text(title, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 3.sp)
+                // the note beside a title wraps on a phone rather than being cut off
+                Text(if (sub != null) "  ·  $sub" else "", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                val tint = Palette.accent
+                val tint = if (glass) Glass.inkHi else Palette.accent
                 androidx.compose.foundation.Canvas(Modifier.size(d.dp(12f)).graphicsLayer { rotationZ = turn }) {
                     val w = size.width; val h = size.height; val sw = 2.dp.toPx()
                     drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.15f, h * 0.35f), androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.7f), sw, StrokeCap.Round)
@@ -802,8 +817,9 @@ private fun Group(rows: List<SRow>) {
     val shape = RoundedCornerShape(12.dp)
     val red = LocalRadioRed.current
     // in RADIO the rows take a faint red wash and edge
-    val bg = if (red) lerp(Palette.surface, Palette.danger, 0.05f) else Palette.surface
-    val line = if (red) lerp(Palette.line, Palette.danger, 0.22f) else Palette.line
+    val glass = Palette.glass
+    val bg = if (red) lerp(Palette.surface, Palette.danger, 0.05f) else if (glass) Color(8, 12, 20).copy(alpha = 0.35f) else Palette.surface
+    val line = if (red) lerp(Palette.line, Palette.danger, 0.22f) else if (glass) Color(160, 190, 255).copy(alpha = 0.08f) else Palette.line
     Column(Modifier.fillMaxWidth().clip(shape).background(bg).border(1.dp, line, shape)) {
         if (LocalSettingsPairs.current && !red && rows.size > 1) {
             rows.chunked(2).forEachIndexed { i, pair ->
@@ -1119,7 +1135,8 @@ private val HOW: Map<MayhemApp, List<String>> = mapOf(
     MayhemApp.JS8 to listOf("JS8 keyboard-to-keyboard messaging on HF, receive and send. Every JS8 signal in the USB passband is decoded at all four speeds at once, Slow (3.125 baud, 30 s slots), Normal (6.25 baud, 15 s), Fast (10 baud, 10 s) and Turbo (20 baud, 6 s), each 79 tones of 8-FSK with three Costas sync blocks, the (174,87) LDPC code and the 12-bit CRC. Slots follow the device clock, and each station shows its time offset (DT), its drift across the frame and its offset in the passband. Frames join into messages by their first and last flags, directed messages with their command, heartbeat acknowledgments with the signal report, groups such as @TPP as compound frames, and text in JS8's character code or its dictionary. CHAT keeps a conversation per station and per group, GROUPS lists @ALLCALL, @HB, @TPP and any group you add, HEARD lists the stations with SNR, time, offset, grid, distance and bearing, the map places them by grid, the waterfall shows the passband with each decode marked, and INBOX keeps what was sent to you. Stations, messages, groups and follows are kept on the phone. Sending uses your callsign from Settings and the transmit gate. Directed messages, acknowledgments and text go out on the next slot boundary of the chosen speed at the chosen offset, one frame per slot, and HEARTBEAT and CQ go out in the heartbeat part of the passband, 500 to 1000 Hz.", "7.078 · 14.078 · 3.578 · 10.130 · 18.104 · 21.078 MHz USB · 160 m to 2 m", "Tap the waterfall to set the transmit offset. Sending needs a HackRF and your callsign in Settings, STATION."),
     MayhemApp.DEVICES to listOf("Finds every burst in the span and tunes to each one, wherever it lands, then decodes it: car keys, gate and garage remotes, tire sensors, weather stations, alarms and meters. A key that hops between two frequencies is followed on both.", "433.92 · 315 · 868 · 915 MHz", "Press a key fob near the antenna, or leave it listening: sensors report every minute or so."),
     MayhemApp.SAT to listOf("Tracks what is overhead, follows each pass's Doppler shift, and decodes what the satellite sends.", "145.800 ISS · 137 MHz · 437 MHz cubesats", "Passes last 5–15 minutes; an outdoor antenna helps."),
-    MayhemApp.AIRBAND to listOf("Airband hears every aviation voice channel inside the span at once, each demodulated as AM with its own squelch on its noise floor. On open it picks the nearest airport with frequencies and centers the span on as many of its tower, ground, approach, departure, ATIS, clearance, CTAF and UNICOM channels as fit; the AIRPORT chip picks another within 150 km, or SCAN BAND for the whole band, where every channel that shows activity gets a row. MIX hears every open channel with the newest talker slightly louder, SOLO hears one.", "118.000–136.975 MHz · 25 kHz channels, 8.33 kHz in Europe · AM", "A HackRF at up to 20 MS/s or an RTL-SDR at 2.4 MS/s. Long press a channel for SOLO, tap MUTE to mute it."),
+    MayhemApp.MILITARY to listOf("Military follows the bands picked together. HFGCS VOICE hears the US Air Force High Frequency Global Communications System on upper sideband, every picked frequency in the span at once, and keeps each transmission to play back. ALE reads MIL-STD-188-141 2G calls anywhere in the HF span and lists who called whom, where and when, with protected or unreadable words labeled. MIL AIR UHF is the military aviation band, 225 to 400 MHz AM, with 243.000 as GUARD.", "HFGCS 4724 · 6712 · 6739 · 8992 · 11175 · 13200 · 15016 kHz USB · ALE on any HF channel · UHF 225–400 MHz AM", "Tap the band chips to follow several at once, with HF and UHF both picked the radio takes turns and stays while anything is on the air. HF needs a HackRF, or an RTL-SDR with direct sampling or an HF upconverter, and an antenna outside."),
+    MayhemApp.AIRBAND to listOf("Airband hears every aviation voice channel inside the span at once, each demodulated as AM with its own squelch on its noise floor. On open it picks the nearest airport with frequencies and centers the span on as many of its tower, ground, approach, departure, ATIS, clearance, CTAF and UNICOM channels as fit; the AIRPORT chip picks another within 150 km, or SCAN BAND for the whole band, where every channel that shows activity gets a row. MILITARY UHF switches to military aviation, 225 to 400 MHz AM, stepping through the band a window at a time and naming 243.000 as GUARD. MIX hears every open channel with the newest talker slightly louder, SOLO hears one.", "118.000–136.975 MHz · 25 kHz channels, 8.33 kHz in Europe · AM · military UHF 225.000–399.975 MHz", "A HackRF at up to 20 MS/s or an RTL-SDR at 2.4 MS/s. Long press a channel for SOLO, tap MUTE to mute it."),
     MayhemApp.ADSB to listOf("Aircraft broadcast their position, altitude and speed every second; Mayhem lists them and puts them on the map.", "1090 MHz", "Range is line of sight: a window or the roof makes the difference."),
     MayhemApp.HAMPLUS to listOf("Every FM conversation on the ham bands at once. Every channel that keys up in the span is demodulated, recorded and fingerprinted, even while you listen to one. Each channel is a tile with its band plan name, its tone, its repeater offset, a live level, the last 30 minutes of activity and its talk time, named by its CW ID when the repeater sends one. Talkers are told apart by their own radio's carrier frequency error and tone, and each conversation reads as a thread with a bubble per talker, in their own color. A repeater's input heard at the band plan offset, keyed with the output again and again, joins its tile, names the talkers on the output and shows they are nearby. Channels carrying the same audio at the same moment are marked linked and heard once, as one conversation, and a station coming back between many check-ins is marked net control. The time machine keeps every transmission's audio (about 50 minutes of air), so any transmission, any conversation, or the whole band from any moment replays, even one you were not listening to. ALL hears every channel, mixed or the newest, a tap on a tile follows only it, and mute and priority are per channel and kept. Digital channels are named by their own checks, DMR, D-STAR, Fusion, P25, NXDN, dPMR and M17, with who is talking, the talkgroup, the color code or NAC and the repeater and network the signal gives, names from radioid.net, Brandmeister and callook.info, and their voice through the app's own vocoders. Analog selcall, MDC-1200, FleetSync, DTMF and courtesy tones are read too. The log exports as CSV.", "10 m FM 29.5–29.7 · 6 m 51–54 · 2 m 144–148 · 1.25 m 222–225 · 70 cm 420–450 · BIZ: low band 30–50 · VHF 150–174 (marine DSC on channel 70) · UHF 450–470 · 900 MHz", "A HackRF at 8 MHz hears all of 2 m at once; at 20 MHz, two thirds of 70 cm. AUTO looks at every band, then stays where the voice is and never leaves a conversation while it goes on. Tap SCAN ON to move on. Tap a station's name in a bubble to name it."),
     MayhemApp.GMRS to listOf("GMRS hears every FRS and GMRS channel at once and only listens. Channels 1 to 22 and the eight repeater inputs (467.550 to 467.725 MHz) are watched together, and every keyup is opened, played, logged with its channel, time and length, and kept in the time machine to replay. Each keyup's CTCSS tone or DCS code is read; a keyup on a repeater input is paired with the repeater's output 5 MHz down, so the log names the repeater and both tones. Morse IDs are read and every callsign heard is listed; MDC-1200 and FleetSync IDs are named, and other data bursts are flagged as data with their first bytes. The MURS tab does the same for the five MURS channels.", "462.550–462.725 · 467.550–467.725 MHz · MURS 151.820–154.600", "A HackRF hears all of GMRS at 8 MS/s; an RTL-SDR hears the 15 channels at 462 MHz, and three of the five MURS ones. Tap a channel for its card."),
@@ -1132,6 +1149,7 @@ private val HOW: Map<MayhemApp, List<String>> = mapOf(
     MayhemApp.BTLE to listOf("Bluetooth Low Energy advertising: the beacons phones, trackers and wearables send.", "2.402 · 2.426 · 2.480 GHz", "Needs a HackRF: 2.4 GHz is above an RTL-SDR's range."),
     MayhemApp.WLAN to listOf("Every Wi-Fi network and client heard at 2.4 GHz, and every Zigbee, Thread and Matter (802.15.4) network, receive only: names, makers, channels, security, standards, country, WPS model and serial, the networks phones probe for. Encrypted payloads are counted, never read.", "2.412–2.472 GHz · 2.480 GHz", "Needs a HackRF at 20 Msps. Only the frames centered on the tuned channel decode, so SWEEP visits every channel in turn."),
     MayhemApp.VDL2 to listOf("VDL Mode 2, the digital link that carries most airline ACARS now: their messages, plus the link frames between aircraft and ground stations by ICAO address. Every channel from 136.10 to 136.975 at once.", "136.975 common · 136.650–136.950 · 136.10", ""),
+    MayhemApp.HFDL to listOf("HFDL, the HF data link aircraft use over oceans and remote land. Ground stations around the world each work several frequencies from 2.9 to 22 MHz, and the frequencies watched are picked for where you are and the hour, then for what the stations say in their squitters is in use. Every HFDL frequency inside the span is decoded at once, at all four rates, each frame checked.", "2.9–22 MHz · 16 ground stations · 300 to 1800 bps", "HF wants an antenna outdoors. A HackRF, or an RTL-SDR with direct sampling or an HF upconverter."),
     MayhemApp.ACARS to listOf("Text messages between aircraft and their airline: position reports, weather, maintenance.", "131.550 US · 131.525 / 131.725 EU · 131.450 JP", ""),
     MayhemApp.SATCOM to listOf("Inmarsat on L-band, receive only. EGC decodes the broadcasts every Inmarsat-C ship terminal hears on its region's NCS carrier: SafetyNET (NAVAREA and coastal warnings, weather, distress relays, search and rescue) and FleetNET, with the priority and the area each is meant for. Encrypted messages are flagged and not decoded. AERO decodes the ACARS that ground stations send to aircraft on a P-channel; each message also shows in Flight Msgs, marked SATCOM.", "1537.700 AMER · 1541.450 AOR-E / POR · 1537.100 IOR · Aero P-channels about 1545 to 1555 MHz", "Needs an L-band patch antenna and an LNA, aimed at the satellite for your ocean region."),
     MayhemApp.TRAINS to listOf("The railroad's radios, receive only. EOT · HOT decodes the end-of-train units (brake pipe pressure, motion, marker light, battery) and spots the head unit's commands to them; PTC 220 watches the train-control network: base stations, wayside units (and when their status changes) and locomotives. BOTH takes turns.", "457.9375 EOT · 452.9375 HOT · 457.925 DPU · 217–222 MHz PTC", "A rear unit reports about once a minute and on every brake change; a locomotive on PTC means a train is close. A HackRF hears both EOT channels or all of PTC at once."),
@@ -1158,7 +1176,7 @@ private val TIPS = listOf(
     "Faves" to "Tap ☆ beside the digits to keep a frequency; FAVES in the top bar brings it back in its own app, as it was heard.",
     "Tuning" to "Drag the digits up or down, tap ⌨ to type a frequency, or press the waterfall and slide; the radio retunes when you lift.",
     "Mute" to "MUTE in the top bar silences Mayhem from any screen; the phone's volume buttons set how loud.",
-    "Gain" to "AGC sets the gain for you. To set it by hand, tap RADIO in the top bar from any app: gain, bias tee and everything else the radio can do.",
+    "Gain" to "AGC sets the gain for you. To set it by hand, tap the gain pill on any app's card, or RADIO in Settings, for gain, bias tee and everything else the radio can do.",
     "Floating window" to "Press home while an app is open and it keeps going in a small window with the waterfall and what it is hearing.",
     "Maps" to "ADS-B, AIS and APRS plot on OpenStreetMap; each map follows the traffic until you drag, and ⌖ re-arms it.",
     "Squelch and scan" to "Squelch gates audio against a tracked noise floor; SCAN in Audio hops your FAVES and holds where the squelch opens.",
@@ -1197,13 +1215,19 @@ private fun HowRow(app: MayhemApp, open: Boolean, accent: Color, onToggle: () ->
 @Composable
 private fun SkinCard(skin: Skin, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val d = rememberDims()
+    val glass = Palette.glass
+    val shape = RoundedCornerShape(if (glass) 14.dp else 8.dp)
     Column(
-        modifier.clip(RoundedCornerShape(8.dp)).background(skin.paper)
-            .border(if (selected) 2.dp else 1.dp, if (selected) skin.accent else skin.line, RoundedCornerShape(8.dp))
-            .clickable { onClick() }.padding(d.dp(10f))
+        modifier.pressable(look = Modifier.then(if (glass) Modifier.shadow(6.dp, shape, ambientColor = Color.Black, spotColor = Color.Black) else Modifier)
+            .clip(shape).background(skin.paper)
+            // the Layered Glass card previews its ground: the two color fields over navy
+            .then(if (skin.glass) Modifier.background(Glass.ground).background(Brush.radialGradient(listOf(Color(70, 110, 255).copy(alpha = 0.3f), Color.Transparent), center = androidx.compose.ui.geometry.Offset.Zero, radius = 420f))
+                .background(Brush.radialGradient(listOf(Color(150, 80, 255).copy(alpha = 0.24f), Color.Transparent), center = androidx.compose.ui.geometry.Offset(600f, 400f), radius = 420f)) else Modifier)
+            .border(if (selected) 2.dp else 1.dp, if (selected) skin.accent else skin.line, shape)) { onClick() }.padding(d.dp(10f))
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(skin.title, color = skin.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+            // the name wraps on a narrow phone rather than being cut off
+            Text(skin.title, color = skin.ink, fontFamily = if (glass) Human else Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(if (glass) 13f else 11f), modifier = Modifier.weight(1f, fill = false))
             if (selected) Text("●", color = skin.accent, fontFamily = Mono, fontSize = d.sp(11f))
         }
         Row(Modifier.fillMaxWidth().padding(top = d.dp(8f)), horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {

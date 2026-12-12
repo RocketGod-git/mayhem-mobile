@@ -103,6 +103,7 @@ private fun pipLine(app: MayhemApp?): String = when (app) {
     MayhemApp.BTLE -> lastLine(Apps.btleLog)
     MayhemApp.WLAN -> com.rocketgod.mayhem.core.wlan.Wlan.census.snap.collectAsState().value.log.firstOrNull()?.substringAfter(' ') ?: "listening…"
     MayhemApp.VDL2 -> lastLine(Apps.vdl2Log)
+    MayhemApp.HFDL -> lastLine(com.rocketgod.mayhem.core.Hfdl.log)
     MayhemApp.ACARS -> lastLine(Apps.acarsLog)
     MayhemApp.TRAINS -> lastLine(Apps.trainsLog)
     MayhemApp.SATCOM -> Apps.satcom.snap.collectAsState().value?.messages?.firstOrNull()?.let { "${it.priorityName} · ${it.serviceName}" } ?: lastLine(Apps.satcomLog)

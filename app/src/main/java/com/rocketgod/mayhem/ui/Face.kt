@@ -51,6 +51,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -75,6 +79,13 @@ import kotlin.math.abs
 
 /** A face card: panel-to-surface gradient, an accent glow from the top edge, a hairline border. */
 fun Modifier.faceCard(accent: Color, d: Dims): Modifier {
+    // Layered Glass: a raised card with the same accent glow from the top edge
+    if (Palette.glass) {
+        val shape = RoundedCornerShape(d.dp(Glass.rCard.value))
+        return this.fillMaxWidth().raised(shape)
+            .drawBehind { drawRect(Brush.radialGradient(listOf(accent.copy(alpha = 0.16f), Color.Transparent), center = Offset(size.width / 2, 0f), radius = size.width * 0.75f)) }
+            .padding(horizontal = d.dp(14f), vertical = d.dp(12f))
+    }
     val shape = RoundedCornerShape(d.dp(16f))
     return this.fillMaxWidth().clip(shape)
         .background(Brush.verticalGradient(listOf(Palette.panel, Palette.surface)))
@@ -155,13 +166,27 @@ fun DialActions(accent: Color, freq: Long, star: Boolean = true, starred: Boolea
 fun SegBar(labels: List<String>, selected: Int, accent: Color, modifier: Modifier = Modifier, tints: List<Color?>? = null, onPick: (Int) -> Unit) {
     val d = rememberDims()
     val haptic = LocalHapticFeedback.current
-    val outer = RoundedCornerShape(d.dp(12f))
-    val inner = RoundedCornerShape(d.dp(9f))
-    Row(modifier.fillMaxWidth().background(Palette.surface, outer).border(1.dp, Palette.line, outer).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+    val glass = Palette.glass
+    val outer = RoundedCornerShape(d.dp(if (glass) 14f else 12f))
+    val inner = RoundedCornerShape(d.dp(if (glass) 10f else 9f))
+    // Layered Glass: the bar is a recessed well and the chosen segment the lit capsule
+    Row(modifier.fillMaxWidth().then(if (glass) Modifier.well(outer).padding(4.dp) else Modifier.background(Palette.surface, outer).border(1.dp, Palette.line, outer).padding(3.dp)),
+        horizontalArrangement = Arrangement.spacedBy(if (glass) 4.dp else 3.dp)) {
         labels.forEachIndexed { i, label ->
             val on = i == selected
             val c = tints?.getOrNull(i) ?: accent
+            if (glass) {
+                Box(Modifier.weight(1f).then(if (d.cls == ScreenClass.COMPACT) Modifier.heightIn(min = 40.dp) else Modifier)
+                    .pressable(scale = 0.97f, look = if (on) Modifier.lit(c, inner, 6.dp) else Modifier.clip(inner)) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onPick(i) }
+                    .padding(vertical = d.dp(8f)), contentAlignment = Alignment.Center) {
+                    // a label that does not fit its segment steps its size down until it does, never clipped
+                    var fit by remember(label) { mutableFloatStateOf(1f) }
+                    Text(label, color = if (on) Glass.litInk else if (tints?.getOrNull(i) != null) c else Glass.mutedHi, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                        fontSize = d.sp(12f) * fit, letterSpacing = 1.5.sp * fit, maxLines = 1, softWrap = false,
+                        onTextLayout = { r -> if (r.didOverflowWidth && fit > 0.6f) fit *= 0.9f })
+                }
+                return@forEachIndexed
+            }
             Box(Modifier.weight(1f)
                 .then(if (on) Modifier.drawBehind {
                     // a soft halo just outside the lit segment
@@ -205,8 +230,8 @@ fun IconBox(icon: ImageVector, description: String, modifier: Modifier = Modifie
     val d = rememberDims()
     val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(d.dp(12f))
-    Box(modifier.clip(shape).background(Palette.surface).border(1.dp, Palette.line, shape)
-        .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
+    Box(modifier.then(if (d.cls == ScreenClass.COMPACT) Modifier.heightIn(min = 44.dp) else Modifier)
+        .pressable(look = if (Palette.glass) Modifier.glassCtl(shape) else Modifier.clip(shape).background(Palette.surface).border(1.dp, Palette.line, shape)) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
         .padding(horizontal = d.dp(10f), vertical = d.dp(8f)), contentAlignment = Alignment.Center) {
         Icon(icon, contentDescription = description, tint = Palette.ink, modifier = Modifier.size(d.dp(18f)))
     }
@@ -217,7 +242,7 @@ fun IconBox(icon: ImageVector, description: String, modifier: Modifier = Modifie
 @Composable
 fun RowLabel(text: String) {
     val d = rememberDims()
-    Text(text, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1, softWrap = false)
+    Text(text, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1, softWrap = false)
 }
 
 /** An on/off box the height of a [SegBar]: lit and glowing when on. Use in a row of [IntrinsicSize.Min] height. */
@@ -226,14 +251,18 @@ fun ToggleBox(label: String, on: Boolean, accent: Color, modifier: Modifier = Mo
     val d = rememberDims()
     val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(d.dp(12f))
-    Box(modifier.alpha(if (dim) 0.4f else 1f)
-        .then(if (on) Modifier.drawBehind {
+    // Layered Glass: a raised control; on, washed in the accent with an accent edge and glow
+    val look = if (Palette.glass) (if (on) Modifier.shadow(8.dp, shape, ambientColor = accent, spotColor = accent).clip(shape)
+            .background(Brush.verticalGradient(listOf(lerp(Glass.ctl, accent, 0.30f), lerp(Glass.ctl, accent, 0.18f))), shape).border(1.dp, accent.copy(alpha = 0.8f), shape)
+        else Modifier.glassCtl(shape))
+        else Modifier.then(if (on) Modifier.drawBehind {
             drawRoundRect(accent.copy(alpha = 0.28f), Offset(-2.dp.toPx(), -2.dp.toPx()), Size(size.width + 4.dp.toPx(), size.height + 4.dp.toPx()), CornerRadius(14.dp.toPx()))
         } else Modifier)
         .clip(shape).background(if (on) accent.copy(alpha = 0.24f) else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)
-        .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
+    Box(modifier.alpha(if (dim) 0.4f else 1f).then(if (d.cls == ScreenClass.COMPACT) Modifier.heightIn(min = 44.dp) else Modifier)
+        .pressable(look = look) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
         .padding(horizontal = d.dp(12f), vertical = d.dp(8f)), contentAlignment = Alignment.Center) {
-        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f),
+        Text(label, color = if (on) Glass.ink else Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f),
             letterSpacing = 1.5.sp, maxLines = 1, softWrap = false)
     }
 }
@@ -280,11 +309,14 @@ fun TileRow(tiles: List<Tile>, accent: Color, width: Dp = 74.dp, onPick: (Int) -
     val gap = d.dp(6f)
     val stepPx = with(LocalDensity.current) { (tileW + gap).toPx() }
     val lit = tiles.indexOfFirst { it.on }
-    LaunchedEffect(lit) { if (lit >= 0) scroll.animateScrollTo(((lit - 1) * stepPx).roundToInt().coerceAtLeast(0)) }
-    Row(Modifier.fillMaxWidth().scrollGlow(scroll, horizontal = true).horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(gap)) {
+    // a phone wraps the tiles onto more lines, so none hides off the edge
+    val wrap = d.cls == ScreenClass.COMPACT
+    LaunchedEffect(lit) { if (lit >= 0 && !wrap) scroll.animateScrollTo(((lit - 1) * stepPx).roundToInt().coerceAtLeast(0)) }
+    val content: @Composable () -> Unit = {
         tiles.forEachIndexed { i, t ->
-            val shape = RoundedCornerShape(d.dp(12f))
-            Column(Modifier.width(tileW).alpha(if (t.dim) 0.4f else 1f).clip(shape)
+            val shape = RoundedCornerShape(d.dp(if (Palette.glass) 14f else 12f))
+            Column(Modifier.width(tileW).alpha(if (t.dim) 0.4f else 1f)
+                .pressable(look = if (Palette.glass) tileLook(t.on, accent, shape) else Modifier.clip(shape)
                 .background(if (t.on) Brush.verticalGradient(listOf(accent.copy(alpha = 0.24f), Palette.surface)) else SolidColor(Palette.surface))
                 .border(1.dp, if (t.on) accent else Palette.line, shape)
                 .drawBehind {
@@ -293,18 +325,26 @@ fun TileRow(tiles: List<Tile>, accent: Color, width: Dp = 74.dp, onPick: (Int) -
                         drawRoundRect(accent.copy(alpha = 0.35f), Offset(inset - 2.dp.toPx(), size.height - h * 3), Size(size.width - inset * 2 + 4.dp.toPx(), h * 3), CornerRadius(h * 2))
                         drawRoundRect(accent, Offset(inset, size.height - h), Size(size.width - inset * 2, h), CornerRadius(h))
                     }
-                }
-                .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onPick(i) }
+                }) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onPick(i) }
                 .padding(horizontal = d.dp(8f), vertical = d.dp(6f))) {
                 val tag = t.tag
                 if (tag != null) Text(t.title, color = Color(0xFF0B0F16), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
                     modifier = Modifier.clip(RoundedCornerShape(d.dp(4f))).background(tag).padding(horizontal = d.dp(5f)))
                 else Text(t.title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
-                Text(t.sub, color = if (t.on) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
+                Text(t.sub, color = if (t.on) (if (Palette.glass) lerp(accent, Color.White, 0.45f) else accent) else Glass.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
             }
         }
     }
+    if (wrap) androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(gap)) { content() }
+    else Row(Modifier.fillMaxWidth().scrollGlow(scroll, horizontal = true).horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(gap)) { content() }
 }
+
+/** Layered Glass band, preset and channel tiles: raised; the lit one washed in the accent with an accent edge and glow. */
+internal fun tileLook(on: Boolean, accent: Color, shape: androidx.compose.ui.graphics.Shape): Modifier =
+    if (on) Modifier.shadow(8.dp, shape, ambientColor = accent, spotColor = accent).clip(shape)
+        .background(Brush.verticalGradient(listOf(lerp(Color(0xFF1C2640), accent, 0.26f), Color(0xFF141B2A))), shape)
+        .border(1.dp, accent.copy(alpha = 0.85f), shape)
+    else Modifier.raised(shape, elevation = 4.dp)
 
 /** Thirty-two LEDs over [frac] of full scale: blue, then green, amber and red toward the top. */
 @Composable
@@ -380,7 +420,8 @@ fun FreqCard(
         }
         // the technical line: fixed, on every width, phones too
         if (techLine.isNotEmpty()) Text(techLine, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp,
-            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = d.dp(2f), top = d.dp(3f)))
+            // a phone wraps the protocol list onto a second line rather than cutting it off
+            maxLines = if (phone) 2 else 1, softWrap = phone, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = d.dp(2f), top = d.dp(3f)))
         if (!phone && titleRow) Text(title, color = titleColor, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 2.sp, maxLines = 1, softWrap = false,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = d.dp(2f), top = d.dp(4f)))
         Box(Modifier.fillMaxWidth().padding(top = d.dp(2f))) {
@@ -413,6 +454,12 @@ fun FreqCard(
  * The gain as one line ("AGC · LNA 24 VGA 50 · AMP"): MANUAL when the AGC is off, TUNER AGC while an RTL-SDR's own
  * AGC runs, AMP and BIAS-T only when on. Twin of the web app's gainSummary().
  */
+/** The same in a phone header's width (web gainShort): "AGC 46 dB", "MAN 24/50 +A" (+A: the HackRF's amp is on). */
+fun gainShort(rtl: Boolean, agc: Boolean, tunerAgc: Boolean, lna: Int, vga: Int, amp: Boolean): String {
+    val who = if ((rtl && tunerAgc) || agc) "AGC" else "MAN"
+    return if (rtl) "$who ${minOf(vga, com.rocketgod.mayhem.usb.RtlSdr.MAX_GAIN_DB.toInt())} dB" else "$who $lna/$vga${if (amp) " +A" else ""}"
+}
+
 fun gainSummary(rtl: Boolean, agc: Boolean, tunerAgc: Boolean, lna: Int, vga: Int, amp: Boolean, biasTee: Boolean): String {
     val who = if (rtl && tunerAgc) "TUNER AGC" else if (agc) "AGC" else "MANUAL"
     return if (rtl) "$who · GAIN ${minOf(vga, com.rocketgod.mayhem.usb.RtlSdr.MAX_GAIN_DB.toInt())} dB${if (biasTee) " · BIAS-T" else ""}"
@@ -433,12 +480,15 @@ fun GainChip(accent: Color) {
     val vga by SdrEngine.radioVga.collectAsState()
     val amp by SdrEngine.radioAmp.collectAsState()
     val bias by SdrEngine.biasTee.collectAsState()
-    val text = gainSummary(radio == Radio.Kind.RTLSDR, agc, tunerAgc, lna, vga, amp, bias)
+    // a phone header gets the short form whole (as on the web), never a cut-off long one
+    val phone = d.widthDp <= 480
+    val text = if (phone) gainShort(radio == Radio.Kind.RTLSDR, agc, tunerAgc, lna, vga, amp)
+        else gainSummary(radio == Radio.Kind.RTLSDR, agc, tunerAgc, lna, vga, amp, bias)
     val shape = RoundedCornerShape(50)
-    // capped (half a phone, under a third of a wider card), so the lamp always fits beside it
+    // the long form is capped under a third of a wider card, so the lamp always fits beside it
     Text(text, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1,
-        overflow = TextOverflow.Ellipsis, softWrap = false,
-        modifier = Modifier.padding(horizontal = d.dp(6f)).widthIn(max = (d.widthDp * if (d.widthDp <= 480) 0.5f else 0.3f).dp)
+        overflow = if (phone) TextOverflow.Clip else TextOverflow.Ellipsis, softWrap = false,
+        modifier = Modifier.padding(horizontal = d.dp(6f)).then(if (phone) Modifier else Modifier.widthIn(max = (d.widthDp * 0.3f).dp))
             .clip(shape).background(accent.copy(alpha = 0.12f)).border(1.dp, accent.copy(alpha = 0.45f), shape)
             .clickable { RadioUi.show() }.padding(horizontal = d.dp(8f), vertical = d.dp(3f)))
 }
@@ -453,7 +503,8 @@ fun TileGrid(tiles: List<Tile>, accent: Color, columns: Int = 4, onPick: (Int) -
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 for ((i, t) in row) {
                     val shape = RoundedCornerShape(d.dp(12f))
-                    Column(Modifier.weight(1f).fillMaxHeight().alpha(if (t.dim) 0.4f else 1f).clip(shape)
+                    Column(Modifier.weight(1f).fillMaxHeight().alpha(if (t.dim) 0.4f else 1f)
+                        .pressable(look = if (Palette.glass) tileLook(t.on, accent, shape) else Modifier.clip(shape)
                         .background(if (t.on) Brush.verticalGradient(listOf(accent.copy(alpha = 0.26f), Palette.surface)) else SolidColor(Palette.surface))
                         .border(1.dp, if (t.on) accent else Palette.line, shape)
                         .drawBehind {
@@ -462,8 +513,7 @@ fun TileGrid(tiles: List<Tile>, accent: Color, columns: Int = 4, onPick: (Int) -
                                 drawRoundRect(accent.copy(alpha = 0.35f), Offset(inset - 2.dp.toPx(), size.height - h * 3), Size(size.width - inset * 2 + 4.dp.toPx(), h * 3), CornerRadius(h * 2))
                                 drawRoundRect(accent, Offset(inset, size.height - h), Size(size.width - inset * 2, h), CornerRadius(h))
                             }
-                        }
-                        .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onPick(i) }
+                        }) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onPick(i) }
                         .padding(horizontal = d.dp(7f), vertical = d.dp(6f))) {
                         Text(t.title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12.5f), maxLines = 1, softWrap = false)
                         Text(t.sub, color = if (t.on) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 1, softWrap = false)
@@ -481,11 +531,12 @@ fun ActionButton(label: String, accent: Color, modifier: Modifier = Modifier, en
     val d = rememberDims()
     val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(d.dp(12f))
+    val look = if (Palette.glass) Modifier.lit(accent, RoundedCornerShape(d.dp(14f)), 10.dp)
+        else Modifier.drawBehind { drawRoundRect(accent.copy(alpha = 0.3f), Offset(-3.dp.toPx(), -3.dp.toPx()), Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx()), CornerRadius(15.dp.toPx())) }
+            .clip(shape).background(Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.8f))))
     Box(modifier.alpha(if (enabled) 1f else 0.4f)
-        .drawBehind { drawRoundRect(accent.copy(alpha = 0.3f), Offset(-3.dp.toPx(), -3.dp.toPx()), Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx()), CornerRadius(15.dp.toPx())) }
-        .clip(shape).background(Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.8f))))
-        .clickable(enabled = enabled) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onClick() }
+        .pressable(enabled = enabled, look = look) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onClick() }
         .padding(horizontal = d.dp(12f), vertical = d.dp(11f)), contentAlignment = Alignment.Center) {
-        Text(label, color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f), letterSpacing = 2.sp, maxLines = 1, softWrap = false)
+        Text(label, color = if (Palette.glass) Glass.litInk else inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f), letterSpacing = 2.sp, maxLines = 1, softWrap = false)
     }
 }

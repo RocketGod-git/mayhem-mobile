@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,7 +56,21 @@ import com.rocketgod.mayhem.core.NavBar
 import com.rocketgod.mayhem.core.Radio
 import com.rocketgod.mayhem.core.SdrEngine
 
-fun tintFor(app: MayhemApp): Color = when (app.category) { "Receive" -> Palette.accent; "Analyze" -> Palette.accent2; "Transmit" -> Palette.danger; else -> Palette.muted }
+/** An app's color: its family's under Layered Glass (Glass.kt), its category's on the flat skins. */
+fun tintFor(app: MayhemApp): Color = if (Palette.glass) familyOf(app).color
+    else when (app.category) { "Receive" -> Palette.accent; "Analyze" -> Palette.accent2; "Transmit" -> Palette.danger; else -> Palette.muted }
+
+/** A group's name over its tiles: letter-spaced caps in the category color on the flat skins, a "Receive" style
+ *  heading with a quiet count on the right under Layered Glass. */
+@Composable
+private fun GroupHeading(cat: String, apps: List<MayhemApp>, d: Dims, modifier: Modifier = Modifier) {
+    if (Palette.glass) Row(modifier.fillMaxWidth().padding(top = d.dp(14f), bottom = d.dp(2f), start = d.dp(4f), end = d.dp(4f)), verticalAlignment = Alignment.Bottom) {
+        Text(cat, color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), modifier = Modifier.weight(1f))
+        Text("${apps.size} ${if (apps.size == 1) "app" else "apps"}", color = Glass.mutedHi, fontFamily = Mono, fontWeight = FontWeight.Medium, fontSize = d.sp(11f),
+            maxLines = 1, softWrap = false, modifier = Modifier.padding(bottom = d.dp(4f)))
+    } else Text(cat.uppercase(), color = tintFor(apps.first()), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 3.sp,
+        modifier = modifier.padding(top = d.dp(6f), start = d.dp(2f)))
+}
 
 /**
  * The front door: a spectrum browser over the app grid; side by side when a phone is on its side. On a tablet the
@@ -70,9 +86,47 @@ fun Launcher(accent: Color) {
     } else if (side) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
         Browser(accent, Modifier.weight(1f).fillMaxHeight(), stretch = true)
         AppGrid(Modifier.weight(1.2f).fillMaxHeight())
-    } else Column(Modifier.fillMaxSize()) {
+    } else PhoneHome(accent)
+}
+
+/** Where the phone's Home page was scrolled to, kept while an app is open so coming back lands in the same place. */
+private object PageSpot { var y = 0 }
+
+/**
+ * A phone's Home is one page that scrolls: the waterfall, the band chips and every app tile, so the tiles are never a
+ * sliver under the waterfall (as on the web). With no radio the waterfall is shorter and the volume row goes, so the
+ * tiles start higher. The tiles are a plain grid (two across), not a lazy one, so the waterfall above them keeps its
+ * history while you scroll.
+ */
+@Composable
+private fun PhoneHome(accent: Color) {
+    val d = rememberDims()
+    val scroll = rememberScrollState(PageSpot.y)
+    DisposableEffect(Unit) { onDispose { PageSpot.y = scroll.value } }
+    var asking by remember { mutableStateOf<MayhemApp?>(null) }
+    asking?.let { app -> NeedsHackRfDialog(app) { asking = null } }
+    val kind by Radio.kind.collectAsState()
+    val gap = d.dp(if (Palette.glass) 12f else 8f)
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = d.dp(12f))) {
         Browser(accent, Modifier.fillMaxWidth(), stretch = false)
-        AppGrid(Modifier.fillMaxSize())
+        val groups = MayhemApp.entries
+            .filter { (it != MayhemApp.TROLL || com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) && it.barKey() == it && !AppVisibility.hidden(it, kind) }
+            .groupBy { it.category }
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val cols = maxOf(2, ((maxWidth + gap) / (d.tileMin + gap)).toInt())
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                for ((cat, apps) in listOf("Receive", "Analyze", "Transmit", "Tools").mapNotNull { c -> groups[c]?.let { c to it } }) {
+                    GroupHeading(cat, apps, d)
+                    for (row in apps.chunked(cols)) Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        for (app in row) Box(Modifier.weight(1f).fillMaxHeight()) {
+                            AppTile(app, d, fill = true) { if (Radio.blockedBecause(app).isNotEmpty()) asking = app else Apps.openPicked(app) }
+                        }
+                        repeat(cols - row.size) { Box(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -90,6 +144,9 @@ private fun Browser(accent: Color, modifier: Modifier, stretch: Boolean) {
     val freq = Tuning.previewHz ?: (lo + offset)
     val band = bandAt(freq)
     val wide = d.cls != ScreenClass.COMPACT
+    // a phone with no radio: a shorter waterfall and no volume row, so the app tiles start higher (as on the web)
+    val kindNow by Radio.kind.collectAsState()
+    val noRadio = !wide && !stretch && kindNow == Radio.Kind.NONE && health.isEmpty()
     // Landing in a band (sliding the span there) lights its chip and takes up the way you listen there, so a drag
     // from 93 MHz to 433 does not leave wideband FM putting a wall of noise through the speaker.
     val seen = remember { mutableStateOf(bandAt(lo)) }
@@ -100,12 +157,12 @@ private fun Browser(accent: Color, modifier: Modifier, stretch: Boolean) {
     }
     Column(modifier) {
         ReceiverScope(accent,
-            (if (stretch) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(d.dp(if (d.wide) 200f else 240f))).padding(top = if (stretch) 0.dp else d.dp(6f)),
+            (if (stretch) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(d.dp(if (d.wide) 200f else if (noRadio) 160f else 240f))).padding(top = if (stretch) 0.dp else d.dp(6f)),
             rows = 70, traceFrac = 0.32f, wholeRange = true)
         Row(Modifier.fillMaxWidth().padding(top = d.dp(4f), bottom = d.dp(4f)), verticalAlignment = Alignment.CenterVertically) {
             Text(if (health.isNotEmpty()) "%.3f MHz%s%s · %s".format(freq / 1e6, if (mode == SdrEngine.Mode.NONE) "" else " ${mode.name}", band?.let { " · ${it.what}" } ?: "", health)
                  else "no IQ yet, attach a HackRF or an RTL-SDR over USB-OTG, or connect one on your network in RADIO", color = if (Tuning.previewHz != null) Palette.accent2 else Palette.muted,
-                fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f), maxLines = 1)
+                fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f), maxLines = 3)
         }
         // a chip shows the whole band (as wide as this radio and screen take) and picks its strongest station
         ListenBandChips(accent, lo) { b ->
@@ -114,7 +171,7 @@ private fun Browser(accent: Color, modifier: Modifier, stretch: Boolean) {
             com.rocketgod.mayhem.core.AutoPick.arm()
         }
         // Home plays the tuned FM, so it gets its own volume and mute like Audio and HD.
-        Box(Modifier.fillMaxWidth().padding(top = d.dp(4f))) { VolumeMuteCard("home", accent) }
+        if (!noRadio) Box(Modifier.fillMaxWidth().padding(top = d.dp(4f))) { VolumeMuteCard("home", accent) }
     }
 }
 
@@ -133,8 +190,8 @@ private fun AppGrid(modifier: Modifier) {
     LazyVerticalGrid(
         state = grid,
         columns = GridCells.Adaptive(minSize = d.tileMin),
-        verticalArrangement = Arrangement.spacedBy(d.dp(8f)),
-        horizontalArrangement = Arrangement.spacedBy(d.dp(8f)),
+        verticalArrangement = Arrangement.spacedBy(d.dp(if (Palette.glass) 12f else 8f)),
+        horizontalArrangement = Arrangement.spacedBy(d.dp(if (Palette.glass) 12f else 8f)),
         contentPadding = PaddingValues(top = d.dp(2f), bottom = d.dp(12f)),
         modifier = modifier
     ) {
@@ -144,10 +201,7 @@ private fun AppGrid(modifier: Modifier) {
             .filter { (it != MayhemApp.TROLL || com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) && it.barKey() == it && !AppVisibility.hidden(it, kind) }
             .groupBy { it.category }
         for ((cat, apps) in listOf("Receive", "Analyze", "Transmit", "Tools").mapNotNull { c -> groups[c]?.let { c to it } }) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(cat.uppercase(), color = tintFor(apps.first()), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 3.sp,
-                    modifier = Modifier.padding(top = d.dp(6f), start = d.dp(2f)))
-            }
+            item(span = { GridItemSpan(maxLineSpan) }) { GroupHeading(cat, apps, d) }
             items(apps) { app -> AppTile(app, d) { if (Radio.blockedBecause(app).isNotEmpty()) asking = app else Apps.openPicked(app) } }
         }
     }
@@ -174,7 +228,8 @@ private fun AppRail(modifier: Modifier) {
         horizontalArrangement = Arrangement.spacedBy(d.dp(14f))) {
         for ((cat, apps) in listOf("Receive", "Analyze", "Transmit", "Tools").mapNotNull { c -> groups[c]?.let { c to it } }) {
             Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-                Text(cat.uppercase(), color = tintFor(apps.first()), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 3.sp,
+                if (Palette.glass) Text(cat, color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(17f), modifier = Modifier.padding(start = d.dp(4f)))
+                else Text(cat.uppercase(), color = tintFor(apps.first()), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 3.sp,
                     modifier = Modifier.padding(start = d.dp(2f)))
                 Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                     for (app in apps) Box(Modifier.width(d.tileMin)) {
@@ -187,7 +242,8 @@ private fun AppRail(modifier: Modifier) {
 }
 
 @Composable
-private fun AppTile(app: MayhemApp, d: Dims, onClick: () -> Unit) {
+private fun AppTile(app: MayhemApp, d: Dims, fill: Boolean = false, onClick: () -> Unit) {
+    if (Palette.glass) { GlassTile(app, d, fill, onClick); return }
     val tint = tintFor(app)
     // dimmed, never locked: a dongle owner may still want two-metre HAM
     Radio.kind.collectAsState().value
@@ -245,4 +301,37 @@ internal fun NeedsHackRfDialog(app: MayhemApp, onDismiss: () -> Unit) {
             TextButton(onDismiss) { Text("OK", color = Palette.accent, fontFamily = Mono) }
         },
     )
+}
+
+/**
+ * Layered Glass tile: a raised card softly lit from the top-left in the app's family color, the glyph in a lit orb,
+ * the name in Space Grotesk over a short line in the instrument voice, and the glyph again, large and faint, off the
+ * bottom-right corner. Press sinks it and it springs back. Names and lines wrap rather than cut off.
+ */
+@Composable
+private fun GlassTile(app: MayhemApp, d: Dims, fill: Boolean, onClick: () -> Unit) {
+    val tint = tintFor(app)
+    Radio.kind.collectAsState().value
+    val why = Radio.blockedBecause(app)
+    val off = why.isNotEmpty()
+    val shape = RoundedCornerShape(d.dp(18f))
+    val c = if (off) Glass.mutedHi else tint
+    Box(
+        Modifier.fillMaxWidth().then(if (fill) Modifier.fillMaxHeight() else Modifier).heightIn(min = d.dp(132f)).pressable(look = Modifier.raised(shape)
+            .background(Brush.radialGradient(listOf(c.copy(alpha = if (off) 0.04f else 0.13f), Color.Transparent), center = Offset.Zero, radius = 700f), shape)) { onClick() }
+    ) {
+        AppGlyph(app, c.copy(alpha = if (off) 0.04f else 0.07f),
+            Modifier.size(d.dp(84f)).align(Alignment.BottomEnd).offset(x = d.dp(18f), y = d.dp(18f)))
+        if (off) Text("HACKRF", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.5.sp,
+            modifier = Modifier.align(Alignment.TopEnd).padding(d.dp(12f)).clip(RoundedCornerShape(50))
+                .background(Palette.accent2.copy(alpha = 0.14f)).border(1.dp, Palette.accent2.copy(alpha = 0.5f), RoundedCornerShape(50))
+                .padding(horizontal = d.dp(6f), vertical = d.dp(2f)))
+        Column(Modifier.fillMaxWidth().padding(d.dp(14f))) {
+            IconOrb(tint, d.dp(44f), dim = off) { AppGlyph(app, Color.White, Modifier.size(d.dp(26f))) }
+            Text(app.title, color = if (off) Glass.mutedHi else Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold,
+                fontSize = d.sp(18f), lineHeight = d.sp(21f), modifier = Modifier.padding(top = d.dp(12f)))
+            Text(if (off) "needs a HackRF" else app.blurb, color = Glass.mutedHi, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(13f),
+                modifier = Modifier.padding(top = d.dp(3f)))
+        }
+    }
 }
