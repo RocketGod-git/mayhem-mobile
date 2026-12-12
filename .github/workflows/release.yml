@@ -71,8 +71,8 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           VERSION_CODE: ${{ steps.ver.outputs.code }}
-        # -PincludeTroll=true: the sideload APK/AAB carry the Troll app. The Play pipeline
-        # (android-play.yml) never passes this, so its bundle is built with INCLUDE_TROLL=false.
+        # Every build carries the Troll app (the default since 2026-12-12), the Play pipeline too.
+        # -PincludeTroll=true stays here to be explicit.
         run: ./gradlew assembleRelease bundleRelease -PincludeTroll=true --no-daemon --stacktrace
 
       - name: Stage artifacts

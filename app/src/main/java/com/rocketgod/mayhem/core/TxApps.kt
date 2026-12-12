@@ -178,7 +178,7 @@ object TxApps {
     /** Wrap Morse text with a long tail carrier for direction-finding on a fox-hunt band. */
     fun foxhuntPattern(ident: String, tailSec: Int, wpm: Int): Pair<String, Int> = ident to tailSec.coerceAtLeast(1)
 
-    // ---- Troll app helpers (sideload APK only; gated by BuildConfig.INCLUDE_TROLL) -----------------------------
+    // ---- Troll app helpers (in every build; BuildConfig.INCLUDE_TROLL) -----------------------------
     // Faithful ports of web/src/tx-apps.ts. OOK pulse lists are [carrier-on, samples] pairs for Tx.ookPulses,
     // timed for `rate` samples/s (the transmitter runs at Tx.RATE).
 

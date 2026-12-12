@@ -111,7 +111,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         LOOKING_GLASS -> "WIDEBAND FFT SWEEP"
         SEARCH -> "SQUELCH SCAN · ACTIVITY SEARCH"
         CAPTURE -> "RAW IQ · SIGNED 8-BIT .C8"
-        // ADS-B transmit ships only in the sideload build (see TxScreen), so the Play build's line leaves it out
+        // ADS-B transmit is in every build (BuildConfig.INCLUDE_TROLL, see TxScreen)
         TRANSMIT -> "OOK · CW · POCSAG · APRS · RTTY" + if (com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) " · ADS-B" else ""
         TROLL -> "OOK · FM · CW · .SUB REPLAY"
         SETTINGS -> ""

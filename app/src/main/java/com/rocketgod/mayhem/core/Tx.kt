@@ -472,7 +472,7 @@ object Tx {
         return ookPulses("KeeLoq #${counter}", freqHz, pulses)
     }
 
-    // ---- Troll app transmitters (sideload APK only; gated by BuildConfig.INCLUDE_TROLL) ------------------------
+    // ---- Troll app transmitters (in every build; BuildConfig.INCLUDE_TROLL) ------------------------
 
     /** Tesla charge-port opener — a fixed OOK burst, same on 315 (US/JP) and 433.92 MHz (EU). See TxApps.teslaPulses. */
     fun teslaChargePort(freqHz: Long): Boolean =
