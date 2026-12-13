@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,7 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +68,12 @@ import kotlin.math.floor
  */
 
 const val LIVE_EYE_ABOUT = "Live Eye folds the tuned signal onto itself, symbol by symbol, as it plays. AUTO reads the signal the way the Analyzer does, OOK and ASK from the envelope and FSK from the frequency, fits the symbol rate, narrows the channel to the signal so its neighbors stay out, then runs a clock that every edge pulls into line, and draws the two symbols around each tick, the older traces fading. LOCKED means the edges land on the clock, HOLDING that the signal paused between bursts, SEARCHING that nothing steady was found yet, and why. A different signal heard twice re-locks on its own. Pick the demodulation or type the rate to hold either, a rate typed in keeps its period and the clock follows only the phase. I×Q shows the samples on the carrier, each symbol\'s middle brighter. Tune by tapping the waterfall or with the dial."
+
+/** The rate field's hint, and the same in a field too narrow for it (a foldable open, a phone): never cut. */
+internal const val RATE_HINT = "symbols a second"
+internal const val RATE_HINT_SHORT = "symbols/s"
+/** A controls pane narrower than this gives FREEZE and CLEAR a row of their own under TRAIL (the web's and Apple's same width). */
+private val TRAIL_ROOM = 420.dp
 
 private val CODING_WORD = mapOf("NRZ" to "NRZ", "Manchester" to "MANCHESTER", "PWM" to "PWM", "PPM" to "PPM")
 
@@ -150,10 +159,25 @@ fun LiveEyeScreen(accent: Color) {
                 SegBar(EYE_DEMODS.map { it.name }, EYE_DEMODS.indexOf(settings.demod), accent, Modifier.weight(1f)) { LiveEyeApp.setDemod(EYE_DEMODS[it]) }
             }
             RateRow(settings.symRate, accent)
-            EyeCtlRow("TRAIL") {
-                SegBar(EyeTrail.entries.map { it.name }, trail.ordinal, accent, Modifier.weight(1f)) { LiveEyeApp.setTrail(EyeTrail.entries[it]) }
-                ToggleBox("FREEZE", frozen, accent, Modifier.fillMaxHeight()) { LiveEyeApp.toggleFreeze() }
-                ToggleBox("CLEAR", false, accent, Modifier.fillMaxHeight()) { LiveEyeApp.clear() }
+            // the pane's width, measured as it lays out (not BoxWithConstraints: no subcomposition among the controls)
+            var paneW by remember { mutableIntStateOf(0) }
+            val roomPx = with(LocalDensity.current) { TRAIL_ROOM.roundToPx() }
+            Box(Modifier.fillMaxWidth().onSizeChanged { paneW = it.width }) {
+                val trailBar: @Composable (Modifier) -> Unit = { m ->
+                    SegBar(EyeTrail.entries.map { it.name }, trail.ordinal, accent, m) { LiveEyeApp.setTrail(EyeTrail.entries[it]) }
+                }
+                if (paneW == 0 || paneW >= roomPx) EyeCtlRow("TRAIL") {
+                    trailBar(Modifier.weight(1f))
+                    ToggleBox("FREEZE", frozen, accent, Modifier.fillMaxHeight()) { LiveEyeApp.toggleFreeze() }
+                    ToggleBox("CLEAR", false, accent, Modifier.fillMaxHeight()) { LiveEyeApp.clear() }
+                } else Column(verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                    // a narrow pane: FREEZE and CLEAR on a row of their own, so SHORT and LONG keep their room
+                    EyeCtlRow("TRAIL") { trailBar(Modifier.weight(1f)) }
+                    EyeCtlRow("") {
+                        ToggleBox("FREEZE", frozen, accent, Modifier.weight(1f).fillMaxHeight()) { LiveEyeApp.toggleFreeze() }
+                        ToggleBox("CLEAR", false, accent, Modifier.weight(1f).fillMaxHeight()) { LiveEyeApp.clear() }
+                    }
+                }
             }
             Text(LIVE_EYE_ABOUT, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(14f),
                 modifier = Modifier.fillMaxWidth().padding(top = d.dp(2f)))
@@ -188,6 +212,7 @@ private fun EyeCtlRow(label: String, content: @Composable RowScope.() -> Unit) {
 private fun RateRow(symRate: Double, accent: Color) {
     val d = rememberDims()
     val focus = LocalFocusManager.current
+    val tm = rememberTextMeasurer()
     var text by remember { mutableStateOf(rateField(symRate)) }
     fun commit() {
         val v = text.replace(',', '.').trim().toDoubleOrNull()
@@ -198,7 +223,15 @@ private fun RateRow(symRate: Double, accent: Color) {
         val shape = RoundedCornerShape(d.dp(12f))
         Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = d.dp(40f)).clip(shape).background(Palette.surface).border(1.dp, Palette.line, shape)
             .padding(horizontal = d.dp(10f)), contentAlignment = Alignment.CenterStart) {
-            if (text.isEmpty()) Text("symbols a second", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f), maxLines = 1)
+            // the hint whole, or its short form where the field is too narrow for it
+            val hint = TextStyle(fontFamily = Mono, fontSize = d.sp(12f))
+            // the field's width, measured as it lays out (the row asks its children for intrinsic heights, which
+            // BoxWithConstraints cannot answer)
+            var fieldW by remember { mutableIntStateOf(0) }
+            Box(Modifier.fillMaxWidth().onSizeChanged { fieldW = it.width }, contentAlignment = Alignment.CenterStart) {
+                val fits = fieldW == 0 || tm.measure(RATE_HINT, hint, maxLines = 1, softWrap = false).size.width <= fieldW
+                if (text.isEmpty()) Text(if (fits) RATE_HINT else RATE_HINT_SHORT, color = Palette.muted, style = hint, maxLines = 1, softWrap = false)
+            }
             BasicTextField(text, { v -> text = v.filter { it.isDigit() || it == '.' || it == ',' }.take(12) }, singleLine = true, cursorBrush = SolidColor(accent),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onDone = { commit() }),

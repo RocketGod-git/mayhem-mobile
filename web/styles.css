@@ -2362,6 +2362,17 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 /* the gain chip: in full where there is room, in short on a phone ("AGC 46 dB"), never cut off */
 .fgain .gs { display: none; }
 @media (max-width: 480px) { .fgain .gl { display: none; } .fgain .gs { display: inline; } }
+/* a card narrower than its whole header (a foldable open or a tablet in split view, the card beside the controls): laid
+ * out as a phone's, the gain chip short and taking what is left, the lamp whole, the subtitle on its own row (Android's
+ * and Apple's same 560 width) */
+@media (min-width: 480.02px) {
+  @container (max-width: 560px) {
+    .fhead { flex-wrap: wrap; row-gap: 4px; }
+    .fhead .ftitle { order: 99; flex: 1 0 100%; padding: 0 2px; }
+    .fhead .fgain { flex: 0 1 auto; min-width: 0; max-width: none; margin-right: auto; }
+    .fgain .gl { display: none; } .fgain .gs { display: inline; }
+  }
+}
 /* the Analyzer's toolbar wraps on a phone; the clear button ends the row */
 .an-ctlrow #an-clear { margin-left: auto; }
 
@@ -4726,6 +4737,15 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .le-rate { flex: 1; min-width: 0; width: auto; }
 /* DEMOD, RATE and TRAIL read the same way: each label beside its row, the labels one width so the rows line up */
 .ctlrow.le-row > .rl { width: 44px; }
+/* a controls pane under 420 px (a foldable open, a tablet in split view): FREEZE and CLEAR take a row of their own under
+ * TRAIL, so SHORT and LONG keep their room (Android's and Apple's same width) */
+.le-controls { container-type: inline-size; }
+@container (max-width: 420px) {
+  .ctlrow.le-trail { flex-wrap: wrap; gap: 6px; justify-content: flex-start; }
+  .ctlrow.le-trail > .seg { flex: 1 1 calc(100% - 50px); }
+  .ctlrow.le-trail > #le-freeze { margin-left: 50px; }
+  .ctlrow.le-trail > #le-freeze, .ctlrow.le-trail > #le-clear { flex: 1 1 0; }
+}
 @media (max-width: 719.98px) {
   .ctlrow.le-row:has(> .seg > button:nth-child(4)) { flex-wrap: nowrap; }
   .ctlrow.le-row:has(> .seg > button:nth-child(4)) > .seg { flex: 1 1 auto; min-width: 0; }

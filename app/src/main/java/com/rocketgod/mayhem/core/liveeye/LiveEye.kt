@@ -6,6 +6,8 @@ import com.rocketgod.mayhem.core.analyzer.Overrides
 import com.rocketgod.mayhem.core.analyzer.analyze
 import com.rocketgod.mayhem.core.analyzer.Analysis
 import com.rocketgod.mayhem.core.analyzer.FM_SCALE
+import com.rocketgod.mayhem.core.analyzer.Coding
+import com.rocketgod.mayhem.core.analyzer.HALF_BIT_CODINGS
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -57,7 +59,8 @@ import kotlin.math.sqrt
  * with the measured reason. While locked the acquisition keeps reading: the same signal at the same rate or twice or half it
  * (a pager's 2FSK sync, then its 4FSK data) is taken at once and the clock keeps its phase. A lock is let go for a
  * different signal only when its edges stop landing: what came since is then read straight away rather than at the
- * next check (a clock that never settled also gives way to a different reading heard twice in a row).
+ * next check (a clock that never settled also gives way to a different reading heard twice in a row). A 2-level FSK
+ * lock whose symbol middles land on four evenly spaced tones (a pager's 4-level data read as two) takes the four.
  *
  * Twin of web/src/dsp/liveeye/engine.ts and the Apple Sources/MayhemCore/LiveEye/LiveEye.swift.
  */
@@ -155,6 +158,11 @@ private const val ENV_A1 = 0.85408
 private const val ENV_B0 = 0.07296
 private const val FM_A1 = 0.50953
 private const val FM_B0 = 0.24524
+/** Symbol middles kept to count an FSK lock's levels, and how many before they are counted (see [fourAtMiddles]). */
+private const val MIDS = 256
+private const val MIDS_MIN = 96
+/** The levels are counted again every this many middles. */
+private const val MIDS_EVERY = 32
 
 /** The demodulation and symbol rate, by hand or fitted. */
 data class EyeSettings(
@@ -167,14 +175,19 @@ data class EyeSettings(
 private class Lock(
     val mod: String, val fm: Boolean, val u: Double,
     val levels: DoubleArray, val cuts: DoubleArray, val lo: Double, val hi: Double,
-    val coding: String, val baud: Double, val shiftHz: Double, val why: String,
+    val coding: String, val shiftHz: Double, val why: String,
     /** Envelope level the carrier is up at (FSK edges count only there). */
     val onLevel: Double,
     val snrDb: Double,
     /** Where the signal starts in the window read (absolute sample): the clock starts there. */
     val from: Long,
+    /**
+     * Bits each symbol carries after the coding: 1 for 2-level NRZ, 2 for four levels, a half for Manchester and its
+     * kin, a pulse code's measured share. Bits a second are this times the clock's symbols a second, nothing else.
+     */
+    val bits: Double,
 ) {
-    fun withU(u: Double) = Lock(mod, fm, u, levels, cuts, lo, hi, coding, baud, shiftHz, why, onLevel, snrDb, from)
+    fun withU(u: Double) = Lock(mod, fm, u, levels, cuts, lo, hi, coding, shiftHz, why, onLevel, snrDb, from, bits)
 }
 
 /** One frame for the screen. */
@@ -209,6 +222,54 @@ private class Acq(val lock: Lock?, val why: String)
 
 /** The channel narrowed to: its middle from the dial and its filter's edge from the middle, Hz (half 0: not narrowed). */
 private class Chan(val fo: Double, val half: Double)
+
+/**
+ * The Analyzer's account of a reading, in the terms of the demodulation in use: with one held by hand that AUTO would
+ * not have picked, the account AUTO gives for that one (an FSK held reads as two tones, never as a carrier keyed on
+ * and off).
+ */
+fun whyOf(a: Analysis, held: Boolean): String {
+    if (!held || a.mod == a.modAuto || a.runs.isEmpty()) return a.why
+    if (a.mod == Mod.FSK) return String.format(Locale.US, "two tones %.1f kHz apart", a.shiftHz / 1e3)
+    if (a.mod == Mod.ASK) return "two levels, the lower ${Math.round(a.lo / (if (a.hi != 0.0) a.hi else 1.0) * 100)}% of the upper"
+    var off = 0L; var all = 0L
+    for (r in a.runs) { all += r.n; if (!r.hi) off += r.n }
+    return "carrier keyed on and off (${Math.round(off.toDouble() / max(1L, all) * 100)}% off)"
+}
+
+/** "1 whole symbol", "12 whole symbols". */
+fun symbolsWord(n: Int): String = "$n whole symbol${if (n == 1) "" else "s"}"
+
+/**
+ * Four levels in the symbol middles of a 2-level lock: four-means from the 12.5/37.5/62.5/87.5 percentiles, each
+ * holding 8% of the middles or more, evenly spaced (each gap 0.8 to 1.25 times the mean gap: a pager's sync read at
+ * its data's middles lands unevenly) and every gap 3 times the widest cluster's spread or more. Two levels split in
+ * four fail the spacing (two close pairs), as do a Gaussian 2-level signal's short peaks. The four levels, low to
+ * high, or null.
+ */
+fun fourAtMiddles(v: DoubleArray): DoubleArray? {
+    val n = v.size
+    if (n < MIDS_MIN) return null
+    val s = v.copyOf().also { it.sort() }
+    var c = doubleArrayOf(0.125, 0.375, 0.625, 0.875).map { s[floor(n * it).toInt()] }.toDoubleArray()
+    fun near(x: Double): Int { var k = 0; for (j in 1 until 4) if (abs(x - c[j]) < abs(x - c[k])) k = j; return k }
+    for (iter in 0 until 16) {
+        val sum = DoubleArray(4); val cnt = IntArray(4)
+        for (x in s) { val k = near(x); sum[k] += x; cnt[k]++ }
+        val c2 = DoubleArray(4) { k -> if (cnt[k] > 0) sum[k] / cnt[k] else c[k] }
+        if (c2.contentEquals(c)) break
+        c = c2
+    }
+    c.sort()
+    val cnt = IntArray(4); val ss = DoubleArray(4)
+    for (x in s) { val k = near(x); cnt[k]++; ss[k] += (x - c[k]) * (x - c[k]) }
+    if (cnt.any { it < n * 0.08 }) return null
+    var sd = 0.0
+    for (k in 0 until 4) sd = max(sd, sqrt(ss[k] / cnt[k]))
+    val mg = (c[3] - c[0]) / 3
+    for (g in doubleArrayOf(c[1] - c[0], c[2] - c[1], c[3] - c[2])) if (g < 0.8 * mg || g > 1.25 * mg || g < 3 * sd) return null
+    return c
+}
 
 /** A frame fit: the symbol the runs inside the frames imply (us), how much they disagree (percent), and how many. */
 class FrameFit(val symUs: Double, val errPct: Double, val runs: Int)
@@ -277,6 +338,10 @@ class LiveEye(val rate: Double) {
     private val traceAt = DoubleArray(EYE_TRACES)
     private val iqRing = FloatArray(2 * EYE_IQ); private var iqN = 0; private var iqHead = 0; private var iqSkip = 0
     private val symRing = FloatArray(2 * EYE_SYMS); private var symN = 0; private var symHead = 0
+    /** An FSK lock's symbol middles on the discriminator, for counting its levels. */
+    private val mids = DoubleArray(MIDS); private var midN = 0; private var midHead = 0
+    /** Middles kept since they were last counted, and whether a count is due (made between samples, not inside a fold). */
+    private var midSince = 0; private var midDue = false
     // the narrowing filter: the mix to the signal's middle, the sections' coefficients and memory (I and Q), and the
     // envelope's and discriminator's smoothing as the Baseband carries them
     private var chan = Chan(0.0, 0.0)
@@ -313,7 +378,7 @@ class LiveEye(val rate: Double) {
     }
 
     /** Forget the traces and points drawn so far. */
-    fun clear() { tN = 0; tHead = 0; iqN = 0; iqHead = 0; symN = 0; symHead = 0; pend.clear(); pendT.clear() }
+    fun clear() { tN = 0; tHead = 0; iqN = 0; iqHead = 0; symN = 0; symHead = 0; midN = 0; midHead = 0; midSince = 0; midDue = false; pend.clear(); pendT.clear() }
 
     /** New samples: the channel's I/Q as pairs, unrounded (int8 units), [n] of them. */
     fun push(iq: FloatArray, n: Int) {
@@ -523,16 +588,19 @@ class LiveEye(val rate: Double) {
         val o = Overrides(mod = mod, symUs = if (settings.symRate > 0) 1e6 / settings.symRate else null, noise = floor,
             fskMin = if (chan.half > 0) NARROW_FSK_HZ * 2 * PI * FM_SCALE / rate else null)
         val a = analyze(aEnv, aFm, n, rate, o)
-        // the Analyzer's account, in the app's words (commas, not colons)
-        val why = a.why.replace(": ", ", ")
+        // the Analyzer's account of the demodulation in use, in the app's words (commas, not colons)
+        val why = whyOf(a, o.mod != null).replace(": ", ", ")
         val ml = a.mod.label
         if (a.runs.isEmpty() || a.symUs == 0.0 || a.symUs.isNaN() || a.frames.isEmpty()) return Acq(null, why)
         if (o.mod == null && why.startsWith("a plain carrier")) return Acq(null, why)
+        // FSK held by hand still needs what AUTO reads FSK on: two tones, apart and each held (noise sliced on the
+        // discriminator fits a clock now and then, and draws a messy eye)
+        if (o.mod == Mod.FSK && !a.fskLike) return Acq(null, "FSK, but the frequency does not settle on two tones")
         val fit = frameFit(a, rate)
         val symUs = if (settings.symRate > 0) a.symUs else fit.symUs
         val u = symUs * rate / 1e6
         val rateK = fmt("%.1f", 1e6 / symUs / 1e3)
-        if (fit.runs < FIT_MIN_RUNS) return Acq(null, "$ml, $why, only ${fit.runs} whole symbols heard so far")
+        if (fit.runs < FIT_MIN_RUNS) return Acq(null, "$ml, $why, only ${symbolsWord(fit.runs)} heard so far")
         if (fit.errPct > FIT_MAX_PCT) return Acq(null, "$ml, $why, but its runs do not share one symbol length (${fmt("%.0f", fit.errPct)}% spread)")
         if (u < MIN_U) return Acq(null, "$ml at ${rateK}k symbols a second, too fast for a clock at ${fmt("%.0f", rate / 1e3)} kHz")
         if (u > MAX_U) return Acq(null, "$ml with ${fmt("%.1f", symUs / 1e3)} ms symbols, longer than Live Eye holds")
@@ -543,12 +611,13 @@ class LiveEye(val rate: Double) {
         val l4 = a.levels4
         val levels = if (a.mod == Mod.FSK4 && l4 != null) l4.copyOf().also { it.sort() } else doubleArrayOf(a.lo, a.hi)
         val cuts = if (levels.size == 2) doubleArrayOf(a.cut) else DoubleArray(levels.size - 1) { (levels[it + 1] + levels[it]) / 2 }
+        val bits = if (levels.size == 4) 2.0 else if (a.coding == Coding.NRZ) 1.0 else if (a.coding in HALF_BIT_CODINGS) 0.5 else a.baud * a.symUs / 1e6
         // how strong: the carrier's mean envelope over the noise
         var sum = 0.0; var cnt = 0
         for (k in a.from until a.to) if (aEnv[k] > onLevel) { sum += aEnv[k]; cnt++ }
         val snrDb = if (cnt > 0) 20 * log10(sum / cnt / noise) else 0.0
-        return Acq(Lock(ml, fm, u, levels, cuts, levels[0], levels[levels.size - 1], a.coding.name, a.baud * a.symUs / symUs, a.shiftHz, why,
-            if (fm) max(onLevel, fskOn) else onLevel, snrDb, s0 + a.from), why)
+        return Acq(Lock(ml, fm, u, levels, cuts, levels[0], levels[levels.size - 1], a.coding.name, a.shiftHz, why,
+            if (fm) max(onLevel, fskOn) else onLevel, snrDb, s0 + a.from, bits), why)
     }
 
     /** Two readings of one signal: the same stream, modulation and symbol. */
@@ -583,6 +652,22 @@ class LiveEye(val rate: Double) {
         val c = r.lock
         if (c == null) { change = 0; return }
         follow(c, i, badFrom >= 0)
+    }
+
+    /**
+     * A 2-level FSK lock whose symbol middles sit on four evenly spaced tones is 4-level data read as two (the
+     * Analyzer's look at the window as a whole can miss the middle tones that the clock's middles show plainly): it takes
+     * the four, at the same rate, the clock keeping its phase.
+     */
+    private fun levelsFollow(i: Long): Boolean {
+        val L = lock ?: return false
+        if (!L.fm || L.levels.size != 2 || state != EyeState.LOCKED || midN < MIDS_MIN) return false
+        val v = DoubleArray(midN) { k -> mids[(midHead - midN + k + MIDS) % MIDS] }
+        val lv = fourAtMiddles(v) ?: return false
+        fun hz(x: Double) = x / FM_SCALE * rate / (2 * PI)
+        val why = "four tones ${lv.joinToString(" / ") { String.format(Locale.US, "%.1f", hz(it) / 1e3) }} kHz at the symbol middles"
+        adopt(Lock("4FSK", true, L.u, lv, DoubleArray(3) { (lv[it + 1] + lv[it]) / 2 }, lv[0], lv[3], "NRZ", hz(lv[3] - lv[0]), why, L.onLevel, L.snrDb, L.from, 2.0), 1.0, i)
+        return true
     }
 
     /**
@@ -683,6 +768,8 @@ class LiveEye(val rate: Double) {
             tb += T
         }
         while (pend.isNotEmpty() && i >= pend.first() + 1.5 * pendT.first() + 1) fold(pend.removeFirst(), pendT.removeFirst())
+        // the levels counted on the middles folded (not while the clock replays the window just read: it runs to its end)
+        if (midDue && !replaying) { midDue = false; if (levelsFollow(i)) return }
         if (edges >= LOCK_EDGES && errAvg < LOCK_ERR) wasLocked = true
         // a pause: HOLDING for a lock that was LOCKED (the traces past its last edge let go), otherwise the search goes on
         val gap = max(64 * T, 0.05 * rate)
@@ -763,6 +850,10 @@ class LiveEye(val rate: Double) {
         symRing[2 * symHead] = iq[2 * p0] + (iq[2 * p1] - iq[2 * p0]) * f
         symRing[2 * symHead + 1] = iq[2 * p0 + 1] + (iq[2 * p1 + 1] - iq[2 * p0 + 1]) * f
         symHead = (symHead + 1) % EYE_SYMS; symN = min(EYE_SYMS, symN + 1)
+        if (L.fm) {
+            mids[midHead] = sigAt(mid); midHead = (midHead + 1) % MIDS; midN = min(MIDS, midN + 1)
+            if (++midSince >= MIDS_EVERY && midN >= MIDS_MIN) { midSince = 0; midDue = true }
+        }
     }
 
     /** Let go of the newest traces that start after sample [s] (the ones folded past a burst's last edge). */
@@ -824,11 +915,12 @@ class LiveEye(val rate: Double) {
         for (k in 0 until jn) jr += (jit[k] * jit[k]).toDouble()
         val span = if (L != null) (L.hi - L.lo).let { if (it != 0.0) it else 1.0 } else 1.0
         val pulling = L != null && st == EyeState.SEARCHING
+        val symRate = if (L != null && T != 0.0) rate / T else 0.0
         return EyeSnap(
             state = st,
             why = if (L != null && pulling) "${L.why}, pulling in the clock" else if (L != null && st == EyeState.HOLDING) "${L.why}, locked on the last burst, waiting for the signal" else L?.why ?: why,
             mod = L?.mod ?: "", coding = L?.coding ?: "",
-            symRate = if (L != null && T != 0.0) rate / T else 0.0, baud = if (L != null) L.baud * L.u / T else 0.0, shiftHz = L?.shiftHz ?: 0.0,
+            symRate = symRate, baud = if (L != null) L.bits * symRate else 0.0, shiftHz = L?.shiftHz ?: 0.0,
             jitterPct = if (jn > 0) sqrt(jr / jn) * 100 else 0.0, snrDb = L?.snrDb ?: 0.0,
             levels = if (L != null) DoubleArray(L.levels.size) { (L.levels[it] - L.lo) / span } else DoubleArray(0),
             cuts = if (L != null) DoubleArray(L.cuts.size) { (L.cuts[it] - L.lo) / span } else DoubleArray(0),

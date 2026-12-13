@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.height
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.width
@@ -377,6 +379,9 @@ fun LedMeter(frac: Float, accent: Color, modifier: Modifier, tick: Float? = null
 /** The scale every dB meter on a [FreqCard] uses unless it has its own: 0 to 40 dB in tens. */
 val DB_SCALE: List<Pair<Float, String>> = listOf(0f to "0", 0.25f to "10", 0.5f to "20", 0.75f to "30", 1f to "40 dB")
 
+/** A frequency card narrower than this lays its header out as a phone's (see [FreqCard]): the web's and Apple's same width. */
+val TIGHT_CARD = 560.dp
+
 /**
  * The frequency card, the same on every app: a header (a filled [tag], a [title], ☆ and ⌨, the [lamp]), the digits
  * across the full width, a 32-LED [meter] (0..1) with an optional [tick] (a threshold, at 0..1) and its [scale],
@@ -404,26 +409,44 @@ fun FreqCard(
     val d = rememberDims()
     val open by com.rocketgod.mayhem.core.Apps.current.collectAsState()
     val techLine = tech ?: open?.tech.orEmpty()
-    Column(Modifier.faceCard(accent, d)) {
+    // the card's own width, measured as it lays out (not BoxWithConstraints: a card may sit in a row of intrinsic height)
+    var cardW by remember { mutableIntStateOf(0) }
+    val tightPx = with(LocalDensity.current) { TIGHT_CARD.roundToPx() }
+    Column(Modifier.onSizeChanged { cardW = it.width }.faceCard(accent, d)) {
         // a phone's header is too narrow for the subtitle: it gives way to the gain pill and the lamp
         val phone = d.widthDp <= 480
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            FaceTag(tag, accent)
-            if (!phone && titleRow) Spacer(Modifier.weight(1f))
-            // a long subtitle (Dispatch names every protocol it reads) takes two lines rather than lose its end
-            else if (!phone) Text(title, color = titleColor, fontFamily = Mono, fontSize = d.sp(if (title.length > 30) 9f else 10f), letterSpacing = if (title.length > 30) 1.sp else 2.sp, maxLines = if (title.length > 30) 2 else 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(horizontal = d.dp(8f)))
-            if (actions != null) actions() else if (onTune != null) DialActions(accent, freq, onTune = onTune)
-            // the status lamp (SENDING, 4 HEARD) always shows whole: on a phone the gain pill takes what room is left and shortens
-            if (phone) Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { GainChip(accent) } else GainChip(accent)
-            lamp()
+        Box(Modifier.fillMaxWidth()) {
+            // a card narrower than its whole header (a foldable open or a tablet in split view, the card beside the controls)
+            // lays the header out as a phone's, the gain pill short and the lamp whole, and gives the subtitle its own row
+            val tight = phone || (cardW in 1 until tightPx)
+            Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    FaceTag(tag, accent)
+                    if (!tight && titleRow) Spacer(Modifier.weight(1f))
+                    // a long subtitle (Dispatch names every protocol it reads) takes two lines rather than lose its end
+                    else if (!tight) Text(title, color = titleColor, fontFamily = Mono, fontSize = d.sp(if (title.length > 30) 9f else 10f), letterSpacing = if (title.length > 30) 1.sp else 2.sp, maxLines = if (title.length > 30) 2 else 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(horizontal = d.dp(8f)))
+                    if (actions != null) actions() else if (onTune != null) DialActions(accent, freq, onTune = onTune)
+                    // the status lamp (SENDING, 4 HEARD) always shows whole: on a phone the gain pill takes what room is left and shortens
+                    if (tight) Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { GainChip(accent, short = true) } else GainChip(accent)
+                    lamp()
+                }
+                // the subtitle on its own row: under the header on a tight card (as the web and Apple place it), under the
+                // technical line where the app asks for it
+                val subtitle: @Composable () -> Unit = {
+                    Text(title, color = titleColor, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 2.sp,
+                        // a long subtitle takes two lines rather than lose its end
+                        maxLines = if (title.length > 30) 2 else 1, softWrap = title.length > 30,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = d.dp(2f), top = d.dp(4f)))
+                }
+                if (tight && !phone && !titleRow) subtitle()
+                // the technical line: fixed, on every width, phones too
+                if (techLine.isNotEmpty()) Text(techLine, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp,
+                    // a phone wraps the protocol list onto a second line rather than cutting it off
+                    maxLines = if (phone) 2 else 1, softWrap = phone, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = d.dp(2f), top = d.dp(3f)))
+                if (!phone && titleRow) subtitle()
+            }
         }
-        // the technical line: fixed, on every width, phones too
-        if (techLine.isNotEmpty()) Text(techLine, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp,
-            // a phone wraps the protocol list onto a second line rather than cutting it off
-            maxLines = if (phone) 2 else 1, softWrap = phone, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = d.dp(2f), top = d.dp(3f)))
-        if (!phone && titleRow) Text(title, color = titleColor, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 2.sp, maxLines = 1, softWrap = false,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = d.dp(2f), top = d.dp(4f)))
         Box(Modifier.fillMaxWidth().padding(top = d.dp(2f))) {
             when {
                 digits != null -> digits()
@@ -471,7 +494,7 @@ fun gainSummary(rtl: Boolean, agc: Boolean, tunerAgc: Boolean, lna: Int, vga: In
  * gain row of its own.
  */
 @Composable
-fun GainChip(accent: Color) {
+fun GainChip(accent: Color, short: Boolean? = null) {
     val d = rememberDims()
     val radio by Radio.kind.collectAsState()
     val agc by SdrEngine.agc.collectAsState()
@@ -480,8 +503,8 @@ fun GainChip(accent: Color) {
     val vga by SdrEngine.radioVga.collectAsState()
     val amp by SdrEngine.radioAmp.collectAsState()
     val bias by SdrEngine.biasTee.collectAsState()
-    // a phone header gets the short form whole (as on the web), never a cut-off long one
-    val phone = d.widthDp <= 480
+    // a phone header (or a card too narrow for its whole header) gets the short form whole (as on the web), never a cut-off long one
+    val phone = short ?: (d.widthDp <= 480)
     val text = if (phone) gainShort(radio == Radio.Kind.RTLSDR, agc, tunerAgc, lna, vga, amp)
         else gainSummary(radio == Radio.Kind.RTLSDR, agc, tunerAgc, lna, vga, amp, bias)
     val shape = RoundedCornerShape(50)

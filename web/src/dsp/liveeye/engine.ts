@@ -33,12 +33,13 @@
  * with the measured reason. While locked the acquisition keeps reading: the same signal at the same rate or twice or half it
  * (a pager's 2FSK sync, then its 4FSK data) is taken at once and the clock keeps its phase. A lock is let go for a
  * different signal only when its edges stop landing: what came since is then read straight away rather than at the
- * next check (a clock that never settled also gives way to a different reading heard twice in a row).
+ * next check (a clock that never settled also gives way to a different reading heard twice in a row). A 2-level FSK
+ * lock whose symbol middles land on four evenly spaced tones (a pager's 4-level data read as two) takes the four.
  *
  * Twin of the Android core/liveeye/LiveEye.kt and the Apple Sources/MayhemCore/LiveEye/LiveEye.swift.
  */
 
-import { analyze, type Analysis, type Overrides } from '../analyzer/demod.js';
+import { analyze, HALF_BIT_CODINGS, type Analysis, type Overrides } from '../analyzer/demod.js';
 import { fft, hann } from '../../fft.js';
 
 export type EyeDemod = 'AUTO' | 'OOK' | 'ASK' | 'FSK';
@@ -123,6 +124,10 @@ const RATE_PER_BW = 1.5;
 const ENV_A1 = 0.85408, ENV_B0 = 0.07296;
 const FM_A1 = 0.50953, FM_B0 = 0.24524;
 const FM_SCALE = 10430.378;
+/** Symbol middles kept to count an FSK lock's levels, and how many before they are counted (see `fourAtMiddles`). */
+const MIDS = 256, MIDS_MIN = 96;
+/** The levels are counted again every this many middles. */
+const MIDS_EVERY = 32;
 
 export interface EyeSettings {
   demod: EyeDemod;
@@ -134,7 +139,12 @@ export interface EyeSettings {
 interface Lock {
   mod: string; fm: boolean; u: number;
   levels: number[]; cuts: number[]; lo: number; hi: number;
-  coding: string; baud: number; shiftHz: number; why: string;
+  coding: string; shiftHz: number; why: string;
+  /**
+   * Bits each symbol carries after the coding: 1 for 2-level NRZ, 2 for four levels, a half for Manchester and its
+   * kin, a pulse code's measured share. Bits a second are this times the clock's symbols a second, nothing else.
+   */
+  bits: number;
   /** Envelope level the carrier is up at (FSK edges count only there). */
   onLevel: number;
   snrDb: number;
@@ -190,6 +200,52 @@ export function frameFit(a: Analysis, rate: number): { symUs: number; errPct: nu
   return { symUs: m, errPct: Math.sqrt(ss / est.length) / m * 100, runs: est.length };
 }
 
+/**
+ * The Analyzer's account of a reading, in the terms of the demodulation in use: with one held by hand that AUTO would
+ * not have picked, the account AUTO gives for that one (an FSK held reads as two tones, never as a carrier keyed on
+ * and off).
+ */
+export function whyOf(a: Analysis, held: boolean): string {
+  if (!held || a.mod === a.modAuto || !a.runs.length) return a.why;
+  if (a.mod === 'FSK') return `two tones ${(a.shiftHz / 1e3).toFixed(1)} kHz apart`;
+  if (a.mod === 'ASK') return `two levels, the lower ${Math.round(a.lo / (a.hi || 1) * 100)}% of the upper`;
+  let off = 0, all = 0;
+  for (const r of a.runs) { all += r.n; if (!r.hi) off += r.n; }
+  return `carrier keyed on and off (${Math.round(off / Math.max(1, all) * 100)}% off)`;
+}
+
+/** "1 whole symbol", "12 whole symbols". */
+export const symbolsWord = (n: number): string => `${n} whole symbol${n === 1 ? '' : 's'}`;
+
+/**
+ * Four levels in the symbol middles of a 2-level lock: four-means from the 12.5/37.5/62.5/87.5 percentiles, each
+ * holding 8% of the middles or more, evenly spaced (each gap 0.8 to 1.25 times the mean gap: a pager's sync read at
+ * its data's middles lands unevenly) and every gap 3 times the widest cluster's spread or more. Two levels split in four fail the spacing (two close pairs), as do a Gaussian
+ * 2-level signal's short peaks. The four levels, low to high, or null.
+ */
+export function fourAtMiddles(v: ArrayLike<number>): number[] | null {
+  const n = v.length;
+  if (n < MIDS_MIN) return null;
+  const s = Float64Array.from(v as ArrayLike<number>).sort();
+  let c = [0.125, 0.375, 0.625, 0.875].map(q => s[Math.floor(n * q)]);
+  const near = (x: number) => { let k = 0; for (let j = 1; j < 4; j++) if (Math.abs(x - c[j]) < Math.abs(x - c[k])) k = j; return k; };
+  for (let it = 0; it < 16; it++) {
+    const sum = [0, 0, 0, 0], cnt = [0, 0, 0, 0];
+    for (let i = 0; i < n; i++) { const k = near(s[i]); sum[k] += s[i]; cnt[k]++; }
+    const c2 = c.map((x, k) => (cnt[k] ? sum[k] / cnt[k] : x));
+    if (c2.every((x, k) => x === c[k])) break;
+    c = c2;
+  }
+  c.sort((a, b) => a - b);
+  const cnt = [0, 0, 0, 0], ss = [0, 0, 0, 0];
+  for (let i = 0; i < n; i++) { const k = near(s[i]); cnt[k]++; ss[k] += (s[i] - c[k]) ** 2; }
+  if (cnt.some(x => x < n * 0.08)) return null;
+  const sd = Math.max(...ss.map((x, k) => Math.sqrt(x / cnt[k])));
+  const gaps = [c[1] - c[0], c[2] - c[1], c[3] - c[2]], mg = (c[3] - c[0]) / 3;
+  if (gaps.some(g => g < 0.8 * mg || g > 1.25 * mg || g < 3 * sd)) return null;
+  return c;
+}
+
 /** The channel narrowed to: its middle from the dial and its filter's edge from the middle, Hz (half 0: not narrowed). */
 interface Chan { fo: number; half: number }
 
@@ -233,6 +289,10 @@ export class LiveEye {
   private readonly traceAt = new Float64Array(EYE_TRACES);
   private readonly iqRing = new Float32Array(2 * EYE_IQ); private iqN = 0; private iqHead = 0; private iqSkip = 0;
   private readonly symRing = new Float32Array(2 * EYE_SYMS); private symN = 0; private symHead = 0;
+  /** An FSK lock's symbol middles on the discriminator, for counting its levels. */
+  private readonly mids = new Float32Array(MIDS); private midN = 0; private midHead = 0;
+  /** Middles kept since they were last counted, and whether a count is due (made between samples, not inside a fold). */
+  private midSince = 0; private midDue = false;
   // the narrowing filter: the mix to the signal's middle, the sections' coefficients and memory (I and Q), and the
   // envelope's and discriminator's smoothing as the Baseband carries them
   private chan: Chan = { fo: 0, half: 0 };
@@ -268,7 +328,7 @@ export class LiveEye {
   }
 
   /** Forget the traces and points drawn so far. */
-  clear(): void { this.tN = 0; this.tHead = 0; this.iqN = 0; this.iqHead = 0; this.symN = 0; this.symHead = 0; this.pend = []; this.pendT = []; }
+  clear(): void { this.tN = 0; this.tHead = 0; this.iqN = 0; this.iqHead = 0; this.symN = 0; this.symHead = 0; this.midN = 0; this.midHead = 0; this.midSince = 0; this.midDue = false; this.pend = []; this.pendT = []; }
 
   /** New samples: the channel's I/Q as pairs, unrounded, `n` of them. */
   push(iq: Float32Array, n: number): void {
@@ -471,15 +531,18 @@ export class LiveEye {
     if (this.settings.demod !== 'AUTO') o.mod = this.settings.demod;
     if (this.settings.symRate > 0) o.symUs = 1e6 / this.settings.symRate;
     const a = analyze(this.aEnv, this.aFm, n, this.rate, o);
-    // the Analyzer's account, in the app's words (commas, not colons)
-    const why = a.why.replace(/: /g, ', ');
+    // the Analyzer's account of the demodulation in use, in the app's words (commas, not colons)
+    const why = whyOf(a, !!o.mod).replace(/: /g, ', ');
     if (!a.runs.length || !a.symUs || !a.frames.length) return { lock: null, why };
     if (!o.mod && why.startsWith('a plain carrier')) return { lock: null, why };
+    // FSK held by hand still needs what AUTO reads FSK on: two tones, apart and each held (noise sliced on the
+    // discriminator fits a clock now and then, and draws a messy eye)
+    if (o.mod === 'FSK' && !a.fskLike) return { lock: null, why: 'FSK, but the frequency does not settle on two tones' };
     const fit = frameFit(a, this.rate);
     const symUs = this.settings.symRate > 0 ? a.symUs : fit.symUs;
     const u = symUs * this.rate / 1e6;
     const rateK = (1e6 / symUs / 1e3).toFixed(1);
-    if (fit.runs < FIT_MIN_RUNS) return { lock: null, why: `${a.mod}, ${why}, only ${fit.runs} whole symbols heard so far` };
+    if (fit.runs < FIT_MIN_RUNS) return { lock: null, why: `${a.mod}, ${why}, only ${symbolsWord(fit.runs)} heard so far` };
     if (fit.errPct > FIT_MAX_PCT) return { lock: null, why: `${a.mod}, ${why}, but its runs do not share one symbol length (${fit.errPct.toFixed(0)}% spread)` };
     if (u < MIN_U) return { lock: null, why: `${a.mod} at ${rateK}k symbols a second, too fast for a clock at ${(this.rate / 1e3).toFixed(0)} kHz` };
     if (u > MAX_U) return { lock: null, why: `${a.mod} with ${(symUs / 1e3).toFixed(1)} ms symbols, longer than Live Eye holds` };
@@ -489,12 +552,13 @@ export class LiveEye {
     const fm = a.mod === 'FSK' || a.mod === '4FSK';
     const levels = a.mod === '4FSK' && a.levels4 ? a.levels4.slice().sort((x, y) => x - y) : [a.lo, a.hi];
     const cuts = levels.length === 2 ? [a.cut] : levels.slice(1).map((v, k) => (v + levels[k]) / 2);
+    const bits = levels.length === 4 ? 2 : a.coding === 'NRZ' ? 1 : HALF_BIT_CODINGS.includes(a.coding) ? 0.5 : a.baud * a.symUs / 1e6;
     // how strong: the carrier's mean envelope over the noise
     let sum = 0, cnt = 0;
     for (let k = a.from; k < a.to; k++) if (this.aEnv[k] > onLevel) { sum += this.aEnv[k]; cnt++; }
     const snrDb = cnt ? 20 * Math.log10(sum / cnt / noise) : 0;
     return {
-      lock: { mod: a.mod, fm, u, levels, cuts, lo: levels[0], hi: levels[levels.length - 1], coding: a.coding, baud: a.baud * a.symUs / symUs, shiftHz: a.shiftHz, why, onLevel: fm ? Math.max(onLevel, fskOn) : onLevel, snrDb, from: s0 + a.from },
+      lock: { mod: a.mod, fm, u, levels, cuts, lo: levels[0], hi: levels[levels.length - 1], coding: a.coding, bits, shiftHz: a.shiftHz, why, onLevel: fm ? Math.max(onLevel, fskOn) : onLevel, snrDb, from: s0 + a.from },
       why,
     };
   }
@@ -528,6 +592,26 @@ export class LiveEye {
     }
     if (!r.lock) { this.change = 0; return; }
     this.follow(r.lock, i, this.badFrom >= 0);
+  }
+
+  /**
+   * A 2-level FSK lock whose symbol middles sit on four evenly spaced tones is 4-level data read as two (the
+   * Analyzer's look at the window as a whole can miss the middle tones that the clock's middles show plainly): it takes
+   * the four, at the same rate, the clock keeping its phase.
+   */
+  private levelsFollow(i: number): boolean {
+    const L = this.lock;
+    if (!L || !L.fm || L.levels.length !== 2 || this.state !== 'locked' || this.midN < MIDS_MIN) return false;
+    const v = new Float32Array(this.midN);
+    for (let k = 0; k < this.midN; k++) v[k] = this.mids[(this.midHead - this.midN + k + MIDS) % MIDS];
+    const lv = fourAtMiddles(v);
+    if (!lv) return false;
+    const hz = (x: number) => x / FM_SCALE * this.rate / (2 * Math.PI);
+    this.adopt({
+      ...L, mod: '4FSK', levels: lv, cuts: lv.slice(1).map((x, k) => (x + lv[k]) / 2), lo: lv[0], hi: lv[3], coding: 'NRZ', bits: 2,
+      shiftHz: hz(lv[3] - lv[0]), why: `four tones ${lv.map(x => (hz(x) / 1e3).toFixed(1)).join(' / ')} kHz at the symbol middles`,
+    }, 1, i);
+    return true;
   }
 
   /**
@@ -626,6 +710,8 @@ export class LiveEye {
       this.tb += this.T;
     }
     while (this.pend.length && i >= this.pend[0] + 1.5 * this.pendT[0] + 1) this.fold(this.pend.shift()!, this.pendT.shift()!);
+    // the levels counted on the middles folded (not while the clock replays the window just read: it runs to its end)
+    if (this.midDue && !this.replaying) { this.midDue = false; if (this.levelsFollow(i)) return; }
     if (this.edges >= LOCK_EDGES && this.errAvg < LOCK_ERR) this.wasLocked = true;
     // a pause: HOLDING for a lock that was LOCKED (the traces past its last edge let go), otherwise the search goes on
     const gap = Math.max(64 * this.T, 0.05 * this.rate);
@@ -702,6 +788,10 @@ export class LiveEye {
     this.symRing[2 * this.symHead] = this.iq[2 * p0] + (this.iq[2 * p1] - this.iq[2 * p0]) * f;
     this.symRing[2 * this.symHead + 1] = this.iq[2 * p0 + 1] + (this.iq[2 * p1 + 1] - this.iq[2 * p0 + 1]) * f;
     this.symHead = (this.symHead + 1) % EYE_SYMS; this.symN = Math.min(EYE_SYMS, this.symN + 1);
+    if (L.fm) {
+      this.mids[this.midHead] = this.sigAt(mid); this.midHead = (this.midHead + 1) % MIDS; this.midN = Math.min(MIDS, this.midN + 1);
+      if (++this.midSince >= MIDS_EVERY && this.midN >= MIDS_MIN) { this.midSince = 0; this.midDue = true; }
+    }
   }
 
   /** Let go of the newest traces that start after sample `s` (the ones folded past a burst's last edge). */
@@ -763,11 +853,12 @@ export class LiveEye {
     for (let k = 0; k < jn; k++) jr += this.jit[k] * this.jit[k];
     const span = L ? L.hi - L.lo || 1 : 1;
     const pulling = L && st === 'searching';
+    const symRate = L && this.T ? this.rate / this.T : 0;
     return {
       state: st,
       why: pulling ? `${L!.why}, pulling in the clock` : st === 'holding' ? `${L!.why}, locked on the last burst, waiting for the signal` : this.lock ? L!.why : this.why,
       mod: L?.mod ?? '', coding: L?.coding ?? '',
-      symRate: L && this.T ? this.rate / this.T : 0, baud: L ? L.baud * L.u / this.T : 0, shiftHz: L?.shiftHz ?? 0,
+      symRate, baud: L ? L.bits * symRate : 0, shiftHz: L?.shiftHz ?? 0,
       jitterPct: jn ? Math.sqrt(jr / jn) * 100 : 0, snrDb: L?.snrDb ?? 0,
       levels: L ? L.levels.map(v => (v - L.lo) / span) : [], cuts: L ? L.cuts.map(v => (v - L.lo) / span) : [],
       points: P, count: this.tN, traces,

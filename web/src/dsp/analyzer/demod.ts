@@ -102,6 +102,11 @@ export interface Analysis {
   gauss: boolean;
   /** 4FSK: the four tones, discriminator units, low to high. */
   levels4?: number[];
+  /**
+   * Whether the discriminator showed two tones the way AUTO needs to call it FSK (far enough apart, each well clear of
+   * the other's spread, each held a tenth of the time or more), whatever was picked.
+   */
+  fskLike?: boolean;
   /** BPSK / DBPSK: the line sliced (the Costas loop's I arm), and the carrier offset it locked from (Hz). */
   line?: Int16Array;
   carrierHz?: number;
@@ -665,7 +670,7 @@ export function analyze(env: Int16Array, fm: Int16Array, n: number, rate: number
   let mod = o.mod ?? modAuto;
   if ((mod === 'BPSK' || mod === 'DBPSK') && !iq) mod = 'OOK';
 
-  if (mod === '4FSK') return read4(o, { env, fm, n, rate, from, to, on, innerAt, fmOn, modAuto, why });
+  if (mod === '4FSK') return { ...read4(o, { env, fm, n, rate, from, to, on, innerAt, fmOn, modAuto, why }), fskLike };
 
   const { lo, hi, thrAuto, thr, cut, runs } = sliceAs(mod, o.thr);
 
@@ -715,7 +720,7 @@ export function analyze(env: Int16Array, fm: Int16Array, n: number, rate: number
   const baud = HALF_BIT_CODINGS.includes(coding) ? rate / (2 * u) : coding === 'NRZ' ? rate / u : rate / period;
   const shiftHz = mod === 'FSK' ? Math.abs(hi - lo) / FM_SCALE * rate / (2 * Math.PI) : 0;
   const gauss = mod === 'FSK' && gaussian(fm, innerAt, from, to, lo, hi, u);
-  const out: Analysis = { mod, modAuto, symUs: u * usPer, symAuto, thr, thrAuto, coding, codingAuto, invert: !!o.invert, lo, hi, cut, from, to, runs, frames, baud, shiftHz, why, gauss };
+  const out: Analysis = { mod, modAuto, symUs: u * usPer, symAuto, thr, thrAuto, coding, codingAuto, invert: !!o.invert, lo, hi, cut, from, to, runs, frames, baud, shiftHz, why, gauss, fskLike };
   if ((mod === 'BPSK' || mod === 'DBPSK') && line) { out.line = line; out.carrierHz = hz(FM_SCALE * 2 * Math.PI * pskOf()!.freq); }
   return out;
 }
