@@ -3,6 +3,7 @@ package com.rocketgod.mayhem.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -125,62 +126,73 @@ fun MayhemScreen(status: String, connected: Boolean) {
             else -> null
         })
     }
+    FoldWatch()
     if (inPip) { PipView(Apps.playing(), accent); return }
+    // A foldable's inner display held on its side: the top bar becomes a rail on the leading edge, as iPhone Duo puts
+    // its bars on a side edge. The open app keeps its place whichever way the bar sits, so nothing in it rebuilds.
+    val rail = FoldState.hinged && d.cls != ScreenClass.COMPACT && d.widthDp > d.heightDp
     Box(Modifier.fillMaxSize().background(if (Palette.glass) Glass.ground else Palette.paper)) {
         // Layered Glass: the ground with its two slow color fields, behind everything
         if (Palette.glass) GlassGround()
         Column(Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding().navigationBarsPadding()) {
-            TopBar(current, connected, accent, favesOpen = faves) { faves = true }
-            if (!connected) RadioMissing(status)
-            // a little air under the bar: the readout's top chevrons sat right against it
-            Box(Modifier.weight(1f).fillMaxWidth().padding(start = d.pad, end = d.pad, top = d.dp(if (d.cls != ScreenClass.COMPACT) 6f else 10f))) {
-                when (current) {
-                    null -> Launcher(accent)
-                    MayhemApp.HAM -> HamScreen(accent)
-                    MayhemApp.HAMPLUS -> HamPlusScreen(accent)
-                    MayhemApp.CB -> CbScreen(accent)
-                    MayhemApp.GMRS -> GmrsScreen(accent)
-                    MayhemApp.JS8 -> Js8Screen(accent)
-                    MayhemApp.AUDIO -> AudioScreen(accent)
-                    MayhemApp.HD -> HdScreen(accent)
-                    MayhemApp.DEVICES -> DevicesScreen(accent)
-                    MayhemApp.SAT -> SatScreen(accent)
-                    MayhemApp.SATCOM -> SatcomScreen(accent)
-                    MayhemApp.ADSB -> AdsbScreen(accent)
-                    MayhemApp.AIRBAND -> AirbandScreen(accent)
-                    MayhemApp.MILITARY -> MilitaryScreen(accent)
-                    MayhemApp.AIS -> AisScreen(accent)
-                    MayhemApp.APRS -> AprsScreen(accent)
-                    MayhemApp.PAGER -> PagerScreen(accent)
-                    MayhemApp.ERT -> MetersScreen(accent)
-                    MayhemApp.LORA -> LoraScreen(accent)
-                    MayhemApp.BTLE -> BtleScreen(accent)
-                    MayhemApp.WLAN -> WlanScreen(accent)
-                    MayhemApp.VDL2 -> AcarsScreen(accent, vdl = true)
-                    MayhemApp.HFDL -> AcarsScreen(accent, hf = true)
-                    MayhemApp.ACARS -> AcarsScreen(accent)
-                    MayhemApp.TRAINS -> TrainsScreen(accent)
-                    MayhemApp.FLEET -> FleetScreen(accent)
-                    MayhemApp.CELL -> CellScreen(accent)
-                    MayhemApp.ATSC -> AtscScreen(accent)
-                    MayhemApp.SONDES -> SondesScreen(accent)
-                    MayhemApp.UAT -> UatScreen(accent)
-                    MayhemApp.PROWL -> ProwlScreen(accent)
-                    MayhemApp.LOOKING_GLASS -> LookingGlassScreen(accent)
-                    MayhemApp.SEARCH -> SearchScreen(accent)
-                    MayhemApp.ANALYZER -> AnalyzerScreen(accent)
-                    MayhemApp.SPECTRUM -> SpectrumScreen(accent)
-                    MayhemApp.CAPTURE -> CaptureScreen(accent)
-                    MayhemApp.TRANSMIT -> TxScreen(accent)
-                    MayhemApp.TROLL -> TrollScreen(accent)
-                    MayhemApp.SETTINGS -> SettingsScreen(accent)
+            // half open like a book, the bar keeps to the page before the fold
+            if (!rail) TopBar(current, connected, accent, favesOpen = faves, modifier = Modifier.foldSide(start = true)) { faves = true }
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                if (rail) TopBar(current, connected, accent, favesOpen = faves, vertical = true) { faves = true }
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    if (!connected) RadioMissing(status)
+                    // a little air under the bar: the readout's top chevrons sat right against it
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(start = d.pad, end = d.pad, top = d.dp(if (d.cls != ScreenClass.COMPACT) 6f else 10f))) {
+                        when (current) {
+                            null -> Launcher(accent)
+                            MayhemApp.HAM -> HamScreen(accent)
+                            MayhemApp.HAMPLUS -> HamPlusScreen(accent)
+                            MayhemApp.CB -> CbScreen(accent)
+                            MayhemApp.GMRS -> GmrsScreen(accent)
+                            MayhemApp.JS8 -> Js8Screen(accent)
+                            MayhemApp.AUDIO -> AudioScreen(accent)
+                            MayhemApp.HD -> HdScreen(accent)
+                            MayhemApp.DEVICES -> DevicesScreen(accent)
+                            MayhemApp.SAT -> SatScreen(accent)
+                            MayhemApp.SATCOM -> SatcomScreen(accent)
+                            MayhemApp.ADSB -> AdsbScreen(accent)
+                            MayhemApp.AIRBAND -> AirbandScreen(accent)
+                            MayhemApp.MILITARY -> MilitaryScreen(accent)
+                            MayhemApp.AIS -> AisScreen(accent)
+                            MayhemApp.APRS -> AprsScreen(accent)
+                            MayhemApp.PAGER -> PagerScreen(accent)
+                            MayhemApp.ERT -> MetersScreen(accent)
+                            MayhemApp.LORA -> LoraScreen(accent)
+                            MayhemApp.BTLE -> BtleScreen(accent)
+                            MayhemApp.WLAN -> WlanScreen(accent)
+                            MayhemApp.VDL2 -> AcarsScreen(accent, vdl = true)
+                            MayhemApp.HFDL -> AcarsScreen(accent, hf = true)
+                            MayhemApp.ACARS -> AcarsScreen(accent)
+                            MayhemApp.TRAINS -> TrainsScreen(accent)
+                            MayhemApp.FLEET -> FleetScreen(accent)
+                            MayhemApp.CELL -> CellScreen(accent)
+                            MayhemApp.ATSC -> AtscScreen(accent)
+                            MayhemApp.SONDES -> SondesScreen(accent)
+                            MayhemApp.UAT -> UatScreen(accent)
+                            MayhemApp.PROWL -> ProwlScreen(accent)
+                            MayhemApp.LOOKING_GLASS -> LookingGlassScreen(accent)
+                            MayhemApp.SEARCH -> SearchScreen(accent)
+                            MayhemApp.ANALYZER -> AnalyzerScreen(accent)
+                            MayhemApp.SPECTRUM -> SpectrumScreen(accent)
+                            MayhemApp.CAPTURE -> CaptureScreen(accent)
+                            MayhemApp.TRANSMIT -> TxScreen(accent)
+                            MayhemApp.TROLL -> TrollScreen(accent)
+                            MayhemApp.SETTINGS -> SettingsScreen(accent)
+                        }
+                        // over the app, which keeps running and receiving underneath
+                        if (RadioUi.open) RadioPanel()
+                        // Chat over the app too, which keeps running underneath
+                        if (ChatUi.open) ChatScreen()
+                    }
                 }
-                // over the app, which keeps running and receiving underneath
-                if (RadioUi.open) RadioPanel()
-                // Chat over the app too, which keeps running underneath
-                if (ChatUi.open) ChatScreen()
             }
-            if (!ChatUi.open) AppScroller(current)
+            // half open like a book, the app keys sit on the page after the fold, with the controls
+            if (!ChatUi.open) AppScroller(current, Modifier.foldSide(start = false))
         }
         NoticeBar(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = d.dp(if (Palette.glass) 80f else 68f)))
         if (faves) FavesSheet(accent) { faves = false }
@@ -227,7 +239,8 @@ private fun RadioMissing(status: String) {
 /** HOME · FAVES · MUTE · CHAT · SETTINGS, icon and word on one line: everything here works from any screen. RADIO opens
  *  from Settings and from the gain pill on every app's card. */
 @Composable
-private fun TopBar(current: MayhemApp?, connected: Boolean, accent: Color, favesOpen: Boolean, onFaves: () -> Unit) {
+private fun TopBar(current: MayhemApp?, connected: Boolean, accent: Color, favesOpen: Boolean, modifier: Modifier = Modifier,
+                   vertical: Boolean = false, onFaves: () -> Unit) {
     val d = rememberDims()
     val muted by SdrEngine.muted.collectAsState()
     val onSettings = current == MayhemApp.SETTINGS
@@ -239,9 +252,10 @@ private fun TopBar(current: MayhemApp?, connected: Boolean, accent: Color, faves
     // tablets: a slimmer bar than the phone's, so the screen below starts higher
     val slim = d.cls != ScreenClass.COMPACT
     val glass = Palette.glass
+    if (vertical) { TopRail(current, connected, accent, favesOpen, muted, unread, onFaves); return }
     // Layered Glass: a floating pane with rounded ends; the flat skins: an accent rule over a surface bar
-    Column(if (glass) Modifier.fillMaxWidth().padding(start = d.dp(8f), end = d.dp(8f), top = d.dp(6f)).glassPane(RoundedCornerShape(Glass.rPane))
-           else Modifier.fillMaxWidth().background(Palette.surface)) {
+    Column(if (glass) modifier.fillMaxWidth().padding(start = d.dp(8f), end = d.dp(8f), top = d.dp(6f)).glassPane(RoundedCornerShape(Glass.rPane))
+           else modifier.fillMaxWidth().background(Palette.surface)) {
         if (!glass) Box(Modifier.fillMaxWidth().height(2.dp).background(accent))
         Row(Modifier.fillMaxWidth().height(d.dp(if (slim) 32f else if (glass) 52f else 44f)).padding(horizontal = d.dp(if (glass) 4f else 8f)), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
@@ -270,9 +284,48 @@ private fun TopBar(current: MayhemApp?, connected: Boolean, accent: Color, faves
     }
 }
 
+/** The top bar as a rail down the leading edge (a foldable's inner display on its side): the same five keys, each its
+ *  icon over its name, from the top; half open on a table they move under the fold, in reach, and never sit on it. */
+@Composable
+private fun TopRail(current: MayhemApp?, connected: Boolean, accent: Color, favesOpen: Boolean, muted: Boolean, unread: Boolean, onFaves: () -> Unit) {
+    val d = rememberDims()
+    val onSettings = current == MayhemApp.SETTINGS
+    val radioOpen = RadioUi.open
+    val chatOpen = ChatUi.open
+    val glass = Palette.glass
+    val probe = rememberFoldProbe()
+    val c = probe.crease()
+    val density = LocalDensity.current
+    val top by animateDpAsState(if (c != null && !c.vertical) with(density) { c.rect.bottom.toDp() } else 0.dp, tween(350), label = "railTop")
+    Column((if (glass) Modifier.fillMaxHeight().width(d.dp(76f)).padding(d.dp(4f)).glassPane(RoundedCornerShape(Glass.rPane))
+            else Modifier.fillMaxHeight().width(d.dp(76f)).background(Palette.surface)).then(probe.modifier)
+        .padding(top = top).padding(horizontal = d.dp(6f), vertical = d.dp(8f)),
+        verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        TopButton(AppsIcon, "HOME", on = current == null && !radioOpen && !chatOpen, accent = accent, modifier = Modifier.fillMaxWidth(), stacked = true) {
+            RadioUi.open = false; ChatUi.open = false; if (current != null) Apps.home()
+        }
+        TopButton(StarIcon, "FAVES", on = favesOpen, accent = accent, modifier = Modifier.fillMaxWidth(), stacked = true) { onFaves() }
+        TopButton(if (muted) SpeakerOffIcon else SpeakerIcon, if (muted) "MUTED" else "MUTE", on = false, accent = accent,
+            warn = muted, modifier = Modifier.fillMaxWidth(), stacked = true) { SdrEngine.toggleMute() }
+        Box(Modifier.fillMaxWidth()) {
+            TopButton(ChatIcon, "CHAT", on = chatOpen, accent = accent, modifier = Modifier.fillMaxWidth(), stacked = true) {
+                if (chatOpen) ChatUi.open = false else { RadioUi.open = false; ChatUi.open = true }
+            }
+            if (unread && !chatOpen) Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 6.dp).size(7.dp).background(Palette.danger, CircleShape))
+        }
+        Box(Modifier.fillMaxWidth()) {
+            TopButton(GearIcon, "SETTINGS", on = onSettings && !radioOpen && !chatOpen, accent = accent, modifier = Modifier.fillMaxWidth(), stacked = true) {
+                RadioUi.open = false; ChatUi.open = false
+                if (onSettings) Apps.back() else Apps.open(MayhemApp.SETTINGS)
+            }
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp).size(6.dp).background(if (connected) Palette.ok else Palette.danger, CircleShape))
+        }
+    }
+}
+
 @Composable
 private fun TopButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, accent: Color, modifier: Modifier,
-                      warn: Boolean = false, labelTint: Color? = null, onClick: () -> Unit) {
+                      warn: Boolean = false, labelTint: Color? = null, stacked: Boolean = false, onClick: () -> Unit) {
     val d = rememberDims()
     val haptic = LocalHapticFeedback.current
     val glass = Palette.glass
@@ -282,6 +335,21 @@ private fun TopButton(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
     val look = if (glass) (if (on) Modifier.shadow(6.dp, shape, ambientColor = accent, spotColor = accent).clip(shape).background(accent.copy(alpha = 0.16f), shape)
             .border(1.dp, accent.copy(alpha = 0.34f), shape) else Modifier.clip(shape))
         else Modifier.clip(shape).background(if (on) Palette.panel else Color.Transparent)
+    val labelColor = if (warn) Palette.danger else if (on) labelTint ?: (if (glass) Glass.inkHi else Palette.ink) else if (glass) Glass.mutedHi else Palette.muted
+    if (stacked) {
+        // in the side rail: the icon over the name
+        Column(
+            modifier.height(d.dp(54f))
+                .pressable(scale = 0.96f, look = look) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
+            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(icon, contentDescription = null, tint = c, modifier = Modifier.size(d.dp(20f)))
+            Spacer(Modifier.height(d.dp(4f)))
+            Text(label, color = labelColor, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                fontSize = d.sp(9f), letterSpacing = 0.5.sp, maxLines = 1, softWrap = false)
+        }
+        return
+    }
     Row(
         modifier.height(d.dp(if (d.cls != ScreenClass.COMPACT) 27f else if (glass) 44f else 34f))
             .pressable(scale = 0.96f, look = look) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
@@ -302,7 +370,7 @@ private fun TopButton(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
  * (as every scroller here does); when they fit they stretch to fill the pill. On Home nothing is lit.
  */
 @Composable
-private fun AppScroller(current: MayhemApp?) {
+private fun AppScroller(current: MayhemApp?, modifier: Modifier = Modifier) {
     val d = rememberDims()
     val saved by NavBar.bar.collectAsState()
     val kind by Radio.kind.collectAsState()
@@ -313,9 +381,9 @@ private fun AppScroller(current: MayhemApp?) {
     val onSettings = current == MayhemApp.SETTINGS
     val lit = (if (onSettings) Apps.settingsOver() else current)?.barKey()
     // Layered Glass: the bar floats as a pane with rounded ends; the flat skins keep the plain strip
-    Row((if (Palette.glass) Modifier.fillMaxWidth().padding(start = d.dp(8f), end = d.dp(8f), top = d.dp(6f), bottom = d.dp(6f))
+    Row((if (Palette.glass) modifier.fillMaxWidth().padding(start = d.dp(8f), end = d.dp(8f), top = d.dp(6f), bottom = d.dp(6f))
             .glassPane(RoundedCornerShape(22.dp)).height(StripGeo.band + 4.dp).padding(horizontal = d.dp(6f))
-        else Modifier.fillMaxWidth().background(Palette.paper).height(StripGeo.band).padding(horizontal = d.pad)),
+        else modifier.fillMaxWidth().background(Palette.paper).height(StripGeo.band).padding(horizontal = d.pad)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StripGear { SettingsNav.open("bar") }
         StripSegments(bar, lit, Modifier.weight(1f)) { app ->

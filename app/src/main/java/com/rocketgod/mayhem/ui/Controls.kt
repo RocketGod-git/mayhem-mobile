@@ -466,6 +466,17 @@ fun AdaptivePane(
             if (!noVisual) visual(Modifier.fillMaxWidth().height(slimVisual))
             Column(Modifier.fillMaxWidth().weight(1f)) { controls() }
         }
+    } else if (FoldState.hinged && (d.fold != FoldPose.FLAT || (d.wide && !stacked))) {
+        // A foldable: the wide layout, the book pose and the tabletop pose are one layout, so the readout, the
+        // waterfall and the controls slide into place as the device folds and unfolds, and none of them sits on the
+        // fold. Book: the readout and waterfall before the fold, the controls after it. Tabletop: the readout and
+        // waterfall over the fold, the controls under it, in reach.
+        FoldPanes(d.dp(10f), Modifier.fillMaxSize(), first = {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                face?.invoke()
+                if (!noVisual) Box(Modifier.fillMaxWidth().weight(1f)) { visual(Modifier.fillMaxSize()) }
+            }
+        }, second = { ControlsPane(Modifier.fillMaxSize(), controls) })
     } else if (d.wide && stacked) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // a list among the controls ([share]) needs a height to fill: the top gets 45%, the visual the rest
@@ -484,13 +495,7 @@ fun AdaptivePane(
                 face?.invoke()
                 if (!noVisual) Box(Modifier.fillMaxWidth().weight(1f)) { visual(Modifier.fillMaxSize()) }
             }
-            // A phone on its side is too short for a controls pane with a list or a map in it, so the pane scrolls
-            // and is laid out as if it had a tablet's height: lists and maps keep real room instead of collapsing.
-            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
-                val room = 640.dp
-                if (maxHeight >= room) Column(Modifier.fillMaxSize()) { controls() }
-                else { val scroll = rememberScrollState(); Column(Modifier.fillMaxWidth().scrollGlow(scroll).verticalScroll(scroll)) { Column(Modifier.fillMaxWidth().height(room)) { controls() } } }
-            }
+            ControlsPane(Modifier.weight(1f).fillMaxHeight(), controls)
         }
     } else {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -508,6 +513,18 @@ fun AdaptivePane(
                 }
             }
         }
+    }
+}
+
+/** A phone on its side (or a foldable's tabletop half) is too short for a controls pane with a list or a map in it,
+ *  so the pane scrolls and is laid out as if it had a tablet's height: lists and maps keep real room instead of
+ *  collapsing. */
+@Composable
+private fun ControlsPane(modifier: Modifier, controls: @Composable ColumnScope.() -> Unit) {
+    BoxWithConstraints(modifier) {
+        val room = 640.dp
+        if (maxHeight >= room) Column(Modifier.fillMaxSize()) { controls() }
+        else { val scroll = rememberScrollState(); Column(Modifier.fillMaxWidth().scrollGlow(scroll).verticalScroll(scroll)) { Column(Modifier.fillMaxWidth().height(room)) { controls() } } }
     }
 }
 
