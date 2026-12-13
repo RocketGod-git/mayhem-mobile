@@ -55,8 +55,9 @@ export function innerMask(n: number, on: Uint8Array, w = 8): Uint8Array {
   return out;
 }
 
-interface Colors { ink: string; accent: string; accent2: string; muted: string; paper: string; ok: string }
-function colors(cv: HTMLElement): Colors {
+export interface Colors { ink: string; accent: string; accent2: string; muted: string; paper: string; ok: string }
+/** The theme's colors for a canvas (Live Eye draws with the same). */
+export function colors(cv: HTMLElement): Colors {
   const css = getComputedStyle(cv);
   const v = (k: string, d: string) => css.getPropertyValue(k).trim() || d;
   return { ink: v('--ink', '#e8ecf4'), accent: v('--accent', '#4c8dff'), accent2: v('--accent2', '#ffaf00'), muted: v('--muted', '#8d97ab'), paper: v('--paper', '#0a0d13'), ok: v('--ok', '#3fd07a') };

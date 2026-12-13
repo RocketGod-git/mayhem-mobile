@@ -78,6 +78,11 @@ data class Overrides(
     /** Dewhiten each frame from bit [whitenFrom] (or, unset, from after its training run and a 16-bit sync word). */
     val whiten: Whitening? = null,
     val whitenFrom: Int? = null,
+    /**
+     * The noise level in envelope units, when the caller measured it: a live stream (Live Eye) has no quiet look-back
+     * before the signal to take it from.
+     */
+    val noise: Double? = null,
 )
 
 class Analysis(
@@ -610,7 +615,7 @@ private fun f1(x: Double) = String.format(Locale.US, "%.1f", x)
  */
 fun analyze(env: ShortArray, fm: ShortArray, n: Int, rate: Double, o: Overrides = Overrides(), iq: ByteArray? = null): Analysis {
     val usPer = 1e6 / rate
-    val noise = noiseOf(env, n, rate)
+    val noise = o.noise ?: noiseOf(env, n, rate)
     val on = carrierOf(env, n, noise)
     var from = 0; var to = n
     while (from < n && !on[from]) from++

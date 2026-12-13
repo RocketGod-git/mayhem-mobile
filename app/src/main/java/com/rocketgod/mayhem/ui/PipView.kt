@@ -117,5 +117,8 @@ private fun pipLine(app: MayhemApp?): String = when (app) {
         val bursts by com.rocketgod.mayhem.core.analyzer.Analyzer.bursts.collectAsState()
         bursts.lastOrNull()?.let { "${it.auto.mod} · ${it.auto.coding} · ${it.best.length} bits · ${bursts.size} captured" } ?: "${bursts.size} captured"
     }
+    MayhemApp.LIVE_EYE -> com.rocketgod.mayhem.core.liveeye.LiveEyeApp.frame.collectAsState().value?.let { s ->
+        listOf(eyeStateWord(s.state), readingOf(s)).filter { it.isNotEmpty() }.joinToString(" · ")
+    } ?: "listening…"
     else -> app?.blurb ?: ""
 }

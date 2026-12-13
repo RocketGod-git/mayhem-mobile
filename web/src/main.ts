@@ -34,6 +34,8 @@ import { syncRows } from './list-rows.js';
 import { r433Measure, r433Value } from './devices-fmt.js';
 import * as U from './units.js';
 import { AnalyzerUi } from './analyzer-ui.js';
+import { LiveEyeUi } from './liveeye-ui.js';
+import { EYE_RATE } from './dsp/liveeye/engine.js';
 import { SpectrumUi } from './spectrum-ui.js';
 import { FirmwareUi } from './firmware-ui.js';
 import type { Burst } from './dsp/analyzer/capture.js';
@@ -132,7 +134,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'liveeye' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -169,6 +171,7 @@ const APPS: AppDef[] = [
   { id: 'prowl', title: 'Prowl', blurb: 'hunts live voice', cat: 'Receive' },
   { id: 'spectrum', title: 'Spectrum', blurb: 'analyzer, zero span', cat: 'Analyze' },
   { id: 'analyzer', title: 'Analyzer', blurb: 'bursts to bits', cat: 'Analyze' },
+  { id: 'liveeye', title: 'Live Eye', blurb: 'live eye diagram · I×Q', cat: 'Analyze' },
   { id: 'lookingglass', title: 'Looking Glass', blurb: 'wideband sweep', cat: 'Analyze' },
   { id: 'search', title: 'Search', blurb: 'find active channels', cat: 'Analyze' },
   { id: 'capture', title: 'Capture', blurb: 'record raw IQ', cat: 'Tools' },
@@ -192,7 +195,7 @@ const FAMILY: Record<AppId, Family> = {
   ham: 'ham', hamplus: 'ham', aprs: 'ham', js8: 'ham', lora: 'ham',
   ais: 'sea', sat: 'sea', satcom: 'sea', sondes: 'sea',
   devices: 'iot', ert: 'iot', btle: 'iot', wlan: 'iot',
-  spectrum: 'tool', analyzer: 'tool', lookingglass: 'tool', search: 'tool',
+  spectrum: 'tool', analyzer: 'tool', liveeye: 'tool', lookingglass: 'tool', search: 'tool',
   capture: 'util', firmware: 'util', settings: 'util',
   transmit: 'tx', troll: 'tx',
 };
@@ -465,7 +468,7 @@ function tune(hz: number, hold = false): void {
     // would sit on the spike where it is, the radio goes DIAL_SHIFT above it (the start-up pick and SCAN are left as
     // they always were)
     const byHand = dialShifts() && !silentTune && !state.scanning;
-    if (byHand) state.viewLo = handLo(state.freq, state.viewLo, state.rate, CHANNEL_BW[state.mode], VIEW_GUARD, LO_FLOOR_HZ, loMaxHz());
+    if (byHand) state.viewLo = handLo(state.freq, state.viewLo, state.rate, chanBw(), VIEW_GUARD, LO_FLOOR_HZ, loMaxHz());
     else if (Math.abs(state.freq - state.viewLo) > state.rate / 2 - VIEW_GUARD) state.viewLo = Math.max(LO_FLOOR_HZ, state.freq + (state.app === 'ais' || state.app === 'aprs' ? NARROW_SHIFT : 0));
     // When the LO does move, slide the waterfall history by the same amount so the spectrum that was already
     // painted stays under its true frequency. Only the genuinely new sliver at the leading edge comes up black,
@@ -530,7 +533,7 @@ function refreshFav(): void {
  * screen is a band you can see all of, so picking something in it must move a marker rather than drag the
  * waterfall out from under the finger that just tapped it.
  */
-const tunesInSpan = () => state.app !== 'ham' && (state.app === null || state.mode !== 'NONE');
+const tunesInSpan = () => state.app !== 'ham' && (state.app === null || state.mode !== 'NONE' || state.app === 'liveeye');
 /** The apps whose frequency is the user's own dial, remembered between visits rather than fixed by purpose. */
 const generalPurpose = () => state.app === 'audio' || state.app === 'prowl' || state.app === 'capture' || state.app === 'transmit' || !state.app;
 /** Tell the plain receiver where its channel sits relative to the span center. */
@@ -1136,9 +1139,9 @@ function narrowShift(): void { state.viewLo = state.freq + NARROW_SHIFT; if (rad
 /** The top of what the radio tunes (a HackRF's reach while none is attached). */
 const loMaxHz = () => Math.min(6_000_000_000, radio?.limits.maxHz ?? 6_000_000_000);
 /** The receivers where a frequency dialed by hand is heard off the radio's spike: Audio and one-channel Pagers. */
-const dialShifts = () => state.app === 'audio' || (state.app === 'pager' && !state.pagerMulti);
+const dialShifts = () => state.app === 'audio' || (state.app === 'pager' && !state.pagerMulti) || state.app === 'liveeye';
 /** Where the radio sits for a channel dialed by hand at `hz`: DIAL_SHIFT above it, bounded by the span. */
-const dialLoHere = (hz: number) => dialLo(hz, state.rate, CHANNEL_BW[state.mode], LO_FLOOR_HZ, loMaxHz());
+const dialLoHere = (hz: number) => dialLo(hz, state.rate, chanBw(), LO_FLOOR_HZ, loMaxHz());
 /** Put the radio beside the dialed channel, off its spike; the engine mixes the channel back down through the offset. */
 function dialPlace(): void { state.viewLo = dialLoHere(state.freq); if (radio) radio.targetFreqHz = state.viewLo; sendOffset(); }
 function open(app: AppId | null): void {
@@ -1233,6 +1236,8 @@ function open(app: AppId | null): void {
       worker?.postMessage({ type: 'r433', cmd: 'span', hz: state.r433.span }); break;
     // the Devices front end with every burst kept: the same bands, gains and rate as Devices
     case 'analyzer': configure('NONE', takeHandoff() ?? R433_BANDS[0][1], 2e6, 32, 40, true, 'analyzer'); break;
+    // the same bands and gains as the Analyzer, the channel heard off the radio's spike as Audio hears a dial
+    case 'liveeye': configure('NONE', takeHandoff() ?? R433_BANDS[0][1], 2e6, 32, 40, true, 'liveeye'); dialPlace(); break;
     // the processor starts once the screen is up and has worked out its span (SpectrumUi.restart → spectrumStart)
     case 'spectrum': render(app); return;
     case 'lookingglass': render(app); startSweep(88e6, 108e6); return;
@@ -2229,6 +2234,7 @@ function render(app: AppId | null): void {
     case 'acars': renderAcars(view, 'acars'); break;
     case 'devices': renderR433(view); break;
     case 'analyzer': renderAnalyzer(view); break;
+    case 'liveeye': renderLiveEye(view); break;
     case 'spectrum': renderSpectrum(view); break;
     case 'lookingglass': case 'search': renderSweep(view, app); break;
     case 'capture': renderCapture(view); break;
@@ -2334,7 +2340,7 @@ const wantBins = (bins: number) => state.app === 'prowl' ? Math.min(8192, Math.m
 function attach(s: Scope): Scope {
   worker?.postMessage({ type: 'config', specBins: wantBins(s.bins) });
   s.onResize = bins => worker?.postMessage({ type: 'config', specBins: wantBins(bins) });
-  s.setChannel(state.mode === 'NONE' ? null : CHANNEL_BW[state.mode] / state.rate);
+  s.setChannel(chanBw() ? chanBw() / state.rate : null);
   return s;
 }
 
@@ -2550,7 +2556,9 @@ function hamChannelEdges(loF: number, hiF: number, which: 'lo' | 'hi'): void {
 }
 /** Demodulated channel width per mode, shown as a shaded band on the waterfall. */
 const CHANNEL_BW: Record<Mode, number> = { WFM: 200_000, NFM: 12_500, AM: 10_000, USB: 3_000, LSB: 3_000, NONE: 0 };
-function refreshChannel(): void { if (state.app === 'ham') { refreshHamChannel(); return; } if (state.app === 'pager' && state.pagerMulti) { huntChannel(); return; } scope?.setChannel(state.mode === 'NONE' ? null : CHANNEL_BW[state.mode] / state.rate, tunesInSpan() ? 0.5 + (state.freq - state.viewLo) / state.rate : 0.5); }
+/** The width of the channel marked on the waterfall: the mode's, or Live Eye's channel (it has no audio mode). */
+const chanBw = () => state.app === 'liveeye' ? EYE_RATE : CHANNEL_BW[state.mode];
+function refreshChannel(): void { if (state.app === 'ham') { refreshHamChannel(); return; } if (state.app === 'pager' && state.pagerMulti) { huntChannel(); return; } scope?.setChannel(chanBw() ? chanBw() / state.rate : null, tunesInSpan() ? 0.5 + (state.freq - state.viewLo) / state.rate : 0.5); }
 
 // ---- HAM ---------------------------------------------------------------------------------------------------------
 const HAM_RATE = 1_920_000, HAM_GUARD = 120_000, HAM_LO_OFFSET = 250_000;
@@ -3817,6 +3825,22 @@ function renderAnalyzer(view: HTMLElement): void {
     </section>`;
   scope = attach(tunableScope('scope', 80, 70));
   analyzerUi.mount(view);
+}
+
+/** Live Eye: its screen lives in liveeye-ui.ts; this is the radio around it, the waterfall over it as every receiver has. */
+const liveEyeUi = new LiveEyeUi({
+  post: (msg) => ensureWorker().postMessage(msg),
+  showing: () => state.app === 'liveeye',
+});
+function renderLiveEye(view: HTMLElement): void {
+  view.innerHTML = `
+    <section class="${visCls('liveeye')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
+    <section class="controls le-controls">
+      ${presetHtml('BAND', R433_BANDS)}
+      ${liveEyeUi.html()}
+    </section>`;
+  scope = attach(tunableScope('scope', 80, 70));
+  liveEyeUi.mount(view);
 }
 
 function renderR433(view: HTMLElement): void {
@@ -13251,6 +13275,7 @@ function ensureWorker(): Worker {
       case 'zscap': spectrumUi.onCapture(m); break;
       case 'anburst': analyzerUi.onBurst(m.burst as Burst, !!m.file, typeof m.center === 'number' ? m.center : undefined); break;
       case 'anfile': case 'anprog': case 'anfv': case 'anconv': analyzerUi.onWorker(m); break;
+      case 'leframe': liveEyeUi.onFrame(m); break;
       case 'anstats': analyzerUi.onStats(m as unknown as Parameters<typeof analyzerUi.onStats>[0]); break;
       case 'animport': analyzerUi.onImport(m as unknown as Parameters<typeof analyzerUi.onImport>[0]); break;
       case 'r433stats': {
@@ -13645,7 +13670,7 @@ function bindDesktop(): void {
     // drop the radio mid-session.
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-    const tunable = !state.app || state.app === 'audio' || state.app === 'capture' || state.app === 'pager' || state.app === 'aprs' || state.app === 'ais' || state.app === 'ert' || state.app === 'lora' || state.app === 'acars' || state.app === 'devices' || state.app === 'analyzer';
+    const tunable = !state.app || state.app === 'audio' || state.app === 'capture' || state.app === 'pager' || state.app === 'aprs' || state.app === 'ais' || state.app === 'ert' || state.app === 'lora' || state.app === 'acars' || state.app === 'devices' || state.app === 'analyzer' || state.app === 'liveeye';
     // start typing a number (or F) to key in a frequency; a focused readout digit already took its own keystroke
     if ((tunable || state.app === 'ham') && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.,fF]$/.test(e.key)) {
       freqEntry(/[fF]/.test(e.key) ? '' : e.key); e.preventDefault(); return;
@@ -13863,7 +13888,7 @@ const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
   js8: ['JS8', 'HF MESSAGING'],
   hamplus: ['REPEATERS', 'EVERY CHANNEL · EVERY TALKER'], cb: ['CB RADIO', 'ALL 40 CHANNELS'], airband: ['AIRBAND', 'EVERY TOWER CHANNEL'], military: ['MILITARY', 'HFGCS · ALE · UHF AIR'], gmrs: ['GMRS', 'ALL 30 CHANNELS · MURS'], pager: ['PAGER', 'PAGER MESSAGES'], hd: ['HD RADIO', 'STATION DATA · ART · TRAFFIC'], vdl2: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], hfdl: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], acars: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], trains: ['TRAINS', 'END OF TRAIN · TRAIN CONTROL'], fleet: ['DISPATCH', 'TRUNKED DISPATCH · CALLS'], cell: ['CELL', 'CELL TOWERS · ALERTS'], atsc: ['TV', 'DIGITAL TV'],
   ert: ['METERS', 'UTILITY METERS'], lora: ['MESH', 'MESH RADIO TEXT'], sondes: ['BALLOONS', 'WEATHER BALLOONS'], btle: ['BLUETOOTH', 'BLUETOOTH DEVICES'], wlan: ['WI-FI', 'NETWORKS · CLIENTS · ZIGBEE'], adsb: ['AIRCRAFT', 'AIRCRAFT OVERHEAD'], ais: ['SHIPS', 'SHIPS NEARBY'], aprs: ['HAM MAP', 'STATIONS ON THE MAP'], uat: ['FLIGHT UAT', 'FLIGHT WEATHER · SMALL PLANES'],
-  devices: ['DEVICES', 'KEYS · REMOTES · SENSORS'], spectrum: ['SPECTRUM', 'ANALYZER · ZERO SPAN'], analyzer: ['ANALYZER', 'CAPTURE · DEMOD · COMPARE'], capture: ['CAPTURE', 'RAW IQ TO FILE'], prowl: ['PROWL', 'HUNTING FOR VOICE'], lookingglass: ['GLASS', 'WIDEBAND SWEEP'],
+  devices: ['DEVICES', 'KEYS · REMOTES · SENSORS'], spectrum: ['SPECTRUM', 'ANALYZER · ZERO SPAN'], analyzer: ['ANALYZER', 'CAPTURE · DEMOD · COMPARE'], liveeye: ['LIVE EYE', 'EYE DIAGRAM · I×Q'], capture: ['CAPTURE', 'RAW IQ TO FILE'], prowl: ['PROWL', 'HUNTING FOR VOICE'], lookingglass: ['GLASS', 'WIDEBAND SWEEP'],
   search: ['SEARCH', 'ACTIVE FREQUENCIES'], transmit: ['TX', 'IDLE'], troll: ['TROLL', 'IDLE'],
 };
 /**
@@ -13880,7 +13905,7 @@ const APP_TECH: Partial<Record<AppId, string>> = {
   hamplus: 'FM · DMR · D-STAR · FUSION · P25 · NXDN · M17', cb: 'CB · 26.965–27.405 MHZ · AM · FM · SSB', airband: 'AM · 118–137 MHZ · 225–400 MHZ · 25 KHZ · 8.33 KHZ', military: 'HFGCS USB · ALE 2G 8-FSK · UHF AM 225–400 MHZ', gmrs: 'GMRS · FRS · MURS · NFM · CTCSS · DCS', aprs: 'APRS · AX.25 · 144.390 MHZ',
   ert: 'ERT · R900 · ORION · M-BUS · GRIDSTREAM', btle: 'BLE · ADVERTISING · 2.4 GHZ', wlan: '802.11B/G · 802.15.4 · 2.4 GHZ', sat: 'SGP4 · DOPPLER · APT · LRPT · AX.25',
   sondes: 'RS41 · DFM · M10 · 400–406 MHZ', atsc: 'ATSC 1.0 · 8VSB · PSIP', prowl: 'NFM · VOICE ACTIVITY HUNT',
-  spectrum: 'FFT ANALYZER · ZERO SPAN', analyzer: 'OOK · FSK · BURST DEMOD', lookingglass: 'WIDEBAND FFT SWEEP',
+  spectrum: 'FFT ANALYZER · ZERO SPAN', analyzer: 'OOK · FSK · BURST DEMOD', liveeye: 'OOK · ASK · FSK · CLOCK RECOVERY', lookingglass: 'WIDEBAND FFT SWEEP',
   search: 'SQUELCH SCAN · ACTIVITY SEARCH', capture: 'RAW IQ · SIGNED 8-BIT .C8', transmit: 'OOK · CW · POCSAG · APRS · RTTY · ADS-B',
   troll: 'OOK · FM · CW · .SUB REPLAY',
 };

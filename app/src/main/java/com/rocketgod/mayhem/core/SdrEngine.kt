@@ -791,12 +791,24 @@ object SdrEngine {
         configured = true
     }
 
-    /** Whether the open app is a plain receiver, whose channel can move inside the span with the radio left still. */
-    private fun channelInSpan() = processor == null && _mode.value != Mode.NONE
+    /**
+     * Whether the open app is a plain receiver, whose channel can move inside the span with the radio left still, or an
+     * app whose processor reads one channel out of the span the same way (Live Eye, see [spanChannelBw]).
+     */
+    private fun channelInSpan() = (processor == null && _mode.value != Mode.NONE) || spanChannelBw > 0
+
+    /**
+     * Live Eye is open: its processor reads one channel this wide out of the span (it has no audio mode), so the
+     * channel is tuned inside the span as a plain receiver's is and marked on the waterfall at this width; 0 otherwise.
+     * Set by [Apps.open].
+     */
+    @Volatile var spanChannelBw = 0L
+    /** The width of the tuned channel, for keeping it off the radio's spike: Live Eye's, or the mode's. */
+    private fun chanBw(): Long = if (spanChannelBw > 0) spanChannelBw else DialShift.bw(_mode.value)
 
     @Volatile private var configured = false
     /** A plain receiver is set up and playing, so a screen that only wants to listen can leave it exactly as it is. */
-    fun listening() = configured && channelInSpan()
+    fun listening() = configured && processor == null && _mode.value != Mode.NONE
     /** A plain receiver is set up, playing or not (a launcher band with no voice mode is still one). */
     fun plain() = configured && processor == null
     /** Whether what is running makes sound: a demod mode, or a processor that hands audio back (the pager hunter). */
@@ -824,26 +836,27 @@ object SdrEngine {
         // the channel would sit on the spike where it is, the radio goes DialShift.SHIFT above it (the start-up pick
         // and SCAN are left as they always were)
         if (dialShiftOn && !silent && !Scanner.active.value) {
-            val nl = DialShift.handLo(f, lo, _rateHz.value, DialShift.bw(_mode.value), VIEW_GUARD, FREQ_MIN_HZ, loMaxHz())
+            val nl = DialShift.handLo(f, lo, _rateHz.value, chanBw(), VIEW_GUARD, FREQ_MIN_HZ, loMaxHz())
             if (nl != lo) tuneLo(nl)
             _offsetHz.value = (f - _freqHz.value).toInt()
             if (nl != lo) logDial()
         }
         else if (kotlin.math.abs(f - lo) > _rateHz.value / 2 - VIEW_GUARD) { tuneLo(f); _offsetHz.value = (f - _freqHz.value).toInt() }
         else _offsetHz.value = (f - lo).toInt()
-        if (!silent) setDial(f, _mode.value)
+        // Live Eye's channel is its own, not the receiver's dial
+        if (!silent && spanChannelBw == 0L) setDial(f, _mode.value)
     }
 
-    /** Audio is open: a frequency dialed by hand there is heard [DialShift.SHIFT] off the radio's spike (set by [Apps.open]). */
+    /** Audio or Live Eye is open: a frequency dialed by hand there is heard [DialShift.SHIFT] off the radio's spike (set by [Apps.open]). */
     @Volatile var dialShiftOn = false
     /** The top of what the radio tunes. */
     private fun loMaxHz(): Long = minOf(FREQ_MAX_HZ, Radio.limits.maxHz)
     /** [placeDial], only when the tuned channel sits on the radio's spike now. */
-    fun unSpike() { if (channelInSpan() && DialShift.onSpike(channelHz(), _freqHz.value, DialShift.bw(_mode.value))) placeDial() }
+    fun unSpike() { if (channelInSpan() && DialShift.onSpike(channelHz(), _freqHz.value, chanBw())) placeDial() }
     /** Put the radio beside the tuned channel, clear of its spike, the channel staying where it was dialed. */
     fun placeDial() {
         val ch = channelHz()
-        tuneLo(DialShift.lo(ch, _rateHz.value, DialShift.bw(_mode.value), FREQ_MIN_HZ, loMaxHz()))
+        tuneLo(DialShift.lo(ch, _rateHz.value, chanBw(), FREQ_MIN_HZ, loMaxHz()))
         _offsetHz.value = (ch - _freqHz.value).toInt()
         logDial()
     }

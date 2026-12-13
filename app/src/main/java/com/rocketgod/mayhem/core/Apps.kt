@@ -57,6 +57,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     PROWL("Prowl", "hunts live voice", "Receive"),
     SPECTRUM("Spectrum", "analyzer, zero span", "Analyze"),
     ANALYZER("Analyzer", "bursts to bits", "Analyze"),
+    LIVE_EYE("Live Eye", "live eye diagram · I×Q", "Analyze"),
     LOOKING_GLASS("Looking Glass", "wideband sweep", "Analyze"),
     SEARCH("Search", "find active channels", "Analyze"),
     CAPTURE("Capture", "record raw IQ", "Tools"),
@@ -108,6 +109,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         PROWL -> "NFM · VOICE ACTIVITY HUNT"
         SPECTRUM -> ""
         ANALYZER -> "OOK · FSK · BURST DEMOD"
+        LIVE_EYE -> "OOK · ASK · FSK · CLOCK RECOVERY"
         LOOKING_GLASS -> "WIDEBAND FFT SWEEP"
         SEARCH -> "SQUELCH SCAN · ACTIVITY SEARCH"
         CAPTURE -> "RAW IQ · SIGNED 8-BIT .C8"
@@ -668,8 +670,10 @@ object Apps {
         SdrEngine.watchSignals = app != MayhemApp.LOOKING_GLASS && app != MayhemApp.SEARCH
         SdrEngine.deepQueue = app == MayhemApp.LORA
         SdrEngine.sameOn = app == MayhemApp.AUDIO
-        // a frequency dialed by hand in Audio is heard off the radio's spike
-        SdrEngine.dialShiftOn = app == MayhemApp.AUDIO
+        // a frequency dialed by hand in Audio (and Live Eye's channel) is heard off the radio's spike
+        SdrEngine.dialShiftOn = app == MayhemApp.AUDIO || app == MayhemApp.LIVE_EYE
+        // Live Eye reads one channel out of the span, tuned inside it as a plain receiver's is
+        SdrEngine.spanChannelBw = if (app == MayhemApp.LIVE_EYE) com.rocketgod.mayhem.core.liveeye.EYE_RATE.toLong() else 0L
         // MDC-1200 and FleetSync IDs ride the same NFM discriminator, read for Prowl and the Audio app
         SdrEngine.idsOn = app == MayhemApp.AUDIO || app == MayhemApp.PROWL
         cameFrom = _current.value
@@ -794,6 +798,12 @@ object Apps {
             MayhemApp.LOOKING_GLASS -> startSweep(88_000_000L, 108_000_000L)
             MayhemApp.SEARCH -> startSweep(400_000_000L, 470_000_000L)
             MayhemApp.ANALYZER -> com.rocketgod.mayhem.core.analyzer.Analyzer.open()
+            // the same bands and gains as the Analyzer (433.92 MHz, or the frequency Spectrum handed over), the channel
+            // heard off the radio's spike as Audio hears a dial: the processor mixes it back down through the offset
+            MayhemApp.LIVE_EYE -> {
+                SdrEngine.configure(SdrEngine.Mode.NONE, takeHandoff() ?: com.rocketgod.mayhem.core.analyzer.Analyzer.BANDS[0].second, r, 32, 40, true, com.rocketgod.mayhem.core.liveeye.LiveEyeApp.proc)
+                SdrEngine.placeDial()
+            }
             // the processor starts on the span and plan the settings call for (Spectrum.restart)
             MayhemApp.SPECTRUM -> com.rocketgod.mayhem.core.spectrum.Spectrum.open()
             MayhemApp.CAPTURE -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, recorder)
@@ -836,6 +846,7 @@ object Apps {
         SdrEngine.sameOn = true
         SdrEngine.idsOn = true
         SdrEngine.dialShiftOn = false
+        SdrEngine.spanChannelBw = 0L
         _current.value = null
         _sweep.value = null
         // Back from an app that moved the radio (ADS-B, AIS...): the launcher listens again, and lands on the
@@ -854,6 +865,7 @@ object Apps {
         SdrEngine.sameOn = true
         SdrEngine.idsOn = true
         SdrEngine.dialShiftOn = true
+        SdrEngine.spanChannelBw = 0L
         _current.value = MayhemApp.AUDIO
         SdrEngine.configure(mode, freqHz, SdrEngine.RX_RATE, 24, 24, false, null)
         SdrEngine.placeDial()

@@ -290,6 +290,16 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 path.m(xs[0], ys[0]); for (i in 1 until xs.size) path.l(xs[i], ys[i])
                 path.m(0.08f, 0.86f); path.l(0.92f, 0.86f)
             }
+            MayhemApp.LIVE_EYE -> {
+                // an eye diagram: the traces crossing at the two symbol edges, open between them, the sample point in the middle
+                path.m(0.18f, 0.5f); path.q(0.26f, 0.24f, 0.4f, 0.24f); path.l(0.6f, 0.24f); path.q(0.74f, 0.24f, 0.82f, 0.5f)
+                path.m(0.18f, 0.5f); path.q(0.26f, 0.76f, 0.4f, 0.76f); path.l(0.6f, 0.76f); path.q(0.74f, 0.76f, 0.82f, 0.5f)
+                path.m(0.04f, 0.24f); path.q(0.12f, 0.24f, 0.18f, 0.5f)
+                path.m(0.04f, 0.76f); path.q(0.12f, 0.76f, 0.18f, 0.5f)
+                path.m(0.96f, 0.24f); path.q(0.88f, 0.24f, 0.82f, 0.5f)
+                path.m(0.96f, 0.76f); path.q(0.88f, 0.76f, 0.82f, 0.5f)
+                dot = Triple(0.5f, 0.5f, 0.05f)
+            }
             MayhemApp.CAPTURE -> {
                 circles.add(Triple(0.5f, 0.5f, 0.36f))
                 dot = Triple(0.5f, 0.5f, 0.2f)

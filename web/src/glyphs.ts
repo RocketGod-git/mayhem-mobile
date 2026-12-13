@@ -72,6 +72,8 @@ const PATHS: Record<string, { d: string; circles?: [number, number, number][]; d
   spectrum: { d: 'M8 86 H92 M8 78 L26 76 L34 72 L40 60 L46 28 L50 18 L54 28 L60 60 L66 72 L74 76 L92 78 M42 4 L50 11 L58 4' },
   // a pulse train over a baseline: what a captured burst looks like once it is sliced
   analyzer: { d: 'M8 70 H22 V32 H36 V70 H46 V32 H54 V70 H66 V32 H84 V70 H92 M8 86 H92' },
+  // an eye diagram: the traces crossing at the two symbol edges, open between them, the sample point in the middle
+  liveeye: { d: 'M18 50 Q26 24 40 24 H60 Q74 24 82 50 M18 50 Q26 76 40 76 H60 Q74 76 82 50 M4 24 Q12 24 18 50 M4 76 Q12 76 18 50 M96 24 Q88 24 82 50 M96 76 Q88 76 82 50', dot: [50, 50, 5] },
   lookingglass: { d: 'M61 61 L90 90 ' + wave(28, 56, 42, -12, 10, 1.1), circles: [[42, 42, 26]] },
   search: { d: 'M50 8 L50 30 M50 70 L50 92 M8 50 L30 50 M70 50 L92 50', circles: [[50, 50, 30]], dot: [50, 50, 5] },
   capture: { d: '', circles: [[50, 50, 36]], dot: [50, 50, 20] },

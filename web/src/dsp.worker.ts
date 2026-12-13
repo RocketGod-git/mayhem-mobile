@@ -43,6 +43,8 @@ import { blobReader, openFile, openPcm, type OpenOpts, type Source } from './dsp
 import { renderView, type ViewReq } from './dsp/analyzer/fileview.js';
 import { convert, type Target } from './dsp/analyzer/convert.js';
 import { SpectrumProcessor, type SpecConfig } from './dsp/spectrum/processor.js';
+import { LiveEyeProcessor } from './dsp/liveeye/processor.js';
+import type { EyeDemod } from './dsp/liveeye/engine.js';
 import { fromIqFile, parseSub, rateFromName, synthesize } from './dsp/analyzer/files.js';
 import { IqRecorder } from './dsp/capture.js';
 import { HamDemod } from './dsp/ham/demod.js';
@@ -193,6 +195,8 @@ const ism = new IsmDecoder(emit);
 const r433 = new R433Processor(emit);
 /** The Analyzer: the same burst front end, every burst kept whole for the interface to read. */
 const analyzer = new AnalyzerProcessor(emit);
+/** Live Eye: the tuned channel (the span center plus the offset) folded into a live eye diagram. */
+const liveEye = new LiveEyeProcessor(emit, () => offsetHz, () => centreHz);
 // RDS rides the WFM composite: it is not a `processor`, it taps the discriminator output in the audio path when a
 // broadcast station is tuned, so the audio app can show a station-name / RadioText ticker without a mode of its own.
 const rds = new RdsDecoder(st => post({ type: 'rds', ps: st.ps, rt: st.rt, pty: st.pty, ptyName: st.ptyName, pi: st.pi, tp: st.tp, ta: st.ta, af: st.af, synced: st.synced }));
@@ -552,6 +556,10 @@ self.onmessage = (e: MessageEvent) => {
     case 'spectrum':
       if (processor instanceof SpectrumProcessor) { if (m.cmd === 'set') processor.set(m.cfg as SpecConfig); else if (m.cmd === 'rearm') processor.rearm(); }
       break;
+    case 'liveeye':
+      if (m.cmd === 'set') liveEye.set({ demod: m.demod as EyeDemod, symRate: Number(m.symRate) || 0 });
+      else if (m.cmd === 'clear') liveEye.clear();
+      break;
     case 'analyzer':
       if (m.cmd === 'pause') analyzer.capture.paused = !!m.on;
       else if (m.cmd === 'import') analyzerImport(m.name as string, new Uint8Array(m.bytes as ArrayBuffer));
@@ -633,6 +641,7 @@ function makeProcessor(app: string, m: Record<string, unknown>): IqProcessor | n
     case 'subghz': return ism;
     case 'r433': r433.centerHz = centreHz; return r433;
     case 'analyzer': return analyzer;
+    case 'liveeye': return liveEye;
     case 'spectrum': return new SpectrumProcessor(m.cfg as SpecConfig, emit);
     case 'sweep': return new SweepProcessor(m.start as number, m.end as number, m.slice as number, emit);
     case 'capture': return recorder;

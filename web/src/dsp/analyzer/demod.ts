@@ -64,6 +64,11 @@ export interface Overrides {
   /** Dewhiten each frame from bit `whitenFrom` (or, unset, from after its training run and a 16-bit sync word). */
   whiten?: Whitening;
   whitenFrom?: number;
+  /**
+   * The noise level in envelope units, when the caller measured it: a live stream (Live Eye) has no quiet look-back
+   * before the signal to take it from.
+   */
+  noise?: number;
 }
 
 export interface Analysis {
@@ -541,7 +546,7 @@ export const signalOf = (mod: Mod, env: Int16Array, fm: Int16Array, line?: Int16
  */
 export function analyze(env: Int16Array, fm: Int16Array, n: number, rate: number, o: Overrides = {}, iq?: Int8Array): Analysis {
   const usPer = 1e6 / rate;
-  const noise = noiseOf(env, n, rate);
+  const noise = o.noise ?? noiseOf(env, n, rate);
   const on = carrierOf(env, n, noise);
   let from = 0, to = n;
   while (from < n && !on[from]) from++;

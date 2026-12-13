@@ -169,6 +169,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
                     MayhemApp.LOOKING_GLASS -> LookingGlassScreen(accent)
                     MayhemApp.SEARCH -> SearchScreen(accent)
                     MayhemApp.ANALYZER -> AnalyzerScreen(accent)
+                    MayhemApp.LIVE_EYE -> LiveEyeScreen(accent)
                     MayhemApp.SPECTRUM -> SpectrumScreen(accent)
                     MayhemApp.CAPTURE -> CaptureScreen(accent)
                     MayhemApp.TRANSMIT -> TxScreen(accent)

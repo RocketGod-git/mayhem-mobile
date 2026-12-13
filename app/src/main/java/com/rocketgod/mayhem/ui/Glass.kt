@@ -98,7 +98,7 @@ fun familyOf(app: MayhemApp): Family = when (app) {
     MayhemApp.HAM, MayhemApp.HAMPLUS, MayhemApp.APRS, MayhemApp.JS8, MayhemApp.LORA -> Family.HAM
     MayhemApp.AIS, MayhemApp.SAT, MayhemApp.SATCOM, MayhemApp.SONDES -> Family.SEA
     MayhemApp.DEVICES, MayhemApp.ERT, MayhemApp.BTLE, MayhemApp.WLAN -> Family.IOT
-    MayhemApp.SPECTRUM, MayhemApp.ANALYZER, MayhemApp.LOOKING_GLASS, MayhemApp.SEARCH -> Family.TOOL
+    MayhemApp.SPECTRUM, MayhemApp.ANALYZER, MayhemApp.LIVE_EYE, MayhemApp.LOOKING_GLASS, MayhemApp.SEARCH -> Family.TOOL
     MayhemApp.CAPTURE, MayhemApp.SETTINGS -> Family.UTIL
     MayhemApp.TRANSMIT, MayhemApp.TROLL -> Family.TX
 }
