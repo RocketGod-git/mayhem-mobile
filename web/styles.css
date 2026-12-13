@@ -4746,6 +4746,16 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
   .ctlrow.le-trail > #le-freeze { margin-left: 50px; }
   .ctlrow.le-trail > #le-freeze, .ctlrow.le-trail > #le-clear { flex: 1 1 0; }
 }
+/* Live Eye is laid out like the other receivers, as it is on Android and Apple: on a phone the waterfall keeps the
+ * Analyzer's height so the eye below it is on screen; wider, the readout and waterfall on the left and the controls,
+ * with the eye and I×Q side by side, in the pane beside them. */
+.view.liveeye .visual { flex: none; }
+.view.liveeye .visual > .scope, .view.liveeye .visual > .scope.short { flex: none; height: clamp(200px, 34vh, 420px); min-height: 200px; }
+@media (min-width: 720px) {
+  .view.liveeye { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(360px, 1fr); gap: 12px; flex: 1; min-height: 0; align-items: stretch; }
+  .view.liveeye .visual { flex: 1; min-height: 0; }
+  .view.liveeye .visual > .scope, .view.liveeye .visual > .scope.short { flex: 1; height: auto; min-height: 200px; }
+}
 @media (max-width: 719.98px) {
   .ctlrow.le-row:has(> .seg > button:nth-child(4)) { flex-wrap: nowrap; }
   .ctlrow.le-row:has(> .seg > button:nth-child(4)) > .seg { flex: 1 1 auto; min-width: 0; }
