@@ -22,7 +22,7 @@ export const TRAILS = { SHORT: 48, LONG: 256 } as const;
 export type Trail = keyof typeof TRAILS;
 const STATE_WORD = { locked: 'LOCKED', holding: 'HOLDING', searching: 'SEARCHING' } as const;
 const CODING_WORD: Record<string, string> = { NRZ: 'NRZ', Manchester: 'MANCHESTER', PWM: 'PWM', PPM: 'PPM' };
-export const LIVE_EYE_ABOUT = 'Live Eye folds the tuned signal onto itself, symbol by symbol, as it plays. AUTO reads the signal the way the Analyzer does, OOK and ASK from the envelope and FSK from the frequency, fits the symbol rate, then runs a clock that every edge pulls into line, and draws the two symbols around each tick, the older traces fading. LOCKED means the edges land on the clock, HOLDING that the signal paused between bursts, SEARCHING that nothing steady was found yet, and why. A different signal heard twice re-locks on its own. Pick the demodulation or type the rate to hold either. I×Q shows the samples on the carrier, each symbol\'s middle brighter. Tune by tapping the waterfall or with the dial.';
+export const LIVE_EYE_ABOUT = 'Live Eye folds the tuned signal onto itself, symbol by symbol, as it plays. AUTO reads the signal the way the Analyzer does, OOK and ASK from the envelope and FSK from the frequency, fits the symbol rate, narrows the channel to the signal so its neighbors stay out, then runs a clock that every edge pulls into line, and draws the two symbols around each tick, the older traces fading. LOCKED means the edges land on the clock, HOLDING that the signal paused between bursts, SEARCHING that nothing steady was found yet, and why. A different signal heard twice re-locks on its own. Pick the demodulation or type the rate to hold either, a rate typed in keeps its period and the clock follows only the phase. I×Q shows the samples on the carrier, each symbol\'s middle brighter. Tune by tapping the waterfall or with the dial.';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 /** A rate in words: 4800, 2.40k. */
@@ -36,7 +36,14 @@ export function readingOf(s: EyeSnap): string {
   if (s.shiftHz > 0) parts.push(`${(s.shiftHz / 1000).toFixed(1)} kHz shift`);
   if (s.state === 'locked') parts.push(`jitter ${s.jitterPct.toFixed(0)}%`);
   if (s.snrDb > 0) parts.push(`${s.snrDb.toFixed(0)} dB over the noise`);
+  if (s.chanHz > 0) parts.push(`${(s.chanHz / 1000).toFixed(0)} kHz channel`);
   return parts.join(' · ');
+}
+
+/** What was set by hand, for the end of the reason line. */
+export function handWords(s: EyeSnap): string {
+  if (s.manualRate) return 'rate held by hand, the clock follows the phase only';
+  return s.manual ? 'set by hand' : '';
 }
 
 export class LiveEyeUi {
@@ -56,9 +63,9 @@ export class LiveEyeUi {
     return `
       <div class="le-status" id="le-status"></div>
       <div class="le-views"><div class="le-eye"><canvas id="le-eye"></canvas></div><div class="le-iq"><canvas id="le-iqcv"></canvas></div></div>
-      <div class="ctlrow"><span class="rl">DEMOD</span>${seg('demod', EYE_DEMODS, this.demod)}</div>
-      <div class="ctlrow"><span class="rl">RATE</span><button class="tog ${this.symRate ? '' : 'on'}" id="le-rauto">AUTO</button><input id="le-rate" class="txin le-rate" inputmode="decimal" placeholder="symbols a second" value="${this.symRate || ''}" aria-label="symbols a second"><button class="chip" id="le-rset">SET</button></div>
-      <div class="ctlrow"><span class="rl">TRAIL</span>${seg('trail', Object.keys(TRAILS), this.trail)}<button class="tog ${this.frozen ? 'on' : ''}" id="le-freeze">FREEZE</button><button class="chip" id="le-clear">CLEAR</button></div>
+      <div class="ctlrow le-row"><span class="rl">DEMOD</span>${seg('demod', EYE_DEMODS, this.demod)}</div>
+      <div class="ctlrow le-row"><span class="rl">RATE</span><button class="tog ${this.symRate ? '' : 'on'}" id="le-rauto">AUTO</button><input id="le-rate" class="txin le-rate" inputmode="decimal" placeholder="symbols a second" value="${this.symRate || ''}" aria-label="symbols a second"><button class="chip" id="le-rset">SET</button></div>
+      <div class="ctlrow le-row"><span class="rl">TRAIL</span>${seg('trail', Object.keys(TRAILS), this.trail)}<button class="tog ${this.frozen ? 'on' : ''}" id="le-freeze">FREEZE</button><button class="chip" id="le-clear">CLEAR</button></div>
       <div class="note about">${esc(LIVE_EYE_ABOUT)}</div>`;
   }
 
@@ -99,7 +106,7 @@ export class LiveEyeUi {
     const status = root.querySelector<HTMLElement>('#le-status');
     if (status) {
       const read = s ? readingOf(s) : '';
-      const html = `<span class="le-pill le-${st}">${STATE_WORD[st]}</span>${this.frozen ? '<span class="le-pill le-frozen">FROZEN</span>' : ''}${read ? `<span class="le-read">${esc(read)}</span>` : ''}<div class="le-why">${esc(s?.why || 'listening')}${s?.manual ? ' · set by hand' : ''}</div>`;
+      const html = `<span class="le-pill le-${st}">${STATE_WORD[st]}</span>${this.frozen ? '<span class="le-pill le-frozen">FROZEN</span>' : ''}${read ? `<span class="le-read">${esc(read)}</span>` : ''}<div class="le-why">${esc(s?.why || 'listening')}${s && handWords(s) ? ` · ${handWords(s)}` : ''}</div>`;
       if (status.innerHTML !== html) status.innerHTML = html;
     }
     const eye = root.querySelector<HTMLCanvasElement>('#le-eye'), iq = root.querySelector<HTMLCanvasElement>('#le-iqcv');

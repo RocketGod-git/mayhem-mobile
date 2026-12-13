@@ -64,7 +64,7 @@ import kotlin.math.floor
  * Twin of web/src/liveeye-ui.ts (and its part of web/src/main.ts) and the Apple App/ui/LiveEyeScreen.swift.
  */
 
-const val LIVE_EYE_ABOUT = "Live Eye folds the tuned signal onto itself, symbol by symbol, as it plays. AUTO reads the signal the way the Analyzer does, OOK and ASK from the envelope and FSK from the frequency, fits the symbol rate, then runs a clock that every edge pulls into line, and draws the two symbols around each tick, the older traces fading. LOCKED means the edges land on the clock, HOLDING that the signal paused between bursts, SEARCHING that nothing steady was found yet, and why. A different signal heard twice re-locks on its own. Pick the demodulation or type the rate to hold either. I×Q shows the samples on the carrier, each symbol's middle brighter. Tune by tapping the waterfall or with the dial."
+const val LIVE_EYE_ABOUT = "Live Eye folds the tuned signal onto itself, symbol by symbol, as it plays. AUTO reads the signal the way the Analyzer does, OOK and ASK from the envelope and FSK from the frequency, fits the symbol rate, narrows the channel to the signal so its neighbors stay out, then runs a clock that every edge pulls into line, and draws the two symbols around each tick, the older traces fading. LOCKED means the edges land on the clock, HOLDING that the signal paused between bursts, SEARCHING that nothing steady was found yet, and why. A different signal heard twice re-locks on its own. Pick the demodulation or type the rate to hold either, a rate typed in keeps its period and the clock follows only the phase. I×Q shows the samples on the carrier, each symbol\'s middle brighter. Tune by tapping the waterfall or with the dial."
 
 private val CODING_WORD = mapOf("NRZ" to "NRZ", "Manchester" to "MANCHESTER", "PWM" to "PWM", "PPM" to "PPM")
 
@@ -85,7 +85,15 @@ internal fun readingOf(s: EyeSnap): String {
     if (s.shiftHz > 0) parts.add(String.format(Locale.US, "%.1f kHz shift", s.shiftHz / 1000))
     if (s.state == EyeState.LOCKED) parts.add(String.format(Locale.US, "jitter %.0f%%", s.jitterPct))
     if (s.snrDb > 0) parts.add(String.format(Locale.US, "%.0f dB over the noise", s.snrDb))
+    if (s.chanHz > 0) parts.add(String.format(Locale.US, "%.0f kHz channel", s.chanHz / 1000))
     return parts.joinToString(" · ")
+}
+
+/** What was set by hand, for the end of the reason line. */
+internal fun handWords(s: EyeSnap): String = when {
+    s.manualRate -> "rate held by hand, the clock follows the phase only"
+    s.manual -> "set by hand"
+    else -> ""
 }
 
 /** The number typed for the rate, as the web's field shows it (4800, not 4800.0). */
@@ -216,7 +224,7 @@ private fun StatusLine(s: EyeSnap?, frozen: Boolean) {
             if (frozen) EyePill("FROZEN", Palette.accent, Palette.accent, Palette.surface)
             if (read.isNotEmpty()) Text(read, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(12f))
         }
-        Text((s?.why?.ifEmpty { null } ?: "listening") + if (s?.manual == true) " · set by hand" else "",
+        Text((s?.why?.ifEmpty { null } ?: "listening") + (s?.let { handWords(it) }?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
             color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))
     }
 }

@@ -83,6 +83,11 @@ data class Overrides(
      * before the signal to take it from.
      */
     val noise: Double? = null,
+    /**
+     * The least shift between two tones that reads as FSK, discriminator units (default [MIN_FSK_SPREAD]). A caller
+     * that has already narrowed the channel to the signal (Live Eye) has a quieter discriminator and can go lower.
+     */
+    val fskMin: Double? = null,
 )
 
 class Analysis(
@@ -648,7 +653,7 @@ fun analyze(env: ShortArray, fm: ShortArray, n: Int, rate: Double, o: Overrides 
     val offFrac = offN.toDouble() / span
     val envT = twoMeans(envOn.a, envOn.size); val fmT = twoMeans(fmOn.a, fmOn.size)
     val fmSpread = fmT.b - fmT.a
-    val fskLike = fmOn.size >= 32 && fmSpread > MIN_FSK_SPREAD && fmSpread > 2 * fmT.sd && fmT.share > 0.1 && fmT.share < 0.9
+    val fskLike = fmOn.size >= 32 && fmSpread > (o.fskMin ?: MIN_FSK_SPREAD.toDouble()) && fmSpread > 2 * fmT.sd && fmT.share > 0.1 && fmT.share < 0.9
     val askLike = envOn.size >= 32 && envT.a > 0 && envT.a / envT.b > 0.15 && envT.a / envT.b < 0.75 && (envT.b - envT.a) > 3 * envT.sd && envT.share > 0.1 && envT.share < 0.9
     val ookLike = offFrac >= 0.1 && edges >= 3
     // FSK switches tones far more often than the carrier stops; an OOK burst does the opposite

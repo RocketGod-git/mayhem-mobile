@@ -4,10 +4,15 @@ import com.rocketgod.mayhem.core.Dsp
 import com.rocketgod.mayhem.core.analyzer.Mod
 import com.rocketgod.mayhem.core.analyzer.Overrides
 import com.rocketgod.mayhem.core.analyzer.analyze
-import com.rocketgod.mayhem.core.analyzer.symbolFit
+import com.rocketgod.mayhem.core.analyzer.Analysis
+import com.rocketgod.mayhem.core.analyzer.FM_SCALE
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.pow
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
@@ -20,28 +25,39 @@ import kotlin.math.sqrt
 /*
  * Live Eye: a continuous eye diagram of the tuned signal, with its I/Q beside it.
  *
- * The Analyzer draws an eye from one captured burst after the fact. This one runs on the stream: the channel's
- * envelope and discriminator (the same two streams the Analyzer reads, from the same Baseband) go into a history
- * ring, and from there:
+ * The Analyzer draws an eye from one captured burst after the fact. This one runs on the stream: the channel's I/Q
+ * (about 250 kHz, unrounded) goes into a history ring, is narrowed to the signal (see 1), and its envelope and
+ * discriminator (the same two streams the Analyzer reads, made the way the Baseband makes them) go into rings
+ * beside it. From there:
  *
- *  1. Acquire. Every quarter second the last 0.4 s are read by the Analyzer's own demodulator (`analyze`): which
+ *  1. Narrow. A busy band (pagers 25 kHz apart) puts the neighbors inside 250 kHz, and the demodulator then reads
+ *     them too. So each search first measures the channel's spectrum over the window it reads: the strongest signal
+ *     near the tuned frequency, how far it spreads above the noise (gaps of a few kHz inside it bridged, an FSK's two
+ *     tones either side of the dial joined), and a second filter (a mix to its middle and an 8th order Butterworth
+ *     low-pass a little wider than it) narrows the channel to it. The window is filtered again at once, so the
+ *     reading that follows is of the narrowed signal. While a lock holds the channel stays as it is.
+ *  2. Acquire. Every quarter second the last 0.4 s are read by the Analyzer's own demodulator ([analyze]): which
  *     modulation it is (OOK and ASK read the envelope, FSK and 4FSK the discriminator), the two (or four) levels,
  *     where to slice, and the symbol length fitted over every run. A reading is taken only when its runs agree on
- *     one symbol length (`symbolFit`). A live stream has no quiet look-back before the signal, so the noise level is
- *     measured here (see `noiseOf`) and handed to the demodulator.
- *  2. Track. A clock runs at the fitted symbol length and every edge of the sliced line pulls it: the edge's time
+ *     one symbol length ([frameFit]), a symbol spans a few samples, the rate fits through the narrowed channel, and
+ *     a very fast one reads the same twice. A live stream has no quiet look-back before the signal, so the noise
+ *     level is measured here (see [LiveEye.noiseOf]) and handed to the demodulator.
+ *  3. Track. A clock runs at the fitted symbol length and every edge of the sliced line pulls it: the edge's time
  *     (interpolated between the two samples either side of the cut) against the nearest symbol boundary is the timing
- *     error, which moves the phase (proportional) and the period (integral, held within 3% of the fit). A
- *     zero-crossing clock suits these signals: OOK and FSK bursts have edges on the symbol grid and long rests where
- *     the clock simply runs on.
- *  3. Fold. At every boundary the two symbols around it (from half a symbol before to a symbol and a half after,
+ *     error, which moves the phase (proportional) and the period (integral, held within 3% of the fit; a rate set by
+ *     hand holds its period and only the phase moves). The clock starts at the front of the window just read and
+ *     runs over it at once, so a burst that ended before the reading landed is still drawn.
+ *  4. Fold. At every boundary the two symbols around it (from half a symbol before to a symbol and a half after,
  *     resampled to the clock so a trace lines up to a fraction of a sample) are kept, newest last, for the screen to
  *     draw with the older ones fading. The I/Q samples on the carrier, and the one at each symbol's middle, are
- *     kept the same way.
+ *     kept the same way, as floats.
  *
- * LOCKED is a clock whose edges land on it (on average within 15% of a symbol); HOLDING is a lock whose signal has
- * paused (between bursts), kept for 5 s; SEARCHING is everything else, with the measured reason. While locked the
- * acquisition keeps reading: a different modulation or symbol length heard twice in a row re-locks onto it.
+ * LOCKED is a clock whose edges land on it (on average within 15% of a symbol, kept until 20%); HOLDING is a lock
+ * whose signal has paused (between bursts), kept for 5 s, and only after it was LOCKED; SEARCHING is everything else,
+ * with the measured reason. While locked the acquisition keeps reading: the same signal at the same rate or twice or half it
+ * (a pager's 2FSK sync, then its 4FSK data) is taken at once and the clock keeps its phase. A lock is let go for a
+ * different signal only when its edges stop landing: what came since is then read straight away rather than at the
+ * next check (a clock that never settled also gives way to a different reading heard twice in a row).
  *
  * Twin of web/src/dsp/liveeye/engine.ts and the Apple Sources/MayhemCore/LiveEye/LiveEye.swift.
  */
@@ -68,10 +84,16 @@ private const val ACQ_S = 0.4
 /** How often to acquire while searching, and to check the lock while locked, seconds. */
 private const val ACQ_EVERY_S = 0.25
 private const val CHECK_EVERY_S = 0.5
+/** Edges off the clock this long (seconds) are read again at once, from where they went off. */
+private const val RELOOK_S = 0.1
 /** A lock whose signal has paused is kept this long, seconds. */
 private const val HOLD_S = 5.0
-/** The symbol must span this many samples or more (a clock needs a few samples a symbol), and fit a trace in the ring. */
-private const val MIN_U = 3.0
+/**
+ * The symbol must span this many samples or more (fewer leaves the clock and the fit guessing), and fit a trace in
+ * the ring. Under [TWICE_U] samples a reading must come out the same twice in a row before it is taken.
+ */
+private const val MIN_U = 5.0
+private const val TWICE_U = 10.0
 private const val MAX_U = 8000.0
 /** A reading is taken when this many whole-symbol runs agree on one length within this spread (percent). */
 private const val FIT_MIN_RUNS = 12
@@ -86,6 +108,10 @@ private const val PULL_IN_EDGES = 16
 /** Average edge error (share of a symbol) to call it locked, and to let a lock go. */
 private const val LOCK_ERR = 0.15
 private const val LOSE_ERR = 0.28
+/** Once LOCKED, it reads LOCKED until the average edge error passes this. */
+private const val KEEP_ERR = 0.2
+/** A level held this share of a symbol has settled (the edge into it is then timed). */
+private const val SETTLE = 0.4
 /** Edges before a lock can be called. */
 private const val LOCK_EDGES = 8
 /** A different reading heard this many checks in a row re-locks. */
@@ -94,15 +120,41 @@ private const val CHANGE_CHECKS = 2
 private const val SAME_U = 0.06
 /** Carrier threshold over the noise (10 dB), as the Analyzer's carrier detector rises. */
 private const val ON_K = 3.2
-/** Noise from the channel's spectrum: averaged FFT frames, and the envelope level of noise of unit power per sample. */
-private const val NOISE_FFT = 256
-private const val NOISE_FRAMES = 16
+/** The channel's spectrum: FFT size (about 1 kHz a bin at 250 kHz). */
+private const val SPEC_FFT = 256
 /**
  * The Baseband envelope of complex noise with E|z|^2 = 1 (int8 units) sits at about this level: the envelope is 128
  * times the magnitude, smoothed toward its mean, and the mean magnitude of complex Gaussian noise is sqrt(pi)/2 of
  * its RMS. Checked in the live-eye test against the envelope of real generated noise.
  */
 private val NOISE_K = 128 * sqrt(PI) / 2
+/**
+ * Narrowing: a signal is looked for this far either side of the dial (Hz), must stand this far over the noise in
+ * the spectrum (power ratio, 10 dB) at its peak, and spreads while it stays this far over (6 dB), across gaps up to
+ * [NARROW_GAP] Hz. The filter's edge sits this share of its width (at least [NARROW_PAD] Hz) outside it, never
+ * closer than [NARROW_MIN] Hz to its middle; a signal reaching past [NARROW_MAX] of the channel rate is left wide.
+ */
+private const val NARROW_SEARCH = 15_000.0
+private const val NARROW_PEAK = 10.0
+private const val NARROW_OVER = 4.0
+private const val NARROW_GAP = 3_000.0
+private const val NARROW_PAD_K = 0.15
+private const val NARROW_PAD = 2_000.0
+private const val NARROW_MIN = 4_000.0
+private const val NARROW_MAX = 0.3
+/** Narrowed, a shift between tones this large (Hz) reads as FSK (the Analyzer's own least is about 4.6 kHz). */
+private const val NARROW_FSK_HZ = 1500.0
+/** When nothing is read, the strongest signal alone is tried: this far (dB) under its peak counts as no carrier. */
+private const val DOMINANT_DB = 8.0
+/** Butterworth sections (two poles each). */
+private const val BW_SECTIONS = 4
+/** A symbol rate more than this many times the narrowed channel's width does not fit through it. */
+private const val RATE_PER_BW = 1.5
+/** One-pole smoothing of the envelope and the discriminator, as the Baseband's (see r433/Front.kt). */
+private const val ENV_A1 = 0.85408
+private const val ENV_B0 = 0.07296
+private const val FM_A1 = 0.50953
+private const val FM_B0 = 0.24524
 
 /** The demodulation and symbol rate, by hand or fitted. */
 data class EyeSettings(
@@ -119,8 +171,10 @@ private class Lock(
     /** Envelope level the carrier is up at (FSK edges count only there). */
     val onLevel: Double,
     val snrDb: Double,
+    /** Where the signal starts in the window read (absolute sample): the clock starts there. */
+    val from: Long,
 ) {
-    fun withU(u: Double) = Lock(mod, fm, u, levels, cuts, lo, hi, coding, baud, shiftHz, why, onLevel, snrDb)
+    fun withU(u: Double) = Lock(mod, fm, u, levels, cuts, lo, hi, coding, baud, shiftHz, why, onLevel, snrDb, from)
 }
 
 /** One frame for the screen. */
@@ -142,22 +196,57 @@ class EyeSnap(
     val iqCount: Int, val iq: FloatArray,
     val symCount: Int, val sym: FloatArray,
     val rate: Double,
-    /** Whether the settings were picked by hand. */
-    val manual: Boolean,
+    /** Whether the settings were picked by hand, and whether the rate was (its period then held, only the phase tracked). */
+    val manual: Boolean, val manualRate: Boolean = false,
+    /** How wide the channel read is, Hz, once narrowed to the signal (0: the whole channel). */
+    val chanHz: Double = 0.0,
 ) {
     /** The same frame with nothing drawn (CLEAR, before the next frame arrives). */
-    fun cleared() = EyeSnap(state, why, mod, coding, symRate, baud, shiftHz, jitterPct, snrDb, levels, cuts, points, 0, traces, 0, iq, 0, sym, rate, manual)
+    fun cleared() = EyeSnap(state, why, mod, coding, symRate, baud, shiftHz, jitterPct, snrDb, levels, cuts, points, 0, traces, 0, iq, 0, sym, rate, manual, manualRate, chanHz)
 }
 
 private class Acq(val lock: Lock?, val why: String)
 
+/** The channel narrowed to: its middle from the dial and its filter's edge from the middle, Hz (half 0: not narrowed). */
+private class Chan(val fo: Double, val half: Double)
+
+/** A frame fit: the symbol the runs inside the frames imply (us), how much they disagree (percent), and how many. */
+class FrameFit(val symUs: Double, val errPct: Double, val runs: Int)
+
+/**
+ * How well the symbol length fits the frames the demodulator read: the symbol each run inside a frame implies (its
+ * length over its whole number of symbols, the frame's first and last runs and rests over 16 symbols left out) and
+ * how much those disagree, as a share of the symbol; their mean is the symbol the clock runs at (a preamble's long
+ * runs can steer the demodulator's own estimate a few percent off). The runs between frames are left out: noise, or
+ * another transmitter's image, slices there into pieces that fit nothing.
+ */
+fun frameFit(a: Analysis, rate: Double): FrameFit {
+    val usPer = 1e6 / rate; val u = a.symUs
+    if (u == 0.0 || u.isNaN()) return FrameFit(0.0, 0.0, 0)
+    val est = ArrayList<Double>()
+    for (f in a.frames) {
+        // the frame's runs, in order: the first and the last (cut by the frame's edges) are not counted
+        val inside = ArrayList<Int>()
+        var p = a.from
+        for (r in a.runs) { if (p >= f.start && p + r.n <= f.end) inside.add(r.n); p += r.n }
+        for (k in 1 until inside.size - 1) { val n = inside[k]; val m = Math.round(n * usPer / u).toInt(); if (m in 1..16) est.add(n * usPer / m) }
+    }
+    if (est.isEmpty()) return FrameFit(u, 0.0, 0)
+    val m = est.sum() / est.size
+    var ss = 0.0; for (x in est) ss += (x - m) * (x - m)
+    return FrameFit(m, sqrt(ss / est.size) / m * 100, est.size)
+}
+
 class LiveEye(val rate: Double) {
+    /** The channel as it came, I/Q pairs. */
+    private val wide = FloatArray(2 * HIST)
+    /** The channel narrowed: envelope, discriminator and I/Q. */
     private val env = ShortArray(HIST)
     private val fm = ShortArray(HIST)
-    private val iq = ByteArray(2 * HIST)
+    private val iq = FloatArray(2 * HIST)
     /** Samples pushed so far: the next sample's absolute index. */
     private var t = 0L
-    /** The first sample an acquisition may read (the last restart). */
+    /** The first sample an acquisition may read (the last restart, or where the last lock's edges went off). */
     private var from = 0L
     private var settings = EyeSettings()
     private var lock: Lock? = null
@@ -166,18 +255,35 @@ class LiveEye(val rate: Double) {
     private var noise = 0.0
     private var nextAcq = 0L
     private var change = 0
+    /** A very fast reading waiting to be heard again. */
+    private var twice: Lock? = null
     private var holdFrom = -1L
+    /** Whether this lock has been LOCKED (HOLDING needs it), where its edges went off, and whether that was read again. */
+    private var wasLocked = false
+    private var badFrom = -1L
+    private var relooked = false
+    /** The clock running over the window just read (no reading inside it). */
+    private var replaying = false
     // the clock
     private var T = 0.0; private var tb = 0.0; private var lastB = Double.NEGATIVE_INFINITY
     private var edges = 0; private var errAvg = 0.5; private var lastEdge = Double.NEGATIVE_INFINITY
-    private var region = 0
+    /** The sliced line: the region now, the last settled one, and the one it moved to (when, and with the carrier up). */
+    private var region = 0; private var settled = 0; private var cand = 0; private var candAt = 0L; private var candOn = false
     private val jit = FloatArray(64); private var jitN = 0
     /** Boundaries waiting for the samples after them. */
     private val pend = ArrayDeque<Double>(); private val pendT = ArrayDeque<Double>()
-    // persistence
+    // persistence (each trace's start kept, so the ones past a burst's last edge can go when it pauses)
     private val traces = FloatArray(EYE_TRACES * EYE_POINTS); private var tN = 0; private var tHead = 0
+    private val traceAt = DoubleArray(EYE_TRACES)
     private val iqRing = FloatArray(2 * EYE_IQ); private var iqN = 0; private var iqHead = 0; private var iqSkip = 0
     private val symRing = FloatArray(2 * EYE_SYMS); private var symN = 0; private var symHead = 0
+    // the narrowing filter: the mix to the signal's middle, the sections' coefficients and memory (I and Q), and the
+    // envelope's and discriminator's smoothing as the Baseband carries them
+    private var chan = Chan(0.0, 0.0)
+    private var mr = 1.0; private var mi = 0.0; private var dr = 1.0; private var di = 0.0
+    private val coef = DoubleArray(5 * BW_SECTIONS)
+    private val zi = DoubleArray(2 * BW_SECTIONS); private val zq = DoubleArray(2 * BW_SECTIONS)
+    private var envX = 0.0; private var envY = 0.0; private var xr = 0.0; private var xi = 0.0; private var xf = 0.0; private var yf = 0.0
     // acquisition scratch
     private val aEnv: ShortArray
     private val aFm: ShortArray
@@ -196,23 +302,25 @@ class LiveEye(val rate: Double) {
 
     val current: EyeSettings get() = settings
 
-    /** Drop the lock and everything drawn: the signal changed under it (a retune). */
+    /** Drop the lock and everything drawn: the signal changed under it (a retune). The channel opens up again. */
     fun restart(why: String = "listening") {
         // what came before belongs to the last signal (or the last settings): the next reading starts from here
         from = t
-        lock = null; this.why = why; change = 0; holdFrom = -1
+        lock = null; this.why = why; change = 0; twice = null; holdFrom = -1
         nextAcq = t + Math.round(0.1 * rate)
+        setChan(Chan(0.0, 0.0))
         clear()
     }
 
     /** Forget the traces and points drawn so far. */
     fun clear() { tN = 0; tHead = 0; iqN = 0; iqHead = 0; symN = 0; symHead = 0; pend.clear(); pendT.clear() }
 
-    /** New samples: the envelope, the discriminator and the I/Q (pairs), [n] of each. */
-    fun push(env: ShortArray, fm: ShortArray, iq: ByteArray, n: Int) {
+    /** New samples: the channel's I/Q as pairs, unrounded (int8 units), [n] of them. */
+    fun push(iq: FloatArray, n: Int) {
         for (k in 0 until n) {
             val i = t; val p = (i and MASK).toInt()
-            this.env[p] = env[k]; this.fm[p] = fm[k]; this.iq[2 * p] = iq[2 * k]; this.iq[2 * p + 1] = iq[2 * k + 1]
+            wide[2 * p] = iq[2 * k]; wide[2 * p + 1] = iq[2 * k + 1]
+            narrow(i)
             t++
             if (lock != null) step(i)
             else scatter(i)
@@ -220,29 +328,132 @@ class LiveEye(val rate: Double) {
         }
     }
 
+    // ---- the narrowing filter --------------------------------------------------------------------------------------
+
+    /** Set the channel: the mix, and the Butterworth sections (low-pass biquads at the Butterworth Qs). */
+    private fun setChan(c: Chan) {
+        chan = c
+        val w = -2 * PI * c.fo / rate
+        dr = cos(w); di = sin(w); mr = 1.0; mi = 0.0
+        if (c.half > 0) {
+            val w0 = 2 * PI * c.half / rate; val cw = cos(w0); val sw = sin(w0)
+            for (s in 0 until BW_SECTIONS) {
+                val q = 1 / (2 * sin(PI * (2 * s + 1) / (4 * BW_SECTIONS)))
+                val al = sw / (2 * q); val a0 = 1 + al
+                coef[5 * s] = (1 - cw) / 2 / a0; coef[5 * s + 1] = (1 - cw) / a0; coef[5 * s + 2] = (1 - cw) / 2 / a0
+                coef[5 * s + 3] = -2 * cw / a0; coef[5 * s + 4] = (1 - al) / a0
+            }
+        }
+        zi.fill(0.0); zq.fill(0.0)
+    }
+
+    /** Sample [i] of the wide ring through the channel filter, into the narrowed rings. */
+    private fun narrow(i: Long) {
+        val p = (i and MASK).toInt()
+        var x = wide[2 * p].toDouble(); var y = wide[2 * p + 1].toDouble()
+        val c = chan
+        if (c.fo != 0.0) {
+            val r = x * mr - y * mi; val q = x * mi + y * mr
+            x = r; y = q
+            val nr = mr * dr - mi * di; mi = mr * di + mi * dr; mr = nr
+            // held to unit length, so rounding never lets the phasor grow or shrink over a long run
+            if ((i and 1023L) == 0L) { val m = hypot(mr, mi).let { if (it != 0.0) it else 1.0 }; mr /= m; mi /= m }
+        }
+        if (c.half > 0) {
+            for (s in 0 until BW_SECTIONS) {
+                val b0 = coef[5 * s]; val b1 = coef[5 * s + 1]; val b2 = coef[5 * s + 2]; val a1 = coef[5 * s + 3]; val a2 = coef[5 * s + 4]
+                val oi = b0 * x + zi[2 * s]; zi[2 * s] = b1 * x - a1 * oi + zi[2 * s + 1]; zi[2 * s + 1] = b2 * x - a2 * oi; x = oi
+                val oq = b0 * y + zq[2 * s]; zq[2 * s] = b1 * y - a1 * oq + zq[2 * s + 1]; zq[2 * s + 1] = b2 * y - a2 * oq; y = oq
+            }
+        }
+        iq[2 * p] = x.toFloat(); iq[2 * p + 1] = y.toFloat()
+        // the envelope and the discriminator, made as the Baseband makes them
+        val ax = abs(x); val ay = abs(y)
+        val mag = if (ax > ay) 122 * ax + 51 * ay else 122 * ay + 51 * ax
+        envY = ENV_A1 * envY + ENV_B0 * (mag + envX); envX = mag
+        env[p] = (if (envY > 32767) 32767.0 else envY).toInt().toShort()
+        val pr = x * xr + y * xi; val pi = y * xr - x * xi
+        val x0f = atan2(pi, pr) * FM_SCALE
+        yf = FM_A1 * yf + FM_B0 * (x0f + xf); xf = x0f
+        xr = x; xi = y
+        fm[p] = (if (yf > 32767) 32767.0 else if (yf < -32768) -32768.0 else yf).toInt().toShort()
+    }
+
     // ---- acquisition ---------------------------------------------------------------------------------------------
 
-    /** The noise level in envelope units over the last [n] samples (see [NOISE_K] and the two estimates below). */
-    internal fun noiseOf(n: Int): Double {
-        // 1. the channel's spectrum: averaged frames, the median bin is noise as long as the signal fills under half the
-        //    channel (a continuous signal, which never lets the envelope fall back to the noise)
-        val re = FloatArray(NOISE_FFT); val im = FloatArray(NOISE_FFT); val acc = DoubleArray(NOISE_FFT)
-        val w = FloatArray(NOISE_FFT) { (0.5 - 0.5 * cos(2 * PI * it / (NOISE_FFT - 1))).toFloat() }
-        var ww = 0.0; for (k in 0 until NOISE_FFT) ww += (w[k] * w[k]).toDouble()
-        val frames = min(NOISE_FRAMES, n / NOISE_FFT)
-        var fromFft = Double.POSITIVE_INFINITY
-        if (frames >= 2) {
-            val step = n / frames; val s0 = t - n
-            for (f in 0 until frames) {
-                for (k in 0 until NOISE_FFT) { val p = ((s0 + f * step + k) and MASK).toInt(); re[k] = iq[2 * p] * w[k]; im[k] = iq[2 * p + 1] * w[k] }
-                Dsp.fft(re, im)
-                for (k in 0 until NOISE_FFT) acc[k] += (re[k] * re[k] + im[k] * im[k]).toDouble()
-            }
-            // the bin at the center holds any DC left by the radio: left out
-            val bins = DoubleArray(NOISE_FFT - 1) { acc[it + 1] }; bins.sort()
-            val pw = bins[bins.size shr 1] / frames / ww
-            fromFft = NOISE_K * sqrt(max(pw, 1e-6))
+    private class Spectrum(val pw: Double, val chan: Chan?)
+
+    /**
+     * The channel's spectrum over the last [n] samples of the wide ring: the noise floor (noise power a sample) and the
+     * signal near the dial, when one stands out (see NARROW_*; half 0 when it is too wide to narrow).
+     */
+    private fun spectrum(n: Int): Spectrum {
+        val N = SPEC_FFT
+        val w = FloatArray(N) { (0.5 - 0.5 * cos(2 * PI * it / (N - 1))).toFloat() }
+        val re = FloatArray(N); val im = FloatArray(N)
+        var ww = 0.0; for (k in 0 until N) ww += (w[k] * w[k]).toDouble()
+        val frames = n / N
+        if (frames < 2) return Spectrum(Double.POSITIVE_INFINITY, null)
+        val pf = FloatArray(frames * N); val tot = DoubleArray(frames); val s0 = t - n
+        for (f in 0 until frames) {
+            for (k in 0 until N) { val p = ((s0 + f * N + k) and MASK).toInt(); re[k] = wide[2 * p] * w[k]; im[k] = wide[2 * p + 1] * w[k] }
+            Dsp.fft(re, im)
+            var s = 0.0
+            for (k in 0 until N) { val v = re[k] * re[k] + im[k] * im[k]; pf[f * N + k] = v; s += v }
+            tot[f] = s
         }
+        // every frame for the floor; the louder half for the signal (a burst fills only part of the window)
+        val med = tot.copyOf().also { it.sort() }[frames shr 1]
+        val all = DoubleArray(N); val on = DoubleArray(N)
+        var nOn = 0
+        for (f in 0 until frames) {
+            val loud = tot[f] >= med
+            if (loud) nOn++
+            for (k in 0 until N) { all[k] += pf[f * N + k].toDouble(); if (loud) on[k] += pf[f * N + k].toDouble() }
+        }
+        // the bin at the center holds any DC left by the radio: its neighbors stand in for it
+        all[0] = (all[1] + all[N - 1]) / 2; on[0] = (on[1] + on[N - 1]) / 2
+        val floorP = all.copyOf().also { it.sort() }[N shr 1] / frames
+        val pw = floorP / ww
+        // in frequency order (the dial at N/2), smoothed over three bins, over the floor
+        val mid = N / 2
+        fun at(j: Int) = on[(j + mid + 2 * N) % N] / max(1, nOn)
+        val sp = DoubleArray(N) { j -> (at(j - 1) + at(j) + at(j + 1)) / 3 / max(floorP, 1e-12) }
+        val hz = rate / N
+        val gap = max(1, Math.round(NARROW_GAP / hz).toInt())
+        /** The strongest bin from [lo] to [hi] if it stands out, spread over the bins near it over the noise: [a, b, peak]. */
+        fun region(lo: Int, hi: Int): DoubleArray? {
+            var best = -1
+            for (j in max(1, lo)..min(N - 2, hi)) if (best < 0 || sp[j] > sp[best]) best = j
+            if (best < 0 || sp[best] < NARROW_PEAK) return null
+            var a = best; var b = best
+            run { var j = best - 1; var g = 0; while (j >= 1 && g <= gap) { if (sp[j] >= NARROW_OVER) { a = j; g = 0 } else g++; j-- } }
+            run { var j = best + 1; var g = 0; while (j <= N - 2 && g <= gap) { if (sp[j] >= NARROW_OVER) { b = j; g = 0 } else g++; j++ } }
+            return doubleArrayOf(a.toDouble(), b.toDouble(), sp[best])
+        }
+        val reach = Math.round(NARROW_SEARCH / hz).toInt()
+        var r = region(mid - reach, mid + reach) ?: return Spectrum(pw, null)
+        // an FSK's two tones either side of the dial: the other one, if it is within 10 dB, joins it
+        if (r[0] > mid || r[1] < mid) {
+            val o = region(2 * mid - r[1].toInt(), 2 * mid - r[0].toInt())
+            if (o != null && o[2] * 10 >= r[2]) r = doubleArrayOf(min(r[0], o[0]), max(r[1], o[1]), r[2])
+        }
+        val width = (r[1] - r[0] + 1) * hz
+        val fo = ((r[0] + r[1]) / 2 - mid) * hz
+        val half = max(NARROW_MIN, width / 2 + max(NARROW_PAD, NARROW_PAD_K * width))
+        if (half + abs(fo) > NARROW_MAX * rate) return Spectrum(pw, Chan(0.0, 0.0))
+        return Spectrum(pw, Chan(fo, half))
+    }
+
+    /**
+     * The noise level in envelope units over the last [n] samples: the lower of the spectrum's floor ([pw], as much of
+     * it as the narrowed channel lets through) and the quietest 2 ms of the envelope.
+     */
+    internal fun noiseOf(n: Int, pw: Double = spectrum(n).pw): Double {
+        // 1. the channel's spectrum: the median bin is noise as long as the signals fill under half the channel (a
+        //    continuous signal, which never lets the envelope fall back to the noise)
+        val share = if (chan.half > 0) min(1.0, 2 * chan.half / rate) else 1.0
+        val fromFft = if (pw.isFinite()) NOISE_K * sqrt(max(pw * share, 1e-6)) else Double.POSITIVE_INFINITY
         // 2. the quietest 2 ms of the envelope: a bursty signal's gaps are the noise itself
         val blk = max(64, Math.round(0.002 * rate).toInt())
         var fromEnv = Double.POSITIVE_INFINITY
@@ -260,38 +471,93 @@ class LiveEye(val rate: Double) {
 
     private fun fmt(f: String, vararg a: Any?) = String.format(Locale.US, f, *a)
 
-    /** Read the last window with the Analyzer's demodulator: a lock, or why not. */
-    private fun acquire(): Acq {
-        val n = min(t - from, aEnv.size.toLong()).toInt()
+    /**
+     * Read the samples from [start] (absolute) to now with the Analyzer's demodulator: a lock, or why not. While
+     * searching ([narrowing]) the channel is measured and narrowed first, and the window filtered again through it.
+     */
+    private fun acquire(start: Long, narrowing: Boolean): Acq {
+        val n = min(t - start, aEnv.size.toLong()).toInt()
         val s0 = t - n
+        val sp = spectrum(n)
+        val c = sp.chan
+        if (narrowing && c != null) {
+            val o = chan
+            val moved = (c.half == 0.0) != (o.half == 0.0) || abs(c.fo - o.fo) > 0.25 * max(o.half, c.half) ||
+                c.half > 1.33 * o.half || c.half < 0.75 * o.half
+            if (moved) {
+                setChan(c)
+                // the window again through the new filter, from a little before it so the filter has settled
+                val warm = max(0, min(2000, HIST - n - 1))
+                var i = s0 - warm
+                while (i < t) { narrow(i); i++ }
+            }
+        }
         for (k in 0 until n) { val p = ((s0 + k) and MASK).toInt(); aEnv[k] = env[p]; aFm[k] = fm[p] }
-        val noise = noiseOf(n)
+        val noise = noiseOf(n, sp.pw)
         this.noise = noise
+        val top = topOf(n); val strong = top * 10.0.pow(-DOMINANT_DB / 20)
+        val first = read(n, s0, noise, max(noise * ON_K, top * 0.08), strong)
+        if (first.lock != null) return first
+        // nothing read: the strongest signal alone, anything more than DOMINANT_DB under it (another transmitter, a hop's
+        // image from the far side of the radio's center) taken as no carrier rather than more of the signal
+        if (strong < 1.5 * noise * ON_K) return first
+        val second = read(n, s0, strong / ON_K, strong, strong, noise)
+        return if (second.lock != null) second else first
+    }
+
+    /** The envelope's peak over the window read (its 99.5th percentile, so a spike does not set it). */
+    private fun topOf(n: Int): Double {
+        val srt = aEnv.copyOf(n); srt.sort()
+        return srt[min(n - 1, floor(n * 0.995).toInt())].toDouble()
+    }
+
+    /**
+     * One reading of the window in [aEnv] and [aFm] ([n] samples from absolute [s0]): the demodulator told the carrier
+     * stands over [floor] (the noise, or more), the lock's carrier taken as up over [onLevel] (an FSK lock's over
+     * [fskOn] too: a steady carrier sits near its peak, and the discriminator of anything weaker is not its), its SNR
+     * against [noise].
+     */
+    private fun read(n: Int, s0: Long, floor: Double, onLevel: Double, fskOn: Double, noise: Double = floor): Acq {
         val mod = when (settings.demod) { EyeDemod.AUTO -> null; EyeDemod.OOK -> Mod.OOK; EyeDemod.ASK -> Mod.ASK; EyeDemod.FSK -> Mod.FSK }
-        val o = Overrides(mod = mod, symUs = if (settings.symRate > 0) 1e6 / settings.symRate else null, noise = noise)
+        // narrowed to the signal, the discriminator is quiet enough to read a smaller shift as FSK
+        val o = Overrides(mod = mod, symUs = if (settings.symRate > 0) 1e6 / settings.symRate else null, noise = floor,
+            fskMin = if (chan.half > 0) NARROW_FSK_HZ * 2 * PI * FM_SCALE / rate else null)
         val a = analyze(aEnv, aFm, n, rate, o)
         // the Analyzer's account, in the app's words (commas, not colons)
         val why = a.why.replace(": ", ", ")
         val ml = a.mod.label
         if (a.runs.isEmpty() || a.symUs == 0.0 || a.symUs.isNaN() || a.frames.isEmpty()) return Acq(null, why)
         if (o.mod == null && why.startsWith("a plain carrier")) return Acq(null, why)
-        val fit = symbolFit(a, rate)
-        val u = a.symUs * rate / 1e6
+        val fit = frameFit(a, rate)
+        val symUs = if (settings.symRate > 0) a.symUs else fit.symUs
+        val u = symUs * rate / 1e6
+        val rateK = fmt("%.1f", 1e6 / symUs / 1e3)
         if (fit.runs < FIT_MIN_RUNS) return Acq(null, "$ml, $why, only ${fit.runs} whole symbols heard so far")
         if (fit.errPct > FIT_MAX_PCT) return Acq(null, "$ml, $why, but its runs do not share one symbol length (${fmt("%.0f", fit.errPct)}% spread)")
-        if (u < MIN_U) return Acq(null, "$ml at ${fmt("%.1f", 1e6 / a.symUs / 1e3)}k symbols a second, too fast for a clock at ${fmt("%.0f", rate / 1e3)} kHz")
-        if (u > MAX_U) return Acq(null, "$ml with ${fmt("%.1f", a.symUs / 1e3)} ms symbols, longer than Live Eye holds")
+        if (u < MIN_U) return Acq(null, "$ml at ${rateK}k symbols a second, too fast for a clock at ${fmt("%.0f", rate / 1e3)} kHz")
+        if (u > MAX_U) return Acq(null, "$ml with ${fmt("%.1f", symUs / 1e3)} ms symbols, longer than Live Eye holds")
+        if (chan.half > 0 && 1e6 / symUs > RATE_PER_BW * 2 * chan.half) {
+            return Acq(null, "$ml at ${rateK}k symbols a second, faster than the ${fmt("%.0f", 2 * chan.half / 1e3)} kHz signal carries")
+        }
         val fm = a.mod == Mod.FSK || a.mod == Mod.FSK4
         val l4 = a.levels4
         val levels = if (a.mod == Mod.FSK4 && l4 != null) l4.copyOf().also { it.sort() } else doubleArrayOf(a.lo, a.hi)
         val cuts = if (levels.size == 2) doubleArrayOf(a.cut) else DoubleArray(levels.size - 1) { (levels[it + 1] + levels[it]) / 2 }
         // how strong: the carrier's mean envelope over the noise
-        var sum = 0.0; var cnt = 0; var peak = 0.0
-        for (k in a.from until a.to) if (aEnv[k] > peak) peak = aEnv[k].toDouble()
-        val onLevel = max(noise * ON_K, peak * 0.08)
+        var sum = 0.0; var cnt = 0
         for (k in a.from until a.to) if (aEnv[k] > onLevel) { sum += aEnv[k]; cnt++ }
         val snrDb = if (cnt > 0) 20 * log10(sum / cnt / noise) else 0.0
-        return Acq(Lock(ml, fm, u, levels, cuts, levels[0], levels[levels.size - 1], a.coding.name, a.baud, a.shiftHz, why, onLevel, snrDb), why)
+        return Acq(Lock(ml, fm, u, levels, cuts, levels[0], levels[levels.size - 1], a.coding.name, a.baud * a.symUs / symUs, a.shiftHz, why,
+            if (fm) max(onLevel, fskOn) else onLevel, snrDb, s0 + a.from), why)
+    }
+
+    /** Two readings of one signal: the same stream, modulation and symbol. */
+    private fun same(a: Lock, b: Lock) = a.fm == b.fm && a.mod == b.mod && abs(a.u / b.u - 1) < SAME_U
+
+    /** How a new reading's symbol stands to the lock's: 1, 2 or 1/2 when it is that within [SAME_U], else 0. */
+    private fun ratio(c: Lock, L: Lock): Double {
+        for (r in doubleArrayOf(1.0, 2.0, 0.5)) if (abs(c.u / (L.u * r) - 1) < SAME_U) return r
+        return 0.0
     }
 
     /** Acquire while searching; while locked, check the lock still reads the same and follow a change. */
@@ -299,28 +565,82 @@ class LiveEye(val rate: Double) {
         val searching = lock == null
         nextAcq = i + Math.round((if (searching) ACQ_EVERY_S else CHECK_EVERY_S) * rate)
         if (t - from < 0.1 * rate) return
-        val r = acquire()
-        val L = lock
-        if (L == null) {
-            if (r.lock != null) start(r.lock, i) else why = r.why
+        val r = acquire(from, searching)
+        if (lock == null) {
+            val c = r.lock
+            if (c == null) { why = r.why; twice = null; return }
+            // a very fast reading is taken only when it reads the same twice in a row
+            val tw = twice
+            if (c.u < TWICE_U && !(tw != null && same(tw, c))) {
+                twice = c
+                why = "${c.mod} at ${fmt("%.1f", rate / c.u / 1e3)}k symbols a second, reading it again to be sure"
+                return
+            }
+            twice = null
+            start(c, i)
             return
         }
         val c = r.lock
         if (c == null) { change = 0; return }
-        val same = c.fm == L.fm && c.mod == L.mod && abs(c.u / L.u - 1) < SAME_U
-        if (same) {
+        follow(c, i, badFrom >= 0)
+    }
+
+    /**
+     * A reading while locked. The same signal keeps the clock (its levels follow); one at the same rate with more
+     * levels, or at twice or half the rate, is taken at once and the clock keeps its phase. Any other reading replaces
+     * a lock only when the clock is [struggling] (its edges went off) or never settled (then once heard twice): a lock
+     * that holds, or holds between bursts, is not torn up for a window that read a preamble or a pause differently.
+     * Whether the reading was taken.
+     */
+    private fun follow(c: Lock, i: Long, struggling: Boolean): Boolean {
+        val L = lock!!
+        if (same(c, L) && c.levels.size == L.levels.size) {
             // the same signal: its levels follow it (a fading or nearer transmitter), the clock keeps running
             lock = c.withU(L.u)
             change = 0
-        } else if (++change >= CHANGE_CHECKS) start(c, i)
+            return true
+        }
+        // paused between bursts, nothing but the same signal is taken: the clock's own edges tell when it is back
+        if (holdFrom >= 0) { change = 0; return false }
+        val r = if (c.fm == L.fm) ratio(c, L) else 0.0
+        if (r == 1.0 && c.levels.size <= L.levels.size && !struggling) { change = 0; return true }
+        if (r != 0.0) { adopt(c, r, i); return true }
+        if (struggling) { start(c, i); return true }
+        if (wasLocked) { change = 0; return false }
+        if (++change >= CHANGE_CHECKS) { start(c, i); return true }
+        return false
     }
 
-    /** Lock onto a reading: a fresh clock at its symbol, everything drawn for the last one let go. */
+    /** Lock onto a reading: a fresh clock at its symbol, run over the window just read, the last one's drawing let go. */
     private fun start(L: Lock, i: Long) {
         lock = L; why = L.why; change = 0; holdFrom = -1
-        T = L.u; tb = i + L.u; lastB = Double.NEGATIVE_INFINITY
-        edges = 0; errAvg = 0.5; lastEdge = Double.NEGATIVE_INFINITY; jitN = 0
-        region = regionOf(sig(i))
+        wasLocked = false; badFrom = -1; relooked = false
+        T = L.u; lastB = Double.NEGATIVE_INFINITY
+        edges = 0; errAvg = 0.5; jitN = 0
+        clear()
+        // the clock starts a symbol before the signal did, and runs over everything heard since (a pause is timed from
+        // there until the first edge)
+        val s = maxOf(L.from - ceil(L.u).toLong(), t - HIST + ceil(4 * L.u).toLong() + 4, from)
+        tb = s + L.u; lastEdge = s.toDouble()
+        region = regionOf(sig(s)); settled = region; cand = region
+        replaying = true
+        var j = s
+        while (j <= i && lock === L) { step(j); j++ }
+        replaying = false
+    }
+
+    /**
+     * The same signal with other levels at the same rate, or at twice or half it (a pager's sync, then its data): the
+     * clock keeps its phase and its period follows, the levels are the new reading's.
+     */
+    private fun adopt(c: Lock, r: Double, i: Long) {
+        val L = lock!!
+        val n = c.withU(L.u * r)
+        lock = n
+        T = max(n.u * (1 - PULL), min(n.u * (1 + PULL), T * r))
+        why = c.why; change = 0; badFrom = -1; relooked = false; holdFrom = -1
+        edges = 0; errAvg = 0.5; jitN = 0
+        region = regionOf(sig(i)); settled = region; cand = region
         clear()
     }
 
@@ -344,10 +664,18 @@ class LiveEye(val rate: Double) {
             val h = (L.hi - L.lo) / (L.levels.size - 1) * 0.1
             val past = if (raw > region) x > L.cuts[raw - 1] + h else x < L.cuts[raw] - h
             if (past) {
-                // FSK: the discriminator off the carrier is noise, its edges mean nothing
-                if (!L.fm || on) edge(i, (L.levels[region] + L.levels[raw]) / 2, raw > region)
                 region = raw
+                // FSK: the discriminator off the carrier is noise, and as a burst fades out it wanders, so its edges count
+                // with the carrier up now and a symbol back
+                if (raw != cand) { cand = raw; candAt = i; candOn = !L.fm || (on && env[((i - ceil(T).toLong()) and MASK).toInt()] > L.onLevel) }
             }
+        }
+        // a level held for 40% of a symbol has settled: the edge is where the line crossed halfway from the last settled
+        // level to it (a jump across several levels of 4FSK passes every cut between, and only that crossing is on the
+        // symbol boundary)
+        if (cand != settled && i - candAt >= max(1.0, SETTLE * T)) {
+            if (candOn) edge(i, (L.levels[settled] + L.levels[cand]) / 2, cand > settled, (i - candAt + ceil(1.5 * T).toLong()).toInt())
+            settled = cand
         }
         // boundaries passed: each queues the trace around it (a boundary pulled back onto one just passed is not a second)
         while (i >= tb) {
@@ -355,22 +683,48 @@ class LiveEye(val rate: Double) {
             tb += T
         }
         while (pend.isNotEmpty() && i >= pend.first() + 1.5 * pendT.first() + 1) fold(pend.removeFirst(), pendT.removeFirst())
-        // state
+        if (edges >= LOCK_EDGES && errAvg < LOCK_ERR) wasLocked = true
+        // a pause: HOLDING for a lock that was LOCKED (the traces past its last edge let go), otherwise the search goes on
         val gap = max(64 * T, 0.05 * rate)
         if (i - lastEdge > gap) {
-            if (holdFrom < 0) holdFrom = i
-            else if (i - holdFrom > HOLD_S * rate) { lock = null; why = "the signal stopped"; clear() }
+            if (!wasLocked) {
+                why = if (edges > 0) "${L.mod} stopped before the clock settled, its edges ${(errAvg * 100).roundToInt()}% of a symbol off on average" else "${L.mod} stopped before an edge was heard"
+                lock = null; clear()
+                return
+            }
+            // the burst's ragged last edges are not the clock going off
+            if (holdFrom < 0) { holdFrom = i; dropAfter(lastEdge); badFrom = -1; relooked = false }
+            else if (i - holdFrom > HOLD_S * rate) { lock = null; why = "the signal stopped"; clear(); return }
         } else holdFrom = -1
-        if (lock != null && edges >= 32 && errAvg > LOSE_ERR) {
+        // edges going off the clock: what came since is read straight away (a change of mode), and the lock goes when
+        // that finds nothing it can follow
+        if (holdFrom >= 0) { /* paused: no edges to judge by */ }
+        else if (edges >= LOCK_EDGES && errAvg > LOCK_ERR) { if (badFrom < 0) badFrom = i }
+        else { badFrom = -1; relooked = false }
+        if (badFrom >= 0 && !relooked && !replaying && i - badFrom >= RELOOK_S * rate) {
+            relooked = true
+            val r = acquire(badFrom, false)
+            // a related reading is followed now; another replaces the lock only once its edges are truly lost (a
+            // preamble's few long runs push the error up for a moment, then the data pulls it back)
+            val c = r.lock
+            if (c != null && follow(c, i, errAvg > LOSE_ERR)) return
+        }
+        if (edges >= 32 && errAvg > LOSE_ERR && (relooked || replaying || badFrom < 0)) {
             why = "the clock would not hold, edges ${(errAvg * 100).roundToInt()}% of a symbol off on average"
+            // the next reading starts where the edges went off: what came before was the signal the clock held
+            if (badFrom >= 0) from = max(from, badFrom)
+            nextAcq = min(nextAcq, max(i + 1, from + Math.round(0.1 * rate)))
             lock = null; clear()
         }
     }
 
-    /** An edge at sample [i] through the cut [c]: its time between the samples either side, and the clock pulled to it. */
-    private fun edge(i: Long, c: Double, up: Boolean) {
+    /**
+     * An edge through the level [c], found within [back] samples before sample [i]: its time between the samples either
+     * side, and the clock pulled to it.
+     */
+    private fun edge(i: Long, c: Double, up: Boolean, back: Int = ceil(T).toInt()) {
         var tc = i.toDouble()
-        val lim = max(2, ceil(T).toInt())
+        val lim = max(2, back)
         var j = i - 1
         while (j >= i - lim && j >= t - HIST + 1) {
             val a = sig(j); val b = sig(j + 1)
@@ -382,8 +736,9 @@ class LiveEye(val rate: Double) {
         e -= Math.round(e / T0) * T0
         val kp = if (edges < PULL_IN_EDGES) KP_ACQ else KP
         tb += kp * e
+        // a rate set by hand holds its period: only the phase follows the edges
         val u = lock!!.u
-        T = max(u * (1 - PULL), min(u * (1 + PULL), T0 + KI * e))
+        if (settings.symRate <= 0) T = max(u * (1 - PULL), min(u * (1 + PULL), T0 + KI * e))
         val r = abs(e) / T0
         errAvg += (r - errAvg) * (if (edges < PULL_IN_EDGES) 0.25 else 0.08)
         jit[jitN++ % jit.size] = (e / T0).toFloat()
@@ -396,16 +751,27 @@ class LiveEye(val rate: Double) {
         val s = b - T / 2
         if (lastEdge < s - 6 * T || s < t - HIST + 2) return
         val mid = b + T / 2
-        if (L.fm && env[(Math.round(mid) and MASK).toInt()] <= L.onLevel) return
+        // FSK off the carrier is noise: the carrier is up across the whole trace (its two ends and the middle)
+        if (L.fm && doubleArrayOf(s, mid, s + 2 * T).any { env[(Math.round(it) and MASK).toInt()] <= L.onLevel }) return
         val P = EYE_POINTS; val span = (L.hi - L.lo).let { if (it != 0.0) it else 1.0 }; val o = tHead * P
         for (k in 0 until P) traces[o + k] = ((sigAt(s + k * 2 * T / (P - 1)) - L.lo) / span).toFloat()
+        traceAt[tHead] = s
         tHead = (tHead + 1) % EYE_TRACES; tN = min(EYE_TRACES, tN + 1)
         // the symbol's middle, for the I/Q view
-        val fmid = floor(mid); val mi = fmid.toLong(); val f = mid - fmid
+        val fmid = floor(mid); val mi = fmid.toLong(); val f = (mid - fmid).toFloat()
         val p0 = (mi and MASK).toInt(); val p1 = ((mi + 1) and MASK).toInt()
-        symRing[2 * symHead] = (iq[2 * p0] + (iq[2 * p1] - iq[2 * p0]) * f).toFloat()
-        symRing[2 * symHead + 1] = (iq[2 * p0 + 1] + (iq[2 * p1 + 1] - iq[2 * p0 + 1]) * f).toFloat()
+        symRing[2 * symHead] = iq[2 * p0] + (iq[2 * p1] - iq[2 * p0]) * f
+        symRing[2 * symHead + 1] = iq[2 * p0 + 1] + (iq[2 * p1 + 1] - iq[2 * p0 + 1]) * f
         symHead = (symHead + 1) % EYE_SYMS; symN = min(EYE_SYMS, symN + 1)
+    }
+
+    /** Let go of the newest traces that start after sample [s] (the ones folded past a burst's last edge). */
+    private fun dropAfter(s: Double) {
+        while (tN > 0) {
+            val h = (tHead - 1 + EYE_TRACES) % EYE_TRACES
+            if (traceAt[h] <= s) break
+            tHead = h; tN--
+        }
     }
 
     /** The I/Q scatter while searching: samples over the carrier threshold of the last noise measured. */
@@ -413,7 +779,7 @@ class LiveEye(val rate: Double) {
         val p = (i and MASK).toInt()
         if (noise <= 0 || env[p] <= noise * ON_K || ++iqSkip < 4) return
         iqSkip = 0
-        iqRing[2 * iqHead] = iq[2 * p].toFloat(); iqRing[2 * iqHead + 1] = iq[2 * p + 1].toFloat()
+        iqRing[2 * iqHead] = iq[2 * p]; iqRing[2 * iqHead + 1] = iq[2 * p + 1]
         iqHead = (iqHead + 1) % EYE_IQ; iqN = min(EYE_IQ, iqN + 1)
     }
 
@@ -424,7 +790,7 @@ class LiveEye(val rate: Double) {
         if (++iqSkip < every) return
         iqSkip = 0
         val p = (i and MASK).toInt()
-        iqRing[2 * iqHead] = iq[2 * p].toFloat(); iqRing[2 * iqHead + 1] = iq[2 * p + 1].toFloat()
+        iqRing[2 * iqHead] = iq[2 * p]; iqRing[2 * iqHead + 1] = iq[2 * p + 1]
         iqHead = (iqHead + 1) % EYE_IQ; iqN = min(EYE_IQ, iqN + 1)
     }
 
@@ -432,8 +798,9 @@ class LiveEye(val rate: Double) {
 
     val state: EyeState get() {
         if (lock == null) return EyeState.SEARCHING
-        if (holdFrom >= 0) return EyeState.HOLDING
-        return if (edges >= LOCK_EDGES && errAvg < LOCK_ERR) EyeState.LOCKED else EyeState.SEARCHING
+        if (holdFrom >= 0) return if (wasLocked) EyeState.HOLDING else EyeState.SEARCHING
+        // LOCKED from under LOCK_ERR, and kept until KEEP_ERR: a few rough edges do not flicker it
+        return if (edges >= LOCK_EDGES && errAvg < (if (wasLocked) KEEP_ERR else LOCK_ERR)) EyeState.LOCKED else EyeState.SEARCHING
     }
 
     fun snapshot(): EyeSnap {
@@ -444,7 +811,7 @@ class LiveEye(val rate: Double) {
             System.arraycopy(traces, src, tr, k * P, P)
         }
         // both point sets on one scale (the largest of either), so the symbols' middles sit among the samples
-        var m = 1f
+        var m = 1e-9f
         for (k in 0 until 2 * iqN) m = max(m, abs(iqRing[k]))
         for (k in 0 until 2 * symN) m = max(m, abs(symRing[k]))
         fun ring(r: FloatArray, n: Int, head: Int, size: Int): FloatArray {
@@ -459,7 +826,7 @@ class LiveEye(val rate: Double) {
         val pulling = L != null && st == EyeState.SEARCHING
         return EyeSnap(
             state = st,
-            why = if (L != null && pulling) "${L.why}, pulling in the clock" else if (L != null && st == EyeState.HOLDING) "${L.why}, waiting for the signal" else L?.why ?: why,
+            why = if (L != null && pulling) "${L.why}, pulling in the clock" else if (L != null && st == EyeState.HOLDING) "${L.why}, locked on the last burst, waiting for the signal" else L?.why ?: why,
             mod = L?.mod ?: "", coding = L?.coding ?: "",
             symRate = if (L != null && T != 0.0) rate / T else 0.0, baud = if (L != null) L.baud * L.u / T else 0.0, shiftHz = L?.shiftHz ?: 0.0,
             jitterPct = if (jn > 0) sqrt(jr / jn) * 100 else 0.0, snrDb = L?.snrDb ?: 0.0,
@@ -469,7 +836,8 @@ class LiveEye(val rate: Double) {
             iqCount = iqN, iq = ring(iqRing, iqN, iqHead, EYE_IQ),
             symCount = symN, sym = ring(symRing, symN, symHead, EYE_SYMS),
             rate = rate,
-            manual = settings.demod != EyeDemod.AUTO || settings.symRate > 0,
+            manual = settings.demod != EyeDemod.AUTO || settings.symRate > 0, manualRate = settings.symRate > 0,
+            chanHz = if (chan.half > 0) 2 * chan.half else 0.0,
         )
     }
 }

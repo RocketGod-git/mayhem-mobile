@@ -4724,7 +4724,11 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .le-iq { flex: 1 1 0; min-width: 0; }
 .le-views canvas { display: block; width: 100%; height: clamp(220px, 34vh, 420px); border-radius: var(--r); border: 1px solid var(--line); }
 .le-rate { flex: 1; min-width: 0; width: auto; }
+/* DEMOD, RATE and TRAIL read the same way: each label beside its row, the labels one width so the rows line up */
+.ctlrow.le-row > .rl { width: 44px; }
 @media (max-width: 719.98px) {
+  .ctlrow.le-row:has(> .seg > button:nth-child(4)) { flex-wrap: nowrap; }
+  .ctlrow.le-row:has(> .seg > button:nth-child(4)) > .seg { flex: 1 1 auto; min-width: 0; }
   .le-views { flex-direction: column; }
   .le-views canvas { height: max(200px, 30vh); }
   .le-iq canvas { height: min(80vw, 320px); }

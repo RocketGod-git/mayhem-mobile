@@ -1,6 +1,7 @@
 /**
- * Live Eye, the worker side: the tuned channel mixed down from wherever it sits in the span, narrowed to about
- * 250 kHz by the same Baseband the Analyzer's channels use (envelope, discriminator, I/Q), and fed to the eye.
+ * Live Eye, the worker side: the tuned channel mixed down from wherever it sits in the span, brought down to about
+ * 250 kHz by the same decimator the Analyzer's channels use, and fed to the eye as unrounded I/Q (the eye narrows it
+ * further to the signal and makes its own envelope and discriminator).
  *
  * Out: `leframe` (an EyeSnap, see engine.ts) about 15 times a second.
  * Twin of the Android core/liveeye/LiveEyeProcessor.kt and the Apple Sources/MayhemCore/LiveEye/LiveEyeProcessor.swift.
@@ -34,7 +35,7 @@ export class LiveEyeProcessor implements IqProcessor {
   reset(rate: number): void {
     this.rate = rate;
     const decim = Math.max(1, Math.round(rate / EYE_RATE));
-    this.bb = new Baseband(); this.bb.decim = decim; this.bb.keepIq = true;
+    this.bb = new Baseband(); this.bb.decim = decim; this.bb.keepIqF = true;
     this.eye = new LiveEye(rate / decim);
     this.eye.set(this.settings);
     this.cr = 1; this.ci = 0; this.off = this.offset(); this.center = this.centerHz(); this.since = 0;
@@ -69,7 +70,7 @@ export class LiveEyeProcessor implements IqProcessor {
       this.cr = cr / m; this.ci = ci / m;
     }
     const b = this.bb.process(out.subarray(0, 2 * n));
-    eye.push(b.env, b.fm, b.iq, b.n);
+    eye.push(b.iqf, b.n);
     this.since += b.n;
     if (this.since >= eye.rate / SHOW_HZ) {
       this.since = 0;

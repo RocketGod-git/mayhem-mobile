@@ -12,8 +12,9 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * Live Eye, the DSP side: the tuned channel mixed down from wherever it sits in the span, narrowed to about 250 kHz by
- * the same Baseband the Analyzer's channels use (envelope, discriminator, I/Q), and fed to the eye.
+ * Live Eye, the DSP side: the tuned channel mixed down from wherever it sits in the span, brought down to about 250 kHz
+ * by the same decimator the Analyzer's channels use, and fed to the eye as unrounded I/Q (the eye narrows it further to
+ * the signal and makes its own envelope and discriminator).
  *
  * Out: an [EyeSnap] about 15 times a second, through [emit] (on the DSP thread).
  * Twin of web/src/dsp/liveeye/processor.ts and the Apple Sources/MayhemCore/LiveEye/LiveEyeProcessor.swift.
@@ -42,7 +43,7 @@ class LiveEyeProcessor(
     override fun reset(rate: Int) {
         this.rate = rate
         val decim = max(1, Math.round(rate.toDouble() / EYE_RATE).toInt())
-        bb = Baseband(); bb.decim = decim; bb.keepIq = true
+        bb = Baseband(); bb.decim = decim; bb.keepIqF = true
         eye = LiveEye(rate.toDouble() / decim).also { it.set(settings) }
         cr = 1.0; ci = 0.0; off = offset(); lo = center(); since = 0
         clearAsked = false
@@ -84,7 +85,7 @@ class LiveEyeProcessor(
             src = out
         }
         val got = bb.process(src, 2 * n)
-        eye.push(bb.env, bb.fm, bb.iq, got)
+        eye.push(bb.iqf, got)
         since += got
         if (since >= eye.rate / SHOW_HZ) {
             since = 0
