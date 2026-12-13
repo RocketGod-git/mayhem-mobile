@@ -72,14 +72,23 @@ export function locateNext(plotted: number, home: boolean, last: '' | 'fit' | 'h
 /** Regional zoom: a couple of hundred kilometers across, where ships, stations and aircraft near you show up. */
 export const REGION_ZOOM = 8;
 const LAST_POS_KEY = 'mm.lastPos';
-/** The last position this device reported, kept between visits (null when there never was one). */
+/**
+ * A fix less certain than this (meters) is a guess from the network or the IP address, often the internet provider's
+ * hub city, not where you are: it is never used or kept. A real position is a few meters to a few hundred.
+ */
+export const GEO_ROUGH_M = 5_000;
+/**
+ * The last position this device reported, kept between visits (null when there never was one). One saved without its
+ * accuracy came from before that was checked and may be an IP guess, so it is not trusted.
+ */
 export function lastKnownPos(): { lat: number; lon: number } | null {
   try {
     const v = JSON.parse(localStorage.getItem(LAST_POS_KEY) ?? 'null');
-    return v && Number.isFinite(v.lat) && Number.isFinite(v.lon) ? { lat: v.lat, lon: v.lon } : null;
+    return v && Number.isFinite(v.lat) && Number.isFinite(v.lon) && Number.isFinite(v.acc) && v.acc <= GEO_ROUGH_M ? { lat: v.lat, lon: v.lon } : null;
   } catch { return null; }
 }
-export function saveLastPos(p: { lat: number; lon: number }): void { try { localStorage.setItem(LAST_POS_KEY, JSON.stringify(p)); } catch { /* private window */ } }
+/** Keeps a position and how certain it is (meters). */
+export function saveLastPos(p: { lat: number; lon: number }, acc: number): void { try { localStorage.setItem(LAST_POS_KEY, JSON.stringify({ lat: p.lat, lon: p.lon, acc: Math.round(acc) })); } catch { /* private window */ } }
 /** Rough middles of the US time zones, for a device that has never reported a position. */
 const ZONE_MIDS: Record<string, [number, number]> = {
   'America/Los_Angeles': [36, -120], 'America/Phoenix': [33.5, -112], 'America/Denver': [39.7, -105], 'America/Boise': [43.6, -116.2],

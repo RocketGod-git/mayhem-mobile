@@ -17,7 +17,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * The phone's own position: the CPR reference that lets ADS-B place an aircraft from a single position frame
- * (dump1090 decodeCPRrelative), and the spot the map centers on before any aircraft shows up. Coarse is enough.
+ * (dump1090 decodeCPRrelative), the spot the map centers on before any aircraft shows up, and where Dispatch looks up
+ * the agencies around you. That last one needs the precise position: an approximate one can name the next county's.
  */
 object Geo {
     private val _fix = MutableStateFlow<Pair<Double, Double>?>(null)
@@ -59,7 +60,15 @@ object Geo {
         prefs?.edit()?.putString("lat", p.first.toString())?.putString("lon", p.second.toString())?.apply()
     }
 
+    /** A fix less certain than this (meters) is a guess from the network, not where you are: it is never used or kept. */
+    const val ROUGH_M = 5_000f
+    private var roughLogged = false
+
     private fun set(l: Location) {
+        if (l.hasAccuracy() && l.accuracy > ROUGH_M) {
+            if (!roughLogged) { roughLogged = true; Diag.log("location only approximate (about %.0f km), not used".format(l.accuracy / 1000f)) }
+            return
+        }
         val first = _fix.value == null
         _fix.value = l.latitude to l.longitude
         saveLastPos(l.latitude to l.longitude)
@@ -105,13 +114,29 @@ object Geo {
         if (c is Activity) request(c) else start(ctx)
     }
 
-    /** Ask once, ever: a no is remembered and never asked again (Settings can still allow it). The result comes back through [start] from the activity. */
+    fun precise(ctx: Context): Boolean =
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    private var preciseAsked = false
+
+    /**
+     * Precise location, asked for when the app opens. Allowed only as approximate: asked again for precise once each time
+     * the app opens (Android itself stops showing it after two refusals). Never allowed: asked once on the first open of
+     * this version, then a no is remembered (Settings can still allow it). The result comes back through [start].
+     */
     fun request(activity: Activity) {
-        if (granted(activity)) { start(activity); return }
+        val perms = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (precise(activity)) { start(activity); return }
+        if (granted(activity)) {
+            start(activity)
+            if (preciseAsked) return
+            preciseAsked = true
+            ActivityCompat.requestPermissions(activity, perms, 7)
+            return
+        }
         val p = activity.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (p.getBoolean("asked", false)) return
-        p.edit().putBoolean("asked", true).apply()
-        ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 7)
+        if (p.getBoolean("askedPrecise", false)) return
+        p.edit().putBoolean("askedPrecise", true).apply()
+        ActivityCompat.requestPermissions(activity, perms, 7)
     }
 
     /** Use the last known fix right away and keep listening at a low rate. Safe to call repeatedly. */
