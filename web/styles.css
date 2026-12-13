@@ -4710,3 +4710,22 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .fl-call .fl-cmi, .fl-rcall .fl-rmi { font-size: 9px; color: var(--accent2); letter-spacing: 0.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .fl-rcall .fl-rmi { flex: 0 4 auto; }
 .fl-rcall.nosel { cursor: default; }
+
+/* Live Eye: the lock and what was read, then the eye and the I×Q view side by side (stacked on a phone) */
+.le-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 8px; min-height: 22px; }
+.le-pill { flex: none; padding: 3px 9px; border-radius: var(--r); font-size: 11px; font-weight: 700; letter-spacing: 1.5px; border: 1px solid var(--line); color: var(--muted); background: var(--surface); }
+.le-pill.le-locked { color: #05080a; background: var(--ok); border-color: var(--ok); }
+.le-pill.le-holding { color: var(--accent2); border-color: var(--accent2); }
+.le-pill.le-frozen { color: var(--accent); border-color: var(--accent); }
+.le-read { font-size: 12px; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.le-why { flex: 1 1 100%; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.le-views { display: flex; gap: 8px; margin-top: 8px; }
+.le-eye { flex: 2 1 0; min-width: 0; }
+.le-iq { flex: 1 1 0; min-width: 0; }
+.le-views canvas { display: block; width: 100%; height: clamp(220px, 34vh, 420px); border-radius: var(--r); border: 1px solid var(--line); }
+.le-rate { flex: 1; min-width: 0; width: auto; }
+@media (max-width: 719.98px) {
+  .le-views { flex-direction: column; }
+  .le-views canvas { height: max(200px, 30vh); }
+  .le-iq canvas { height: min(80vw, 320px); }
+}
