@@ -133,7 +133,9 @@ fun AudioScreen(accent: Color) {
         }
     }
 
-    if (d.wide) {
+    // a foldable half open takes the fold-aware panes below instead (the dial and waterfall before or over the fold,
+    // the controls after or under it), so neither the dial nor the waterfall spans the fold
+    if (d.wide && d.fold == FoldPose.FLAT) {
         // Landscape / tablet: the dial and the controls side by side along the top, the waterfall the full width
         // below (Audio's controls are short, so a side pane of their own left most of the screen empty).
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {

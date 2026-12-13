@@ -252,6 +252,8 @@ private fun TopBar(current: MayhemApp?, connected: Boolean, accent: Color, faves
     // tablets: a slimmer bar than the phone's, so the screen below starts higher
     val slim = d.cls != ScreenClass.COMPACT
     val glass = Palette.glass
+    // half open like a book the bar keeps to the page before the fold, too narrow for five names: the icons alone
+    val iconOnly = d.fold == FoldPose.BOOK
     if (vertical) { TopRail(current, connected, accent, favesOpen, muted, unread, onFaves); return }
     // Layered Glass: a floating pane with rounded ends; the flat skins: an accent rule over a surface bar
     Column(if (glass) modifier.fillMaxWidth().padding(start = d.dp(8f), end = d.dp(8f), top = d.dp(6f)).glassPane(RoundedCornerShape(Glass.rPane))
@@ -259,21 +261,21 @@ private fun TopBar(current: MayhemApp?, connected: Boolean, accent: Color, faves
         if (!glass) Box(Modifier.fillMaxWidth().height(2.dp).background(accent))
         Row(Modifier.fillMaxWidth().height(d.dp(if (slim) 32f else if (glass) 52f else 44f)).padding(horizontal = d.dp(if (glass) 4f else 8f)), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-            TopButton(AppsIcon, "HOME", on = current == null && !radioOpen && !chatOpen, accent = accent, modifier = Modifier.weight(w("HOME"))) {
+            TopButton(AppsIcon, "HOME", on = current == null && !radioOpen && !chatOpen, accent = accent, modifier = Modifier.weight(w("HOME")), iconOnly = iconOnly) {
                 RadioUi.open = false; ChatUi.open = false; if (current != null) Apps.home()
             }
-            TopButton(StarIcon, "FAVES", on = favesOpen, accent = accent, modifier = Modifier.weight(w("FAVES"))) { onFaves() }
+            TopButton(StarIcon, "FAVES", on = favesOpen, accent = accent, modifier = Modifier.weight(w("FAVES")), iconOnly = iconOnly) { onFaves() }
             TopButton(if (muted) SpeakerOffIcon else SpeakerIcon, if (muted) "MUTED" else "MUTE", on = false, accent = accent,
-                warn = muted, modifier = Modifier.weight(w("MUTED"))) { SdrEngine.toggleMute() }
+                warn = muted, modifier = Modifier.weight(w("MUTED")), iconOnly = iconOnly) { SdrEngine.toggleMute() }
             // CHAT, with a small red dot while a message newer than my last read is waiting
             Box(Modifier.weight(w("CHAT"))) {
-                TopButton(ChatIcon, "CHAT", on = chatOpen, accent = accent, modifier = Modifier.fillMaxWidth()) {
+                TopButton(ChatIcon, "CHAT", on = chatOpen, accent = accent, modifier = Modifier.fillMaxWidth(), iconOnly = iconOnly) {
                     if (chatOpen) ChatUi.open = false else { RadioUi.open = false; ChatUi.open = true }
                 }
                 if (unread && !chatOpen) Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 6.dp).size(7.dp).background(Palette.danger, CircleShape))
             }
             Box(Modifier.weight(w("SETTINGS"))) {
-                TopButton(GearIcon, "SETTINGS", on = onSettings && !radioOpen && !chatOpen, accent = accent, modifier = Modifier.fillMaxWidth()) {
+                TopButton(GearIcon, "SETTINGS", on = onSettings && !radioOpen && !chatOpen, accent = accent, modifier = Modifier.fillMaxWidth(), iconOnly = iconOnly) {
                     RadioUi.open = false; ChatUi.open = false
                     if (onSettings) Apps.back() else Apps.open(MayhemApp.SETTINGS)
                 }
@@ -301,19 +303,22 @@ private fun TopRail(current: MayhemApp?, connected: Boolean, accent: Color, fave
             else Modifier.fillMaxHeight().width(d.dp(76f)).background(Palette.surface)).then(probe.modifier)
         .padding(top = top).padding(horizontal = d.dp(6f), vertical = d.dp(8f)),
         verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-        TopButton(AppsIcon, "HOME", on = current == null && !radioOpen && !chatOpen, accent = accent, modifier = Modifier.fillMaxWidth(), stacked = true) {
+        // each key takes its full height when the rail has room for it, and shrinks to fit when it does not (under the
+        // fold on a table the rail has about half the height), so all five stay on screen
+        val key = Modifier.fillMaxWidth().weight(1f, fill = false)
+        TopButton(AppsIcon, "HOME", on = current == null && !radioOpen && !chatOpen, accent = accent, modifier = key, stacked = true) {
             RadioUi.open = false; ChatUi.open = false; if (current != null) Apps.home()
         }
-        TopButton(StarIcon, "FAVES", on = favesOpen, accent = accent, modifier = Modifier.fillMaxWidth(), stacked = true) { onFaves() }
+        TopButton(StarIcon, "FAVES", on = favesOpen, accent = accent, modifier = key, stacked = true) { onFaves() }
         TopButton(if (muted) SpeakerOffIcon else SpeakerIcon, if (muted) "MUTED" else "MUTE", on = false, accent = accent,
-            warn = muted, modifier = Modifier.fillMaxWidth(), stacked = true) { SdrEngine.toggleMute() }
-        Box(Modifier.fillMaxWidth()) {
+            warn = muted, modifier = key, stacked = true) { SdrEngine.toggleMute() }
+        Box(key) {
             TopButton(ChatIcon, "CHAT", on = chatOpen, accent = accent, modifier = Modifier.fillMaxWidth(), stacked = true) {
                 if (chatOpen) ChatUi.open = false else { RadioUi.open = false; ChatUi.open = true }
             }
             if (unread && !chatOpen) Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 6.dp).size(7.dp).background(Palette.danger, CircleShape))
         }
-        Box(Modifier.fillMaxWidth()) {
+        Box(key) {
             TopButton(GearIcon, "SETTINGS", on = onSettings && !radioOpen && !chatOpen, accent = accent, modifier = Modifier.fillMaxWidth(), stacked = true) {
                 RadioUi.open = false; ChatUi.open = false
                 if (onSettings) Apps.back() else Apps.open(MayhemApp.SETTINGS)
@@ -325,7 +330,7 @@ private fun TopRail(current: MayhemApp?, connected: Boolean, accent: Color, fave
 
 @Composable
 private fun TopButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, accent: Color, modifier: Modifier,
-                      warn: Boolean = false, labelTint: Color? = null, stacked: Boolean = false, onClick: () -> Unit) {
+                      warn: Boolean = false, labelTint: Color? = null, stacked: Boolean = false, iconOnly: Boolean = false, onClick: () -> Unit) {
     val d = rememberDims()
     val haptic = LocalHapticFeedback.current
     val glass = Palette.glass
@@ -355,9 +360,9 @@ private fun TopButton(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
             .pressable(scale = 0.96f, look = look) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = c, modifier = Modifier.size(d.dp(18f)))
-        Spacer(Modifier.width(d.dp(if (glass) 4f else 6f)))
-        Text(label, color = if (warn) Palette.danger else if (on) labelTint ?: (if (glass) Glass.inkHi else Palette.ink) else if (glass) Glass.mutedHi else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
+        Icon(icon, contentDescription = if (iconOnly) label else null, tint = c, modifier = Modifier.size(d.dp(18f)))
+        if (!iconOnly) Spacer(Modifier.width(d.dp(if (glass) 4f else 6f)))
+        if (!iconOnly) Text(label, color = if (warn) Palette.danger else if (on) labelTint ?: (if (glass) Glass.inkHi else Palette.ink) else if (glass) Glass.mutedHi else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
             fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
     }
 }

@@ -10,7 +10,8 @@ import android.hardware.SensorManager
 import android.os.Build
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateRectAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -198,12 +199,14 @@ fun FoldPanes(spacing: Dp, modifier: Modifier = Modifier, lead: Float = 1.35f, f
     val sw = probe.size.width.toFloat().coerceAtLeast(1f)
     val sh = probe.size.height.toFloat().coerceAtLeast(1f)
     val gap = with(LocalDensity.current) { spacing.toPx() }
-    // the three frames as fractions of the whole, so they animate whatever the size
-    val (a0, b0, g0) = paneFrames(c, sw, sh, gap, lead)
-    val spec = tween<Rect>(350)
-    val a by animateRectAsState(a0, spec, label = "paneA")
-    val b by animateRectAsState(b0, spec, label = "paneB")
-    val g by animateRectAsState(g0, spec, label = "paneG")
+    // the three frames as fractions of the whole, so they animate whatever the size; until this box has been measured
+    // the frames are a guess, so they jump to the first real ones and only slide from pose to pose after that (a pane
+    // sliding open from nothing squeezed the waterfall to a sliver on launch)
+    val ready = probe.size.width > 0 && probe.size.height > 0
+    val (a0, b0, g0) = paneFrames(c, sw, sh, if (ready) gap else 0f, lead)
+    val a = paneFrame(a0, ready)
+    val b = paneFrame(b0, ready)
+    val g = paneFrame(g0, ready)
     Layout(
         content = {
             Box { first() }
@@ -221,6 +224,18 @@ fun FoldPanes(spacing: Dp, modifier: Modifier = Modifier, lead: Float = 1.35f, f
         }
         layout(w, h) { ps.forEachIndexed { i, p -> val r = rs[min(i, 2)]; p.place(r.left.roundToInt(), r.top.roundToInt()) } }
     }
+}
+
+/** One pane's frame: [target] as is until the box is measured, then slid to each new target. */
+@Composable
+private fun paneFrame(target: Rect, ready: Boolean): Rect {
+    val anim = remember { Animatable(target, Rect.VectorConverter) }
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(target, ready) {
+        if (!ready) return@LaunchedEffect
+        if (!settled) { anim.snapTo(target); settled = true } else anim.animateTo(target, tween(350))
+    }
+    return if (settled) anim.value else target
 }
 
 /** The first pane, the second and the fold between them, as fractions of a [sw] x [sh] box. */
