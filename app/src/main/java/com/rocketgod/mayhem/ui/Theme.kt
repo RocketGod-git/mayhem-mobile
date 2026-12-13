@@ -124,7 +124,9 @@ enum class ScreenClass { COMPACT, MEDIUM, EXPANDED }
 
 /** Screen-class-aware dimensions: phones scale 1.0, small tablets 1.15, big tablets 1.3; [wide] switches
  *  screens to a two-pane layout (visual left, controls right). */
-class Dims(val cls: ScreenClass, val wide: Boolean, val scale: Float, val widthDp: Int, val heightDp: Int) {
+class Dims(val cls: ScreenClass, val wide: Boolean, val scale: Float, val widthDp: Int, val heightDp: Int,
+           /** How the window sits on a foldable's fold right now (FLAT on every other device). */
+           val fold: FoldPose = FoldPose.FLAT) {
     val pad: Dp get() = (8f * scale).dp
     val gap: Dp get() = (6f * scale).dp
     val tileMin: Dp get() = (150f * scale).dp
@@ -136,12 +138,16 @@ class Dims(val cls: ScreenClass, val wide: Boolean, val scale: Float, val widthD
 fun rememberDims(): Dims {
     val cfg = LocalConfiguration.current
     val w = cfg.screenWidthDp; val h = cfg.screenHeightDp
-    return remember(w, h) {
+    // the fold this window has right now (WindowManager), so it follows the window from display to display
+    val fold = FoldState.window.pose
+    return remember(w, h, fold) {
         val cls = when { w >= 840 -> ScreenClass.EXPANDED; w >= 600 -> ScreenClass.MEDIUM; else -> ScreenClass.COMPACT }
-        // side by side when the screen is on its side; a tablet held upright stacks like a phone, only bigger
-        val wide = (w > h && w >= 560) || w >= 1100
-        val scale = when (cls) { ScreenClass.COMPACT -> 1f; ScreenClass.MEDIUM -> 1.15f; ScreenClass.EXPANDED -> 1.3f }
-        Dims(cls, wide, scale, w, h)
+        // side by side when the screen is on its side; a tablet held upright stacks like a phone, only bigger; a
+        // foldable half open like a book puts one pane on each side of the fold
+        val wide = (w > h && w >= 560) || w >= 1100 || fold == FoldPose.BOOK
+        // half open like a book each half is a phone's page, so it is sized as one: tab names fit without cutting
+        val scale = if (fold == FoldPose.BOOK && w / 2 < 600) 1f else when (cls) { ScreenClass.COMPACT -> 1f; ScreenClass.MEDIUM -> 1.15f; ScreenClass.EXPANDED -> 1.3f }
+        Dims(cls, wide, scale, w, h, fold)
     }
 }
 

@@ -595,13 +595,21 @@ fun FleetScreen(accent: Color) {
                 }
                 RecStatus(recStatus)
                 LiveBar(s, now, audioOn, prefs.hold, lock, me, vu, colorOf, acts)
-                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                val foldProbe = rememberFoldProbe()
+                val crease = foldProbe.crease()
+                val density = LocalDensity.current
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).then(foldProbe.modifier)) {
                     // the tabs region: as tall as the waterfall, or dragged taller by the bar over it (110 dp at least,
                     // 90 dp kept for the calls), or the whole column with the full-height button
                     val colH = maxHeight.value
-                    val bottomH = (if (botH > 0f) botH else d.dp(flBottom).value).coerceAtMost(colH - 90f).coerceAtLeast(min(110f, colH))
+                    // A foldable half open on a table with the fold across this column: the bar snaps to the fold (the
+                    // calls over it, the tabs under it) and is not draggable there, since nothing to touch sits on the fold.
+                    val fold = crease?.takeIf { !it.vertical }?.let { c -> with(density) { c.rect.top.toDp().value to c.rect.bottom.toDp().value } }
+                        ?.takeIf { (top, bottom) -> top >= 90f && colH - bottom >= 110f }
+                    val bottomH = fold?.let { colH - it.second }
+                        ?: (if (botH > 0f) botH else d.dp(flBottom).value).coerceAtMost(colH - 90f).coerceAtLeast(min(110f, colH))
                     Column(Modifier.fillMaxSize()) {
-                        if (!botFull) {
+                        if (!botFull || fold != null) {
                             val anyOnAir = s?.calls.orEmpty().any { it.onAir && it.kind == "call" }
                             val ended = remember(s) { s?.let { DispatchView.endedCalls(it.calls) } ?: emptyList() }
                             val recs = remember(recRows) { DispatchRecs.byCall(recRows) }
@@ -621,10 +629,11 @@ fun FleetScreen(accent: Color) {
                                 }
                             }
                             // the bar between the calls and the tabs: drag it up to give the tabs more room, double-tap to put it back
-                            SplitBar(accent, onDrag = { dy -> botH = ((if (botH > 0f) botH else bottomH) - dy).coerceAtMost(colH - 90f).coerceAtLeast(min(110f, colH)) },
+                            if (fold != null) FoldGutter(false, Modifier.fillMaxWidth().height((fold.second - fold.first).dp))
+                            else SplitBar(accent, onDrag = { dy -> botH = ((if (botH > 0f) botH else bottomH) - dy).coerceAtMost(colH - 90f).coerceAtLeast(min(110f, colH)) },
                                 onDragEnd = { saveBotH(botH) }, onReset = { botH = 0f; saveBotH(0f) })
                         }
-                        Column((if (botFull) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(bottomH.dp)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                        Column((if (botFull && fold == null) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(bottomH.dp)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                             switcher(true, Modifier.fillMaxWidth(), actions = false, trailing = {
                                 IconBox(if (botFull) FullscreenExitIcon else FullscreenIcon, if (botFull) "back to the calls" else "tabs full height") { botFull = !botFull }
                             })

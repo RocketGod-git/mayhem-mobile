@@ -80,7 +80,12 @@ private fun GroupHeading(cat: String, apps: List<MayhemApp>, d: Dims, modifier: 
 fun Launcher(accent: Color) {
     val d = rememberDims()
     val side = d.wide && d.heightDp < 520
-    if (d.cls != ScreenClass.COMPACT && !side) Column(Modifier.fillMaxSize()) {
+    // a foldable half open: the waterfall, its band chips and the volume before (book) or over (tabletop) the fold,
+    // the apps after or under it, so nothing to touch sits on the fold
+    if (FoldState.hinged && d.fold != FoldPose.FLAT) FoldPanes(d.dp(10f), Modifier.fillMaxSize(), first = {
+        Browser(accent, Modifier.fillMaxSize(), stretch = true)
+    }, second = { AppGrid(Modifier.fillMaxSize()) })
+    else if (d.cls != ScreenClass.COMPACT && !side) Column(Modifier.fillMaxSize()) {
         Browser(accent, Modifier.fillMaxWidth().weight(1f), stretch = true)
         AppRail(Modifier.fillMaxWidth().padding(top = d.dp(6f)))
     } else if (side) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {

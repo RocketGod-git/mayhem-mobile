@@ -167,6 +167,27 @@ fun SpectrumScreen(accent: Color) {
     val screenH = LocalConfiguration.current.screenHeightDp
     val plotH = if (d.wide) max(300f, screenH * 0.62f) else max(260f, screenH * 0.46f)
     val scroll = rememberScrollState()
+    if (FoldState.hinged && d.fold != FoldPose.FLAT) {
+        // a foldable half open: the plot before (book) or over (tabletop) the fold, the tiles, the side readouts and
+        // the controls after or under it, scrolling there, so nothing to touch sits on the fold
+        FoldPanes(d.dp(10f), Modifier.fillMaxSize(), first = {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                SpStatus()
+                SpPlotBox(Modifier.fillMaxWidth().weight(1f))
+            }
+        }, second = {
+            Column(Modifier.fillMaxSize().scrollGlow(scroll).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                // the tiles turn the knobs, so they go with the controls: after the fold, or under it on a table, in reach
+                SpTiles(accent, row = false)
+                SpSide(accent)
+                Column(Modifier.fillMaxWidth().padding(bottom = d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                    SpControls(accent, exportCsv, exportPng)
+                }
+            }
+        })
+        if (Spectrum.pad != null) SpKeypad(accent)
+        return
+    }
     Column(Modifier.fillMaxSize().scrollGlow(scroll).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         SpTiles(accent)
         SpStatus()
@@ -189,21 +210,21 @@ fun SpectrumScreen(accent: Color) {
 // ---- the readout tiles -----------------------------------------------------------------------------------------
 
 @Composable
-private fun SpTiles(accent: Color) {
+private fun SpTiles(accent: Color, row: Boolean = rememberDims().wide) {
     // read so this part redraws with every frame (a State nobody reads subscribes nobody)
     @Suppress("UNUSED_VARIABLE") val ver = Spectrum.ver.collectAsState().value
     val d = rememberDims()
     val tiles = Spectrum.tiles()
-    if (d.wide) {
+    if (row) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            tiles.forEachIndexed { i, t -> SpTileView(t, i == 0, accent, Modifier.weight(1f).fillMaxHeight()) }
+            tiles.forEachIndexed { i, t -> SpTileView(t, i == 0, accent, Modifier.weight(1f).fillMaxHeight(), compact = false) }
         }
     } else {
         // a phone: the first tile across the full width, the rest two by two
         Column(verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            SpTileView(tiles[0], true, accent, Modifier.fillMaxWidth())
+            SpTileView(tiles[0], true, accent, Modifier.fillMaxWidth(), compact = true)
             for (pair in tiles.drop(1).chunked(2)) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                for (t in pair) SpTileView(t, false, accent, Modifier.weight(1f).fillMaxHeight())
+                for (t in pair) SpTileView(t, false, accent, Modifier.weight(1f).fillMaxHeight(), compact = true)
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
@@ -211,8 +232,10 @@ private fun SpTiles(accent: Color) {
 }
 
 @Composable
-private fun SpTileView(t: SpTile, first: Boolean, accent: Color, modifier: Modifier) {
+private fun SpTileView(t: SpTile, first: Boolean, accent: Color, modifier: Modifier, compact: Boolean = !rememberDims().wide) {
     val d = rememberDims()
+    // the tablet tile (big value, knob arrows under it) or the phone tile (arrows either side, one line)
+    val big = !compact
     val tint = if (first) Palette.accent2 else accent
     val shape = RoundedCornerShape(d.dp(12f))
     Column(modifier.clip(shape).background(Brush.verticalGradient(listOf(spLerp(Palette.surface, tint, if (first) 0.12f else 0.10f), Palette.surface)))
@@ -229,14 +252,14 @@ private fun SpTileView(t: SpTile, first: Boolean, accent: Color, modifier: Modif
         val value = @Composable { mod: Modifier ->
             Text(buildAnnotatedString {
                 append(t.value)
-                withStyle(SpanStyle(color = Palette.muted, fontSize = d.sp(if (d.wide) 12f else 10f), fontWeight = FontWeight.Bold, letterSpacing = 1.sp)) { append(" " + t.unit) }
+                withStyle(SpanStyle(color = Palette.muted, fontSize = d.sp(if (big) 12f else 10f), fontWeight = FontWeight.Bold, letterSpacing = 1.sp)) { append(" " + t.unit) }
                 // a tap types a value in: say so, or nobody tries it
-                withStyle(SpanStyle(color = accent.copy(alpha = 0.6f), fontSize = d.sp(if (d.wide) 12f else 10f))) { append(" ⌨") }
-            }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (d.wide) 24f else 18f), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                withStyle(SpanStyle(color = accent.copy(alpha = 0.6f), fontSize = d.sp(if (big) 12f else 10f))) { append(" ⌨") }
+            }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (big) 24f else 18f), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                 style = TextStyle(shadow = Shadow(tint.copy(alpha = 0.45f), blurRadius = 28f)),
                 modifier = mod.clickable { Spectrum.openPad(t.id) }.padding(top = 2.dp))
         }
-        if (!d.wide) {
+        if (!big) {
             // a phone: the knob's arrows either side of the value, one line, so five tiles leave room for the plot
             Row(Modifier.fillMaxWidth().padding(top = d.dp(2f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                 SpKnob("‹", accent, compact = true) { Spectrum.turn(t.id, -1) }
