@@ -195,8 +195,11 @@ fun SegBar(labels: List<String>, selected: Int, accent: Color, modifier: Modifie
                 .clip(inner)
                 .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onPick(i) }
                 .padding(vertical = d.dp(8f)), contentAlignment = Alignment.Center) {
+                // a label that does not fit its segment steps its size down until it does, never clipped
+                var fit by remember(label) { mutableFloatStateOf(1f) }
                 Text(label, color = if (on) inkOn(c) else if (tints?.getOrNull(i) != null) c else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
-                    fontSize = d.sp(12f), letterSpacing = 1.5.sp, maxLines = 1, softWrap = false)
+                    fontSize = d.sp(12f) * fit, letterSpacing = 1.5.sp * fit, maxLines = 1, softWrap = false,
+                    onTextLayout = { r -> if (r.didOverflowWidth && fit > 0.6f) fit *= 0.9f })
             }
         }
     }

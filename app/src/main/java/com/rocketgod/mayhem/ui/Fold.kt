@@ -17,12 +17,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -166,14 +169,17 @@ fun FoldWatch() {
     }
 }
 
-/** A bar that must stay off a book-pose fold keeps to one side of it: [start] before the fold, else after it. Flat
- *  screens, the tabletop pose and devices without a fold: unchanged. */
-fun Modifier.foldSide(start: Boolean): Modifier = composed {
+/** A bar that must stay off a book-pose fold keeps to one side of it: [start] before the fold, else after it. A bar
+ *  with a margin of its own ([inner]) comes that much closer, so its face keeps the same distance from the fold as
+ *  the book pose's halves (no less than the fold's own half width). Flat screens, the tabletop pose and devices without
+ *  a fold: unchanged. */
+fun Modifier.foldSide(start: Boolean, inner: Dp = 0.dp): Modifier = composed {
     val probe = rememberFoldProbe()
     val c = probe.crease()?.takeIf { it.vertical }
     val density = LocalDensity.current
-    val endPad by animateDpAsState(if (start && c != null) with(density) { (probe.size.width - c.rect.left).coerceAtLeast(0f).toDp() } else 0.dp, tween(350), label = "foldEnd")
-    val startPad by animateDpAsState(if (!start && c != null) with(density) { c.rect.right.toDp() } else 0.dp, tween(350), label = "foldStart")
+    val cut = with(density) { c?.let { max(it.rect.width / 2f - inner.toPx(), 0f) } ?: 0f }
+    val endPad by animateDpAsState(if (start && c != null) with(density) { (probe.size.width - (c.rect.center.x - cut)).coerceAtLeast(0f).toDp() } else 0.dp, tween(350), label = "foldEnd")
+    val startPad by animateDpAsState(if (!start && c != null) with(density) { (c.rect.center.x + cut).toDp() } else 0.dp, tween(350), label = "foldStart")
     this.then(probe.modifier).padding(start = startPad, end = endPad)
 }
 
@@ -187,6 +193,23 @@ fun FoldGutter(vertical: Boolean, modifier: Modifier = Modifier) {
 }
 
 /**
+ * The book pose's frame, set by the scaffold: where the top bar ends and where the app strip starts (window pixels),
+ * the room kept under the bar, and the margin each half keeps from the fold (the same as from the outer edges). The
+ * top bar sits over the half before the fold and the app strip under the half after it, so [FoldPanes] starts the first
+ * half under the bar and runs it to the bottom, and starts the second half at the top and stops it over the strip: two
+ * halves with the same top and bottom edges.
+ */
+@Immutable
+data class BookChrome(val barBottom: Float, val stripTop: Float, val gap: Dp, val edge: Dp)
+
+/** The book pose's frame for the panes under the scaffold, or null (not in book pose, or already taken by a pane). */
+val LocalBookChrome = compositionLocalOf<BookChrome?> { null }
+
+/** How many [FoldPanes] are laying out the book pose's two halves now. With none (an app that does not split), the
+ *  scaffold keeps the app clear of the bar and the strip itself. */
+object BookPanes { var count by mutableIntStateOf(0) }
+
+/**
  * Two panes and, when folded, the fold between them. Flat: side by side, the first [lead] times as wide as the second
  * (the wide layout as it always was). Book: the first before the fold, the second after it. Tabletop: the first over
  * the fold (seen from a distance: the waterfall), the second under it (in reach: the controls). One layout for all
@@ -198,19 +221,29 @@ fun FoldPanes(spacing: Dp, modifier: Modifier = Modifier, lead: Float = 1.35f, f
     val c = probe.crease()
     val sw = probe.size.width.toFloat().coerceAtLeast(1f)
     val sh = probe.size.height.toFloat().coerceAtLeast(1f)
-    val gap = with(LocalDensity.current) { spacing.toPx() }
+    val density = LocalDensity.current
+    val gap = with(density) { spacing.toPx() }
+    // book pose under the scaffold: this layout takes the two halves, so the scaffold leaves the app the full height
+    val chrome = LocalBookChrome.current
+    val owns = chrome != null
+    DisposableEffect(owns) { if (owns) BookPanes.count++; onDispose { if (owns) BookPanes.count-- } }
+    val book = if (chrome != null && c?.vertical == true && probe.origin != Offset.Unspecified) with(density) {
+        val y0 = probe.origin.y
+        BookCut(top = ((chrome.barBottom + chrome.gap.toPx() - y0) / sh).coerceIn(0f, 0.5f),
+            bottom = ((y0 + sh - chrome.stripTop) / sh).coerceIn(0f, 0.5f), edge = chrome.edge.toPx())
+    } else null
     // the three frames as fractions of the whole, so they animate whatever the size; until this box has been measured
     // the frames are a guess, so they jump to the first real ones and only slide from pose to pose after that (a pane
     // sliding open from nothing squeezed the waterfall to a sliver on launch)
     val ready = probe.size.width > 0 && probe.size.height > 0
-    val (a0, b0, g0) = paneFrames(c, sw, sh, if (ready) gap else 0f, lead)
+    val (a0, b0, g0) = paneFrames(c, sw, sh, if (ready) gap else 0f, lead, book)
     val a = paneFrame(a0, ready)
     val b = paneFrame(b0, ready)
     val g = paneFrame(g0, ready)
     Layout(
         content = {
-            Box { first() }
-            Box { second() }
+            Box { CompositionLocalProvider(LocalBookChrome provides null) { first() } }
+            Box { CompositionLocalProvider(LocalBookChrome provides null) { second() } }
             FoldGutter(c?.vertical ?: true)
         },
         modifier = modifier.then(probe.modifier)
@@ -238,14 +271,26 @@ private fun paneFrame(target: Rect, ready: Boolean): Rect {
     return if (settled) anim.value else target
 }
 
+/** The book pose's cut of a [FoldPanes] box: the first half's top and the second half's bottom (fractions of the
+ *  height) and the margin each half keeps from the fold (pixels). */
+private class BookCut(val top: Float, val bottom: Float, val edge: Float)
+
 /** The first pane, the second and the fold between them, as fractions of a [sw] x [sh] box. */
-private fun paneFrames(c: FoldCrease?, sw: Float, sh: Float, gap: Float, lead: Float): Triple<Rect, Rect, Rect> {
+private fun paneFrames(c: FoldCrease?, sw: Float, sh: Float, gap: Float, lead: Float, book: BookCut? = null): Triple<Rect, Rect, Rect> {
     if (c == null) {
         val w = max(0f, sw - gap)
         val a = (w * lead / (lead + 1f))
         return Triple(Rect(0f, 0f, a / sw, 1f), Rect((a + gap) / sw, 0f, 1f, 1f), Rect(a / sw, 0f, a / sw, 1f))
     }
     if (c.vertical) {
+        if (book != null) {
+            // two halves, each its side of the fold, kept the same margin from the fold as from the outer edge (or the
+            // fold's own half width, when that is wider): the first under the top bar down to the bottom, the second
+            // from the top down to the app strip
+            val half = max(c.rect.width / 2f, book.edge)
+            val l = ((c.rect.center.x - half) / sw).coerceAtLeast(0f); val r = ((c.rect.center.x + half) / sw).coerceAtMost(1f)
+            return Triple(Rect(0f, book.top, l, 1f), Rect(r, 0f, 1f, 1f - book.bottom), Rect(l, 0f, r, 1f))
+        }
         val half = max(c.rect.width, gap) / 2f
         val l = (c.rect.center.x - half) / sw; val r = (c.rect.center.x + half) / sw
         return Triple(Rect(0f, 0f, l, 1f), Rect(r, 0f, 1f, 1f), Rect(l, 0f, r, 1f))

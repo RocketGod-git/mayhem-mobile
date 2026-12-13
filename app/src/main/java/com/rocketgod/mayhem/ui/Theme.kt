@@ -145,7 +145,8 @@ fun rememberDims(): Dims {
         // side by side when the screen is on its side; a tablet held upright stacks like a phone, only bigger; a
         // foldable half open like a book puts one pane on each side of the fold
         val wide = (w > h && w >= 560) || w >= 1100 || fold == FoldPose.BOOK
-        val scale = when (cls) { ScreenClass.COMPACT -> 1f; ScreenClass.MEDIUM -> 1.15f; ScreenClass.EXPANDED -> 1.3f }
+        // half open like a book each half is a phone's page, so it is sized as one: tab names fit without cutting
+        val scale = if (fold == FoldPose.BOOK && w / 2 < 600) 1f else when (cls) { ScreenClass.COMPACT -> 1f; ScreenClass.MEDIUM -> 1.15f; ScreenClass.EXPANDED -> 1.3f }
         Dims(cls, wide, scale, w, h, fold)
     }
 }
