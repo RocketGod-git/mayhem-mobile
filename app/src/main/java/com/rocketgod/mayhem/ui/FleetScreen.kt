@@ -1987,7 +1987,9 @@ private fun FleetCard(s: FleetSnap, sel: String, now: Long, view: Int, wide: Boo
                 CardKv(kvOf("STATE" to DispatchView.secText(c).ifEmpty { if (c.encrypted) "ENCRYPTED" else "CLEAR" },
                     "ALGORITHM" to (if (c.algId >= 0) "${DispatchView.algName(c.algId)} · ALGID 0x${hex(c.algId).padStart(2, '0')}" else null),
                     "KEY ID" to (if (c.keyId >= 0) "0x${hex(c.keyId).padStart(4, '0')}" else null),
-                    "MESSAGE INDICATOR" to (if (c.mi.isNotEmpty()) c.mi.uppercase() else null), "PRIVACY HEADER" to (if (c.pi.isNotEmpty()) c.pi.uppercase() else null),
+                    "MESSAGE INDICATOR" to (if (c.mi.isNotEmpty()) c.mi.uppercase() else null),
+                    "DES BLOCK PAIR" to (if (c.algId == 0x81 && c.mi.length >= 16) "${c.mi.substring(0, 8).uppercase()} · ${c.mi.substring(8, 16).uppercase()}" else null),
+                    "PRIVACY HEADER" to (if (c.pi.isNotEmpty()) c.pi.uppercase() else null),
                     "READ FROM" to (if (c.secFrom.isNotEmpty()) DispatchView.SEC_FROM[c.secFrom] ?: c.secFrom else null),
                     "GRANTED ENCRYPTED" to (if (c.protectedHint && !c.encrypted) "grant said protected, not confirmed by encryption sync" else null),
                     "LINK CONTROL" to (if (c.lcVerified) "confirmed by voice link control" else if (c.granted) "from grant only" else null)))

@@ -6753,7 +6753,8 @@ function dispatchRecDetail(r: RecRow, kv: (f: [string, string | number | null | 
       ['UNIT', r.unit ? `${r.unit}` : ''], ['UNIT ALIAS', r.unitAlias], ['EMERGENCY', r.emergency && 'yes'], ['ENCRYPTED', r.encrypted && 'yes'],
       ['AUDIO', r.audioMs ? `${flDur(r.audioMs)} · ${r.audio}` : why]])
     + (r.algId !== undefined && r.algId >= 0 || r.mi || r.pi ? kv([['ALGORITHM', r.algId !== undefined && r.algId >= 0 ? `${algName(r.algId)} · ALGID ${rhex(r.algId, 2)}` : ''], ['KEY ID', rhex(r.keyId, 4)],
-      ['MESSAGE INDICATOR', r.mi ? r.mi.toUpperCase() : ''], ['PRIVACY HEADER', r.pi ? r.pi.toUpperCase() : ''], ['READ FROM', r.secFrom ? SEC_FROM[r.secFrom] ?? r.secFrom : '']]) : '')
+      ['MESSAGE INDICATOR', r.mi ? r.mi.toUpperCase() : ''], ['DES BLOCK PAIR', r.algId === 0x81 && r.mi && r.mi.length >= 16 ? `${r.mi.substring(0, 8).toUpperCase()} · ${r.mi.substring(8, 16).toUpperCase()}` : ''],
+      ['PRIVACY HEADER', r.pi ? r.pi.toUpperCase() : ''], ['READ FROM', r.secFrom ? SEC_FROM[r.secFrom] ?? r.secFrom : '']]) : '')
     + kv([['CODEC', rCodecLabel(r.codec)], ['SIGNAL LEVEL', r.levelDb ? `${r.levelDb.toFixed(1)} dB` : ''], ['PEAK LEVEL', r.peakDb ? `${r.peakDb.toFixed(1)} dB` : ''],
       ['AUDIO LEVEL', r.audioDb ? `${r.audioDb.toFixed(1)} dBFS` : ''], ['VOCODER FRAMES', r.decoded ? `${r.decoded}${r.badFrames ? ` · ${r.badFrames} errors` : ''}` : ''],
       ['CW ID', r.cwId || ''], ['LOGICAL CHANNEL', r.lpcn ? `${r.lpcn}${r.chDerived ? ' (derived)' : ''}` : '']])
@@ -8009,7 +8010,8 @@ function fleetDetail(snap: FleetSnap | null, now: number): string {
         ['AGENCY', ag?.name || ag?.own || ''], [c.group ? 'TALKGROUP' : 'UNIT CALLED', c.tg ? `${tgText(c.sys, c.tg)} · ${hex(c.tg, 4)}` : 'not sent'], ['TALKGROUP NAME', c.group && c.tg ? flTgName(c.sys, c.tg) : ''],
         ['TALKER', talkerText(c, s)], ['UNITS HEARD', c.srcs.length > 1 ? c.srcs.join(', ') : ''], ['WHERE', c.pos ? posText(c.pos, dispatchMe()) : ''], ['AUDIO', c.audioMs ? `${flDur(c.audioMs)} kept` : c.encrypted ? 'encrypted, not played' : 'none decoded'], ['RECORDED', r ? (r.audioMs ? `yes · ${r.audio}` : 'yes, no audio') : '']]), true)
       + sec('SECURITY AS SENT', kv([['STATE', secText(c) || (c.encrypted ? 'ENCRYPTED' : 'CLEAR')], ['ALGORITHM', c.algId >= 0 ? `${algName(c.algId)} · ALGID ${hex(c.algId, 2)}` : ''], ['KEY ID', hex(c.keyId, 4)],
-        ['MESSAGE INDICATOR', c.mi ? c.mi.toUpperCase() : ''], ['PRIVACY HEADER', c.pi ? c.pi.toUpperCase() : ''], ['READ FROM', c.secFrom ? SEC_FROM[c.secFrom] ?? c.secFrom : ''],
+        ['MESSAGE INDICATOR', c.mi ? c.mi.toUpperCase() : ''], ['DES BLOCK PAIR', c.algId === 0x81 && c.mi && c.mi.length >= 16 ? `${c.mi.substring(0, 8).toUpperCase()} · ${c.mi.substring(8, 16).toUpperCase()}` : ''],
+        ['PRIVACY HEADER', c.pi ? c.pi.toUpperCase() : ''], ['READ FROM', c.secFrom ? SEC_FROM[c.secFrom] ?? c.secFrom : ''],
         ['GRANTED ENCRYPTED', c.protectedHint && !c.encrypted ? 'grant said protected, not confirmed by encryption sync' : ''],
         ['LINK CONTROL', c.lcVerified ? 'confirmed by voice link control' : c.granted ? 'from grant only' : '']]), true)
       + sec('SYSTEM', kv([
