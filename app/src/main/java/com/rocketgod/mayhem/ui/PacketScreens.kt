@@ -140,6 +140,8 @@ internal fun PacketFrame(accent: Color, log: PacketLog, tag: String, title: Stri
                         paneWaterfall: Float = 110f,
                         /** A tap on the waterfall or a tune on the card goes here instead of the engine (HD Radio). */
                         retune: ((Long) -> Unit)? = null,
+                        /** What the card shows in place of the radio's center less [shift] (Dispatch: a frequency put in by hand). */
+                        shownHz: Long? = null,
                         /** The card's subtitle on its own row (Repeaters and CB Radio, as on the web). */
                         titleRow: Boolean = false,
                         /** The readout's caption in place of "n decoded" (Repeaters and CB Radio count transmissions). */
@@ -170,7 +172,7 @@ internal fun PacketFrame(accent: Color, log: PacketLog, tag: String, title: Stri
         share = true, noVisual = !waterfall && !(d.wide && widePane != null),
         slimVisual = slimWaterfall?.let { d.dp(it) },
         face = {
-            FreqCard(accent, tag = tag, title = title, freq = freq - shift, meter = (burstDb ?: level) / 40f,
+            FreqCard(accent, tag = tag, title = title, freq = shownHz ?: (freq - shift), meter = (burstDb ?: level) / 40f,
                 left = if (burstDb != null) "BURST +%.0f dB".format(burstDb) else "SIGNAL +%.0f dB".format(level),
                 right = right ?: if (snap.total > 0) "${snap.total} decoded" else "nothing decoded yet",
                 onTune = if (tunable) ({ f: Long -> tuneTo(f) }) else null,
@@ -242,11 +244,13 @@ fun PagerScreen(accent: Color) {
 @Composable
 private fun PagerSingleView(accent: Color) {
     val which by Apps.pager.which.collectAsState()
-    PacketFrame(accent, Apps.pagerLog, tag = "PAGER", title = "ONE CHANNEL", roomy = true, emptyKey = "pager", controls = {
+    // the radio sits pagerShift above the channel, clear of its spike: the card shows the channel, a tap tunes to it
+    val shift = Apps.pagerShift()
+    PacketFrame(accent, Apps.pagerLog, tag = "PAGER", title = "ONE CHANNEL", roomy = true, emptyKey = "pager", shift = shift, controls = {
         val all = PagerDecoder.Which.entries
         SegBar(all.map { it.label }, all.indexOf(which), accent) { Apps.pager.select(all[it]) }
         PresetTiles(accent, listOf(Preset("929.6125", "FLEX", 929_612_500L), Preset("929.6625", "FLEX", 929_662_500L),
-            Preset("931.9375", "POCSAG", 931_937_500L), Preset("466.175", "FLEX", 466_175_000L)))
+            Preset("931.9375", "POCSAG", 931_937_500L), Preset("466.175", "FLEX", 466_175_000L)), shift = shift)
     })
 }
 

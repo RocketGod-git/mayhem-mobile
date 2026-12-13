@@ -81,6 +81,8 @@ object AutoPick {
     private var dialHz = 0L
     private var bandLo = 0L
     private var bandHi = 0L
+    /** The pick is waiting for or looking at a station (it places the radio itself until it is done). */
+    fun picking(): Boolean = armed
     /** A band the next [arm] also looks across (the start-up pick on a narrow radio). */
     @Volatile private var pendingBand: Pair<Long, Long>? = null
 

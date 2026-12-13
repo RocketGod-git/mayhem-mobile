@@ -1,7 +1,9 @@
 package com.rocketgod.mayhem.core.hd
 
 import android.content.Context
+import com.rocketgod.mayhem.core.DialShift
 import com.rocketgod.mayhem.core.PacketLog
+import com.rocketgod.mayhem.core.Radio
 import com.rocketgod.mayhem.core.SdrEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -97,21 +99,35 @@ object HdApp {
         val f = dial ?: known?.hz ?: WINDOWS[0]
         proc.paused = false; SdrEngine.holdDemod = false
         SdrEngine.configure(SdrEngine.Mode.WFM, f, RATE, 24, 24, false, proc)
+        // the station HD opens on is heard clear of the radio's spike (AUTO, when it starts, places the radio its own way)
+        val lo = hdLo(f); SdrEngine.tuneLo(lo); SdrEngine.setOffset((f - SdrEngine.freqHz.value).toInt())
         _scan.value = Scan()
         if (dial == null && known == null) setAuto(true)
     }
 
-    /** Tune a station: the channel moves inside the span; the radio follows only when the sidebands would leave it. */
-    fun tune(hz: Long, recenter: Boolean = false) {
+    /** Where the radio sits for a station picked by hand: [DialShift.hdShift] above it, both sidebands still in the span
+     *  with margin (on the station itself when the rate has no room for that). */
+    private fun hdLo(f: Long): Long = DialShift.loFor(f, DialShift.hdShift(SdrEngine.rateHz.value), SdrEngine.FREQ_MIN_HZ, minOf(SdrEngine.FREQ_MAX_HZ, Radio.limits.maxHz))
+    /**
+     * Tune a station: the channel moves inside the span; the radio follows only when the sidebands would leave it. A
+     * station picked by hand ([byHand]) is heard clear of the radio's spike: when the radio moves, or the station would
+     * sit on the spike where it is, the radio goes [DialShift.hdShift] above it. AUTO places the radio as it always did.
+     */
+    fun tune(hz: Long, recenter: Boolean = false, byHand: Boolean = false) {
         val f = (hz.coerceIn(HdScanPlan.BAND_LO, HdScanPlan.BAND_HI) / 100_000.0).roundToLong() * 100_000
         val lo = SdrEngine.freqHz.value
-        if (recenter || abs(f - lo) > REACH) { SdrEngine.tuneLo(f); SdrEngine.setOffset(0) }
+        if (byHand) {
+            val nl = DialShift.hdHandLo(f, lo, SdrEngine.rateHz.value, REACH.toLong(), SdrEngine.FREQ_MIN_HZ, minOf(SdrEngine.FREQ_MAX_HZ, Radio.limits.maxHz))
+            if (nl != lo) SdrEngine.tuneLo(nl)
+            SdrEngine.setOffset((f - SdrEngine.freqHz.value).toInt())
+        }
+        else if (recenter || abs(f - lo) > REACH) { SdrEngine.tuneLo(f); SdrEngine.setOffset(0) }
         else SdrEngine.setOffset((f - lo).toInt())
     }
     /** The program whose audio plays: only it is decoded. */
     fun setProgram(n: Int) { proc.audio.select(n and 7) }
     /** A tune by hand stops AUTO. */
-    fun pick(hz: Long) { if (_scan.value.auto) setAuto(false); tune(hz) }
+    fun pick(hz: Long) { if (_scan.value.auto) setAuto(false); tune(hz, byHand = true) }
 
     fun setAuto(on: Boolean) {
         val was = _scan.value.auto
@@ -220,9 +236,9 @@ object HdApp {
     fun step(dir: Int) {
         val list = _stations.value.keys.sorted()
         val cur = tunedHz()
-        if (list.isEmpty()) { tune(cur + dir * 200_000L); return }
+        if (list.isEmpty()) { tune(cur + dir * 200_000L, byHand = true); return }
         val next = if (dir > 0) list.firstOrNull { it > cur + 50_000 } ?: list.first() else list.lastOrNull { it < cur - 50_000 } ?: list.last()
-        setAuto(false); tune(next)
+        setAuto(false); tune(next, byHand = true)
     }
 
     /** What one snapshot adds to the station's record (kept once the digital side has decoded). */

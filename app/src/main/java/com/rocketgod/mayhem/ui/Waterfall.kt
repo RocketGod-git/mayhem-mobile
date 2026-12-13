@@ -1007,7 +1007,7 @@ fun ReceiverScope(accent: Color, modifier: Modifier, rows: Int = 160, traceFrac:
     WaterfallView(spec, SdrEngine.SPEC_BINS, accent, modifier, rows = rows, traceFrac = traceFrac, centreMarker = offset != 0, channel = channel,
         labels = centredLabels(lo, rate),
         onPreviewFrac = { f -> Tuning.previewHz = f?.let { target(it).first } },
-        onSlide = { SdrEngine.slideSpan(it) }, onRecentre = { SdrEngine.recentre() },
+        onSlide = { SdrEngine.slideSpan(it) }, onRecentre = { SdrEngine.recenterView() },
         onSpanStep = { dir -> SdrEngine.stepSpan(dir, if (wide) 20_000_000 else 10_000_000) },
         canSpanStep = { dir -> SdrEngine.stepSpan(dir, if (wide) 20_000_000 else 10_000_000, dry = true) },
         wholeRange = wholeRange,

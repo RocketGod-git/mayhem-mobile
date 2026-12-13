@@ -85,6 +85,8 @@ object Bookmarks {
         b.gains?.let { g -> SdrEngine.applyGains(g[0], g[1], g[2] == 1, g[3] == 1) }
         if (app == MayhemApp.HAM && b.ham != null) { hamRecall?.invoke(b); return }
         b.squelch?.let { SdrEngine.setSquelch(it) }
+        // Dispatch hears a saved frequency beside the radio's center, clear of its spike, and holds there
+        if (app == MayhemApp.FLEET) { Dispatch.dialTo(b.hz); return }
         go(b)
     }
 

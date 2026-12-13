@@ -238,7 +238,8 @@ object Ham {
         }
         var s = _state.value.copy(channel = hz)
         val off = hz - s.lo
-        if (abs(off) > span() / 2 - GUARD || abs(off) < 15_000) {
+        // the LO moves when the channel would leave the span, or would take in the LO's spike with its filter
+        if (abs(off) > span() / 2 - GUARD || com.rocketgod.mayhem.core.DialShift.onSpike(hz, s.lo, s.width.toLong())) {
             s = s.copy(lo = maxOf(SdrEngine.FREQ_MIN_HZ, hz + LO_OFFSET))
             SdrEngine.tune(s.lo)
         }

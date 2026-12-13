@@ -144,9 +144,13 @@ object Apps {
             com.rocketgod.mayhem.core.pager.PagerEngine.start()
         } else {
             com.rocketgod.mayhem.core.pager.PagerEngine.stop()
-            SdrEngine.configure(SdrEngine.Mode.NFM, 929_612_500L, r, 32, 32, false, pager)
+            // one channel: the radio sits pagerShift above it, clear of its spike, as AIS and APRS do
+            val s = pagerShift()
+            SdrEngine.configure(SdrEngine.Mode.NFM, 929_612_500L + s, r, 32, 32, false, pager); SdrEngine.setOffset(-s.toInt())
         }
     }
+    /** One-channel Pagers: how far above the channel the radio sits (the dial shift, bounded by the pager's span). */
+    fun pagerShift(): Long = DialShift.shift(SdrEngine.IQ_RATE, DialShift.bw(SdrEngine.Mode.NFM))
     /** AIS and APRS: how far above the channel the radio sits, clear of the DC spike at the center of the span. */
     const val NARROW_SHIFT = 250_000L
     /** A HackRF reads a 20 MHz LTE carrier at this rate (the Cell decoder resamples it to 30.72 MS/s). */
@@ -664,6 +668,8 @@ object Apps {
         SdrEngine.watchSignals = app != MayhemApp.LOOKING_GLASS && app != MayhemApp.SEARCH
         SdrEngine.deepQueue = app == MayhemApp.LORA
         SdrEngine.sameOn = app == MayhemApp.AUDIO
+        // a frequency dialed by hand in Audio is heard off the radio's spike
+        SdrEngine.dialShiftOn = app == MayhemApp.AUDIO
         // MDC-1200 and FleetSync IDs ride the same NFM discriminator, read for Prowl and the Audio app
         SdrEngine.idsOn = app == MayhemApp.AUDIO || app == MayhemApp.PROWL
         cameFrom = _current.value
@@ -677,10 +683,11 @@ object Apps {
             MayhemApp.DEVICES -> com.rocketgod.mayhem.core.r433.Devices.open()
             // already listening (from the launcher, or back from Settings): carry on exactly where it is
             MayhemApp.AUDIO -> when {
-                SdrEngine.listening() -> {}
+                // (a channel the launcher left on the radio's spike goes beside it)
+                SdrEngine.listening() -> if (!AutoPick.picking()) SdrEngine.unSpike()
                 SdrEngine.plain() -> SdrEngine.setMode(SdrEngine.radioMode, silent = true)
                 // another app had the radio (ADS-B, AIS...): back on the dial, and onto the strongest station in view
-                else -> { SdrEngine.configure(SdrEngine.radioMode, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null); AutoPick.armBand() }
+                else -> { SdrEngine.configure(SdrEngine.radioMode, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null); SdrEngine.placeDial(); AutoPick.armBand() }
             }
             MayhemApp.HD -> com.rocketgod.mayhem.core.hd.HdApp.start()
             MayhemApp.UAT -> SdrEngine.configure(SdrEngine.Mode.NONE, 978_000_000L, 2_000_000, 32, 32, true, uat)
@@ -828,6 +835,7 @@ object Apps {
         SdrEngine.deepQueue = false
         SdrEngine.sameOn = true
         SdrEngine.idsOn = true
+        SdrEngine.dialShiftOn = false
         _current.value = null
         _sweep.value = null
         // Back from an app that moved the radio (ADS-B, AIS...): the launcher listens again, and lands on the
@@ -845,8 +853,10 @@ object Apps {
         SdrEngine.deepQueue = false
         SdrEngine.sameOn = true
         SdrEngine.idsOn = true
+        SdrEngine.dialShiftOn = true
         _current.value = MayhemApp.AUDIO
         SdrEngine.configure(mode, freqHz, SdrEngine.RX_RATE, 24, 24, false, null)
+        SdrEngine.placeDial()
         SdrEngine.setDial(freqHz, mode)
     }
 }

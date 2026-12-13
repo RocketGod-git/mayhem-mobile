@@ -77,6 +77,7 @@ import { REC_KEY, crc32, recCsv, recFileNames, recFloat, recHeader, recNoAudio, 
 import { RecFull, recRows, recSave, recWav, recWavBlob, recWipe } from './dispatch-rec.js';
 import { AtlasLoader, KIND_LABEL as AGENCY_KIND, KIND_TEXT as AGENCY_KIND_TEXT, agencyKey, atlasCredits, confident as agencyConfident, modeOfProto, type Atlas, type AtlasHit, type AtlasMatch, type Airport as AtlasAirport } from './atlas.js';
 import { clampPpm, measurePlan, ppmAfter, PPM_MAX } from './dsp/ppm.js';
+import { dialLo, dialLoFor, fleetShift, followCenter, handLo, hdHandLo, hdShift, lockWindow, onSpike } from './dial-shift.js';
 import type { FleetSnap, CallRow as FleetCall, Lock as DispatchLock, TgPrefs, UnitReport as FleetUnitReport, SystemRow as FleetSystem, SiteRow as FleetSite, CarrierRow as FleetCarrier, GrantRow as FleetGrant } from './dsp/fleet/fleet.js';
 import { tea1InitKeyRegister } from './tea1.js';
 import { TEA1_SIEVE_NAME, tea1Best, type Tea1Found, type Tea1Slot } from './tea1crack.js';
@@ -429,12 +430,16 @@ function setDial(hz: number): void {
  * never becomes the frequency the next app opens on. That was the "random" frequency on switching apps.
  */
 let silentTune = false;
+/** Set while Dispatch tunes to a frequency put in by hand, so tune() keeps it on the readout. */
+let fleetDialing = false;
 function tune(hz: number, hold = false): void {
   if (state.app === 'ham') { hamTune(hz); return; }
   if (state.app === 'js8') { js8Tune(hz); return; }
-  if (state.app === 'hd') { if (hdUi.auto) hdSetAuto(false); hdTune(hz); return; }
+  if (state.app === 'hd') { if (hdUi.auto) hdSetAuto(false); hdTune(hz, false, true); return; }
   // a frequency picked by hand in Cell (keypad, dial, waterfall) stays there: AUTO or a band chip scans again
   if (state.app === 'cell' && !cellUi.tuning) { cellManual(Math.round(hz)); return; }
+  // Dispatch shows a frequency put in by hand only while the radio is where that put it; any other move drops it
+  if (state.app === 'fleet' && !fleetDialing) fleetUi.dial = 0;
   state.freq = Math.min(6_000_000_000, Math.max(tunesInSpan() ? listenFloor(VIEW_GUARD) : LO_FLOOR_HZ, Math.round(hz)));
   // HAM+ measures every channel against the radio's center: it moves with it
   if (state.app === 'hamplus') { hpSend({ cmd: 'spurs', step: hpOwnSpurStep() }); hpSend({ cmd: 'center', hz: state.freq }); }
@@ -456,7 +461,12 @@ function tune(hz: number, hold = false): void {
   if (tunesInSpan()) {
     // the channel moves inside the view; only when it leaves the view does the radio follow it
     const prevLo = state.viewLo;
-    if (Math.abs(state.freq - state.viewLo) > state.rate / 2 - VIEW_GUARD) state.viewLo = Math.max(LO_FLOOR_HZ, state.freq + (state.app === 'ais' || state.app === 'aprs' ? NARROW_SHIFT : 0));
+    // a frequency dialed by hand is heard clear of the radio's own spike: when the radio has to move, or the channel
+    // would sit on the spike where it is, the radio goes DIAL_SHIFT above it (the start-up pick and SCAN are left as
+    // they always were)
+    const byHand = dialShifts() && !silentTune && !state.scanning;
+    if (byHand) state.viewLo = handLo(state.freq, state.viewLo, state.rate, CHANNEL_BW[state.mode], VIEW_GUARD, LO_FLOOR_HZ, loMaxHz());
+    else if (Math.abs(state.freq - state.viewLo) > state.rate / 2 - VIEW_GUARD) state.viewLo = Math.max(LO_FLOOR_HZ, state.freq + (state.app === 'ais' || state.app === 'aprs' ? NARROW_SHIFT : 0));
     // When the LO does move, slide the waterfall history by the same amount so the spectrum that was already
     // painted stays under its true frequency. Only the genuinely new sliver at the leading edge comes up black,
     // instead of the whole picture restarting empty from the top when you step to a station outside the window.
@@ -476,7 +486,7 @@ const LO_FLOOR_HZ = 1_000_000;
 const LISTEN_MIN_HZ = 10_000;
 const listenFloor = (guard: number) => Math.max(LISTEN_MIN_HZ, LO_FLOOR_HZ - (state.rate / 2 - guard));
 /** The frequency being listened to, wherever you are: HAM keeps its own dial while the radio's LO sits elsewhere. */
-const tunedHz = () => state.app === 'ham' ? state.ham.freq : state.freq;
+const tunedHz = () => state.app === 'ham' ? state.ham.freq : state.app === 'fleet' ? fleetShownHz() : state.freq;
 /** The favorite matching what is tuned now, if there is one. */
 function favIndex(): number {
   const hz = tunedHz();
@@ -534,7 +544,7 @@ function channelOff(): boolean {
 function previewFreq(hz: number | null): void {
   const r = q('.readout'); if (!r) return;
   r.classList.toggle('preview', hz !== null);
-  setFreqDisplay(hz ?? state.freq);
+  setFreqDisplay(hz ?? (state.app === 'fleet' ? fleetShownHz() : state.freq));
 }
 function setSquelch(db: number): void {
   state.squelch = db;
@@ -582,7 +592,7 @@ function openBookmark(b: Bookmark): void {
     return;
   }
   if (typeof b.squelch === 'number') setSquelch(b.squelch);
-  setMode(b.mode); tune(b.hz);
+  setMode(b.mode); handTune(b.hz); manualTuneHold();
 }
 /** Scan: hop through the bookmarks, pausing on any channel where the squelch is open (Mayhem's Scanner app, on your list). */
 function setScanning(on: boolean): void {
@@ -1123,6 +1133,14 @@ const radioCan = (hz: number) => !radio || canSample(radio.limits, hz);
 /** Put the radio NARROW_SHIFT above the channel, as Mayhem keeps its channels off the DC spike; the engine mixes the
  *  channel back down through the offset. */
 function narrowShift(): void { state.viewLo = state.freq + NARROW_SHIFT; if (radio) radio.targetFreqHz = state.viewLo; sendOffset(); }
+/** The top of what the radio tunes (a HackRF's reach while none is attached). */
+const loMaxHz = () => Math.min(6_000_000_000, radio?.limits.maxHz ?? 6_000_000_000);
+/** The receivers where a frequency dialed by hand is heard off the radio's spike: Audio and one-channel Pagers. */
+const dialShifts = () => state.app === 'audio' || (state.app === 'pager' && !state.pagerMulti);
+/** Where the radio sits for a channel dialed by hand at `hz`: DIAL_SHIFT above it, bounded by the span. */
+const dialLoHere = (hz: number) => dialLo(hz, state.rate, CHANNEL_BW[state.mode], LO_FLOOR_HZ, loMaxHz());
+/** Put the radio beside the dialed channel, off its spike; the engine mixes the channel back down through the offset. */
+function dialPlace(): void { state.viewLo = dialLoHere(state.freq); if (radio) radio.targetFreqHz = state.viewLo; sendOffset(); }
 function open(app: AppId | null): void {
   if ((app as string) === 'subghz' || (app as string) === 'tpms') app = 'devices';      // Sub-GHz and TPMS are part of Devices now
   if (hiddenApp(app)) app = null;                         // an app this radio hides (TX and Troll on an RTL-SDR) opens Home instead
@@ -1164,6 +1182,8 @@ function open(app: AppId | null): void {
         if (known) f = known; else { audioPick = true; pick.viewed = false; pickArm(); }
       }
       configure(state.radioMode, f, RX_RATE, 24, 24, false, 'none');
+      // the dial Audio opens on (a favorite, the shared dial, another app's hand-off) is heard clear of the spike
+      dialPlace();
       break;
     }
     case 'hd': hdOpen(); break;
@@ -1177,7 +1197,7 @@ function open(app: AppId | null): void {
       // MULTI where the radio can take 3.84 Msps: the whole US pager band (929.0-932.0 MHz) from its middle,
       // instead of half of it at 2 Msps
       if (state.pagerMulti) { if (radioCan(3_840_000)) configure('NONE', 930_500_000, 3_840_000, 32, 40, true, 'pagerhunt'); else if (radioCan(3_200_000)) configure('NONE', 930_200_000, 3_200_000, 32, 40, true, 'pagerhunt'); else configure('NONE', 929_612_500, 2e6, 32, 40, true, 'pagerhunt'); }
-      else { configure('NFM', 929_612_500, 2e6, 32, 32, false, 'pager'); worker?.postMessage({ type: 'pager', which: state.pager }); }
+      else { configure('NFM', 929_612_500, 2e6, 32, 32, false, 'pager'); dialPlace(); worker?.postMessage({ type: 'pager', which: state.pager }); }
       break;
     // Meters: as wide as the radio goes (19.2 Msps on a HackRF hears 118 hopping channels and about six times the
     // meters of Mayhem's 4.19 Msps ERT span), else Mayhem's ERT rate, else 2 Msps; centered where the ERT meters sit
@@ -1853,14 +1873,14 @@ function setFreqDisplay(hz: number): void {
 /** Nudge one digit of the tuned frequency; flashes the digit in the direction it moved. */
 function nudgeDigit(el: HTMLElement, dir: 1 | -1): void {
   const w = Number(el.dataset.w); if (!w) return;
-  tune(state.freq + dir * w); manualTuneHold();   // nudging a digit is manual tuning: hold there instead of scanning away
+  handTune((state.app === 'fleet' ? fleetShownHz() : state.freq) + dir * w); manualTuneHold();   // nudging a digit is manual tuning: hold there instead of scanning away
   el.classList.remove('up', 'down'); void el.offsetWidth; el.classList.add(dir > 0 ? 'up' : 'down');
 }
 /** Key a frequency in on the app's keypad (the same one Spectrum's tiles and the Android app use): a unit key enters
  *  it in that unit, Enter in MHz (or Hz when it was typed out in full). A digit typed on a keyboard opens it with that
  *  digit already in. */
 function freqEntry(seed = ''): void {
-  openKeypad({ label: 'FREQUENCY', units: FREQ_UNITS, auto: freqAuto, seed, hint: `${+(tunedHz() / 1e6).toFixed(6)} MHz`, onEnter: hz => { tune(Math.round(hz)); manualTuneHold(); } });
+  openKeypad({ label: 'FREQUENCY', units: FREQ_UNITS, auto: freqAuto, seed, hint: `${+(tunedHz() / 1e6).toFixed(6)} MHz`, onEnter: hz => { handTune(Math.round(hz)); manualTuneHold(); } });
 }
 /** A frequency keyed in by hand should stay put. Dispatch (fleet) scans its bands on its own, so a hand-entered
  *  frequency would be scanned away in half a second (issue #2: 422.100 snapped back to 380); pause the scan so the
@@ -2394,7 +2414,7 @@ function tunableScope(id: string, rows: number, spectrumHeight?: number): Scope 
       if (state.app === 'pager' && state.pagerMulti) { worker?.postMessage({ type: 'hunt', cmd: 'pick', hz: hzAt(f) }); wakeAudio(); return; }
       // Prowl: a tap holds the hunt on what is under it
       if (state.app === 'prowl') { prowlHoldAt(target(f).hz); wakeAudio(); return; }
-      const t = target(f); if (t.s) fitSignal(t.s); tune(t.hz, true); wakeAudio();
+      const t = target(f); if (t.s) fitSignal(t.s); handTune(t.hz, true); manualTuneHold(); wakeAudio();
     },
     onPreview: f => previewFreq(f === null ? null : target(f).hz),
     labelAt: (f, zoom = 1) => ((spanCenter() + (f - 0.5) * state.rate) / 1e6).toFixed(zoom >= 8 ? 5 : zoom >= 2 ? 4 : 3),
@@ -2412,17 +2432,19 @@ function tunableScope(id: string, rows: number, spectrumHeight?: number): Scope 
     },
   });
 }
-/** ⌖: bring the view back to the tuned channel (HAM parks the LO its usual 250 kHz above it, the receiver centers on it). */
+/** ⌖: bring the view back to the tuned channel (HAM parks the LO its usual 250 kHz above it, Audio, Pagers and HD put it
+ *  DIAL_SHIFT above, clear of the spike). */
 function recentreView(): void {
   if (state.app === 'ham') {
     const h = state.ham; if (h.tab === 'monitor') { monitorOpen(); return; }
     const lo = hamLoFor(h.freq), d = lo - state.hamLo; if (!d) return;
     scope?.shiftSpan(d / state.rate); state.hamLo = lo; if (radio) radio.targetFreqHz = lo;
     hamSend(); refreshReadout(); refreshHamUi();
-  } else if (state.app === 'audio') {
-    const d = state.freq - state.viewLo; if (!d) return;
-    scope?.shiftSpan(d / state.rate); state.viewLo = state.freq; if (radio) radio.targetFreqHz = state.viewLo;
+  } else if (dialShifts() || state.app === 'hd') {
+    const lo = state.app === 'hd' ? hdLoFor(state.freq) : dialLoHere(state.freq), d = lo - state.viewLo; if (!d) return;
+    scope?.shiftSpan(d / state.rate); state.viewLo = lo; if (radio) radio.targetFreqHz = state.viewLo;
     sendOffset(); refreshReadout(); refreshChannel();
+    if (state.app === 'hd') refreshHd(true);
   }
   settleSpanBar();
 }
@@ -2779,7 +2801,8 @@ function hamTune(hz: number): void {
   }
   h.freq = hz; state.freq = hz; setDial(hz);
   const off = hz - state.hamLo;
-  if (Math.abs(off) > state.rate / 2 - HAM_GUARD || Math.abs(off) < 15_000) { state.hamLo = hamLoFor(hz); if (radio) radio.targetFreqHz = state.hamLo; }
+  // the LO moves when the channel would leave the span, or would take in the LO's spike with its filter
+  if (Math.abs(off) > state.rate / 2 - HAM_GUARD || onSpike(hz, state.hamLo, hamWidth())) { state.hamLo = hamLoFor(hz); if (radio) radio.targetFreqHz = state.hamLo; }
   hamSend(); refreshReadout(); refreshHamUi();
 }
 function hamSetMode(m: HamMode): void {
@@ -6644,6 +6667,8 @@ const fleetUi = {
   /** A wide screen's tabs region: its height when dragged (0 = as tall as the waterfall) and whether it fills the column. */
   botH: (() => { try { return Number(localStorage.getItem('mm.fl.both')) || 0; } catch { return 0; } })(), botFull: false, following: null as { key: string; hz: number; home: number; until: number; quietAt: number } | null,
   lock: loadDispatchLock(), force: loadFleetForce() as { hz: number; proto: string } | null, vu: { key: '', db: -90 },
+  /** A frequency put in by hand (0: none): the radio sits fleetShift above it, off its spike, and the readout shows it. */
+  dial: 0,
   ...loadFleetKeys(),
   /** Captured encrypted TETRA slots ready for the manual TEA1 key sieve, and the live sieve run. */
   tea1Ready: null as Tea1Slot[] | null,
@@ -7010,8 +7035,20 @@ function dispatchTuneLock(): void {
   if (s && l.hz > s.spanLo + 20_000 && l.hz < s.spanHi - 20_000) return;
   const half = fleetRate() * 0.4, w = fleetUi.windows.map((x, i) => ({ i, d: Math.abs(x.hz - l.hz) })).filter(x => x.d < half).sort((a, b) => a.d - b.d)[0];
   if (fleetUi.following) fleetUi.following = null;
-  if (w) { fleetUi.idx = w.i; tune(fleetUi.windows[w.i].hz); } else tune(Math.round(l.hz));
+  const win = w ? lockWindow(l.hz, fleetUi.windows[w.i].hz) : null;
+  if (w && win !== null) { fleetUi.idx = w.i; tune(win); } else fleetDial(Math.round(l.hz));
 }
+/** Dispatch on one frequency put in by hand (a digit, the keypad, a tap, the lock's control channel): the radio goes
+ *  fleetShift above it, clear of the spike, and the readout shows the frequency itself. */
+function fleetDial(hz: number): void {
+  fleetDialing = true;
+  try { tune(dialLoFor(hz, fleetShift(state.rate), LO_FLOOR_HZ, loMaxHz())); } finally { fleetDialing = false; }
+  fleetUi.dial = hz; refreshReadout();
+}
+/** The frequency Dispatch shows: the pinned one, one put in by hand, else the span's center. */
+const fleetShownHz = () => fleetUi.force?.hz ?? (fleetUi.dial || state.freq);
+/** A frequency dialed by hand from the card or the waterfall: Dispatch dials it off the spike, everything else tunes. */
+function handTune(hz: number, hold = false): void { if (state.app === 'fleet') fleetDial(Math.round(hz)); else tune(hz, hold); }
 /** A lock for a system (and a site), named the way its card names it, with its control channel to come back to. */
 function dispatchLockFor(sysKey: string, siteLabel = ''): DispatchLock | null {
   const x = fleetUi.snap?.systems.find(y => y.key === sysKey); if (!x) return null;
@@ -7109,7 +7146,7 @@ function saveFleetKeys(): void {
 }
 function fleetWindows(): { band: string; hz: number }[] {
   // one frequency pinned to one protocol: that is the only window, so the scan holds there
-  if (fleetUi.force) return [{ band: 'FORCE', hz: fleetUi.force.hz }];
+  if (fleetUi.force) return [{ band: 'FORCE', hz: dialLoFor(fleetUi.force.hz, fleetShift(fleetRate()), LO_FLOOR_HZ, loMaxHz()) }];
   const rate = fleetRate(), use = rate * 0.8, out: { band: string; hz: number }[] = [];
   for (const [id, , lo, hi] of fleetBandList()) {
     if (fleetUi.band !== 'AUTO' && !fleetPicked().includes(id)) continue;
@@ -7925,7 +7962,7 @@ function dispatchFollow(s: FleetSnap, now: number): void {
   if (!s.follow || !fleetUi.audioOn) return;
   const span = s.spanHi - s.spanLo, home = s.centerHz;
   const cc = s.carriers.find(c => c.role === 'control' && c.hz > s.spanLo && c.hz < s.spanHi && (!fleetUi.lock || c.sys === fleetUi.lock.sys));
-  const center = cc && Math.abs(s.follow.hz - cc.hz) < span * 0.8 ? Math.round((s.follow.hz + cc.hz) / 2) : Math.round(s.follow.hz + span * 0.2);
+  const center = followCenter(s.follow.hz, cc ? cc.hz : null, span, fleetShift(state.rate));
   // the radio stays with the call's channel while anything is on the air there and through its quiet hang, with ten
   // minutes as a last resort
   fleetUi.following = { key: s.follow.key, hz: s.follow.hz, home, until: now + 600_000, quietAt: 0 };
@@ -8428,6 +8465,8 @@ function hdOpen(): void {
   const dial = state.dial >= HD_BAND_LO && state.dial <= HD_BAND_HI ? state.dial : 0;
   const f = dial || known?.hz || HD_WINDOWS[0];
   configure('WFM', f, HD_RATE, 24, 24, false, 'hd');
+  // the station HD opens on is heard clear of the radio's spike (AUTO, when it starts, places the radio its own way)
+  state.viewLo = hdLoFor(state.freq); if (radio) radio.targetFreqHz = state.viewLo; sendOffset();
   worker?.postMessage({ type: 'hdLook', on: false });
   hdSetProg(hdUi.prog, true);
   requestGeo();
@@ -8473,12 +8512,20 @@ function hdAudioText(m: HdSnapMsg | null, n: number): [string, '' | 'ok' | 'ambe
   if (n === 0) return [`ANALOG · ${wait}`, 'amber'];
   return [wait === 'WAITING' ? `SILENT · ${hdNoAudioWhy(m?.station, n)}` : `SILENT · ${wait}`, 'amber'];
 }
-/** Tune a station: the channel moves inside the span; the radio follows only when the sidebands would leave it. */
-function hdTune(hz: number, recenter = false): void {
+/** Where the radio sits for a station picked by hand: hdShift above it, both sidebands still in the span with margin
+ *  (on the station itself when the rate has no room for that). */
+const hdLoFor = (hz: number) => dialLoFor(hz, hdShift(state.rate), LO_FLOOR_HZ, loMaxHz());
+/**
+ * Tune a station: the channel moves inside the span; the radio follows only when the sidebands would leave it. A
+ * station picked by hand (`byHand`) is heard clear of the radio's spike: when the radio moves, or the station would sit
+ * on the spike where it is, the radio goes hdShift above it. AUTO's looks and visits place the radio as they always did.
+ */
+function hdTune(hz: number, recenter = false, byHand = false): void {
   state.freq = Math.round(Math.min(HD_BAND_HI, Math.max(HD_BAND_LO, hz)) / 100_000) * 100_000;
   const prev = state.viewLo;
-  if (recenter || Math.abs(state.freq - state.viewLo) > HD_REACH) {
-    state.viewLo = state.freq;
+  const lo = byHand ? hdHandLo(state.freq, state.viewLo, state.rate, HD_REACH, LO_FLOOR_HZ, loMaxHz()) : recenter || Math.abs(state.freq - state.viewLo) > HD_REACH ? state.freq : prev;
+  if (lo !== prev || recenter) {
+    state.viewLo = lo;
     if (state.viewLo !== prev) scope?.shiftSpan((state.viewLo - prev) / state.rate);
     if (radio) radio.targetFreqHz = state.viewLo;
   }
@@ -8591,9 +8638,9 @@ function hdNextCandidate(): void {
 /** Step to the next or previous station already heard. */
 function hdStep(dir: 1 | -1): void {
   const list = [...hdUi.stations.keys()].sort((a, b) => a - b);
-  if (!list.length) { hdTune(state.freq + dir * 200_000); return; }
+  if (!list.length) { hdTune(state.freq + dir * 200_000, false, true); return; }
   const next = dir > 0 ? list.find(h => h > state.freq + 50_000) ?? list[0] : [...list].reverse().find(h => h < state.freq - 50_000) ?? list[list.length - 1];
-  hdSetAuto(false); hdTune(next);
+  hdSetAuto(false); hdTune(next, false, true);
 }
 
 /** What one snapshot adds to the station's record (kept once the digital side has decoded). */
@@ -8706,7 +8753,7 @@ function renderHd(view: HTMLElement): void {
   $('hd-export').onclick = hdExport;
   const pick = (e: Event) => {
     const t = e.target as HTMLElement;
-    const tuneEl = t.closest<HTMLElement>('[data-hdtune]'); if (tuneEl) { hdSetAuto(false); hdTune(Number(tuneEl.dataset.hdtune)); if (!HD_WIDE.matches) hdUi.view = 'now'; else hdUi.left = 'now'; refreshHd(true); return; }
+    const tuneEl = t.closest<HTMLElement>('[data-hdtune]'); if (tuneEl) { hdSetAuto(false); hdTune(Number(tuneEl.dataset.hdtune), false, true); if (!HD_WIDE.matches) hdUi.view = 'now'; else hdUi.left = 'now'; refreshHd(true); return; }
     if (t.closest('[data-hdsurround]')) { hdSetSurround(!hdUi.surround); refreshHd(true); return; }
     const prog = t.closest<HTMLElement>('[data-hdprog]'); if (prog) { hdSetProg(Number(prog.dataset.hdprog)); refreshHd(true); return; }
     const save = t.closest<HTMLElement>('[data-hdsave]'); if (save) { const o = hdUi.objects.find(x => x.key === save.dataset.hdsave); if (o) hdSaveObject(o); return; }
@@ -8720,7 +8767,7 @@ function renderHd(view: HTMLElement): void {
   const release = () => { if (!hdUi.hold) return; setTimeout(() => { hdUi.hold = false; refreshHd(true); }, 0); };
   for (const id of ['hd-hero', 'hd-stations', 'hd-data', 'hd-detail']) { const el = q<HTMLElement>(`#${id}`); if (el) { el.onclick = pick; el.onpointerdown = hold; } }
   if (!hdUi.wired) { hdUi.wired = true; window.addEventListener('pointerup', release); window.addEventListener('pointercancel', release); }
-  geo = new GeoMap($('hd-map'), { home: state.home, start: mapStart(state.home), onPick: id => { if (id.startsWith('st:')) { hdSetAuto(false); hdTune(Number(id.slice(3))); } }, log });
+  geo = new GeoMap($('hd-map'), { home: state.home, start: mapStart(state.home), onPick: id => { if (id.startsWith('st:')) { hdSetAuto(false); hdTune(Number(id.slice(3)), false, true); } }, log });
   hdUi.mapKey = ''; hdUi.fitted = '';
   clearInterval(hdUi.timer);
   hdUi.timer = window.setInterval(() => { if (state.app !== 'hd') { clearInterval(hdUi.timer); clearTimeout(hdUi.scanTimer); return; } refreshHd(); }, 500);
@@ -12385,7 +12432,7 @@ function wireCommon(view: HTMLElement): void {
 }
 
 function refreshReadout(): void {
-  setFreqDisplay(state.freq);
+  setFreqDisplay(state.app === 'fleet' ? fleetShownHz() : state.freq);
   if (state.app === 'audio') { setFace(state.mode, audioTitle()); drawNfmId(); }
   scope?.setLabels(centredLabels(spanCenter(), state.rate));
   refreshSpanBar();
@@ -13444,7 +13491,7 @@ async function connect(dev?: USBDevice): Promise<void> {
         if (newBoard && state.app === 'lora') loraRecall();
       },
     });
-    r.targetFreqHz = state.freq; r.targetRateHz = state.rate; r.setGain(state.lna, state.vga, state.amp);
+    r.targetFreqHz = spanCenter(); r.targetRateHz = state.rate; r.setGain(state.lna, state.vga, state.amp);
     r.ppm = savedPpm(d, false);
     state.biast = false;   // antenna power is off at every connect; keep the UI honest
     radio = r; radioDev = d;
@@ -13488,7 +13535,7 @@ async function connectRtl(d: USBDevice, events: { onIq: (b: Int8Array) => void; 
       if (newBoard && state.app === 'lora') loraRecall();
     },
   });
-  r.targetFreqHz = state.freq;
+  r.targetFreqHz = spanCenter();
   r.targetRateHz = nearestRate(r.limits, state.rate);
   r.setGain(state.lna, state.vga, state.amp);
   r.ppm = savedPpm(d, true);
@@ -13653,7 +13700,7 @@ function bindDesktop(): void {
     if (e.key === 'ArrowUp' || e.key === '+' || e.key === '=') { nudgeDigit(d, 1); e.preventDefault(); }
     else if (e.key === 'ArrowDown' || e.key === '-' || e.key === '_') { nudgeDigit(d, -1); e.preventDefault(); }
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { const ds = qa<HTMLElement>('#freq .fd'); const i = ds.indexOf(d); const n = ds[i + (e.key === 'ArrowLeft' ? -1 : 1)]; if (n) n.focus(); e.preventDefault(); }
-    else if (/^[0-9]$/.test(e.key)) { const w = Number(d.dataset.w); const cur = Math.floor(state.freq / w) % 10; tune(state.freq + (Number(e.key) - cur) * w); const ds = qa<HTMLElement>('#freq .fd'); ds[ds.indexOf(d) + 1]?.focus(); e.preventDefault(); }
+    else if (/^[0-9]$/.test(e.key)) { const w = Number(d.dataset.w), base = state.app === 'fleet' ? fleetShownHz() : state.freq, cur = Math.floor(base / w) % 10; handTune(base + (Number(e.key) - cur) * w); manualTuneHold(); const ds = qa<HTMLElement>('#freq .fd'); ds[ds.indexOf(d) + 1]?.focus(); e.preventDefault(); }
   });
   // mouse wheel over a digit steps that digit; over any scope it tunes in the current step (ctrl+wheel changes the step)
   window.addEventListener('wheel', (e) => {

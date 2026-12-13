@@ -465,7 +465,10 @@ fun FleetScreen(accent: Color) {
     }
 
     val onAirNow = s?.calls.orEmpty().filter { it.onAir && it.kind == "call" && !it.outside }
+    // a frequency put in by hand (digits, keypad, a tap): the radio goes beside it, clear of its spike, the card shows it
+    val dialed by Dispatch.dial.collectAsState()
     PacketFrame(accent, Apps.fleetLog, tag = "DISPATCH", title = "TRUNKED DISPATCH · CALLS", roomy = true, waterfall = wf,
+        retune = { Dispatch.dialTo(it) }, shownHz = dialed.takeIf { it != 0L },
         widePane = { m -> fleetMap(m) }, paneWaterfall = flBottom,
         onWaterfall = { Apps.setWaterfall(MayhemApp.FLEET, !wf) },
         lamp = {

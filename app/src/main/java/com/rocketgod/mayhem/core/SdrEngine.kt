@@ -820,10 +820,34 @@ object SdrEngine {
         val f = hz.coerceIn(if (channelInSpan()) listenFloor(VIEW_GUARD) else FREQ_MIN_HZ, FREQ_MAX_HZ)
         if (!channelInSpan()) { tuneLo(f); if (!silent && plain() && _mode.value == Mode.NONE) radioFreqHz = f; return }
         val lo = _freqHz.value
-        if (kotlin.math.abs(f - lo) > _rateHz.value / 2 - VIEW_GUARD) { tuneLo(f); _offsetHz.value = (f - _freqHz.value).toInt() }
+        // a frequency dialed by hand in Audio is heard clear of the radio's own spike: when the radio has to move, or
+        // the channel would sit on the spike where it is, the radio goes DialShift.SHIFT above it (the start-up pick
+        // and SCAN are left as they always were)
+        if (dialShiftOn && !silent && !Scanner.active.value) {
+            val nl = DialShift.handLo(f, lo, _rateHz.value, DialShift.bw(_mode.value), VIEW_GUARD, FREQ_MIN_HZ, loMaxHz())
+            if (nl != lo) tuneLo(nl)
+            _offsetHz.value = (f - _freqHz.value).toInt()
+            if (nl != lo) logDial()
+        }
+        else if (kotlin.math.abs(f - lo) > _rateHz.value / 2 - VIEW_GUARD) { tuneLo(f); _offsetHz.value = (f - _freqHz.value).toInt() }
         else _offsetHz.value = (f - lo).toInt()
         if (!silent) setDial(f, _mode.value)
     }
+
+    /** Audio is open: a frequency dialed by hand there is heard [DialShift.SHIFT] off the radio's spike (set by [Apps.open]). */
+    @Volatile var dialShiftOn = false
+    /** The top of what the radio tunes. */
+    private fun loMaxHz(): Long = minOf(FREQ_MAX_HZ, Radio.limits.maxHz)
+    /** [placeDial], only when the tuned channel sits on the radio's spike now. */
+    fun unSpike() { if (channelInSpan() && DialShift.onSpike(channelHz(), _freqHz.value, DialShift.bw(_mode.value))) placeDial() }
+    /** Put the radio beside the tuned channel, clear of its spike, the channel staying where it was dialed. */
+    fun placeDial() {
+        val ch = channelHz()
+        tuneLo(DialShift.lo(ch, _rateHz.value, DialShift.bw(_mode.value), FREQ_MIN_HZ, loMaxHz()))
+        _offsetHz.value = (ch - _freqHz.value).toInt()
+        logDial()
+    }
+    private fun logDial() = Diag.log("dial %.4f MHz, the radio at %.4f MHz (%+d kHz), clear of its spike".format(channelHz() / 1e6, _freqHz.value / 1e6, -_offsetHz.value / 1000))
 
     /**
      * Point a plain receiver at a whole band: the span is the band's own width (as wide as this radio and screen
@@ -885,12 +909,14 @@ object SdrEngine {
         spanByHand = true
         if (rtl && ladder[next] == WIDE_SCAN_RTL) setWideScan(true) else setRate(ladder[next])
         // narrowed past the channel: bring the span back over it
-        if (kotlin.math.abs(_offsetHz.value.toLong()) > _rateHz.value / 2 - VIEW_GUARD) recentre()
+        if (kotlin.math.abs(_offsetHz.value.toLong()) > _rateHz.value / 2 - VIEW_GUARD) recenterView()
         return true
     }
 
-    /** ⌖: bring the view back to the channel. */
+    /** Bring the radio's center onto the channel. */
     fun recentre() { val ch = channelHz(); _offsetHz.value = 0; tuneLo(ch) }
+    /** ⌖: bring the view back to the channel; in Audio the radio goes beside it, clear of its spike. */
+    fun recenterView() { if (dialShiftOn && channelInSpan()) placeDial() else recentre() }
 
     fun setRate(rate: Int) {
         val r = clampRate(rate)
