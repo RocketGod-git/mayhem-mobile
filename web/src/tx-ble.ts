@@ -56,8 +56,8 @@ function blePacketBits(pdu: Uint8Array, channelIndex: number): boolean[] {
   const whitened = whiten(withCrc, channelIndex);
 
   const bits: boolean[] = [];
-  // Preamble: 10101010 (AA byte 0 LSB = 0 for 0xD6)
-  for (let i = 0; i < 8; i++) bits.push(i % 2 === 0);
+  // Preamble 0xAA sent LSB first = 0,1,0,1,0,1,0,1, so it alternates cleanly into the access address (0xD6 LSB = 0)
+  for (let i = 0; i < 8; i++) bits.push(i % 2 === 1);
   // Access address 0x8E89BED6, LSB first per byte
   for (const byte of [0xD6, 0xBE, 0x89, 0x8E]) {
     for (let i = 0; i < 8; i++) bits.push(((byte >>> i) & 1) === 1);
