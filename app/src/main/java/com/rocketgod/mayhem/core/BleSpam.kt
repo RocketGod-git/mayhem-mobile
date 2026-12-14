@@ -107,6 +107,15 @@ object BleSpam {
         }
     }
 
+    // Manufacturer-specific advertise data, built without the device name or TX power level.
+    private fun mfgAd(manufacturerId: Int, payload: ByteArray): AdvertiseData {
+        val b = AdvertiseData.Builder()
+        b.setIncludeDeviceName(false)
+        b.setIncludeTxPowerLevel(false)
+        b.addManufacturerData(manufacturerId, payload)
+        return b.build()
+    }
+
     // --- Google Fast Pair: service data under UUID 0xFE2C, 3-byte model ID ---
 
     private val fastPairUuid = ParcelUuid(UUID.fromString("0000fe2c-0000-1000-8000-00805f9b34fb"))
@@ -141,12 +150,7 @@ object BleSpam {
         payload[10] = 0x00
         Random.nextBytes(payload, 11, 27)                         // 16 random bytes
 
-        val data = AdvertiseData.Builder()
-            .setIncludeDeviceName(false)
-            .setIncludeTxPowerLevel(false)
-            .addManufacturerSpecificData(76, payload)             // 0x004C = Apple
-            .build()
-        return data to entry.value
+        return mfgAd(76, payload) to entry.value                  // 0x004C = Apple
     }
 
     // --- Microsoft Swift Pair: manufacturer data under ID 6, prefix 03 00 80 + name ---
@@ -155,12 +159,7 @@ object BleSpam {
         val name = SWIFT_PAIR_NAMES.random()
         val prefix = byteArrayOf(0x03, 0x00, 0x80.toByte())
         val payload = prefix + name.toByteArray(Charsets.US_ASCII)
-        val data = AdvertiseData.Builder()
-            .setIncludeDeviceName(false)
-            .setIncludeTxPowerLevel(false)
-            .addManufacturerSpecificData(6, payload)              // 0x0006 = Microsoft
-            .build()
-        return data to name
+        return mfgAd(6, payload) to name                          // 0x0006 = Microsoft
     }
 
     // --- Samsung Easy Setup: manufacturer data under ID 117 ---
@@ -176,12 +175,7 @@ object BleSpam {
         val prepend = hexDecode("42098102141503210109")
         val append  = hexDecode("063C948E00000000C700")
         val payload = prepend + idBytes + append
-        val data = AdvertiseData.Builder()
-            .setIncludeDeviceName(false)
-            .setIncludeTxPowerLevel(false)
-            .addManufacturerSpecificData(117, payload)            // 0x0075 = Samsung
-            .build()
-        return data to entry.value
+        return mfgAd(117, payload) to entry.value                 // 0x0075 = Samsung
     }
 
     private fun samsungWatchPayload(): Pair<AdvertiseData, String> {
@@ -189,12 +183,7 @@ object BleSpam {
         val prepend = hexDecode("010002000101FF000043")
         val idByte = hexDecode(entry.key)
         val payload = prepend + idByte
-        val data = AdvertiseData.Builder()
-            .setIncludeDeviceName(false)
-            .setIncludeTxPowerLevel(false)
-            .addManufacturerSpecificData(117, payload)
-            .build()
-        return data to entry.value
+        return mfgAd(117, payload) to entry.value
     }
 
     private fun hexDecode(hex: String): ByteArray {
