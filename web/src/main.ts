@@ -13855,23 +13855,6 @@ function initShell(): void {
   $('radiomodal').onclick = (e) => { if (e.target === $('radiomodal')) closeRadioPanel(); };
   $('bar-gear').onclick = () => (settingsOpen() ? closeSettings() : openSettings());
   new ResizeObserver(() => placeFill(false)).observe($('appbar-in'));
-  // On a phone a key the bar's edge cuts shows its glyph only: no name is ever cut mid-word
-  const barIn = $('appbar-in'), narrow = matchMedia('(max-width: 719.98px)');
-  let cutRaf = 0;
-  const markCut = () => { cancelAnimationFrame(cutRaf); cutRaf = requestAnimationFrame(() => {
-    // the edge with more apps behind it carries a fading arrow about 34 px wide, which covers a name as much as the edge does
-    const box = barIn.getBoundingClientRect(), lo = box.left + (barIn.scrollLeft > 4 ? 34 : 0), hi = box.right - (barIn.scrollLeft < barIn.scrollWidth - barIn.clientWidth - 4 ? 34 : 0);
-    qa<HTMLElement>('[data-bar]', barIn).forEach(b => {
-      const l = b.querySelector('.al')?.getBoundingClientRect(), cut = narrow.matches && !!l && (l.left < lo - 0.5 || l.right > hi + 0.5);
-      b.classList.toggle('cut', cut);
-      // the glyph moves to the middle of what can be seen of the key; a sliver too narrow for it shows the pill only
-      const g = b.querySelector<HTMLElement>('.ag'), r = b.getBoundingClientRect(), vl = Math.max(r.left, lo), vr = Math.min(r.right, hi);
-      if (cut && g) { const gr = g.getBoundingClientRect(), dx = (vl + vr) / 2 - (gr.left - (parseFloat(b.style.getPropertyValue('--cutx')) || 0) + gr.width / 2); b.style.setProperty('--cutx', `${Math.round(dx)}px`); }
-      else b.style.removeProperty('--cutx');
-      b.classList.toggle('gone', cut && vr - vl < 30);
-    });
-  }); };
-  barIn.addEventListener('scroll', markCut, { passive: true }); new ResizeObserver(markCut).observe(barIn); new MutationObserver(markCut).observe(barIn, { childList: true }); narrow.addEventListener('change', markCut);
   $('set-close').onclick = closeSettings;
   $('fw-close').onclick = () => void closeFirmware();
   $('fwmodal').onclick = (e) => { if (e.target === $('fwmodal')) void closeFirmware(); };

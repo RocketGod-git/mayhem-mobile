@@ -570,23 +570,8 @@ private fun StripSegments(apps: List<MayhemApp>, selected: MayhemApp?, modifier:
             val segMin = with(density) { StripGeo.segMin.roundToPx() }
             Layout(
                 content = {
-                    // on a phone, a key whose name runs under the bar's edge or its fading arrow shows only its glyph, so
-                    // no name is ever cut mid-word ("REPE", "D RADIO"); the bar still scrolls with the arrow as its cue
-                    val arrow = with(density) { 40.dp.roundToPx() }
-                    apps.forEachIndexed { i, app ->
-                        // read where it is drawn (after layout), so it always sees the keys' places and the scroll
-                        val cut = {
-                            val sx = scroll.value; val rw = rowW
-                            val x = spots.x.getOrNull(i); val w = spots.w.getOrNull(i)
-                            if (x == null || w == null || rw <= viewport) false else {
-                                val l = sx + (if (sx > 0) arrow else 0)
-                                val r = sx + viewport - (if (sx < rw - viewport) arrow else 0)
-                                x < l || x + w > r
-                            }
-                        }
-                        StripSeg(app, barLabel(app), active = app == selected, tint = tintFor(app),
-                            dim = Radio.blockedBecause(app).isNotEmpty(), cut = cut) { onPick(app) }
-                    }
+                    for (app in apps) StripSeg(app, barLabel(app), active = app == selected, tint = tintFor(app),
+                        dim = Radio.blockedBecause(app).isNotEmpty()) { onPick(app) }
                 },
                 modifier = Modifier.fillMaxHeight().onSizeChanged { rowW = it.width }.drawBehind {
                     if (!fillOn || selected == null) return@drawBehind
@@ -633,7 +618,7 @@ private fun StripSegments(apps: List<MayhemApp>, selected: MayhemApp?, modifier:
 
 /** One key: a single-line uppercase label on a faintly lit key of its own tint, ink-on-tint while open. */
 @Composable
-private fun StripSeg(app: MayhemApp, label: String, active: Boolean, tint: Color, dim: Boolean, cut: () -> Boolean = { false }, onClick: () -> Unit) {
+private fun StripSeg(app: MayhemApp, label: String, active: Boolean, tint: Color, dim: Boolean, onClick: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val src = remember { MutableInteractionSource() }
     val k = pressScale(src, 0.94f)
@@ -655,10 +640,8 @@ private fun StripSeg(app: MayhemApp, label: String, active: Boolean, tint: Color
             val onInk = if (glass) Glass.litInk else inkOn(tint)
             AppGlyph(app, if (active) onInk else tint, Modifier.size(18.dp))
             Spacer(Modifier.width(7.dp))
-            // a cut key keeps its width (the layout does not move) and hides only its name
             Text(label, color = if (active) onInk else Palette.ink.copy(alpha = if (glass) 0.92f else 0.82f), fontFamily = Mono, fontWeight = FontWeight.Bold,
-                fontSize = if (glass) 13.sp else 14.sp, letterSpacing = 1.sp, maxLines = 1, softWrap = false,
-                modifier = Modifier.graphicsLayer { alpha = if (cut()) 0f else 1f })
+                fontSize = if (glass) 13.sp else 14.sp, letterSpacing = 1.sp, maxLines = 1, softWrap = false)
         }
     }
 }

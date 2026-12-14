@@ -4484,7 +4484,6 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 @media (max-width: 719.98px) {
   :where(.glass) .fl-now { border-radius: 14px; border-color: var(--glass-line); background: var(--raise); }
 }
-@media (max-width: 719.98px) { .appbar .hs-in button.cut .al { visibility: hidden; } }
 /* Talkgroup tiles on a phone: the system's name wraps under its badge instead of ending in an ellipsis */
 @media (max-width: 719.98px) { .fl-tile small { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; overflow-wrap: anywhere; } }
 /* Phones: no control hides options off its edge. Chip and tile strips, segment bars and the section chips wrap onto
@@ -4597,8 +4596,6 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 }
 /* the top bar: an icon never shrinks to a sliver when the names are tight */
 .tnb svg { flex: none; }
-/* the bottom app bar: a key the edge cuts shows its glyph in the part of the key that can be seen */
-@media (max-width: 719.98px) { .appbar .hs-in button.cut .ag { transform: translateX(var(--cutx, 0px)); } .appbar .hs-in button.cut.gone .ag { visibility: hidden; } }
 .fl-call .fl-gf { align-items: center; }
 @media (max-width: 719.98px) { .fl-rsys { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; } }
 /* the Dispatch live bar on wide screens: the who line wraps to a second line rather than losing its end */
