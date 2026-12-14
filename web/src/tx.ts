@@ -5,6 +5,8 @@ import * as Enc from './tx-encoders.js';
 import * as Apps from './tx-apps.js';
 import * as Weather from './dsp/tx-weather.js';
 import { rampAt } from './dsp/js8/synth.js';
+import * as Ble from './tx-ble.js';
+export type { BleTarget } from './tx-ble.js';
 
 const RATE = 2_000_000, OFFSET = 100_000, AMP = 100;
 
@@ -392,6 +394,58 @@ export class Tx {
         buf[2 * i] = AMP; buf[2 * i + 1] = 0;
       }
       return n * 2;
+    });
+  }
+
+  // ---- BLE spam via HackRF at 2.4 GHz ----------------------------------------------------------------
+
+  bleCount = 0;
+  bleLast = '';
+  onBleUpdate: (() => void) | null = null;
+
+  bleSpam(target: Ble.BleTarget): boolean {
+    this.bleCount = 0;
+    this.bleLast = '';
+    let ch = 0;
+    let packetIQ: Int8Array | null = null;
+    let pos = 0;
+    let gapLeft = 0;
+    const radio = this.radioGetter();
+    const GAP_SETTLE = 400;  // 100 us settle after retune
+    const GAP_INTER = 2000;  // 500 us between packets
+
+    return this.begin('BLE spam', Ble.BLE_CH[0].hz, Ble.BLE_RATE, 0, (buf) => {
+      const n = buf.length;
+      let w = 0;
+      while (w < n) {
+        if (gapLeft > 0) {
+          const fill = Math.min(n - w, gapLeft * 2);
+          for (let i = 0; i < fill; i++) buf[w + i] = 0;
+          w += fill;
+          gapLeft -= fill >>> 1;
+          continue;
+        }
+        if (!packetIQ || pos >= packetIQ.length) {
+          if (packetIQ) { gapLeft = GAP_INTER; packetIQ = null; continue; }
+          const channel = Ble.BLE_CH[ch % 3];
+          ch++;
+          if (radio) radio.targetFreqHz = channel.hz;
+          gapLeft = GAP_SETTLE;
+          const pkt = Ble.blePacketIQ(target, channel.idx);
+          packetIQ = pkt.iq;
+          pos = 0;
+          this.bleCount++;
+          this.bleLast = pkt.name;
+          this.onBleUpdate?.();
+          continue;
+        }
+        const left = packetIQ.length - pos;
+        const take = Math.min(n - w, left);
+        buf.set(packetIQ.subarray(pos, pos + take), w);
+        w += take;
+        pos += take;
+      }
+      return n;
     });
   }
 

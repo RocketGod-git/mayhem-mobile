@@ -11814,6 +11814,16 @@ function renderTroll(view: HTMLElement): void {
         <div class="row tight"><input id="tr-wx-temp" class="txin" value="45" inputmode="decimal"><span class="unit">°C</span><input id="tr-wx-hum" class="txin" value="50" inputmode="numeric"><span class="unit">%RH</span><button class="chip primary" id="tr-wx">SEND</button></div>
       </div>
 
+      <div class="trollcard ble">
+        <div class="trollhead"><span class="ico">📶</span><b>BLE SPAM</b><small>fake pairing popups via HackRF · 2.4 GHz</small></div>
+        <div class="trollsub">Target</div>
+        <div class="trollgrid band" id="tr-ble-targets"><button class="chip on" data-bletgt="all">ALL</button><button class="chip" data-bletgt="android">ANDROID</button><button class="chip" data-bletgt="apple">APPLE</button><button class="chip" data-bletgt="windows">WINDOWS</button><button class="chip" data-bletgt="samsung">SAMSUNG</button></div>
+        <div class="row tight"><button class="chip primary wide2" id="tr-ble-go">START</button></div>
+        <div class="trollsub" id="tr-ble-stat" hidden><span id="tr-ble-cnt">0</span> sent · <span id="tr-ble-last">—</span></div>
+      </div>
+
+      <div class="trolldivide"></div>
+
       <div class="trollcard cart">
         <div class="trollhead"><span class="ico">🛒</span><b>SHOPPING CART</b><small>real wheel sounds · phone speaker · no radio</small></div>
         <div class="cartbrands">
@@ -11863,6 +11873,29 @@ function renderTroll(view: HTMLElement): void {
   $('tr-wx').onclick = () => { tune(433_920_000); const t = parseFloat(($('tr-wx-temp') as HTMLInputElement).value); const h = ($('tr-wx-hum') as HTMLInputElement).value.trim(); tx.weatherSpoof(isNaN(t) ? 20 : t, h === '' ? undefined : parseInt(h, 10), 433_920_000); };
   qa<HTMLButtonElement>('[data-tune]', view).forEach(b => b.onclick = () => tx.jingle(b.dataset.tune!, state.freq));
   $('tr-morsesend').onclick = () => tx.morse(($('tr-morse') as HTMLInputElement).value, 20, state.freq, true);
+
+  // ---- BLE spam handlers ----
+  let bleTarget: import('./tx-ble.js').BleTarget = 'all';
+  let bleTimer = 0;
+  qa<HTMLButtonElement>('[data-bletgt]', view).forEach(b => b.onclick = () => {
+    bleTarget = b.dataset.bletgt as import('./tx-ble.js').BleTarget;
+    qa<HTMLButtonElement>('[data-bletgt]', view).forEach(x => x.classList.toggle('on', x === b));
+  });
+  const bleGo = $('tr-ble-go');
+  const bleStat = $('tr-ble-stat');
+  const bleCnt = $('tr-ble-cnt');
+  const bleLast = $('tr-ble-last');
+  bleGo.onclick = () => {
+    if (tx.active) { tx.stop(); return; }
+    if (!tx.bleSpam(bleTarget)) return;
+    bleGo.textContent = 'STOP';
+    bleGo.classList.add('danger');
+    bleStat.hidden = false;
+    tx.onBleUpdate = () => { bleCnt.textContent = String(tx.bleCount); bleLast.textContent = tx.bleLast; };
+    clearInterval(bleTimer);
+    bleTimer = window.setInterval(() => { if (!tx.active) { bleGo.textContent = 'START'; bleGo.classList.remove('danger'); clearInterval(bleTimer); } }, 200);
+  };
+
   $('tr-gk-lock').onclick = () => cartSound('gatekeeper', 'lock');
   $('tr-gk-unlock').onclick = () => cartSound('gatekeeper', 'unlock');
   $('tr-rc-lock').onclick = () => cartSound('rocateq', 'lock');

@@ -3,8 +3,12 @@ package com.rocketgod.mayhem.ui
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.text.style.TextOverflow
+import android.Manifest
 import android.content.Context
 import android.media.MediaPlayer
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rocketgod.mayhem.R
 import com.rocketgod.mayhem.core.Apps
+import com.rocketgod.mayhem.core.BleSpam
 import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.Radio
 import com.rocketgod.mayhem.core.SdrEngine
@@ -65,18 +70,20 @@ fun TrollScreen(defaultAccent: Color) {
         // The shopping cart is audio-only, so it works on a receive-only dongle and with TX switched off.
         if (!canTx) {
             ReceiveOnlyNote(accent)
-            Note("The transmitters need a HackRF. The shopping-cart sounds below are phone audio and work on any radio.")
+            Note("The transmitters need a HackRF. The shopping-cart sounds and BLE spam below are phone-only and work on any radio.")
             CartCard(ctx, accent)
+            BleSpamCard(ctx, accent)
             return@ScrollColumn
         }
         if (!enabled) {
             Column(Modifier.fillMaxWidth().panel(accent).padding(d.dp(12f))) {
                 Text("TRANSMIT IS OFF", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 2.sp)
-                Text("Most Troll tricks transmit — turn TX back on in Settings. The shopping-cart one is phone audio and works regardless.",
+                Text("Most Troll tricks transmit, so turn TX back on in Settings. The shopping-cart sounds and BLE spam are phone-only and work regardless.",
                     color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(top = d.dp(6f)))
                 Box(Modifier.padding(top = d.dp(10f))) { ActionButton("OPEN SETTINGS", accent) { Apps.open(MayhemApp.SETTINGS) } }
             }
             CartCard(ctx, accent)
+            BleSpamCard(ctx, accent)
             return@ScrollColumn
         }
 
@@ -166,6 +173,8 @@ fun TrollScreen(defaultAccent: Color) {
 
         CartCard(ctx, accent)
 
+        BleSpamCard(ctx, accent)
+
         if (active) ToggleBox("■  STOP", true, accent, Modifier.fillMaxWidth().padding(top = d.dp(10f))) { Tx.stop() }
     }
 }
@@ -214,6 +223,54 @@ private fun SubLabel(text: String) {
 }
 
 private fun trollStep(hz: Long): String = if (hz >= 1_000_000L) "${hz / 1_000_000}" else if (hz >= 1_000L) ".${"%03d".format(hz / 1000)}" else "$hz"
+
+@Composable
+private fun BleSpamCard(ctx: Context, accent: Color) {
+    val d = rememberDims()
+    val running by BleSpam.running.collectAsState()
+    val sent by BleSpam.sent.collectAsState()
+    val lastDevice by BleSpam.lastDevice.collectAsState()
+    var target by remember { mutableStateOf(BleSpam.Target.ALL) }
+    var interval by remember { mutableStateOf(1) }
+    val intervals = listOf(50L to "50 ms", 100L to "100 ms", 200L to "200 ms", 500L to "500 ms")
+    val bleAccent = Color(0xFF00BFFF)
+    var permGranted by remember { mutableStateOf(!BleSpam.needsPermission(ctx)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permGranted = granted
+        if (granted) BleSpam.start(ctx, target, intervals[interval].first)
+    }
+
+    Column(Modifier.fillMaxWidth().padding(top = d.dp(10f)).panel(bleAccent).padding(d.dp(12f))) {
+        CardHead("📡 BLE SPAM", "phone bluetooth · no radio needed", bleAccent)
+
+        if (running) {
+            Text("$sent sent", color = bleAccent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f))
+            if (lastDevice.isNotEmpty()) Text(lastDevice, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = d.dp(2f)))
+            Box(Modifier.padding(top = d.dp(10f))) {
+                ActionButton("STOP", bleAccent, Modifier.fillMaxWidth()) { BleSpam.stop() }
+            }
+        } else {
+            SubLabel("Target")
+            val targets = BleSpam.Target.entries.toList()
+            SegBar(targets.map { it.name }, targets.indexOf(target), bleAccent) { target = targets[it] }
+
+            SubLabel("Interval")
+            SegBar(intervals.map { it.second }, interval, bleAccent) { interval = it }
+
+            Box(Modifier.padding(top = d.dp(10f))) {
+                ActionButton("START", bleAccent, Modifier.fillMaxWidth()) {
+                    if (!permGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        launcher.launch(Manifest.permission.BLUETOOTH_ADVERTISE)
+                    } else {
+                        BleSpam.start(ctx, target, intervals[interval].first)
+                    }
+                }
+            }
+        }
+        Note("Floods nearby devices with pairing popups. Android (Fast Pair), Apple (AirPods), Windows (Swift Pair), Samsung (Easy Setup).")
+    }
+}
 
 /** One cart sound at a time; a new tap interrupts the last. The player releases itself on completion. */
 private object CartSound {
