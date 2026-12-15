@@ -70,20 +70,20 @@ fun TrollScreen(defaultAccent: Color) {
         // The shopping cart is audio-only, so it works on a receive-only dongle and with TX switched off.
         if (!canTx) {
             ReceiveOnlyNote(accent)
-            Note("The transmitters need a HackRF. The shopping-cart sounds and BLE spam below are phone-only and work on any radio.")
+            Note("The transmitters need a HackRF. The shopping-cart sounds below are phone-only and work on any radio.")
             CartCard(ctx, accent)
-            BleSpamCard(ctx, accent)
+            // BleSpamCard(ctx, accent)  // hidden for now, phone BLE can't pop iPhones reliably
             return@ScrollColumn
         }
         if (!enabled) {
             Column(Modifier.fillMaxWidth().panel(accent).padding(d.dp(12f))) {
                 Text("TRANSMIT IS OFF", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 2.sp)
-                Text("Most Troll tricks transmit, so turn TX back on in Settings. The shopping-cart sounds and BLE spam are phone-only and work regardless.",
+                Text("Most Troll tricks transmit, so turn TX back on in Settings. The shopping-cart sounds are phone-only and work regardless.",
                     color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(top = d.dp(6f)))
                 Box(Modifier.padding(top = d.dp(10f))) { ActionButton("OPEN SETTINGS", accent) { Apps.open(MayhemApp.SETTINGS) } }
             }
             CartCard(ctx, accent)
-            BleSpamCard(ctx, accent)
+            // BleSpamCard(ctx, accent)  // hidden for now, phone BLE can't pop iPhones reliably
             return@ScrollColumn
         }
 
@@ -173,7 +173,7 @@ fun TrollScreen(defaultAccent: Color) {
 
         CartCard(ctx, accent)
 
-        BleSpamCard(ctx, accent)
+        // BleSpamCard(ctx, accent)  // hidden for now, phone BLE can't pop iPhones reliably
 
         if (active) ToggleBox("■  STOP", true, accent, Modifier.fillMaxWidth().padding(top = d.dp(10f))) { Tx.stop() }
     }
@@ -224,6 +224,7 @@ private fun SubLabel(text: String) {
 
 private fun trollStep(hz: Long): String = if (hz >= 1_000_000L) "${hz / 1_000_000}" else if (hz >= 1_000L) ".${"%03d".format(hz / 1000)}" else "$hz"
 
+@Suppress("unused")  // hidden from the Troll screen for now; kept so it can be restored
 @Composable
 private fun BleSpamCard(ctx: Context, accent: Color) {
     val d = rememberDims()
@@ -232,7 +233,7 @@ private fun BleSpamCard(ctx: Context, accent: Color) {
     val lastDevice by BleSpam.lastDevice.collectAsState()
     var target by remember { mutableStateOf(BleSpam.Target.ALL) }
     var interval by remember { mutableStateOf(1) }
-    val intervals = listOf(50L to "50 ms", 100L to "100 ms", 200L to "200 ms", 500L to "500 ms")
+    val intervals = listOf(1000L to "1 s", 1500L to "1.5 s", 2000L to "2 s", 3000L to "3 s")
     val bleAccent = Color(0xFF00BFFF)
     var permGranted by remember { mutableStateOf(!BleSpam.needsPermission(ctx)) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -246,7 +247,7 @@ private fun BleSpamCard(ctx: Context, accent: Color) {
         if (running) {
             Text("$sent sent", color = bleAccent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f))
             if (lastDevice.isNotEmpty()) Text(lastDevice, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f),
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = d.dp(2f)))
+                modifier = Modifier.padding(top = d.dp(2f)))
             Box(Modifier.padding(top = d.dp(10f))) {
                 ActionButton("STOP", bleAccent, Modifier.fillMaxWidth()) { BleSpam.stop() }
             }

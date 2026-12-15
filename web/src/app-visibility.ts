@@ -10,9 +10,15 @@ import type { RadioKind } from './radio.js';
 /** The apps that only make sense on a radio that can send. */
 export const TX_APPS: readonly string[] = ['transmit', 'troll'];
 
-/** Whether the transmit apps are hidden for this radio (null or undefined: nothing connected). */
+/** Whether the transmit apps are hidden for this radio (null or undefined: nothing connected). A HackRF and a Pluto
+ *  both send; only a dongle hides them. */
 export const txAppsHidden = (kind: RadioKind | null | undefined): boolean => kind === 'rtlsdr';
+
+/** The apps that need a radio that sends and receives at once (a Pluto): hidden on a HackRF or a dongle, shown with
+ *  a Pluto and with nothing connected, as the transmit apps are. */
+export const DUPLEX_APPS: readonly string[] = ['duplex', 'doppler'];
+export const duplexAppsHidden = (kind: RadioKind | null | undefined): boolean => kind === 'rtlsdr' || kind === 'hackrf';
 
 /** Whether app `id` is hidden for this radio. */
 export const appHidden = (id: string | null | undefined, kind: RadioKind | null | undefined): boolean =>
-  !!id && TX_APPS.includes(id) && txAppsHidden(kind);
+  !!id && ((TX_APPS.includes(id) && txAppsHidden(kind)) || (DUPLEX_APPS.includes(id) && duplexAppsHidden(kind)));

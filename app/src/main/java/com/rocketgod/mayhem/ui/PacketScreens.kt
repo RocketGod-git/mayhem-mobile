@@ -340,9 +340,9 @@ private fun StatTile(value: String, label: String, c: Color, modifier: Modifier)
     val d = rememberDims()
     val shape = RoundedCornerShape(d.dp(10f))
     Column(modifier.clip(shape).background(Palette.paper.copy(alpha = 0.6f)).border(1.dp, Palette.line, shape).padding(horizontal = d.dp(7f), vertical = d.dp(4f))) {
-        Text(value, color = if (c == Palette.danger) c else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(16f), maxLines = 1,
-            style = TextStyle(shadow = Shadow(c.copy(alpha = 0.55f), blurRadius = 14f)), softWrap = false)
-        Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+        Text(value, color = if (c == Palette.danger) c else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(16f), 
+            style = TextStyle(shadow = Shadow(c.copy(alpha = 0.55f), blurRadius = 14f)))
+        Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp)
     }
 }
 
@@ -538,7 +538,7 @@ private fun PageCard(r: PageRow, accent: Color, f: PagerFilter) {
                 // some of its words were lost on the air: the text stops where the damage began
                 if (p.errors > 0 && p.text.isNotBlank()) Box(Modifier.padding(start = d.dp(6f))) { Pill("PARTIAL", Palette.accent2) }
                 Spacer(Modifier.weight(1f))
-                Text("${p.protocol} ${p.rate}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+                Text("${p.protocol} ${p.rate}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = d.dp(5f))) {
                 if (p.capcode >= 0) {
@@ -575,7 +575,7 @@ private fun PageCard(r: PageRow, accent: Color, f: PagerFilter) {
 private fun TogglePill(label: String, on: Boolean, accent: Color, onClick: () -> Unit) {
     val d = rememberDims()
     val shape = RoundedCornerShape(50)
-    Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1,
+    Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.2f) else Color.Transparent)
             .border(1.dp, if (on) accent else Palette.line, shape).clickable { onClick() }
             .padding(horizontal = d.dp(10f), vertical = d.dp(4f)))
@@ -585,7 +585,7 @@ private fun TogglePill(label: String, on: Boolean, accent: Color, onClick: () ->
 @Composable
 private fun OnlyChip(label: String, accent: Color, onClear: () -> Unit) {
     val d = rememberDims()
-    Text("$label  ✕", color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1,
+    Text("$label  ✕", color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(RoundedCornerShape(50)).background(accent).clickable { onClear() }
             .padding(horizontal = d.dp(10f), vertical = d.dp(4f)))
 }
@@ -625,8 +625,8 @@ private fun ChannelTiles(accent: Color, channels: List<PagerEngine.Chan>, status
             val fg = if (auto) inkOn(Palette.accent2) else Palette.ink
             RadarGlyph(fg, auto, Modifier.size(d.dp(20f)))
             Column(Modifier.padding(start = d.dp(7f))) {
-                Text("AUTO", color = fg, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
-                Text(if (auto) "hunting" else "off · tap to hunt", color = fg.copy(alpha = 0.7f), fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                Text("AUTO", color = fg, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
+                Text(if (auto) "hunting" else "off · tap to hunt", color = fg.copy(alpha = 0.7f), fontFamily = Mono, fontSize = d.sp(9f))
             }
         }
         for (c in channels) {
@@ -653,9 +653,9 @@ private fun ChannelTiles(accent: Color, channels: List<PagerEngine.Chan>, status
                 .padding(horizontal = d.dp(9f), vertical = d.dp(6f))) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (live) Box(Modifier.padding(end = 5.dp).size(6.dp).alpha(pulse).drawBehind { drawCircle(ok.copy(alpha = 0.35f), radius = size.minDimension) }.background(ok, CircleShape))
-                    Text("%.4f".format(c.hz / 1e6), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
+                    Text("%.4f".format(c.hz / 1e6), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
                 }
-                Text(sub, color = if (live) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
+                Text(sub, color = if (live) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                 Canvas(Modifier.padding(top = d.dp(4f)).width(d.dp(55f)).height(3.dp)) {
                     val gap = 2.dp.toPx(); val w = (size.width - gap * 4) / 5
                     for (i in 0 until 5) drawRoundRect(if (i < bars) accent else line, Offset(i * (w + gap), 0f), Size(w, size.height), CornerRadius(1.dp.toPx()))

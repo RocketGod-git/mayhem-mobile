@@ -29,15 +29,17 @@ function crc24(data: Uint8Array): [number, number, number] {
 
 // ---- Whitening (LFSR x^7 + x^4 + 1) ----
 function whiten(data: Uint8Array, channelIndex: number): Uint8Array {
-  let lfsr = channelIndex | 0x40;
+  // 7-bit LFSR, polynomial x^7 + x^4 + 1, loaded with the channel index and position 0 set (bit 6).
+  let lfsr = (channelIndex & 0x3f) | 0x40;
   const out = new Uint8Array(data.length);
   for (let i = 0; i < data.length; i++) {
-    let d = data[i], w = 0;
+    let w = data[i];
     for (let bit = 0; bit < 8; bit++) {
-      w |= (((d & 1) ^ (lfsr & 1)) << bit);
-      d >>>= 1;
-      const fb = ((lfsr >>> 0) ^ (lfsr >>> 3)) & 1;
-      lfsr = (lfsr >>> 1) | (fb << 6);
+      if (lfsr & 1) {
+        w ^= 1 << bit;
+        lfsr ^= 0x88;
+      }
+      lfsr >>>= 1;
     }
     out[i] = w;
   }
@@ -113,7 +115,7 @@ function randomAddr(): Uint8Array {
 function advPdu(adData: Uint8Array): Uint8Array {
   const addr = randomAddr();
   const pdu = new Uint8Array(2 + 6 + adData.length);
-  pdu[0] = 0x42; // ADV_NONCONN_IND (type 2), TxAdd=1 (random)
+  pdu[0] = 0x42; // ADV_NONCONN_IND (type 2, non-connectable) + TxAdd=1 (random) = Flipper extra_beacon exact
   pdu[1] = 6 + adData.length;
   pdu.set(addr, 2);
   pdu.set(adData, 8);
@@ -138,7 +140,7 @@ function appleAd(): { ad: Uint8Array; name: string } {
   const rnd = new Uint8Array(16);
   crypto.getRandomValues(rnd);
   const payload = new Uint8Array([
-    0x07, 0x19, 0x07,
+    0x07, 0x19, 0x01,
     (code >>> 8) & 0xFF, code & 0xFF,
     0x55,
     Math.floor(Math.random() * 100),

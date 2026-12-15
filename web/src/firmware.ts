@@ -289,7 +289,7 @@ export function patchHrf1(img: Uint8Array, chunk: Uint8Array): { out: Uint8Array
   const kind = imageKind(img);
   if (kind !== 'one' && kind !== 'pro') throw new PatchError('That is not a HackRF One or HackRF Pro image.');
   if (chunk.length < 12 || String.fromCharCode(...chunk.subarray(0, 4)) !== 'HRF1'
-    || new DataView(chunk.buffer, chunk.byteOffset).getUint32(4, true) + 12 !== chunk.length) throw new PatchError('The NetRF download is damaged.');
+    || new DataView(chunk.buffer, chunk.byteOffset).getUint32(4, true) + 12 !== chunk.length) throw new PatchError('The iPhone support (NetRF) download is damaged.');
   if (wordSum(img) !== 0) throw new PatchError('The Mayhem image\'s checksum does not add up, so it is not one this tool understands.');
   const size = img.length, limit = chainLimit(img);
   if (kind === 'pro' && img.subarray(PRO_FPGA_OFFSET, PRO_FPGA_OFFSET + 4).every(b => b === 0xff)) throw new PatchError('No FPGA bitstream at 0x380000, so this Mayhem build is not supported yet.');
@@ -300,7 +300,7 @@ export function patchHrf1(img: Uint8Array, chunk: Uint8Array): { out: Uint8Array
   for (const c of chain.chunks) parts.push(c.tag === 'HRF1' ? chunk : img.subarray(c.p, c.p + 8 + c.dlen));
   parts.push(new Uint8Array(8));
   const used = parts.reduce((n, a) => n + a.length, 0);
-  if (used > limit) throw new PatchError(`NetRF does not fit in this Mayhem image (${(used - limit).toLocaleString('en-US')} bytes too many).`);
+  if (used > limit) throw new PatchError(`iPhone support (NetRF) does not fit in this Mayhem image (${(used - limit).toLocaleString('en-US')} bytes too many).`);
   const out = new Uint8Array(size).fill(0xff);
   let o = 0; for (const a of parts) { out.set(a, o); o += a.length; }
   if (kind === 'pro') out.set(img.subarray(PRO_FPGA_OFFSET, size - 4), PRO_FPGA_OFFSET);
