@@ -73,7 +73,8 @@ object Geo {
         _fix.value = l.latitude to l.longitude
         saveLastPos(l.latitude to l.longitude)
         com.rocketgod.mayhem.core.atlas.Atlas.update(l.latitude to l.longitude)
-        if (first) Diag.log("GPS reference %.3f,%.3f for single-frame CPR".format(l.latitude, l.longitude))
+        // the log reaches shared dumps and crash emails: no coordinates in it
+        if (first) Diag.log("GPS fix for single-frame CPR" + if (l.hasAccuracy()) " (±%.0f m)".format(l.accuracy) else "")
         countryFor(l)
     }
 
