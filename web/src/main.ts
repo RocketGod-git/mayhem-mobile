@@ -383,11 +383,24 @@ let geo: GeoMap | null = null;               // the map of whichever app is open
 function log(line: string): void {
   const t = new Date();
   const ts = `${t.getHours().toString().padStart(2, '0')}:${t.getMinutes().toString().padStart(2, '0')}:${t.getSeconds().toString().padStart(2, '0')}.${t.getMilliseconds().toString().padStart(3, '0')}`;
-  diag.push(`${ts} ${line}`);
-  if (diag.length > 4000) diag.shift();
+  const entry = `${ts} ${line}`;
+  diag.push(entry);
+  const dropped = diag.length > 4000 ? diag.shift() : undefined;
   console.log('[mayhem]', line);
   const el = $('log');
-  if (el && !$('log-panel').hidden) { el.textContent = diag.join('\n'); if (logFollow) el.scrollTop = el.scrollHeight; }
+  if (el && !$('log-panel').hidden) {
+    // the open panel's text is diag.join('\n'): add the new line and cut the oldest rather than rewrite them all
+    el.append(el.firstChild ? `\n${entry}` : entry);
+    if (dropped !== undefined) dropLogHead(el, dropped.length + 1);
+    if (logFollow) el.scrollTop = el.scrollHeight;
+  }
+}
+function dropLogHead(el: HTMLElement, chars: number): void {
+  while (chars > 0 && el.firstChild) {
+    const t = el.firstChild;
+    const len = t.textContent?.length ?? 0;
+    if (len <= chars || !(t instanceof Text)) { chars -= len; t.remove(); } else { t.deleteData(0, chars); chars = 0; }
+  }
 }
 
 /** What a shared log needs in order to mean anything: the build, the browser, the screen and the radio. */
