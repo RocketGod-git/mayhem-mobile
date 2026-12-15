@@ -615,6 +615,8 @@ function setScanning(on: boolean): void {
   state.scanning = on && bookmarks.length > 1;
   if (scanTimer) { clearInterval(scanTimer); scanTimer = 0; }
   if (state.scanning) {
+    // the scanner's hops are silent, so nothing else ends Audio's start-up pick
+    audioPick = false;
     if (state.squelch === 0) setSquelch(12);
     scanIdx = Math.max(0, bookmarks.findIndex(b => b.hz === state.freq));
     scanHopAt = performance.now();
@@ -624,7 +626,8 @@ function setScanning(on: boolean): void {
       if (state.sqOpen && now - scanHopAt > 250) return;          // busy channel: stay until it goes quiet
       if (now - scanHopAt < 250) return;                          // let the tuner and the floor tracker settle
       scanIdx = (scanIdx + 1) % bookmarks.length;
-      goBookmark(bookmarks[scanIdx]); scanHopAt = now; refreshBookmarks();
+      silentTune = true; try { goBookmark(bookmarks[scanIdx]); } finally { silentTune = false; }
+      scanHopAt = now; refreshBookmarks();
     }, 100);
   } else if (on) log('scan needs at least two bookmarks — ★ SAVE some first');
   const b = q('#scan'); if (b) b.classList.toggle('on', state.scanning);
@@ -1398,7 +1401,7 @@ function prowlLand(t: ProwlTrack, now: number): void {
   const sig = lastSignals.find(s => prowlKey(s.hz) === prowlKey(t.hz));
   const mode: Mode = t.hz > 117e6 && t.hz < 138e6 ? 'AM' : 'NFM';
   if (state.mode !== mode) setMode(mode);
-  tune(t.hz);
+  silentTune = true; try { tune(t.hz); } finally { silentTune = false; }
   p.target = { hz: t.hz, bw: sig ? sig.bw : 12_500, cls: sig ? sig.cls : '', at: now, lastLive: now, lastSeen: now, judged: false, peak: t.best, band: p.band, id: '', emergency: false };
   p.score = 0; p.best = 0; p.parts = '';
   worker?.postMessage({ type: 'config', voice: true });
