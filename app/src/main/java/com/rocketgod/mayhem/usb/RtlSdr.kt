@@ -232,24 +232,49 @@ object RtlSdr {
     /** Blocking: opens the dongle, brings it up and streams until [abort] or an error. Run on its own thread. */
     fun run(ctx: Context, device: UsbDevice, onStatus: (String) -> Unit) {
         if (running) return
+        SdrEngine.syncDriver()
+        val mgr = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
+        session(device, onStatus) { mgr.openDevice(device)?.let { UsbLink(it, device) } }
+    }
+
+    // One open of the dongle: the USB calls run() makes besides control transfers, a seam so a JVM test can drive session().
+    internal interface Link {
+        val ctl: UsbCtl
+        fun claim(): Int?   // the bulk-IN endpoint's address
+        fun clearHalt()
+        fun stream(onStatus: (String) -> Unit): Boolean   // true: nothing delivered for two seconds
+        fun release()
+        fun close()
+    }
+
+    private class UsbLink(private val c: UsbDeviceConnection, private val device: UsbDevice) : Link {
+        private var ep: UsbEndpoint? = null
+        override val ctl = c.ctl()
+        override fun claim() = RtlSdr.claim(c, device)?.also { ep = it }?.address
+        override fun clearHalt() { ep?.let { RtlSdr.clearHalt(c, it) } }
+        override fun stream(onStatus: (String) -> Unit) = RtlSdr.streamUntilRateChange(c, ep!!, onStatus)
+        override fun release() { c.releaseInterface(device.getInterface(0)) }
+        override fun close() = c.close()
+    }
+
+    internal fun session(device: UsbDevice?, onStatus: (String) -> Unit, open: () -> Link?) {
+        if (running) return
         running = true; stop = false
         appliedFreq = 0L; appliedRate = 0; appliedGain = Int.MAX_VALUE; dbgBuffers = 0
         appliedRtlAgc = -1
         directSampling = false; upconvert = false
         quietRetune = false; needQuietRetune = false; retuneAfter = 0L
-        SdrEngine.syncDriver()
-        val mgr = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
-        var c = mgr.openDevice(device) ?: run { onStatus("RTL-SDR: couldn't open device"); running = false; return }
-        attach(c.ctl())
+        var link = open() ?: run { onStatus("RTL-SDR: couldn't open device"); running = false; return }
+        attach(link.ctl)
         this.device = device
         val reopenTimes = ArrayList<Long>()
         try {
-            var ep = claim(c, device) ?: run { Diag.log("RTL-SDR: no bulk-IN endpoint"); onStatus("RTL-SDR: no IQ endpoint"); return }
-            Diag.log("=== RTL-SDR bring-up (RTL2832U + R82xx) === RX endpoint=0x%02x".format(ep.address))
+            val addr = link.claim() ?: run { Diag.log("RTL-SDR: no bulk-IN endpoint"); onStatus("RTL-SDR: no IQ endpoint"); return }
+            Diag.log("=== RTL-SDR bring-up (RTL2832U + R82xx) === RX endpoint=0x%02x".format(addr))
             onStatus("RTL-SDR · initializing…")
-            bringUp(c, ep, onStatus)
+            bringUp(link, onStatus)
             while (!stop) {
-                val stalled = streamUntilRateChange(c, ep, onStatus)
+                val stalled = link.stream(onStatus)
                 if (stop) break
                 var reopen = stalled
                 // Nothing is in flight here, so this is where a retune that failed live gets its second try.
@@ -270,7 +295,7 @@ object RtlSdr {
                     appliedRate = targetRateHz
                 }
                 // the reads were cancelled and the FIFO may have been reset: either can leave the endpoint halted
-                clearHalt(c, ep)
+                link.clearHalt()
                 if (!reopen) continue
                 // A retune that will not land even with the bus quiet, or a stream that stopped delivering: only a
                 // fresh open of the dongle has been seen to fix either (it is what reconnecting by hand did), so close
@@ -283,14 +308,15 @@ object RtlSdr {
                 Diag.log(if (stalled) "RTL-SDR: no samples for 2 s — reopening the dongle"
                          else "RTL-SDR: retune to %.3f MHz would not land, reopening the dongle there".format(targetFreqHz / 1e6))
                 biasOff()
-                runCatching { c.releaseInterface(device.getInterface(0)) }
-                runCatching { c.close() }
+                val old = link
+                runCatching { old.release() }
+                runCatching { old.close() }
                 Thread.sleep(100)
-                val nc = mgr.openDevice(device)
-                if (nc == null) { Diag.log("RTL-SDR: could not reopen the dongle"); onStatus("RTL-SDR: lost the dongle, replug it"); break }
-                c = nc; attach(nc.ctl())
-                ep = claim(nc, device) ?: run { Diag.log("RTL-SDR: no bulk-IN endpoint after reopening"); null } ?: break
-                bringUp(nc, ep, onStatus)
+                val nl = open()
+                if (nl == null) { Diag.log("RTL-SDR: could not reopen the dongle"); onStatus("RTL-SDR: lost the dongle, replug it"); break }
+                link = nl; attach(nl.ctl)
+                nl.claim() ?: run { Diag.log("RTL-SDR: no bulk-IN endpoint after reopening"); null } ?: break
+                bringUp(nl, onStatus)
             }
         } catch (t: Throwable) {
             Diag.log("RTL-SDR error: ${t.message}")
@@ -298,7 +324,7 @@ object RtlSdr {
         } finally {
             biasOff()
             SdrEngine.setActive(false)
-            val last = c
+            val last = link
             runCatching { last.close() }
             running = false
             Diag.log("RTL-SDR: RX loop stopped")
@@ -322,9 +348,9 @@ object RtlSdr {
     }
 
     /** Configure the dongle from cold at the current targets; also how a reopen picks up where the app is. */
-    private fun bringUp(c: UsbDeviceConnection, ep: UsbEndpoint, onStatus: (String) -> Unit) {
+    private fun bringUp(link: Link, onStatus: (String) -> Unit) {
         // a dongle another app left streaming can have its endpoint halted; clear it before touching anything
-        clearHalt(c, ep)
+        link.clearHalt()
         // a fresh open is a fresh chip: nothing is applied yet
         appliedFreq = 0L; appliedGain = Int.MAX_VALUE; appliedRtlAgc = -1
         directSampling = false; upconvert = false; dbgBuffers = 0
