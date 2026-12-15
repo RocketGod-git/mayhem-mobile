@@ -11829,7 +11829,7 @@ function cartSound(brand: 'gatekeeper' | 'rocateq', action: string): void {
     const a = cartAudioEl = new Audio(CART_SOUNDS[brand][action]);
     a.volume = 1;
     void a.play().catch(e => log(`cart audio: ${(e as Error).message}`));
-    setStatus(`cart · ${brand} ${action} · through the speaker`, false);
+    setStatus(`cart · ${brand} ${action} · through the speaker`, state.connected);
   } catch (e) { log(`cart audio: ${(e as Error).message}`); }
 }
 
@@ -12338,7 +12338,7 @@ function renderSettings(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-wfpal]', view).forEach(b => b.onclick = () => { setWfPalette(b.dataset.wfpal as WfPalette); refreshSettings(); });
   qa<HTMLButtonElement>('[data-setopens]', view).forEach(b => b.onclick = () => { barPrefs.opensLast = b.dataset.setopens === 'last'; saveBarPrefs(); refreshSettings(); });
   const bl = q<HTMLElement>('#barlist', view); if (bl) bindBarList(bl);
-  qa<HTMLButtonElement>('[data-howopen]', view).forEach(b => b.onclick = () => { const id = b.dataset.howopen as AppId; if (hiddenApp(id)) { setStatus(appName(id) + ': transmitting needs a HackRF', false); return; } closeSettings(); openPicked(id); });
+  qa<HTMLButtonElement>('[data-howopen]', view).forEach(b => b.onclick = () => { const id = b.dataset.howopen as AppId; if (hiddenApp(id)) { setStatus(appName(id) + ': transmitting needs a HackRF', state.connected); return; } closeSettings(); openPicked(id); });
   qa<HTMLButtonElement>('[data-devalert]', view).forEach(b => b.onclick = () => { const c = b.dataset.devalert as DevCat; devAlerts[c] = !devAlerts[c]; saveDevAlerts(); b.classList.toggle('on', devAlerts[c]); b.setAttribute('aria-pressed', String(devAlerts[c])); });
   qa<HTMLButtonElement>('[data-notalert]', view).forEach(b => b.onclick = () => { const c = b.dataset.notalert as NotableCat; notableAlerts[c] = !notableAlerts[c]; saveNotableAlerts(); b.classList.toggle('on', notableAlerts[c]); b.setAttribute('aria-pressed', String(notableAlerts[c])); });
   const tg = q('#tx-toggle'); if (tg) tg.onclick = () => { tx.setEnabled(!tx.enabled); refreshSettings(); };
