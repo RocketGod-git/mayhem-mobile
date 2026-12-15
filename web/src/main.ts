@@ -91,6 +91,7 @@ import type { Js8Speed } from './dsp/js8/modes.js';
 import { GeoMap, type GeoItem, type RadarCell, type GeoShape, type GeoImage, mapStart, saveLastPos, lastKnownPos, zoneGuess, GEO_ROUGH_M } from './geomap.js';
 import type { StationSnap, ProgramRow } from './dsp/hd/station.js';
 import { hdChannelLevels, hdLookPlan, hdMergeLevels, hdStrongStations, hdStrongest, hdVisitOrder, hdWindows, HD_BAND_HI, HD_BAND_LO, HD_REST_MS, type HdLookPlan } from './hdscan.js';
+import { hdLogoKey, hdParseLogoKey, hdStationsJson } from './hd-store.js';
 import { parseTrafficInfo, parseRadarInfo, tileBounds, trafficTile, radarImage, type TrafficInfo, type RadarInfo } from './dsp/hd/lot.js';
 import type { HdAudioStatus } from './dsp/hd/audio.js';
 import { programTypeName, dataTypeName, locationValid, clockCheck, localTimeHint, utcOffsetText, BLEND_NAMES, type SisSummary } from './dsp/hd/sis.js';
@@ -8472,8 +8473,13 @@ const HD_RATE = RX_RATE;
 const HD_REACH = HD_RATE / 2 - 260_000;
 /** The FM band in windows at the HD rate, each heard from its middle, bottom up. */
 const HD_WINDOWS: number[] = hdWindows(HD_RATE);
+const hdUnmovedLogos = new Map<number, Record<string, string>>();
 function loadHdStations(): Map<number, HdStationRec> {
-  try { const v = JSON.parse(localStorage.getItem(HD_KEY) ?? '[]') as HdStationRec[]; return new Map(v.filter(s => s && s.hz).map(s => [s.hz, { ...s, logos: s.logos ?? {} }])); } catch { return new Map(); }
+  try {
+    const v = JSON.parse(localStorage.getItem(HD_KEY) ?? '[]') as HdStationRec[];
+    for (const s of v) if (s && s.hz && s.logos && Object.keys(s.logos).length) hdUnmovedLogos.set(s.hz, { ...s.logos });
+    return new Map(v.filter(s => s && s.hz).map(s => [s.hz, { ...s, logos: s.logos ?? {} }]));
+  } catch { return new Map(); }
 }
 function loadHdMaps(): { traffic: Record<string, TrafficInfo>; radar: Record<string, RadarInfo> } {
   try { const v = JSON.parse(localStorage.getItem(HD_MAPS_KEY) ?? '{}'); return { traffic: v.traffic ?? {}, radar: v.radar ?? {} }; } catch { return { traffic: {}, radar: {} }; }
@@ -8498,6 +8504,7 @@ const hdUi = {
   /** The newest spectrum row on this screen (0..1 of rangeDb), for AUTO's wide look. */
   bins: null as Float32Array | null, binsRange: 0,
   timer: 0, scanTimer: 0, saveTimer: 0, drawn: 0, pending: 0, hold: false, wired: false, mapKey: '', fitted: '',
+  logosLoaded: false, stationsUnsaved: false, logosUnsaved: false,
 };
 interface HdSnapMsg {
   hz: number; centerHz: number; rate: number; rx: { state: string; cfoHz: number; cpLock: number; blocks: number; blocksBad: number; psmi: number; bc: number };
@@ -8520,9 +8527,51 @@ const hdSize = (n: number) => n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB
 function hdSaveStations(): void {
   clearTimeout(hdUi.saveTimer);
   hdUi.saveTimer = window.setTimeout(() => {
-    try { localStorage.setItem(HD_KEY, JSON.stringify([...hdUi.stations.values()])); } catch { /* full or private */ }
-    try { localStorage.setItem(HD_MAPS_KEY, JSON.stringify(hdUi.maps)); } catch { /* full or private */ }
+    let ok = true;
+    try { localStorage.setItem(HD_KEY, hdStationsJson(hdUi.stations.values(), hdUnmovedLogos)); } catch { ok = false; }
+    try { localStorage.setItem(HD_MAPS_KEY, JSON.stringify(hdUi.maps)); } catch { ok = false; }
+    hdSaveResult('stationsUnsaved', ok);
   }, 800);
+}
+function hdSaveResult(what: 'stationsUnsaved' | 'logosUnsaved', ok: boolean): void {
+  if (hdUi[what] === !ok) return;
+  hdUi[what] = !ok;
+  if (!ok) log(`HD: ${what === 'logosUnsaved' ? 'station logos' : 'stations'} could not be saved, the device storage is full or blocked`);
+  refreshHd(true);
+}
+let hdLogoDbOpen: Promise<IDBDatabase | null> | null = null;
+function hdLogoDb(): Promise<IDBDatabase | null> {
+  return hdLogoDbOpen ??= new Promise(res => {
+    try { const r = indexedDB.open('mm-hd', 1); r.onupgradeneeded = () => r.result.createObjectStore('logos'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch { res(null); }
+  });
+}
+async function hdLogosLoad(): Promise<void> {
+  const db = await hdLogoDb();
+  if (!db) { hdSaveResult('logosUnsaved', false); return; }
+  try {
+    const tx = db.transaction('logos', 'readwrite'), store = tx.objectStore('logos');
+    for (const [hz, logos] of hdUnmovedLogos) for (const [p, url] of Object.entries(logos)) store.put(url, hdLogoKey(hz, p));
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const c = req.result; if (!c) return;
+      const k = hdParseLogoKey(String(c.key)), rec = k ? hdUi.stations.get(k.hz) : undefined;
+      if (k && rec && !(k.program in rec.logos) && typeof c.value === 'string') rec.logos[k.program] = c.value;
+      c.continue();
+    };
+    tx.oncomplete = () => { if (hdUnmovedLogos.size) { hdUnmovedLogos.clear(); hdSaveStations(); } refreshHd(true); };
+    tx.onabort = () => hdSaveResult('logosUnsaved', false);
+  } catch { hdSaveResult('logosUnsaved', false); }
+}
+function hdLogoSave(hz: number, program: string, url: string): void {
+  void hdLogoDb().then(db => {
+    if (!db) { hdSaveResult('logosUnsaved', false); return; }
+    try {
+      const tx = db.transaction('logos', 'readwrite');
+      tx.objectStore('logos').put(url, hdLogoKey(hz, program));
+      tx.oncomplete = () => hdSaveResult('logosUnsaved', true);
+      tx.onabort = () => hdSaveResult('logosUnsaved', false);
+    } catch { hdSaveResult('logosUnsaved', false); }
+  });
 }
 function hdOpen(): void {
   const known = [...hdUi.stations.values()].sort((a, b) => b.lastMs - a.lastMs)[0];
@@ -8534,6 +8583,7 @@ function hdOpen(): void {
   worker?.postMessage({ type: 'hdLook', on: false });
   hdSetProg(hdUi.prog, true);
   requestGeo();
+  if (!hdUi.logosLoaded) { hdUi.logosLoaded = true; void hdLogosLoad(); }
   if (!dial && !known) hdSetAuto(true);
   else if (hdUi.auto) hdBandStart();
 }
@@ -8746,7 +8796,11 @@ function hdOnObject(m: Record<string, unknown>): void {
   else if (kind === 'radar-info') { const r = parseRadarInfo(text()); if (r) { hdUi.maps.radar[r.area] = r; hdSaveStations(); } }
   else if (kind === 'logo' && bytes.length < 60_000) {
     const rec = hdUi.stations.get(hz);
-    if (rec) { let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192)); rec.logos[String(Math.max(0, o.program))] = `data:${mime};base64,${btoa(s)}`; hdSaveStations(); }
+    if (rec) {
+      let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      const prog = String(Math.max(0, o.program)), url = `data:${mime};base64,${btoa(s)}`;
+      rec.logos[prog] = url; hdLogoSave(hz, prog, url);
+    }
   }
   if (kind === 'traffic') hdTileUrl(o);
   refreshHd(true);
@@ -8896,6 +8950,7 @@ function hdHead(m: HdSnapMsg | null, now: number): string {
     + (sis?.alert ? `<div class="hd-alert" role="alert"><em>EMERGENCY ALERT</em><span>${esc(sis.alert.text || 'no text')}</span><small>${esc(hdAlertMeta(sis.alert))}</small></div>` : '')
     + (sis?.message ? `<div class="hd-ticker${sis.messagePriority ? ' prio' : ''}">${sis.messagePriority ? '<em>PRIORITY</em>' : ''}<span><i>${esc(sis.message)}</i></span></div>` : '')
     + (scan ? `<div class="hd-scan">${scan}</div>` : '')
+    + (hdUi.stationsUnsaved || hdUi.logosUnsaved ? `<div class="note warn">${hdUi.stationsUnsaved ? 'Stations' : 'Station logos'} could not be saved on this device: its storage is full or blocked.</div>` : '')
     + `<div class="hd-count">${tile(progs, 'PROGRAMS')}${tile(hdUi.stations.size, 'STATIONS')}${tile(hdObjects().length, 'OBJECTS')}${tile(st?.frames ?? 0, 'FRAMES')}${tile(st && st.frames ? (st.ber * 100).toFixed(2) + '%' : '-', 'RAW BER')}</div>`;
 }
 /** The station's transmitter as sent: a place on the map, or why it is not one. */
