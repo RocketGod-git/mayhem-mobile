@@ -312,7 +312,7 @@ function loadAppVol(): Record<'audio' | 'hd' | 'home', AppVol> {
   const def = { audio: { vol: 1, muted: false }, hd: { vol: 1, muted: false }, home: { vol: 1, muted: false } };
   try {
     const v = JSON.parse(localStorage.getItem('mm.appvol') ?? 'null');
-    if (v) for (const k of ['audio', 'hd', 'home'] as const) if (v[k]) { def[k].vol = Number(v[k].vol) || 1; def[k].muted = !!v[k].muted; }
+    if (v) for (const k of ['audio', 'hd', 'home'] as const) if (v[k]) { const n = v[k].vol; def[k].vol = typeof n === 'number' && Number.isFinite(n) ? Math.min(1.5, Math.max(0, n)) : 1; def[k].muted = !!v[k].muted; }
   } catch { /* storage blocked */ }
   return def;
 }
