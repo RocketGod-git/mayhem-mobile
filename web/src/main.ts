@@ -13730,7 +13730,9 @@ function scrollHints(): void {
     el.classList.toggle('sh-can-t', v && el.scrollTop > 2);
     el.classList.toggle('sh-can-b', v && el.scrollTop + el.clientHeight < el.scrollHeight - 2);
   };
-  const sized = new ResizeObserver(es => { for (const e of es) if (e.target.isConnected) update(e.target as HTMLElement); else sized.unobserve(e.target); });
+  const withHosts = (el: HTMLElement | null, each: (e: HTMLElement) => void) => { for (let e = el; e; e = e.parentElement?.closest<HTMLElement>(SEL) ?? null) each(e); };
+  // a nested scroller that grows changes its outer scroller's scrollHeight but not that scroller's own box
+  const sized = new ResizeObserver(es => { for (const e of es) if (e.target.isConnected) withHosts(e.target as HTMLElement, update); else sized.unobserve(e.target); });
   const armOne = (el: HTMLElement) => {
     let hints = el.querySelectorAll<HTMLElement>(':scope > .sh');
     if (hints.length !== 4) {
@@ -13752,8 +13754,7 @@ function scrollHints(): void {
     const dirty = new Set<HTMLElement>();
     for (const r of records) {
       if ([...r.addedNodes, ...r.removedNodes].every(ours)) continue;
-      const host = r.target instanceof Element ? r.target.closest<HTMLElement>(SEL) : null;
-      if (host) dirty.add(host);
+      withHosts(r.target instanceof Element ? r.target.closest<HTMLElement>(SEL) : null, e => dirty.add(e));
       for (const n of r.addedNodes) if (n instanceof HTMLElement && !ours(n)) {
         if (n.matches(SEL)) dirty.add(n);
         n.querySelectorAll<HTMLElement>(SEL).forEach(e => dirty.add(e));
