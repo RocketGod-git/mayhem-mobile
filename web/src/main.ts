@@ -1177,7 +1177,7 @@ function open(app: AppId | null): void {
   const dial = state.dial || state.radioFreq;
   // HAM keeps its own last frequency. It takes the shared dial only when you arrive FROM THE LAUNCHER, where a
   // tap is an explicit "go here"; coming from Audio it must not be dropped onto a broadcast station.
-  if (state.dial && app === 'ham' && prev === null) state.ham.freq = state.dial;
+  if (launchTapped && state.dial && app === 'ham' && prev === null) state.ham.freq = state.dial;
   state.app = app;
   ensureWorker();
   switch (app) {
