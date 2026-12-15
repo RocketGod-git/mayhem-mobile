@@ -472,13 +472,14 @@ object RtlSdr {
         if (ppm != appliedPpm) {
             // New crystal correction: the resampler's correction registers now, the tuner's synthesizer and the
             // demodulator's IF by retuning against the corrected reference.
-            val p = ppm; val before = writeFails
-            appliedPpm = p
+            val p = ppm; val prev = appliedPpm; val before = writeFails
+            appliedPpm = p   // setPpmRegs and setIfFreq read it
             runCatching {
                 setPpmRegs()
                 if (!directSampling) setIfFreq(IF_HZ)
                 check(writeFails == before) { "control transfer refused" }
-            }.onSuccess { Diag.log("RTL-SDR: frequency correction %+d ppm".format(p)) }.onFailure { retuneFailed(it); ok = false }
+            }.onSuccess { Diag.log("RTL-SDR: frequency correction %+d ppm".format(p)) }
+                .onFailure { appliedPpm = prev; retuneFailed(it); ok = false }
             appliedFreq = 0L
         }
         if ((if (rtlAgc) 1 else 0) != appliedRtlAgc) {
