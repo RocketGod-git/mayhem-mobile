@@ -72,25 +72,26 @@ object Geo {
         val first = _fix.value == null
         _fix.value = l.latitude to l.longitude
         saveLastPos(l.latitude to l.longitude)
-        com.rocketgod.mayhem.core.atlas.Atlas.update(l.latitude to l.longitude)
         // the log reaches shared dumps and crash emails: no coordinates in it
         if (first) Diag.log("GPS fix for single-frame CPR" + if (l.hasAccuracy()) " (±%.0f m)".format(l.accuracy) else "")
-        countryFor(l)
     }
 
+    // the geocoder is a network service: it is told only the nearest whole degree (about 110 km)
+    fun coarse(lat: Double, lon: Double): Pair<Double, Double> = Math.round(lat).toDouble() to Math.round(lon).toDouble()
+
     /**
-     * The country the position is in (the LoRa app's local presets follow it): looked up once, and again only after
-     * moving 50 km, so the geocoder is barely used. Off the main thread: the lookup blocks on the network.
+     * The country the position is in (the LoRa app's local presets follow it): looked up again only when the rounded
+     * position changes, so the geocoder is barely used. Off the main thread: the lookup blocks on the network.
      */
-    private var countryAt: Location? = null
+    private var countryAt: Pair<Double, Double>? = null
     private val geocoding = java.util.concurrent.atomic.AtomicBoolean(false)
-    private fun countryFor(l: Location) {
+    fun countryFor(pos: Pair<Double, Double>) {
         val ctx = app ?: return
-        val at = countryAt
-        if (at != null && at.distanceTo(l) < 50_000f) return
+        val c = coarse(pos.first, pos.second)
+        if (c == countryAt) return
         if (!android.location.Geocoder.isPresent() || !geocoding.compareAndSet(false, true)) return
-        countryAt = l
-        val lat = l.latitude; val lon = l.longitude
+        countryAt = c
+        val (lat, lon) = c
         kotlin.concurrent.thread(isDaemon = true, name = "geo-country") {
             try {
                 @Suppress("DEPRECATION")

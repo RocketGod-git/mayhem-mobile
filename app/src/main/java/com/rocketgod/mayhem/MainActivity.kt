@@ -151,7 +151,6 @@ class MainActivity : ComponentActivity() {
         com.rocketgod.mayhem.core.Military.init(this)
         com.rocketgod.mayhem.core.atlas.Atlas.init(this)
         com.rocketgod.mayhem.core.Geo.init(this)
-        com.rocketgod.mayhem.core.atlas.Atlas.update(com.rocketgod.mayhem.core.Geo.fix.value ?: com.rocketgod.mayhem.core.Geo.lastKnownPos())
         com.rocketgod.mayhem.core.Gmrs.init(this)
         com.rocketgod.mayhem.core.ham.HamSpots.init(this)
         com.rocketgod.mayhem.core.analyzer.Analyzer.init(filesDir)
@@ -216,6 +215,16 @@ class MainActivity : ComponentActivity() {
                 drove = true
                 status.value = t
                 connected.value = p == RtlTcp.Phase.STREAMING
+            }
+        }
+        // the atlas (agencies, airfields) and the country (Mesh's area) are looked up only for the apps that use them
+        lifecycleScope.launch {
+            combine(Apps.current, Geo.fix) { _, f -> f ?: Geo.lastKnownPos() }.collect { pos ->
+                when (Apps.playing()) {
+                    MayhemApp.FLEET, MayhemApp.AIRBAND, MayhemApp.MILITARY -> com.rocketgod.mayhem.core.atlas.Atlas.update(pos)
+                    MayhemApp.LORA -> pos?.let { Geo.countryFor(it) }
+                    else -> {}
+                }
             }
         }
         // the RADIO panel's RADIOS: switch, disconnect, connect, and the permission request for another radio
