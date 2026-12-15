@@ -12222,12 +12222,12 @@ function renderSettings(view: HTMLElement): void {
   const over = settingsOver;
   const radioLine = radio ? (radio.kind === 'rtlsdr' ? radio.label : `HackRF · ${state.board || 'HackRF'}${state.firmware ? ' · fw ' + state.firmware : ''}`) : 'No radio attached';
   const appRows = thisAppRows(over);
-  const jumps: [string, string][] = [...(appRows ? [['app', over ? appName(over) : 'APP'] as [string, string]] : []), ['radio', 'RADIO'], ['bar', 'BAR'], ['look', 'LOOK'], ['station', 'STATION'], ['tx', 'TRANSMIT'], ['how', 'HOW IT WORKS'], ['log', 'LOG'], ['about', 'ABOUT']];
   view.innerHTML = `
     <section class="controls settings-page">
     <input id="set-search" class="txin set-search" placeholder="Search settings" autocomplete="off" spellcheck="false">
     <div class="radiocard ${radio ? 'on' : ''}"><div id="set-radiocard">${radioCardHtml(radioLine)}</div>${radio ? '' : '<button id="set-connect" class="act">CONNECT</button>'}</div>
-    <div class="set-jumps">${hsHtml(`<div class="tiles">${jumps.map(([id, l]) => `<button class="pill" data-jump="${id}">${l}</button>`).join('')}</div>`)}</div>
+    <nav class="set-nav" aria-label="Settings sections"></nav>
+    <div class="set-pane">
     ${secHtml('app', `THIS APP · ${over ? appName(over) : ''}`, appRows)}
     <section class="sset fold link" id="sec-radio" data-keys="radio gain lna vga amp agc bias tee ppm sample rate filter"><div class="sset-h">RADIO</div></section>
     <section class="sset" id="sec-bar" data-keys="bar order apps reorder drag ${esc(APPS.map(a => a.title + ' ' + a.blurb).join(' ').toLowerCase())}"><div class="sset-h">BAR</div>
@@ -12272,7 +12272,7 @@ function renderSettings(view: HTMLElement): void {
     <div class="panel about ds-list" id="data-sources">${dataSourcesHtml(null)}</div>
     <div class="sset-sub">CREDITS · drag to steer</div>
     <div class="panel credits" id="credits"><div class="credits-roll" id="credits-roll">${(() => { const inner = CREDITS.map(([h, t]) => h ? `<h4>${esc(t)}</h4>` : `<p>${esc(t)}</p>`).join(''); return `<div class="credits-copy">${inner}</div><div class="credits-copy" aria-hidden="true">${inner}</div>`; })()}</div></div>
-    </section></section>`;
+    </section></div></section>`;
   qa<HTMLInputElement>('[data-st]', view).forEach(i => i.oninput = () => { const k = i.dataset.st as keyof Station; const v = k === 'call' || k === 'grid' ? i.value.toUpperCase() : i.value; if (k === 'call' || k === 'grid') i.value = v; state.ham.station[k] = v; saveStation(); });
   qa<HTMLButtonElement>('[data-skin]', view).forEach(b => b.onclick = () => { applySkin(SKINS.find(s => s.id === b.dataset.skin)!); applyWfPalette(); refreshSettings(); });
   qa<HTMLButtonElement>('[data-wfpal]', view).forEach(b => b.onclick = () => { setWfPalette(b.dataset.wfpal as WfPalette); refreshSettings(); });
@@ -12326,45 +12326,58 @@ function bindSettings(view: HTMLElement): void {
     refreshSettings();
   });
   const sf = q('#set-fold'); if (sf) sf.onclick = () => { hunt.fold = !hunt.fold; sf.classList.toggle('on', hunt.fold); };
-  // Every group starts folded so the page reads as a short list of headings; the ones opened stay open across redraws.
-  const fold = (sec: HTMLElement) => sec.classList.toggle('fold', sec.classList.contains('link') || !setOpen.has(sec.id));
-  qa<HTMLElement>('.sset', view).forEach(sec => {
-    // an accordion: the heading stays, everything under it goes into a body that slides open and shut
-    const h = q<HTMLElement>('.sset-h', sec); if (!h) return;
-    h.setAttribute('role', 'button'); h.tabIndex = 0;
-    // a link group (RADIO) has no body: its heading opens the panel it names
-    if (sec.classList.contains('link')) {
-      h.onclick = () => openRadioPanel();
-      h.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRadioPanel(); } };
-      return;
-    }
+  // One list of sections, built from the sections themselves so each is named once. A phone shows the list or one
+  // section; a wide screen shows the list beside the chosen section (styles.css, the 1100 px Settings layout).
+  const nav = q<HTMLElement>('.set-nav', view)!, secs = qa<HTMLElement>('.set-pane > .sset', view);
+  nav.innerHTML = secs.map(sec => `<button class="set-item sset fold${sec.classList.contains('link') ? ' link' : ''}" data-jump="${sec.id.slice(4)}" data-keys="${esc(sec.dataset.keys ?? '')}"><span class="sset-h">${esc(q('.sset-h', sec)?.textContent ?? '')}</span></button>`).join('');
+  secs.forEach(sec => {
+    // a link section (RADIO) has no body: its list item opens the panel it names
+    if (sec.classList.contains('link')) { sec.remove(); return; }
+    const h = q<HTMLElement>('.sset-h', sec)!;
+    h.setAttribute('role', 'heading'); h.setAttribute('aria-level', '2'); h.tabIndex = -1;
+    const back = document.createElement('button');
+    back.className = 'set-back'; back.setAttribute('aria-label', 'Back to all settings');
+    back.onclick = () => { if (setHistory()) history.back(); else setBack(); };
+    sec.insertBefore(back, h);
     const body = document.createElement('div'); body.className = 'sset-body';
     const inner = document.createElement('div'); inner.className = 'sset-in';
     while (h.nextSibling) inner.appendChild(h.nextSibling);
     body.appendChild(inner); sec.appendChild(body);
-    sec.classList.add('noanim'); fold(sec); requestAnimationFrame(() => sec.classList.remove('noanim'));
-    const flip = () => { if (setOpen.has(sec.id)) setOpen.delete(sec.id); else setOpen.add(sec.id); fold(sec); h.setAttribute('aria-expanded', String(setOpen.has(sec.id))); };
-    h.setAttribute('aria-expanded', String(setOpen.has(sec.id)));
-    h.onclick = flip;
-    h.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } };
   });
+  const ids = qa<HTMLElement>('.set-pane > .sset', view).map(sec => sec.id.slice(4));
+  if (!ids.includes(setSel)) { setSel = ids[0] ?? ''; setDrill = false; }
+  showSetPage(view);
   qa<HTMLButtonElement>('[data-jump]', view).forEach(b => b.onclick = () => {
-    const sec = q<HTMLElement>(`#sec-${b.dataset.jump}`, view); if (!sec) return;
-    if (sec.classList.contains('link')) { openRadioPanel(); return; }
-    setOpen.add(sec.id); fold(sec);
-    sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (b.classList.contains('link')) { openRadioPanel(); return; }
+    setSel = b.dataset.jump!; setDrill = true;
+    showSetPage(view); view.scrollTop = 0; q('.set-pane', view)!.scrollTop = 0;
+    if (!setWide.matches) {
+      if (!setHistory()) history.pushState({ mmSet: 1 }, '');
+      q<HTMLElement>(`#sec-${setSel} > .sset-h`, view)?.focus();
+    }
   });
   const search = q<HTMLInputElement>('#set-search', view);
   if (search) search.oninput = () => {
     const t = search.value.trim().toLowerCase();
+    // while searching, every section with a hit shows at once (and RADIO's list item, which has no section)
+    q('.settings-page', view)?.classList.toggle('searching', !!t);
     qa<HTMLElement>('.srow, .how-row, .tip-row, .barrow', view).forEach(r => { r.hidden = !!t && !(r.dataset.keys ?? r.textContent ?? '').toLowerCase().includes(t); });
-    // while searching, every group with a hit is open; clearing the search puts the folds back as they were
-    qa<HTMLElement>('.sset', view).forEach(sec => {
-      const hit = !!t && (sec.textContent!.toLowerCase().includes(t) || (sec.dataset.keys ?? '').includes(t) || qa<HTMLElement>('.srow', sec).some(r => (r.dataset.keys ?? '').includes(t)));
-      sec.hidden = !!t && !hit;
-      if (t && !sec.classList.contains('link')) sec.classList.toggle('fold', !hit); else fold(sec);
+    qa<HTMLElement>('.set-pane > .sset, .set-item.link', view).forEach(sec => {
+      sec.hidden = !!t && !(sec.textContent!.toLowerCase().includes(t) || (sec.dataset.keys ?? '').includes(t) || qa<HTMLElement>('.srow', sec).some(r => (r.dataset.keys ?? '').includes(t)));
     });
   };
+}
+/** Settings shows the chosen section: beside the list on a wide screen, in place of it on a phone once opened. */
+function showSetPage(view: HTMLElement): void {
+  q('.settings-page', view)?.classList.toggle('drill', setDrill);
+  qa<HTMLElement>('.set-pane > .sset', view).forEach(sec => sec.classList.toggle('sel', sec.id === 'sec-' + setSel));
+  qa<HTMLElement>('.set-item', view).forEach(b => { if (b.dataset.jump === setSel) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+}
+/** Back from an opened section to the list, its item focused. */
+function setBack(): void {
+  const view = $('setview');
+  setDrill = false; showSetPage(view);
+  q<HTMLElement>(`.set-item[data-jump="${setSel}"]`, view)?.focus();
 }
 /** Endless-loop credits scroller. Content is rendered twice; a rAF loop translates the roll upward at a steady
  *  pixels/sec, and when it crosses one copy's height it wraps back — so there's no visible seam or pause. Pointer
@@ -13897,13 +13910,19 @@ const APP_TECH: Partial<Record<AppId, string>> = {
 function techOf(app: AppId | null): string { return app && app !== 'settings' ? APP_TECH[app] ?? '' : ''; }
 /** The app Settings was opened over: its rows lead the page, and it keeps running underneath. */
 let settingsOver: AppId | null = null;
-/** The Settings groups opened this visit (all start folded). */
-const setOpen = new Set<string>();
+/** The Settings section chosen this visit, and on a phone whether it is open in place of the list. */
+let setSel = '', setDrill = false;
+/** The width Settings shows the list and the chosen section side by side from (styles.css has the same). */
+const setWide = matchMedia('(min-width: 1100px)');
+/** An opened section on a phone is a history entry, so the system back returns to the list. */
+const setHistory = () => !!(history.state as { mmSet?: number } | null)?.mmSet;
+let setPopSkip = false;
 const settingsOpen = () => !$('setmodal').hidden;
 /** Settings over the running app, which keeps receiving underneath; DONE, Esc or a click outside closes it. */
-function openSettings(): void {
+function openSettings(section = ''): void {
   closeRadioPanel();
-  setOpen.clear();
+  setSel = section; setDrill = !!section;
+  if (section && !setWide.matches && !setHistory()) history.pushState({ mmSet: 1 }, '');
   settingsOver = state.app;
   $('setmodal').hidden = false;
   $('set-over').textContent = state.app ? `· ${appName(state.app)}` : '';
@@ -13938,6 +13957,7 @@ async function closeFirmware(): Promise<void> {
 function closeSettings(): void {
   if (!settingsOpen()) return;
   $('setmodal').hidden = true; $('setview').innerHTML = '';
+  if (setHistory()) { setPopSkip = true; history.back(); }
   refreshShell();
 }
 /** Whether the app is saved for use with no signal (sw.js saves every file listed in precache.json, then the list). */
@@ -13966,9 +13986,11 @@ async function checkOffline(): Promise<void> {
   if (saving && settingsOpen()) offlineTimer = window.setTimeout(() => void checkOffline(), 3000);
 }
 function drawSettings(): void {
-  const view = $('setview'), top = view.scrollTop;
+  // the section scrolls on its own on a wide screen, the whole view on a phone: both keep their place
+  const view = $('setview'), top = view.scrollTop, paneTop = q('.set-pane', view)?.scrollTop ?? 0;
   renderSettings(view); wireCommon(view); bindHs(view);
   view.scrollTop = top;
+  const pane = q('.set-pane', view); if (pane) pane.scrollTop = paneTop;
 }
 /** A setting changed: redraw the overlay in place. */
 function refreshSettings(): void { if (settingsOpen()) drawSettings(); }
@@ -14432,7 +14454,13 @@ function init(): void {
     panel.style.top = `${Math.max(0, Math.min(innerHeight - panel.offsetHeight, e.clientY - dy))}px`;
   });
   bar.addEventListener('pointerup', () => { dragging = false; });
-  window.addEventListener('popstate', () => { if (state.app) open(null); });
+  window.addEventListener('popstate', () => {
+    if (setPopSkip) { setPopSkip = false; return; }
+    if (settingsOpen() && setDrill) { setBack(); return; }
+    if (state.app) open(null);
+  });
+  // a phone-width window showing a section gets the history entry a tap there would have made
+  setWide.addEventListener('change', () => { if (settingsOpen() && setDrill && !setWide.matches && !setHistory()) history.pushState({ mmSet: 1 }, ''); });
   window.addEventListener('resize', () => { scope?.draw(); sweepScope?.draw(); fitTopnav(); });
   void document.fonts?.ready.then(fitTopnav);
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e as Event & { prompt: () => Promise<void> }; });

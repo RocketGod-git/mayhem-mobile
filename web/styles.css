@@ -1133,7 +1133,6 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .radiocard .rc-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .radiocard .rc-badge { font-size: 9px; letter-spacing: 1px; color: var(--muted); border: 1px solid var(--line); border-radius: var(--r); padding: 3px 6px; white-space: nowrap; }
 .radiocard .rc-badge.hot { color: var(--accent2); border-color: var(--accent2); }
-.set-jumps { margin: 8px 0 4px; }
 .pill { flex: none; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 12px; font-size: 10px; letter-spacing: 1.5px; font-weight: 700; cursor: pointer; }
 .sset { margin-top: 14px; scroll-margin-top: 8px; }
 .sset-h { color: var(--accent); font-weight: 900; letter-spacing: 3px; font-size: 11px; margin: 0 2px 6px; }
@@ -1152,6 +1151,27 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 #setview .sset-in > .srow:first-child, #setview .sset-in > .panel:first-child, #setview .sset-in > .skins:first-child { margin-top: 0; }
 .sset-sub { color: var(--muted); font-size: 9px; letter-spacing: 2px; margin: 10px 2px 4px; }
 .sset-note { color: var(--muted); font-size: 10px; margin: 6px 4px 0; }
+/* Settings: one list of sections and the chosen one. A phone shows the list or an opened section, never both. */
+#setview .set-item { display: block; width: 100%; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+#setview .set-item:focus-visible, #setview .set-back:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: -3px; }
+#setview .set-pane > .sset { position: relative; }
+#setview .set-pane > .sset:not(.sel) { display: none; }
+#setview .searching .set-pane > .sset:not([hidden]) { display: block; }
+#setview .searching .set-item:not(.link) { display: none; }
+#setview .set-pane .sset-h { cursor: default; }
+#setview .set-pane .sset-h:hover { background: none; }
+#setview .set-pane .sset-h::after { display: none; }
+#setview .set-back { display: none; position: absolute; left: 0; top: 0; z-index: 1; width: 48px; height: 100%; max-height: 52px; padding: 0; border: 0; border-radius: var(--r); background: none; color: var(--accent); cursor: pointer; }
+#setview .set-back::before { content: ''; position: absolute; left: 20px; top: calc(50% - 5px); width: 9px; height: 9px; border-left: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); }
+#setview .set-back:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+:where(.glass) #setview .set-back { color: var(--ink-hi); }
+@media (max-width: 1099.98px) {
+  #setview .settings-page:not(.drill):not(.searching) > .set-pane { display: none; }
+  #setview .settings-page.drill:not(.searching) > :not(.set-pane) { display: none; }
+  #setview .settings-page.drill:not(.searching) .set-pane > .sset { margin-top: 0; }
+  #setview .settings-page.drill:not(.searching) .set-back { display: block; }
+  #setview .settings-page.drill:not(.searching) .set-pane .sset-h { padding-left: 50px; }
+}
 /* BAR: one row per app, a tick, its name and blurb, and the ≡ handle that drags it */
 .barlist { margin-top: 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); overflow: hidden; }
 .barrow { display: flex; align-items: center; height: 52px; background: var(--surface); border-top: 1px solid var(--line); position: relative; transition: transform .15s ease; }
@@ -2301,17 +2321,23 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .ac-bar.none { grid-template-columns: 1fr; }
 .ac-bar.none span { color: var(--muted); white-space: normal; }
 
-/* ---- Settings at desktop widths: a wider card, the section list down the left, the sections beside it ---- */
+/* ---- Settings at desktop widths: a wider card, the section list down the left, the chosen section beside it ---- */
 @media (min-width: 1100px) {
   #setmodal .setcard { width: min(1280px, 100%); }
-  #setview .settings-page { max-width: none; display: grid; grid-template-columns: 210px minmax(0, 1fr); column-gap: 20px; align-items: start; }
-  #setview .settings-page > * { grid-column: 2; }
-  #setview .settings-page > .set-jumps { grid-column: 1; grid-row: 1 / span 40; position: sticky; top: 0; margin: 0; }
-  #setview .set-jumps .hs::before, #setview .set-jumps .hs::after { display: none; }
-  #setview .set-jumps .hs-in { overflow: visible; }
-  #setview .set-jumps .tiles { display: flex; flex-direction: column; gap: 6px; }
-  #setview .set-jumps .pill { text-align: left; padding: 11px 14px; border-radius: var(--r); font-size: 11px; }
-  /* rows two to a line inside an open section, so a wide window is not one long thin list */
+  /* the list and the section scroll on their own, so the list never scrolls away from a long section */
+  #setview { overflow: hidden; padding-bottom: 0; }
+  #setview .settings-page { max-width: none; height: 100%; display: grid; grid-template-columns: 260px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas: "search card" "nav card" "nav pane"; column-gap: 20px; }
+  #setview .settings-page > .set-search { grid-area: search; margin: 0; }
+  #setview .settings-page > .radiocard { grid-area: card; align-self: start; }
+  #setview .set-nav { grid-area: nav; min-height: 0; overflow-y: auto; padding: 2px 0 20px; }
+  #setview .set-pane { grid-area: pane; min-height: 0; overflow-y: auto; margin-top: 10px; padding-bottom: 20px; }
+  #setview .set-pane > .sset:first-child { margin-top: 0; }
+  #setview .set-item { margin-top: 6px; }
+  #setview .set-item .sset-h { padding: 12px 14px; font-family: inherit; font-size: 11px; font-weight: 700; letter-spacing: 2px; text-transform: none; color: var(--muted); }
+  #setview .set-item[aria-current] { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+  #setview .set-item[aria-current] .sset-h { color: var(--ink); }
+  /* rows two to a line inside the section, so a wide window is not one long thin list */
   #setview .sset-in { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; align-content: start; }
   #setview .sset-in > :not(.srow) { grid-column: 1 / -1; }
 }
