@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
@@ -24,6 +24,8 @@ concurrency:
 
 jobs:
   android:
+    # Upstream only: a fork has none of the secrets, Play app, Pages site or branches this job uses.
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
     name: Android APK + AAB
     runs-on: ubuntu-latest
     outputs:
@@ -50,7 +52,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
@@ -96,6 +98,9 @@ jobs:
           retention-days: 1
 
   github-release:
+    permissions:
+      contents: write
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
     name: APK + AAB → GitHub release
     needs: [ android, web ]
     runs-on: ubuntu-latest
@@ -113,7 +118,7 @@ jobs:
         run: gh release delete latest --yes --cleanup-tag || true
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.android.outputs.tag }}
           name: ${{ github.ref_type == 'tag' && github.ref_name || format('Latest build · v{0} · {1}', needs.android.outputs.version, github.sha) }}
@@ -128,6 +133,7 @@ jobs:
             mayhem.aab
 
   web:
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
     name: Web app
     needs: android
     runs-on: ubuntu-latest
@@ -183,6 +189,9 @@ jobs:
           retention-days: 1
 
   pages:
+    permissions:
+      contents: write
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
     name: Web app → GitHub Pages (gh-pages branch)
     needs: [ android, github-release ]
     runs-on: ubuntu-latest
@@ -210,7 +219,7 @@ jobs:
 
       # Publishes the site to the gh-pages branch. Pages source: Settings → Pages → "Deploy from a branch" →
       # gh-pages / (root). Custom domain: set `cname: mayhem.app` below once DNS points at GitHub Pages (README).
-      - uses: peaceiris/actions-gh-pages@v4
+      - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./site
