@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -661,15 +662,20 @@ internal fun FilesPanel(accent: Color, modifier: Modifier = Modifier) {
     if (AnFiles.files.isEmpty()) return
     var rateFor by remember { mutableStateOf<OpenFile?>(null) }
     var freqFor by remember { mutableStateOf<OpenFile?>(null) }
-    var convFor by remember { mutableStateOf<Pair<OpenFile, Target>?>(null) }
+    // saveable ids, not the file: the picker is another activity, and this screen may be recreated before it returns
+    var convFid by rememberSaveable { mutableIntStateOf(0) }
+    var convTarget by rememberSaveable { mutableStateOf("") }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val p = convFor; convFor = null
-        if (uri != null && p != null) AnFiles.convertTo(ctx, p.first, p.second, uri)
+        val fid = convFid; val t = Target.of(convTarget); convFid = 0; convTarget = ""
+        if (uri == null) return@rememberLauncherForActivityResult
+        val f = AnFiles.files.firstOrNull { it.fid == fid }
+        if (f?.src == null || t == null) Toast.makeText(ctx, "Could not convert, the file is no longer open", Toast.LENGTH_LONG).show()
+        else AnFiles.convertTo(ctx, f, t, uri)
     }
     Column(modifier.fillMaxWidth().panel(accent.copy(alpha = 0.5f)).verticalScroll(rememberScrollState()).padding(horizontal = d.dp(8f), vertical = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         for (f in AnFiles.files.toList()) FileBlock(f, accent, onRate = { rateFor = f }, onFreq = { freqFor = f }, onConvert = { t ->
             val src = f.src ?: return@FileBlock
-            convFor = f to t
+            convFid = f.fid; convTarget = t.id
             runCatching { saver.launch(targetName(src, t)) }
         })
     }
