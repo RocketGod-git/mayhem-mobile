@@ -12430,7 +12430,9 @@ function bindSettings(view: HTMLElement): void {
  *  pixels/sec, and when it crosses one copy's height it wraps back — so there's no visible seam or pause. Pointer
  *  drag on the panel takes over: the roll follows the finger, and the auto-scroll resumes on release, keeping any
  *  fling momentum you gave it. */
+let creditsSeen: IntersectionObserver | null = null;
 function attachCreditsScroller(panel: HTMLElement | null, roll: HTMLElement | null): void {
+  creditsSeen?.disconnect(); creditsSeen = null;
   if (!panel || !roll) return;
   const AUTO_PX_PER_SEC = 22;
   let offset = 0;
@@ -12450,9 +12452,15 @@ function attachCreditsScroller(panel: HTMLElement | null, roll: HTMLElement | nu
     const h = halfHeight();
     if (h > 0) { while (offset >= h) offset -= h; while (offset < 0) offset += h; }
     paint();
-    raf = requestAnimationFrame(step);
+    raf = roll.isConnected ? requestAnimationFrame(step) : 0;
   };
-  raf = requestAnimationFrame(step);
+  // the roll moves only while it is on screen: a folded ABOUT or a closed Settings costs no frames
+  const seen = new IntersectionObserver(es => {
+    const on = roll.isConnected && es[es.length - 1].isIntersecting;
+    if (on && !raf) { lastT = performance.now(); raf = requestAnimationFrame(step); }
+    else if (!on && raf) { cancelAnimationFrame(raf); raf = 0; }
+  });
+  seen.observe(panel); creditsSeen = seen;
   panel.style.touchAction = 'none';
   panel.style.cursor = 'grab';
   const down = (e: PointerEvent) => {
@@ -12474,9 +12482,6 @@ function attachCreditsScroller(panel: HTMLElement | null, roll: HTMLElement | nu
   panel.addEventListener('pointermove', move);
   panel.addEventListener('pointerup', up);
   panel.addEventListener('pointercancel', up);
-  // Stop the loop when the settings view is torn down so it doesn't keep painting a detached node.
-  const stop = new MutationObserver(() => { if (!document.body.contains(roll)) { cancelAnimationFrame(raf); stop.disconnect(); } });
-  stop.observe(document.body, { childList: true, subtree: true });
 }
 
 function wireCommon(view: HTMLElement): void {
@@ -13727,26 +13732,39 @@ function scrollHints(): void {
     el.classList.toggle('sh-can-t', v && el.scrollTop > 2);
     el.classList.toggle('sh-can-b', v && el.scrollTop + el.clientHeight < el.scrollHeight - 2);
   };
-  const arm = () => {
-    for (const el of qa<HTMLElement>(SEL)) {
-      let hints = el.querySelectorAll<HTMLElement>(':scope > .sh');
-      if (hints.length !== 4) {
-        hints.forEach(h => h.remove());
-        for (const k of ['l', 't', 'r', 'b']) { const i = document.createElement('i'); i.className = `sh sh-${k}`; if (k === 'l' || k === 't') el.prepend(i); else el.append(i); }
-      } else {
-        // the trailing hints must stay last so `bottom: 0` / `right: 0` stick to the far edge
-        const r = el.querySelector<HTMLElement>(':scope > .sh-r')!, b = el.querySelector<HTMLElement>(':scope > .sh-b')!;
-        if (b !== el.lastElementChild || r !== b.previousElementSibling) { el.append(r); el.append(b); }
-      }
-      update(el);
+  const sized = new ResizeObserver(es => { for (const e of es) if (e.target.isConnected) update(e.target as HTMLElement); else sized.unobserve(e.target); });
+  const armOne = (el: HTMLElement) => {
+    let hints = el.querySelectorAll<HTMLElement>(':scope > .sh');
+    if (hints.length !== 4) {
+      hints.forEach(h => h.remove());
+      for (const k of ['l', 't', 'r', 'b']) { const i = document.createElement('i'); i.className = `sh sh-${k}`; if (k === 'l' || k === 't') el.prepend(i); else el.append(i); }
+    } else {
+      // the trailing hints must stay last so `bottom: 0` / `right: 0` stick to the far edge
+      const r = el.querySelector<HTMLElement>(':scope > .sh-r')!, b = el.querySelector<HTMLElement>(':scope > .sh-b')!;
+      if (b !== el.lastElementChild || r !== b.previousElementSibling) { el.append(r); el.append(b); }
     }
+    sized.observe(el);
+    update(el);
   };
+  const arm = () => { for (const el of qa<HTMLElement>(SEL)) armOne(el); };
+  const ours = (n: Node) => n instanceof HTMLElement && n.classList.contains('sh');
   // re-arm synchronously (the observer runs before the next paint), so a list that just re-rendered never shows a
-  // frame without its glow — that gap read as flicker
-  let arming = false;
-  const rearm = () => { if (arming) return; arming = true; try { arm(); } finally { arming = false; } };
+  // frame without its glow — that gap read as flicker. Only scrollers a change touched are measured again.
+  const rearm = (records: MutationRecord[]) => {
+    const dirty = new Set<HTMLElement>();
+    for (const r of records) {
+      if ([...r.addedNodes, ...r.removedNodes].every(ours)) continue;
+      const host = r.target instanceof Element ? r.target.closest<HTMLElement>(SEL) : null;
+      if (host) dirty.add(host);
+      for (const n of r.addedNodes) if (n instanceof HTMLElement && !ours(n)) {
+        if (n.matches(SEL)) dirty.add(n);
+        n.querySelectorAll<HTMLElement>(SEL).forEach(e => dirty.add(e));
+      }
+    }
+    dirty.forEach(armOne);
+  };
   new MutationObserver(rearm).observe(document.body, { childList: true, subtree: true });
-  window.addEventListener('resize', rearm);
+  window.addEventListener('resize', arm);
   document.addEventListener('scroll', (e) => { const el = e.target as HTMLElement; if (el instanceof HTMLElement && el.matches(SEL)) update(el); }, true);
   arm();
 }
