@@ -1,3 +1,4 @@
+// the same names as src/util/cache-names.ts: test/sw.test.mjs checks the two match
 const CACHE = 'mayhem-mobile-v3';
 // map tiles already looked at, so a map opened off-grid still shows the ground (OSM allows keeping viewed tiles)
 const TILES = 'mayhem-tiles-v1';
@@ -6,14 +7,18 @@ const TILE_MAX = 2000;
 const WAIT_MS = 3000;
 // the Agency Atlas tiles: the page's atlas module keeps them in its own cache (7 days, read offline), never this worker
 const ATLAS = 'atlas';
+// the HAM+ directories (Brandmeister's device list, about 1.1 MB): the page's hamid-net module keeps them
+const HAMID = 'hamid';
+const KEEP = [CACHE, TILES, ATLAS, HAMID];
 const isAtlas = (path) => /(^|\/)atlas\//.test(path);
 
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(precache().catch(() => {})); });
-self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== TILES && k !== ATLAS).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
+self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => !KEEP.includes(k)).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 
 /** Every file of the app, saved once per deploy, so a part never opened online still works off-grid. The list
  *  (precache.json) is written by the deploy; without one (a local build) only what is loaded gets saved. */
 let precacheAt = 0;
+const PROGRESS = './precache-progress.json';
 async function precache() {
   precacheAt = Date.now();
   const res = await fetch('./precache.json', { cache: 'no-cache' });
@@ -23,12 +28,19 @@ async function precache() {
   const had = await c.match('./precache.json');
   if (had && (await had.json()).commit === list.commit) return;
   const files = ['./', ...list.files.filter(f => !isAtlas(f))];
-  for (let i = 0; i < files.length; i += 6) {
-    await Promise.all(files.slice(i, i + 6).map(async (f) => {
-      try { const r = await fetch(f, { cache: 'no-cache' }); if (r.ok) await c.put(f, r); } catch { /* the next visit tries again */ }
+  // the files of this deploy already stored by an earlier run that did not finish
+  const done = new Set();
+  const prog = await c.match(PROGRESS);
+  if (prog) { const p = await prog.json().catch(() => null); if (p && p.commit === list.commit && Array.isArray(p.done)) for (const f of p.done) done.add(f); }
+  const todo = files.filter(f => !done.has(f));
+  for (let i = 0; i < todo.length; i += 6) {
+    await Promise.all(todo.slice(i, i + 6).map(async (f) => {
+      try { const r = await fetch(f, { cache: 'no-cache' }); if (r.ok) { await c.put(f, r); done.add(f); } } catch { /* the next visit tries again */ }
     }));
   }
-  await c.put('./precache.json', res);
+  // the list is the mark of a complete save, so it is written only once every file is in
+  if (files.every(f => done.has(f))) { await c.put('./precache.json', res); await c.delete(PROGRESS); }
+  else await c.put(PROGRESS, new Response(JSON.stringify({ commit: list.commit, done: [...done] }), { headers: { 'content-type': 'application/json' } }));
 }
 
 let tilePuts = 0;

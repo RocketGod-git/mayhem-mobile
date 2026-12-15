@@ -15,6 +15,7 @@
  */
 import { HamIdResolver } from './dsp/hamid/resolve.js';
 import { RadioIdTable, parseCallook, parseBrandmeisterDevices, parseRadioIdApi } from './dsp/hamid/directory.js';
+import { HAMID_CACHE } from './util/cache-names.js';
 
 export const BM_TALKGROUPS_URL = 'https://api.brandmeister.network/v2/talkgroup';
 export const BM_DEVICES_URL = 'https://api.brandmeister.network/v2/device';
@@ -46,7 +47,7 @@ async function cached(key: string, url: string, maxAge: number): Promise<string 
 /** A large cached download in the browser's cache storage (local storage holds a few MB at most). */
 async function cachedLarge(url: string, maxAge: number): Promise<string | null> {
   let cache: Cache | null = null;
-  try { cache = await caches.open('hamid'); } catch { cache = null; }
+  try { cache = await caches.open(HAMID_CACHE); } catch { cache = null; }
   const hit = cache ? await cache.match(url).catch(() => undefined) : undefined;
   const at = Number(hit?.headers.get('x-hamid-at') ?? 0);
   if (hit && Date.now() - at < maxAge) return hit.text();

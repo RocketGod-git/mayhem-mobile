@@ -11,6 +11,7 @@
  * A tile missing from the index is no data there, never an error. The parts below the loader have no DOM and no
  * network, so the tests and the other apps read the same logic.
  */
+import { ATLAS_CACHE } from './util/cache-names.js';
 
 /** Where the tiles are served. The one place the address lives. */
 export const ATLAS_BASE = 'https://rocketgod.dev/mayhem-mobile/atlas/v1/';
@@ -250,7 +251,7 @@ export interface AtlasStore { get(url: string): Promise<{ at: number; text: stri
 export type FetchText = (url: string) => Promise<string | null>;
 
 /** The browser's cache storage ('atlas'), or nothing when the page may not use it. */
-export function cacheStore(name = 'atlas'): AtlasStore {
+export function cacheStore(name = ATLAS_CACHE): AtlasStore {
   const open = async () => { try { return await caches.open(name); } catch { return null; } };
   return {
     async get(url) { const c = await open(); const r = c ? await c.match(url).catch(() => undefined) : undefined; return r ? { at: Number(r.headers.get('x-atlas-at') ?? 0), text: await r.text() } : null; },
