@@ -293,6 +293,7 @@ const hamRec = {
     if (fmTapN >= fmTap.length || performance.now() > fmBurstEnd) { const a = fmTap.slice(0, fmTapN); fmTap = null; post({ type: 'fmTap', rate: fmTapRate, samples: a }, [a.buffer]); }
   },
 };
+const analogMuted = () => digiMode === 'dmr' || digiMode === 'p25' || satKind === 'lrpt';
 function applyTaps(): void { ham.setFmTaps([...(digiMode === 'dmr' || digiMode === 'p25' || (digiMode === 'auto' && !autoSettled) ? [dmr] : []), ...satTaps, hamRec]); }
 function setSatService(kind: string): void {
   satKind = kind;
@@ -302,7 +303,7 @@ function setSatService(kind: string): void {
   if (kind === 'g3ruh') g3ruh.reset();
   if (kind === 'geoscan') geoscan.reset();
   if (kind === 'lrpt') { lrpt.reset(); ham.iqTaps = [lrpt]; } else ham.iqTaps = [];
-  ham.analogMute = digiMode === 'dmr' || kind === 'lrpt';
+  ham.analogMute = analogMuted();
   applyTaps();
 }
 function setDigital(mode: string, opts: Record<string, unknown>): void {
@@ -311,8 +312,7 @@ function setDigital(mode: string, opts: Record<string, unknown>): void {
   dmr.p25On = mode === 'p25' || mode === 'auto';
   digiMode = mode; autoSettled = false; autoCarrierSince = 0; applyTaps();
   if (typeof opts.dmrSlot === 'number') dmr.slotSel = opts.dmrSlot;
-  digiMode = mode;
-  ham.analogMute = mode === 'dmr' || mode === 'p25' || satKind === 'lrpt';
+  ham.analogMute = analogMuted();
   if (typeof opts.pitch === 'number') cw.setPitch(opts.pitch);
   if (typeof opts.pskHz === 'number') psk.setCenter(opts.pskHz);
   if (typeof opts.rttyBaud === 'number') rtty.configure(opts.rttyMark as number ?? 2125, opts.rttyShift as number ?? 170, opts.rttyBaud, !!opts.rttyRev);
