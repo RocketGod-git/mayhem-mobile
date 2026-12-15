@@ -243,12 +243,17 @@ private fun AppRail(modifier: Modifier) {
 }
 
 @Composable
+private fun blockedWhy(app: MayhemApp): String {
+    val kind by Radio.kind.collectAsState()
+    return remember(app, kind, Radio.rtlHfReady) { Radio.blockedBecause(app) }
+}
+
+@Composable
 private fun AppTile(app: MayhemApp, d: Dims, fill: Boolean = false, onClick: () -> Unit) {
     if (Palette.glass) { GlassTile(app, d, fill, onClick); return }
     val tint = tintFor(app)
     // dimmed, never locked: a dongle owner may still want two-metre HAM
-    Radio.kind.collectAsState().value
-    val why = Radio.blockedBecause(app)
+    val why = blockedWhy(app)
     val off = why.isNotEmpty()
     // a tile this radio can't run stays crisp (a faded tile read as broken): its glyph and name go gray, a small amber
     // HACKRF chip says why, and a tap still explains
@@ -312,8 +317,7 @@ internal fun NeedsHackRfDialog(app: MayhemApp, onDismiss: () -> Unit) {
 @Composable
 private fun GlassTile(app: MayhemApp, d: Dims, fill: Boolean, onClick: () -> Unit) {
     val tint = tintFor(app)
-    Radio.kind.collectAsState().value
-    val why = Radio.blockedBecause(app)
+    val why = blockedWhy(app)
     val off = why.isNotEmpty()
     val shape = RoundedCornerShape(d.dp(18f))
     val c = if (off) Glass.mutedHi else tint
