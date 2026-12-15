@@ -73,6 +73,7 @@ import { AptDecoder } from './dsp/ham/apt.js';
 import { LrptDecoder } from './dsp/ham/lrpt.js';
 import type { FmTap } from './dsp/ham/demod.js';
 import { ChannelDecimator } from './dsp/ham/filters.js';
+import { SquelchFloor } from './dsp/squelch.js';
 import { AudioRateConverter, audioPlan } from './dsp/audiorate.js';
 
 type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
@@ -408,7 +409,8 @@ let fmTap: Float32Array | null = null, fmTapN = 0, fmTapRate = 0;
 let fmBurst = false, fmBurstEnd = 0, fmPre = new Float32Array(0), fmPreN = 0, fmHold = 0, fmAcc = 0, fmAccN = 0, fmFloor = 0, fmBurstCount = 0;
 let prevMode: Mode | null = null;
 // squelch: channel power vs a slow noise-floor tracker
-let squelchDb = 0, sqFloor = NaN, sqOpen = true, sqLastReport = 0, chPow = 0, chN = 0;
+let squelchDb = 0, sqOpen = true, sqLastReport = 0, chPow = 0, chN = 0;
+const sq = new SquelchFloor();
 // Is what we are hearing actually a person? The hunting app needs this to tell a dispatcher from a data link.
 const voice = new VoiceDetector();
 let voiceOn = false, voiceLast = 0;
@@ -457,7 +459,8 @@ self.onmessage = (e: MessageEvent) => {
     }
     // samples the radio sent never arrived, `back` samples before the newest one sent here
     case 'gap': if (processor === lora) lora.gap((m.back as number) - queuedSamples(), m.slack as number); break;
-    case 'config':
+    case 'config': {
+      const wasHz = centreHz + offsetHz, wasRate = rate, wasMode = mode;
       if (processor === lora && typeof m.rate === 'number' && m.rate !== rate) dropQueued();
       if (processor === lora && typeof m.centreHz === 'number' && m.centreHz !== centreHz) { dropQueued(); lora.gap(0); }
       if (typeof m.rate === 'number') rate = m.rate;
@@ -470,9 +473,11 @@ self.onmessage = (e: MessageEvent) => {
       if (ids && centreHz + offsetHz !== idsHz) { ids.reset(); idsN = 0; }
       idsHz = centreHz + offsetHz;
       if (m.mode) mode = m.mode as Mode;
+      if (centreHz + offsetHz !== wasHz || rate !== wasRate || mode !== wasMode) sq.retuned();
       if (typeof m.squelch === 'number') { squelchDb = m.squelch; if (squelchDb === 0) sqOpen = true; }
       if (typeof m.voice === 'boolean') { voiceOn = m.voice; if (!voiceOn) voice.reset(); }
       break;
+    }
     case 'audioPort': audioPort = m.port as MessagePort; break;
     case 'app': demodHold = false; if (m.app !== 'js8') js8On = false; processor = makeProcessor(m.app as string, m); break;
     case 'geo': adsb.ref = { lat: m.lat as number, lon: m.lon as number }; fleet.setRef(m.lat as number, m.lon as number); break;
@@ -872,9 +877,8 @@ function process(iq: Int8Array): void {
     if (voiceOn && now - voiceLast > 250) { voiceLast = now; post({ type: 'voice', ...voice.read() }); }
     if (chN > 0) {
       const db = 10 * Math.log10(chPow / chN + 1e-9); chPow = 0; chN = 0;
-      sqFloor = Number.isNaN(sqFloor) ? db : db < sqFloor ? sqFloor + 0.2 * (db - sqFloor) : sqFloor + 0.002 * (db - sqFloor);
-      const open = squelchDb === 0 || db > sqFloor + squelchDb;
-      if (open !== sqOpen || now - sqLastReport > 250) { sqOpen = open; sqLastReport = now; post({ type: 'sq', open, db, floor: sqFloor }); }
+      const open = sq.update(db, nSamp / rate, squelchDb);
+      if (open !== sqOpen || now - sqLastReport > 250) { sqOpen = open; sqLastReport = now; post({ type: 'sq', open, db, floor: sq.floor }); }
     }
   }
   if (p === hunter) hunter.centerHz = centreHz;
