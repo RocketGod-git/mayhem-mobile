@@ -35,6 +35,10 @@ class IqRecorder(private val dir: File) : IqProcessor {
     private val _dropped = MutableStateFlow(0)
     val dropped: StateFlow<Int> = _dropped.asStateFlow()
     val recording: Boolean get() = session != null
+    private val _active = MutableStateFlow(false)
+    val active: StateFlow<Boolean> = _active.asStateFlow()
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
 
     fun start(freqHz: Long, rate: Int) {
         stop()
@@ -47,7 +51,9 @@ class IqRecorder(private val dir: File) : IqProcessor {
         _file.value = f.name
         _bytes.value = 0L
         _dropped.value = 0
+        _error.value = null
         session = s
+        _active.value = true
         thread = Thread({ writer(s, f.name) }, "iq-writer").apply { isDaemon = true; start() }
         Diag.log("capture: recording to ${f.absolutePath}")
     }
@@ -55,6 +61,7 @@ class IqRecorder(private val dir: File) : IqProcessor {
     fun stop() {
         val s = session ?: return
         session = null
+        _active.value = false
         s.open = false
         thread?.join(3000)
         thread = null
@@ -106,6 +113,6 @@ class IqRecorder(private val dir: File) : IqProcessor {
         s.open = false
         val lost = 1 + s.queue.size
         s.queue.clear()
-        if (live) { _dropped.value = _dropped.value + lost; _file.value = "$name · write failed: ${t.message}" }
+        if (live) { _dropped.value = _dropped.value + lost; _file.value = "$name · write failed: ${t.message}"; _error.value = _file.value; _active.value = false }
     }
 }

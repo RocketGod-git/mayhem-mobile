@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,7 +50,8 @@ fun CaptureScreen(accent: Color) {
     val health by SdrEngine.rxHealth.collectAsState()
     val freq by SdrEngine.freqHz.collectAsState()
     val rate by SdrEngine.rateHz.collectAsState()
-    var recording by remember { mutableStateOf(rec?.recording == true) }
+    val recording = rec?.active?.collectAsState()?.value == true
+    val failed = rec?.error?.collectAsState()?.value
     var files by remember { mutableStateOf(rec?.captureFiles() ?: emptyList()) }
     var doomed by remember { mutableStateOf<File?>(null) }
     val ctx = LocalContext.current
@@ -73,7 +75,7 @@ fun CaptureScreen(accent: Color) {
             val level by SdrEngine.levelDb.collectAsState()
             FreqCard(recTint, tag = "CAPTURE", title = "%d MSPS · .C8 IQ".format(rate / 1_000_000), freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level),
                 right = "%.1f MB/s to disk".format(rate * 2 / 1e6),
-                lamp = { if (recording) Lamp("REC %.1f MB".format(bytes.toLong() / 1e6), Palette.danger, blink = true) else Lamp("READY", Palette.ok) })
+                lamp = { if (recording) Lamp("REC %.1f MB".format(bytes.toLong() / 1e6), Palette.danger, blink = true) else if (failed != null) Lamp("WRITE FAILED", Palette.danger) else Lamp("READY", Palette.ok) })
         },
         visual = { m ->
             Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, if (recording) Palette.danger else Palette.line, RoundedCornerShape(d.dp(12f)))) {
@@ -87,11 +89,11 @@ fun CaptureScreen(accent: Color) {
             val dropped by rec.dropped.collectAsState()
             // signed 8-bit I/Q (.c8) with a .txt sidecar
             ToggleBox(if (recording) "■  STOP" else "●  RECORD", recording, Palette.danger, Modifier.fillMaxWidth().padding(top = d.dp(8f))) {
-                if (recording) { rec.stop(); recording = false; files = rec.captureFiles() }
-                else { rec.start(freq, rate); recording = true }
+                if (recording) rec.stop() else rec.start(freq, rate)
             }
-            Text(if (recording) "${file ?: ""}${if (dropped > 0) " · $dropped dropped" else ""}" else rec.directory,
-                color = if (dropped > 0) Palette.danger else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, textAlign = TextAlign.Center,
+            LaunchedEffect(recording) { if (!recording) files = rec.captureFiles() }
+            Text(if (recording) "${file ?: ""}${if (dropped > 0) " · $dropped dropped" else ""}" else failed ?: rec.directory,
+                color = if (failed != null || dropped > 0) Palette.danger else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = d.dp(6f)))
             // SHARE sends the recording and its sidecar to any app
             Text("${files.size} CAPTURES", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp,
