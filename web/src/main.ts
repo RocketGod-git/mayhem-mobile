@@ -2600,9 +2600,9 @@ function refreshChannel(): void { if (state.app === 'ham') { refreshHamChannel()
 
 // ---- HAM ---------------------------------------------------------------------------------------------------------
 const HAM_RATE = 1_920_000, HAM_GUARD = 120_000, HAM_LO_OFFSET = 250_000;
-/** Span ladders for zooming out past 1×: HAM rates keep the 48 k audio chain exact, receiver rates are round. 20 Msps is all a HackRF can see. */
+/** The span ladder for zooming out past 1×, for HAM and Audio: these rates keep the 48 k audio chain exact. 20 Msps is all a HackRF can see. */
 const HAM_RATES = [1_920_000, 3_840_000, 7_680_000, 15_360_000, 19_200_000];
-const RX_RATES = [1_920_000, 3_840_000, 7_680_000, 15_360_000, 19_200_000];
+const RX_RATES = HAM_RATES;
 let hamRateIdx = 0;
 /** Phones stop at 3.84 Msps (the JS front end and the USB link would not keep up); desktops may go all the way. */
 const maxRateIdx = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 1 : HAM_RATES.length - 1;
@@ -2618,13 +2618,13 @@ function spanStep(dir: -1 | 1, dry = false): boolean {
     return true;
   }
   if (state.app === 'audio') {
-    // the rung at or above the span now (an RTL-SDR's 2.4 Msps sits between two)
-    const at = RX_RATES.findIndex(r => r >= state.rate), cur = at < 0 ? RX_RATES.length - 1 : at;
-    const i = Math.min(maxRateIdx(), Math.max(0, cur - dir));
-    if (i === cur && RX_RATES[i] === state.rate) return false;
+    // the rungs this radio can run (an RTL-SDR clamps the wide ones to 3.2 Msps); its 2.4 Msps sits between two
+    const rungs = [...new Set(RX_RATES.slice(0, maxRateIdx() + 1).map(r => radio ? nearestRate(radio.limits, r) : r))].sort((a, b) => a - b);
+    const next = dir < 0 ? rungs.find(r => r > state.rate) : rungs.filter(r => r < state.rate).pop();
+    if (next === undefined) return false;
     if (dry) return true;
     spanByHand = true;
-    setRate(RX_RATES[i]); scope?.clear(); refreshChannel();
+    setRate(next); scope?.clear(); refreshChannel();
     return true;
   }
   return false;
