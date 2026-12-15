@@ -955,6 +955,7 @@ function sendFileBurst(src: Source, b: Burst): void {
 async function analyzerFiles(m: Record<string, unknown>): Promise<void> {
   const fid = m.fid as number;
   const f = anFiles.get(fid);
+  let job = m.cmd as string;
   try {
     switch (m.cmd) {
       case 'open': {
@@ -970,7 +971,7 @@ async function analyzerFiles(m: Record<string, unknown>): Promise<void> {
         if (typeof src === 'string') { emit({ type: 'anfile', fid, name: (m.name as string) ?? files[0]?.name, error: src }); return; }
         anFiles.set(fid, { src, files, job: 0, view: 0 });
         emit({ type: 'anfile', fid, info: src.info, captureRate: src.captureRate });
-        if (m.scan !== false) await analyzerScan(fid);
+        if (m.scan !== false) { job = 'scan'; await analyzerScan(fid); }
         return;
       }
       case 'scan': await analyzerScan(fid); return;
@@ -1009,7 +1010,12 @@ async function analyzerFiles(m: Record<string, unknown>): Promise<void> {
       }
     }
   } catch (e) {
-    emit({ type: 'anfile', fid, name: f?.src.info.name ?? (m.name as string) ?? '', error: (e as Error).message });
+    const error = (e as Error).message, name = anFiles.get(fid)?.src.info.name ?? (m.name as string) ?? '';
+    // only a file that failed to open is marked failed; a failed job clears its own progress
+    if (job === 'open') { emit({ type: 'anfile', fid, name, error }); return; }
+    emit({ type: 'log', line: `Analyzer ${job}: ${name}: ${error}` });
+    if (job === 'scan' || job === 'convert') emit({ type: 'anprog', fid, what: job, done: 0, total: 0, stopped: true, error });
+    else if (job === 'region') emit({ type: 'animport', name, count: 0, note: error });
   }
 }
 
