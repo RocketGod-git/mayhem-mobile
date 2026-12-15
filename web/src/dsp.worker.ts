@@ -463,9 +463,9 @@ self.onmessage = (e: MessageEvent) => {
       if (typeof m.rate === 'number') rate = m.rate;
       if (typeof m.specBins === 'number') setSpecBins(m.specBins);
       if (typeof m.centreHz === 'number') { centreHz = m.centreHz; if (processor === sonde) sonde.setCenter(centreHz); if (processor === wlan) wlan.setCenter(centreHz); }
+      if (typeof m.offsetHz === 'number') offsetHz = m.offsetHz;
       // The channel being demodulated is the span center plus the offset, not the span center.
       orbcomm.channelHz = centreHz + offsetHz;
-      if (typeof m.offsetHz === 'number') offsetHz = m.offsetHz;
       // a retune starts the ID reader fresh, so an ID is never put on the channel after it
       if (ids && centreHz + offsetHz !== idsHz) { ids.reset(); idsN = 0; }
       idsHz = centreHz + offsetHz;
