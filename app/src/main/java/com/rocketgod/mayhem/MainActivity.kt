@@ -25,7 +25,9 @@ import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.rocketgod.mayhem.core.Apps
 import com.rocketgod.mayhem.core.Geo
 import com.rocketgod.mayhem.core.MayhemApp
@@ -227,6 +229,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // location listens only while the app on screen uses it
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try { Apps.current.collect { geoFollow() } } finally { Geo.stop() }
+            }
+        }
         // the RADIO panel's RADIOS: switch, disconnect, connect, and the permission request for another radio
         RadioChoice.onDisconnect = {
             RadioChoice.userOff = true
@@ -248,6 +256,8 @@ class MainActivity : ComponentActivity() {
         Geo.request(this)
         AppUpdates.check(this)
     }
+
+    private fun geoFollow() { if (Apps.playing() in GEO_APPS) Geo.start(this) else Geo.stop() }
 
     /** The radio is running, so something is being heard (the launcher listens too): worth a floating window. Transmit is not. */
     private fun pipWanted(): Boolean = connected.value && Apps.playing() != MayhemApp.TRANSMIT
@@ -300,7 +310,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 7) Geo.start(this)
+        if (requestCode == 7) { Geo.start(this); geoFollow() }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -570,6 +580,10 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val ACTION_PIP_MUTE = "com.rocketgod.mayhem.PIP_MUTE"
         const val ACTION_PIP_SKIP = "com.rocketgod.mayhem.PIP_SKIP"
+        // the apps whose screens or decoders read Geo.fix
+        val GEO_APPS = setOf(MayhemApp.ADSB, MayhemApp.AIS, MayhemApp.APRS, MayhemApp.FLEET, MayhemApp.AIRBAND, MayhemApp.MILITARY,
+            MayhemApp.LORA, MayhemApp.SAT, MayhemApp.SONDES, MayhemApp.JS8, MayhemApp.HAM, MayhemApp.ACARS, MayhemApp.VDL2,
+            MayhemApp.HFDL, MayhemApp.UAT, MayhemApp.CELL, MayhemApp.HD, MayhemApp.ERT, MayhemApp.BTLE)
     }
 
     override fun onDestroy() {

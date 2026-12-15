@@ -165,4 +165,11 @@ object Geo {
         }
         if (_fix.value == null) Diag.log("no GPS fix yet — ADS-B positions need even+odd frame pairs until one arrives")
     }
+
+    fun stop() {
+        if (!listening) return
+        listening = false
+        val lm = app?.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        runCatching { lm.removeUpdates(listener) }
+    }
 }
