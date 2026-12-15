@@ -1526,6 +1526,14 @@ function renderProwl(view: HTMLElement): void {
   };
   $('prowl-clear').onclick = () => { state.prowl.log.length = 0; refreshProwl(); };
   $('prowl-sweep').onclick = () => { state.prowl.sweep = !state.prowl.sweep; state.prowl.movedAt = performance.now(); refreshProwl(); };
+  // Tapping a HEARD entry holds the receiver on it.
+  $('prowl-log').onclick = (ev) => {
+    const target = ev.target as HTMLElement, b = target.closest<HTMLElement>('[data-ph]'); if (!b) return;
+    const i = Number(b.dataset.ph);
+    if (target.closest('[data-phx]')) { state.prowl.log.splice(i, 1); refreshProwl(); return; }
+    const h = state.prowl.log[i];
+    if (h) prowlHoldAt(h.hz, h.mode);
+  };
   $('prowl-tiles').onclick = (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-pt]'); if (b) { prowlHoldAt(Number(b.dataset.pt)); wakeAudio(); } };
   setMeter(0, 'SPEECH —', PROWL_VOICE, [[0, '0'], [0.5, '0.5'], [1, '1.0 SPEECH']]);
   refreshProwl();
@@ -1536,10 +1544,22 @@ function refreshProwlTiles(): void {
   const el = q('#prowl-tiles'); if (!el) return;
   const t = state.prowl.target, at = t ? t.hz : state.prowl.held;
   const top = [...lastSignals].sort((a, b) => b.snr - a.snr).slice(0, 8);
-  el.innerHTML = top.length
-    ? top.map(s => `<button class="tl${at !== null && Math.abs(at - s.hz) < 5000 ? ' on' : ''}" data-pt="${Math.round(s.hz)}"><b>${(s.hz / 1e6).toFixed(3)}</b><small>${s.cls ? `${esc(s.cls)}${s.conf < 0.6 ? '?' : ''} · ` : ''}${Math.round(s.snr)} dB</small></button>`).join('')
-    : '<span class="info">nothing in view</span>';
+  const dup = new Map<number, number>();
+  const keyed = top.map(s => { const k = prowlKey(s.hz), n = dup.get(k) ?? 0; dup.set(k, n + 1); return { s, key: `${k}.${n}` }; });
+  // patched in place: a tile replaced between pointerdown and pointerup loses the tap
+  syncRows<{ s: SeenSignal; key: string }, HTMLButtonElement>(el, keyed, x => x.key, 'ptk', key => {
+    const b = document.createElement('button');
+    b.dataset.ptk = key; b.append(document.createElement('b'), document.createElement('small'));
+    return b;
+  }, (b, { s }) => {
+    b.className = `tl${at !== null && Math.abs(at - s.hz) < 5000 ? ' on' : ''}`;
+    b.dataset.pt = String(Math.round(s.hz));
+    const [f, sub] = b.children, fText = (s.hz / 1e6).toFixed(3), subText = `${s.cls ? `${s.cls}${s.conf < 0.6 ? '?' : ''} · ` : ''}${Math.round(s.snr)} dB`;
+    if (f.textContent !== fText) f.textContent = fText;
+    if (sub.textContent !== subText) sub.textContent = subText;
+  }, '<span class="info">nothing in view</span>');
 }
+const prowlLogShown = new WeakMap<Element, string>();
 function refreshProwl(): void {
   const p = state.prowl;
   if (state.app === 'prowl') {
@@ -1567,16 +1587,10 @@ function refreshProwl(): void {
   const note = q('#prowl-note'); if (note) note.textContent = p.note;
   const el = q('#prowl-log');
   if (!el) return;
-  el.innerHTML = p.log.length
+  const html = p.log.length
     ? p.log.map((h, i) => `<button class="chip bm${h.kept ? ' on' : ''}${h.kept ? '' : ' faded'}" data-ph="${i}" title="tap to hold here &middot; ${esc(h.kept ? 'speech' : h.why || 'not speech')} &middot; speech score ${h.score.toFixed(2)}${h.id ? ` &middot; ${esc(h.id)}` : ''}">${esc(mhz(h.hz))} &middot; ${h.secs.toFixed(0)}s &middot; ${h.score.toFixed(2)}${h.id ? ` &middot; ${h.emergency ? 'EMERGENCY ' : ''}${esc(h.id.replace(/^(MDC-1200|FLEETSYNC I+) /, ''))}` : ''}<i data-phx="${i}">✕</i></button>`).join('')
     : emptyState('prowl');
-  // Tapping one holds the receiver on it.
-  qa<HTMLButtonElement>('[data-ph]', el).forEach(b => b.onclick = (ev) => {
-    const i = Number(b.dataset.ph);
-    if ((ev.target as HTMLElement).dataset.phx !== undefined) { p.log.splice(i, 1); refreshProwl(); return; }
-    const h = p.log[i];
-    if (h) prowlHoldAt(h.hz, h.mode);
-  });
+  if (prowlLogShown.get(el) !== html) { prowlLogShown.set(el, html); el.innerHTML = html; }
 }
 
 
