@@ -1203,7 +1203,7 @@ private fun HowRow(app: MayhemApp, open: Boolean, accent: Color, onToggle: () ->
             Text(what, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), lineHeight = d.sp(16f))
             Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 if (where.isNotEmpty()) Badge(where)
-                val needs = app == MayhemApp.BTLE || app == MayhemApp.WLAN || app == MayhemApp.TRANSMIT || app == MayhemApp.TROLL
+                val needs = Radio.blockedBecause(app, Radio.RTLSDR).isNotEmpty()
                 Badge(if (needs) "NEEDS A HACKRF" else "RTL-SDR OR HACKRF", hot = needs)
             }
             if (tip.isNotEmpty()) Text(tip, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(15f))
