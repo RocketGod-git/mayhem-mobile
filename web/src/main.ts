@@ -8702,7 +8702,7 @@ function hdNextCandidate(): void {
 /** Step to the next or previous station already heard. */
 function hdStep(dir: 1 | -1): void {
   const list = [...hdUi.stations.keys()].sort((a, b) => a - b);
-  if (!list.length) { hdTune(state.freq + dir * 200_000, false, true); return; }
+  if (!list.length) { hdSetAuto(false); hdTune(state.freq + dir * 200_000, false, true); return; }
   const next = dir > 0 ? list.find(h => h > state.freq + 50_000) ?? list[0] : [...list].reverse().find(h => h < state.freq - 50_000) ?? list[list.length - 1];
   hdSetAuto(false); hdTune(next, false, true);
 }
