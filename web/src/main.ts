@@ -6347,7 +6347,7 @@ function milNextName(): string {
 }
 /** Twice a second: stay while traffic is on the air (and a little after), else move on when this turn is over. */
 function milStep(): void {
-  if (!milUi.cur || !state.connected) return;
+  if (!milUi.cur) return;
   const now = Date.now();
   const busy = milUi.cur === 'hf'
     ? !!milUi.snapHf?.chans.some(c => c.open) || !!milUi.snapAle?.readers.some(r => r.locked)
