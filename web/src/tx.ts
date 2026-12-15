@@ -54,12 +54,15 @@ export class Tx {
    */
   fmVoice(freqHz: number, devHz: number, ctcssHz: number, mic: { read: () => number }): boolean {
     const R = 1_920_000, UP = 40;
-    let ph = 0, tph = 0, hold = 0, sub = 0, pre = 0;
+    let ph = 0, tph = 0, hold = 0, sub = 0, prevA = 0;
     const inc = 2 * Math.PI * OFFSET / R, tInc = 2 * Math.PI * ctcssHz / R;
+    // 530 µs (a 300 Hz corner) undoes the receivers' NFM de-emphasis (dsp/ham/demod.ts), and unity gain at 1 kHz keeps the set deviation
+    const p = Math.exp(-1 / (R / UP * 530e-6)), w1k = 2 * Math.PI * 1000 / (R / UP);
+    const norm = 1 / Math.hypot(1 - p * Math.cos(w1k), p * Math.sin(w1k));
     return this.begin(`FM voice ${(freqHz / 1e6).toFixed(4)} MHz`, freqHz, R, OFFSET, (buf) => {
       const n = buf.length >> 1;
       for (let i = 0; i < n; i++) {
-        if (sub === 0) { const a = mic.read(); pre = 0.7 * pre + (a - 0.7 * pre); hold = Math.max(-1, Math.min(1, pre * 2.5)); }   // pre-emphasis + limiter
+        if (sub === 0) { const a = mic.read(), pre = (a - p * prevA) * norm; prevA = a; hold = Math.max(-1, Math.min(1, pre * 2.5)); }   // pre-emphasis + limiter
         if (++sub >= UP) sub = 0;
         const tone = ctcssHz > 0 ? 0.12 * Math.sin(tph) : 0;
         tph += tInc; if (tph > 2 * Math.PI) tph -= 2 * Math.PI;
