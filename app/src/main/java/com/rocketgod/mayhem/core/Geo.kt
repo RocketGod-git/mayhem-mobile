@@ -90,11 +90,11 @@ object Geo {
         if (c == countryAt) return
         if (!android.location.Geocoder.isPresent() || !geocoding.compareAndSet(false, true)) return
         countryAt = c
-        val (lat, lon) = c
         kotlin.concurrent.thread(isDaemon = true, name = "geo-country") {
             try {
+                val g = android.location.Geocoder(ctx, java.util.Locale.US)
                 @Suppress("DEPRECATION")
-                val cc = android.location.Geocoder(ctx, java.util.Locale.US).getFromLocation(lat, lon, 1)?.firstOrNull()?.countryCode
+                val cc = countryNear(pos, c) { lat, lon -> g.getFromLocation(lat, lon, 1)?.firstOrNull()?.countryCode }
                 if (!cc.isNullOrEmpty()) com.rocketgod.mayhem.core.lora.LoraLocal.gpsCountry = cc.uppercase(java.util.Locale.US)
             } catch (e: Exception) {
                 // no network or no geocoder backend: try again on the next fix
@@ -102,6 +102,23 @@ object Geo {
                 Diag.log("location: country lookup failed (${e.message})")
             } finally { geocoding.set(false) }
         }
+    }
+
+    // a rounded point at sea asks all 8 whole-degree neighbours, in an order the fix never changes: the nearest with a country wins
+    fun countryNear(fix: Pair<Double, Double>, c: Pair<Double, Double>, lookup: (Double, Double) -> String?): String? {
+        lookup(c.first, c.second)?.takeIf { it.isNotEmpty() }?.let { return it }
+        val k = Math.cos(Math.toRadians(fix.first))
+        var best: String? = null; var bestD = Double.MAX_VALUE
+        for (dLat in -1..1) for (dLon in -1..1) {
+            if (dLat == 0 && dLon == 0) continue
+            val lat = c.first + dLat
+            if (lat < -90 || lat > 90) continue
+            val lon = c.second + dLon
+            val cc = lookup(lat, if (lon > 180) lon - 360 else if (lon < -180) lon + 360 else lon)?.takeIf { it.isNotEmpty() } ?: continue
+            val d = (lat - fix.first) * (lat - fix.first) + (lon - fix.second) * (lon - fix.second) * k * k
+            if (d < bestD) { bestD = d; best = cc }
+        }
+        return best
     }
 
     fun granted(ctx: Context): Boolean =
