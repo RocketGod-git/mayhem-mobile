@@ -1,7 +1,8 @@
 name: Release
 
-# One release per push to main: the Android APK + AAB go to the rolling "latest" GitHub release (or a v* tag's
-# release), then the web app is deployed to GitHub Pages from the same commit. The app is on Google Play, so the
+# One release per push to main: the Android APK + AAB and the web app are built and tested first, then the APK + AAB
+# go to the rolling "latest" GitHub release (or a v* tag's release) and the web app is deployed to GitHub Pages from
+# the same commit. Nothing is published unless both builds pass. The app is on Google Play, so the
 # site sends Android users there; it no longer carries an APK of its own.
 #
 # Signing: ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD (optional ANDROID_KEY_ALIAS)
@@ -23,7 +24,7 @@ concurrency:
 
 jobs:
   android:
-    name: Android APK + AAB → GitHub release
+    name: Android APK + AAB
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -50,6 +51,9 @@ jobs:
           java-version: '21'
 
       - uses: gradle/actions/setup-gradle@v6
+
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
       - name: Materialize keystore from secret
         id: ks
@@ -82,6 +86,26 @@ jobs:
           cp "$(find app/build/outputs/bundle -name '*.aab' | head -1)" mayhem.aab
           ls -la mayhem.apk mayhem.aab
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-release
+          path: |
+            mayhem.apk
+            mayhem.aab
+          if-no-files-found: error
+          retention-days: 1
+
+  github-release:
+    name: APK + AAB → GitHub release
+    needs: [ android, web ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-release
+
       - name: Roll the "latest" release (non-tag runs)
         if: ${{ github.ref_type != 'tag' }}
         env:
@@ -91,10 +115,10 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Latest build · v{0} · {1}', steps.ver.outputs.version, github.sha) }}
+          tag_name: ${{ needs.android.outputs.tag }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Latest build · v{0} · {1}', needs.android.outputs.version, github.sha) }}
           body: |
-            Mayhem Mobile v${{ steps.ver.outputs.version }} (${{ steps.ver.outputs.code }}) — commit ${{ github.sha }}.
+            Mayhem Mobile v${{ needs.android.outputs.version }} (${{ needs.android.outputs.code }}) — commit ${{ github.sha }}.
             The web app at the same commit: https://rocketgod-git.github.io/mayhem-mobile/
           # every build from main is the newest release, so GitHub's Latest and the app's update check point at it
           prerelease: false
@@ -104,7 +128,7 @@ jobs:
             mayhem.aab
 
   web:
-    name: Web app → GitHub Pages (gh-pages branch)
+    name: Web app
     needs: android
     runs-on: ubuntu-latest
     steps:
@@ -116,10 +140,12 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Build web app
+      - name: Check, test and build the web app
         working-directory: web
         run: |
           npm ci
+          npm run check
+          npm test
           npm run build
 
       - name: Assemble site (with version.json naming this commit and the Play listing)
@@ -147,6 +173,26 @@ jobs:
             | node -e "const f=require('fs').readFileSync(0,'utf8').split('\n').filter(Boolean);process.stdout.write(JSON.stringify({commit:process.argv[1],files:f}))" "${GITHUB_SHA::7}" > site/precache.json
           head -c 300 site/precache.json; echo
           touch site/.nojekyll
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: site/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  pages:
+    name: Web app → GitHub Pages (gh-pages branch)
+    needs: [ android, github-release ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: site
 
       # The Agency Atlas is rebuilt weekly by atlas.yml and kept as the "atlas" release asset. This deploy replaces
       # gh-pages wholesale, so the newest atlas is put back here. It is added after precache.json is written, so the
