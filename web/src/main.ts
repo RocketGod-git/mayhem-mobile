@@ -3086,20 +3086,20 @@ function renderHam(view: HTMLElement): void {
 }
 
 // ---- SATELLITE ---------------------------------------------------------------------------------------------------
-let satTimer = 0;
+let satTimer = 0; let satPassesAt = 0;
 function satOpen(): void {
   const s = state.ham.sat;
   if (!state.home) requestGeo();
   if (s.tles.size === 0) { s.status = 'fetching TLEs…'; fetchTles(SATS.map(x => x.norad)).then(m => { s.tles = m; s.status = `${m.size} TLEs`; satRefresh(true); }).catch(e => { s.status = `TLE fetch failed: ${(e as Error).message}`; satRefresh(); }); }
 }
+const satSgp: { tle: Tle | undefined; sgp: Sgp4 | null } = { tle: undefined, sgp: null };
 /** The selected bird and service; `sgp` is null until (unless) a TLE is available — tuning never waits for one. */
 function satSel(): { def: typeof SATS[number]; svc: SatService; sgp: Sgp4 | null } | null {
   const s = state.ham.sat, def = SATS.find(x => x.norad === s.sel), tle = def && s.tles.get(def.norad);
   if (!def) return null;
   const svc = def.services[Math.min(s.svc, def.services.length - 1)];
-  let sgp: Sgp4 | null = null;
-  if (tle) { try { sgp = new Sgp4(tle); } catch { sgp = null; } }
-  return { def, svc, sgp };
+  if (satSgp.tle !== tle) { satSgp.tle = tle; satSgp.sgp = null; if (tle) { try { satSgp.sgp = new Sgp4(tle); } catch { satSgp.sgp = null; } } }
+  return { def, svc, sgp: satSgp.sgp };
 }
 /** Put the receiver (and the worker's decoders) into the shape the selected service needs. */
 /** The FM squelch the ham receiver runs: Satellites' own while that app is open, else Ham Radio's. */
@@ -3162,7 +3162,9 @@ function satRefresh(recomputePasses = false): void {
   const now = Date.now(), l = look(cur.sgp, now, home.lat, home.lon);
   const rx = doppler(svc.down, l.rangeRate), txf = svc.up ? dopplerUp(svc.up, l.rangeRate) : 0;
   if (info) info.innerHTML = `<div class="kv"><span>Now</span><span>az ${l.az.toFixed(0)}° · el ${l.el.toFixed(1)}° · ${l.rangeKm.toFixed(0)} km · ${l.rangeRate >= 0 ? '+' : ''}${(l.rangeRate).toFixed(2)} km/s${l.el < 0 ? ' · below the horizon' : ''}</span></div><div class="kv"><span>Receive</span><span>${(svc.down / 1e6).toFixed(4)} → <b>${(rx / 1e6).toFixed(4)} MHz</b> (${rx - svc.down >= 0 ? '+' : ''}${rx - svc.down} Hz)</span></div>${svc.up ? `<div class="kv"><span>Transmit</span><span>${(svc.up / 1e6).toFixed(4)} → <b>${(txf / 1e6).toFixed(4)} MHz</b>${svc.tone ? ` · CTCSS ${svc.tone.toFixed(1)}` : ' · no tone'}</span></div>` : ''}<div class="kv"><span>Sub-point</span><span>${l.lat.toFixed(1)}, ${l.lon.toFixed(1)} · ${l.altKm.toFixed(0)} km</span></div>`;
-  if (recomputePasses || !s.passes.length) s.passes = passes(cur.sgp, home.lat, home.lon, now, 24);
+  // again when the first listed pass is over, and at most every 10 minutes while none is found
+  const passesStale = s.passes.length ? s.passes[0].los < now : now - satPassesAt > 600_000;
+  if (recomputePasses || passesStale) { s.passes = passes(cur.sgp, home.lat, home.lon, now, 24); satPassesAt = now; }
   const pl = q('#sat-passes');
   if (pl) pl.innerHTML = s.passes.length ? s.passes.map((p, i) => { const a = new Date(p.aos), b = new Date(p.los); const live = now >= p.aos && now <= p.los; return `<div class="li ${i % 2 ? 'alt' : ''} ${live ? 'gold' : ''}"><span class="row2"><span>${live ? 'NOW · ' : ''}${a.getHours().toString().padStart(2, '0')}:${a.getMinutes().toString().padStart(2, '0')} → ${b.getHours().toString().padStart(2, '0')}:${b.getMinutes().toString().padStart(2, '0')} (${Math.round((p.los - p.aos) / 60000)} min)</span><span>max el ${p.maxEl.toFixed(0)}° · az ${p.aosAz.toFixed(0)}→${p.losAz.toFixed(0)}</span></span></div>`; }).join('') : '<div class="empty">no passes in the next 24 h</div>';
   if (s.track && s.dopplerOn && l.el > -5 && Math.abs(rx - state.ham.freq) > 25 && !state.ham.ptt.on) hamTune(rx);
