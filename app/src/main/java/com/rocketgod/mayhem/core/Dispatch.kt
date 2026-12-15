@@ -118,7 +118,7 @@ object Dispatch {
         _collapsed.value = p.getStringSet(K_COLLAPSED, null)?.toSet() ?: emptySet()
         agenciesFile = File(c.filesDir, "fleet_agencies.json")
         runCatching { agenciesFile?.takeIf { it.exists() }?.readText() }.getOrNull()?.let { Agencies.load(it) }
-        Agencies.onChange = { val f = agenciesFile; val t = Agencies.toJson(); if (f != null) Thread { runCatching { val tmp = File(f.path + ".tmp"); tmp.writeText(t); tmp.renameTo(f) } }.start() }
+        Agencies.onChange = { val f = agenciesFile; val t = Agencies.toJson(); if (f != null) FileSave.later(f) { t } }
         DispatchRec.init(c)
     }
     /** Folds an agency header shut, or open again. */
