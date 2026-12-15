@@ -12064,7 +12064,10 @@ function renderTx(view: HTMLElement): void {
       body.innerHTML = `<div class="row"><input id="n-chip" class="txin" value="100" style="flex:1"><input id="n-sec" class="txin" value="3" style="flex:1"></div><div class="caption">Pseudo-random OOK · chipUs µs per chip, [seconds] total · authorized RF-lab work on your own gear</div><button class="chip primary" id="n-send" style="margin-top:6px;width:100%">▶ NOISE</button>`;
       $('n-send').onclick = () => {
         const chip = txField('n-chip', 'Noise chip µs', 1_000_000, false, 1), sec = chip === null ? null : txField('n-sec', 'Noise seconds', 60, false, 1);
-        if (chip !== null && sec !== null) tx.ookNoise(chip, sec, state.freq);
+        if (chip === null || sec === null) return;
+        // ookNoise holds one array entry per chip: past 1M chips (seconds × 1e6 / chip µs) the tab runs out of memory
+        if (sec * 1e6 / chip > 1e6) { txStatus(`Noise chip µs: at least ${sec} for ${sec} seconds`); return; }
+        tx.ookNoise(chip, sec, state.freq);
       };
     } else if (tab === 12) {
       body.innerHTML = `<div class="row"><input id="b-bits" class="txin" value="24" style="flex:1"><input id="b-from" class="txin" value="0" style="flex:1"><input id="b-to" class="txin" value="255" style="flex:1"></div><input id="b-te" class="txin" value="350" style="margin-top:6px"><div class="caption">Princeton PT2262 brute-force · bits (12/24/32), start-end (decimal), te µs · a gate you own on ISM</div><button class="chip primary" id="b-send" style="margin-top:6px;width:100%">▶ BRUTE</button>`;
