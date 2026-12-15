@@ -31,7 +31,7 @@ export class Tx {
   setEnabled(on: boolean): void { this.enabled = on; try { localStorage.setItem('mayhem.tx', on ? '1' : '0'); } catch { /* ignore */ } if (!on) this.stop(); }
   acknowledgeSafety(): void { this.needsPrompt = false; }
 
-  private begin(label: string, freqHz: number, rateHz: number, offsetHz: number, fill: (buf: Int8Array) => number): boolean {
+  private begin(label: string, freqHz: number, rateHz: number, offsetHz: number, fill: (buf: Int8Array) => number, hopHz?: () => number): boolean {
     if (!this.enabled) { this.onStatus('transmit is switched off in Settings'); return false; }
     if (this.needsPrompt) { this.onStatus('confirm the safety prompt first'); return false; }
     const radio = this.radioGetter();
@@ -39,6 +39,7 @@ export class Tx {
     if (this.active) { this.onStatus('already transmitting'); return false; }
     const ok = radio.transmit({
       label, freqHz: freqHz - offsetHz, rateHz, txVgaDb: this.gain, amp: this.amp, fill,
+      hopHz: hopHz && (() => hopHz() - offsetHz),
       onDone: (err) => { this.active = false; this.onStatus(err ? `TX failed: ${err}` : `done · ${label}`); },
     });
     if (!ok) { this.onStatus('radio busy'); return false; }
@@ -379,23 +380,17 @@ export class Tx {
   /** Frequency hopper: dwell [dwellMs] on each of [freqs] in order, sending a CW carrier the whole time. */
   frequencyHopper(freqs: number[], dwellMs: number): boolean {
     if (!freqs.length) { this.onStatus('empty hop list'); return false; }
-    let hi = 0, samplesLeft = Math.floor(dwellMs * RATE / 1000);
+    // whole 512-byte USB packets: a short packet mid-stream ends the HackRF's transfer early and it sends stale samples
+    const dwell = Math.max(256, Math.round(dwellMs * RATE / 1000 / 256) * 256);
+    let hi = 0, samplesLeft = dwell;
     return this.begin(`hop ×${freqs.length} · ${dwellMs}ms`, freqs[0], RATE, 0, (buf) => {
+      if (samplesLeft <= 0) { hi++; samplesLeft = dwell; }
       if (hi >= freqs.length) return 0;
-      const n = buf.length >> 1;
-      const radio = this.radioGetter();
-      for (let i = 0; i < n; i++) {
-        if (samplesLeft <= 0) {
-          hi++;
-          if (hi >= freqs.length) { for (let k = i; k < n; k++) { buf[2 * k] = 0; buf[2 * k + 1] = 0; } return n * 2; }
-          samplesLeft = Math.floor(dwellMs * RATE / 1000);
-          if (radio) radio.targetFreqHz = freqs[hi];
-        }
-        samplesLeft--;
-        buf[2 * i] = AMP; buf[2 * i + 1] = 0;
-      }
+      const n = Math.min(buf.length >> 1, samplesLeft);
+      for (let i = 0; i < n; i++) { buf[2 * i] = AMP; buf[2 * i + 1] = 0; }
+      samplesLeft -= n;
       return n * 2;
-    });
+    }, () => freqs[Math.min(samplesLeft > 0 ? hi : hi + 1, freqs.length - 1)]);
   }
 
   /** ADS-B DF17 short broadcast at 1090 MHz — illegal to rebroadcast in most places. */

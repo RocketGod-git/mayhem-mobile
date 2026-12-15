@@ -50,6 +50,13 @@ const READ_SIZE = 65536;
 const MAX_DEPTH = 128;
 export function readDepth(rate: number, hidden = false): number { return (rate >= 5_000_000 ? 32 : rate >= 1_500_000 ? 16 : 8) * (hidden ? 4 : 1); }
 
+// hopHz, when given, is asked before each buffer is filled for the frequency that buffer goes out on
+export interface TxJob {
+  label: string; freqHz: number; rateHz: number; txVgaDb: number; amp: boolean;
+  fill: (buf: Int8Array) => number; onDone: (err: string | null) => void;
+  hopHz?: () => number;
+}
+
 /** Kept as a name of its own; structurally this is `RadioEvents`. */
 export type HackRfEvents = RadioEvents;
 
@@ -106,7 +113,7 @@ export class HackRf implements Radio {
 
   private epIn = 1; private epOut = 2;
   /** A queued transmission (see transmit()). The RX loop yields to it between buffers. */
-  private txJob: { label: string; freqHz: number; rateHz: number; txVgaDb: number; amp: boolean; fill: (buf: Int8Array) => number; onDone: (err: string | null) => void } | null = null;
+  private txJob: TxJob | null = null;
   private txCancel = false;
   txActive = false;
   private stopFlag = false;
@@ -186,7 +193,7 @@ export class HackRf implements Radio {
   releaseNow(): void { this.stopFlag = true; this.setTransceiverMode(MODE_OFF).catch(() => undefined); this.dev.close().catch(() => undefined); }
 
   /** Queue a transmission; the RX loop picks it up between buffers. Returns false if the radio is down or busy. */
-  transmit(job: { label: string; freqHz: number; rateHz: number; txVgaDb: number; amp: boolean; fill: (buf: Int8Array) => number; onDone: (err: string | null) => void }): boolean {
+  transmit(job: TxJob): boolean {
     if (!this.running || this.txJob || this.txActive) return false;
     this.txCancel = false; this.txJob = job; return true;
   }
@@ -218,7 +225,7 @@ export class HackRf implements Radio {
     this.ev.onStatus(`${this.board} · ${(want.freqHz / 1e6).toFixed(3)} MHz`);
   }
 
-  private async doTransmit(job: { label: string; freqHz: number; rateHz: number; txVgaDb: number; amp: boolean; fill: (buf: Int8Array) => number; onDone: (err: string | null) => void }): Promise<void> {
+  private async doTransmit(job: TxJob): Promise<void> {
     this.txActive = true;
     let err: string | null = null;
     try {
@@ -235,11 +242,26 @@ export class HackRf implements Radio {
       const buf = new Int8Array(32768);
       const N = 4; const inflight: Promise<USBOutTransferResult>[] = [];
       const fillOne = (): Int8Array | null => { const n = job.fill(buf); if (n <= 0) return null; return buf.slice(0, n); };
-      for (let i = 0; i < N; i++) { const c = fillOne(); if (c) inflight.push(this.dev.transferOut(this.epOut, c)); }
-      while (inflight.length && !this.stopFlag && !this.txCancel) {
+      let tunedHz = job.freqHz, ended = false;
+      const topUp = async (): Promise<string | null> => {
+        while (!ended && inflight.length < N && !this.stopFlag && !this.txCancel) {
+          const hop = job.hopHz?.();
+          if (hop !== undefined && hop !== tunedHz) {
+            // the queued buffers belong to the dwell before, so they go out first
+            for (const r of await Promise.all(inflight.splice(0))) if (r.status !== 'ok') return `bulk OUT ${r.status}`;
+            // one SET_FREQ: the Pro's +1 MHz cache-bust pair would transmit off the list, and a changed frequency never hits the cache
+            await this.setFreq(hackrfTuneHz(hop, this.ppm)); tunedHz = hop;
+          }
+          const c = fillOne(); if (!c) { ended = true; break; }
+          inflight.push(this.dev.transferOut(this.epOut, c));
+        }
+        return null;
+      };
+      err = await topUp();
+      while (!err && inflight.length && !this.stopFlag && !this.txCancel) {
         const r = await inflight.shift()!;
         if (r.status !== 'ok') { err = `bulk OUT ${r.status}`; break; }
-        const c = fillOne(); if (c) inflight.push(this.dev.transferOut(this.epOut, c));
+        err = await topUp();
       }
       await Promise.allSettled(inflight);
       const zero = new Int8Array(32768);
