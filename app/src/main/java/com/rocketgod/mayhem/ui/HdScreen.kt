@@ -283,7 +283,6 @@ fun HdScreen(accent: Color) {
     val outCh by SdrEngine.outputChannelsFlow.collectAsState()
     val surround by SdrEngine.hdSurround.collectAsState()
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(500); value = System.currentTimeMillis() } }.value
-    LaunchedEffect(Unit) { Geo.start(ctx) }
     LaunchedEffect(Unit) { while (true) { delay(500); HdApp.scanTick(System.currentTimeMillis()) } }
     val wide = d.wide
     LaunchedEffect(wide) { if (wide && (view == 0 || view == 2)) { view = 1 }; if (wide) full = false }

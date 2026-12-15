@@ -156,6 +156,7 @@ fun AdsbMap(planes: List<Aircraft>, accent: Color, home: Pair<Double, Double>?, 
     LaunchedEffect(home) { overlayRef?.let { it.home = home; mapRef?.invalidate() } }
     var lastLocate by remember { mutableStateOf(LocateStep.NONE) }
     fun locate() {
+        com.rocketgod.mayhem.core.LocationGate.reopen(com.rocketgod.mayhem.core.Apps.current.value)
         val mv = mapRef ?: return
         val step = locateNext(planes.count { it.lat != null && it.lon != null }, home != null, lastLocate)
         lastLocate = step

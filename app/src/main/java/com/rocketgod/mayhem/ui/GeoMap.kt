@@ -505,6 +505,7 @@ fun GeoMapView(
      * reference position when there is neither ([locateNext]).
      */
     fun locate() {
+        com.rocketgod.mayhem.core.LocationGate.reopen(com.rocketgod.mayhem.core.Apps.current.value)
         val mv = mapRef ?: return
         val pts = items.map { it.lat to it.lon } + layers.track + layers.shapes.flatMap { it.pts } + layers.paths.flatMap { it.pts } + fitPts
         val a = locateNext(pts.size, home != null, lastLocate)

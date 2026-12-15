@@ -190,8 +190,6 @@ fun AdsbScreen(accent: Color) {
     val frames by AdsbStore.frames.collectAsState()
     val home by Geo.fix.collectAsState()
     val ctx = LocalContext.current
-    // the map opens on you: ask for the location here if it is not allowed yet
-    LaunchedEffect(Unit) { Geo.ask(ctx) }
     var view by rememberSaveable { mutableStateOf(View.MAP) }
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
     // ACARS's ADS-B button: open on that aircraft
@@ -459,8 +457,6 @@ fun AisScreen(accent: Color) {
     val count by Apps.aisLog.count.collectAsState()
     val home by Geo.fix.collectAsState()
     val ctx = LocalContext.current
-    // the map opens on you: ask for the location here if it is not allowed yet
-    LaunchedEffect(Unit) { Geo.ask(ctx) }
     var view by rememberSaveable { mutableStateOf(View.MAP) }
     var sel by rememberSaveable { mutableStateOf(0) }
     var frozen by remember { mutableStateOf<List<Vessel>?>(null) }
@@ -561,8 +557,6 @@ fun AprsScreen(accent: Color) {
     val layers by HamSpots.layers.collectAsState()
     val home by Geo.fix.collectAsState()
     val ctx = LocalContext.current
-    // the map opens on you: ask for the location here if it is not allowed yet
-    LaunchedEffect(Unit) { Geo.ask(ctx) }
     var view by rememberSaveable { mutableStateOf(View.MAP) }
     var sel by rememberSaveable { mutableStateOf("") }
     var frozen by remember { mutableStateOf<List<AprsStation>?>(null) }

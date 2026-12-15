@@ -168,7 +168,7 @@ fun AirbandScreen(accent: Color) {
         controls = {
             SegBar(listOf("CIVIL VHF", "MILITARY UHF"), if (uhf) 1 else 0, accent, Modifier.fillMaxWidth()) { Airband.setBand(it == 1) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-                AirportChip(view.airport, picking, accent) { picking = !picking }
+                AirportChip(view.airport, picking, accent) { picking = !picking; if (picking) com.rocketgod.mayhem.core.LocationGate.reopen(MayhemApp.AIRBAND) }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
                     SegBar(listOf("MIX", "SOLO"), if (solo.isNotEmpty()) 1 else 0, accent, Modifier.fillMaxWidth()) { if (it == 0) { if (solo.isNotEmpty()) Airband.soloOn(solo) } else soloPick() }
                     Text(if (solo.isNotEmpty()) "only ${Airband.label(solo.toLongOrNull() ?: 0)}" else "every open channel, the newest talker a little louder",
