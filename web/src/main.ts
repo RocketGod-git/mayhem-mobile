@@ -1026,9 +1026,11 @@ function refreshSweepCard(progress: number, sweeps: number): void {
   setMeter(s.steps ? progress / s.steps : 0, `SLICE ${progress}/${s.steps} · PASS ${sweeps}`, null, [[0, sweepMhz(s.start)], [1, sweepMhz(s.end)]]);
   setLamp(state.connected ? 'SWEEPING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected);
 }
+let listenHz: number | null = null;
 function listen(hz: number, mode: Mode): void {
-  state.radioFreq = Math.round(hz / 10_000) * 10_000; state.radioMode = mode;
+  listenHz = state.radioFreq = Math.round(hz); state.radioMode = mode;
   open('audio');
+  listenHz = null;
 }
 
 // ---- apps -----------------------------------------------------------------------------------------------------
@@ -1194,9 +1196,9 @@ function open(app: AppId | null): void {
     // pick if it has landed, the last one it found in this band if not, and failing both its own pick once the
     // first signals arrive. Never the band's midpoint, and never wherever ADS-B or AIS last left the radio.
     case 'audio': {
-      let f = prev === null ? state.freq : dial;
+      let f = listenHz ?? (prev === null ? state.freq : dial);
       audioPick = false;
-      if (prev === null && !launchTapped && !launchPicked) {
+      if (listenHz === null && prev === null && !launchTapped && !launchPicked) {
         const known = bandBest.get(state.launchBand);
         if (known) f = known; else { audioPick = true; pick.viewed = false; pickArm(); }
       }
