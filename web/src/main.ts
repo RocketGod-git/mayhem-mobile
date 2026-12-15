@@ -10947,7 +10947,12 @@ function refreshLora(force = false): void {
   if (!cards || !mapv || !list || !chat || !chtab || !logEl || !nopos || !det || !stage) return;
   cards.hidden = loraUi.view !== 'nodes'; mapv.hidden = loraUi.view !== 'map'; chat.hidden = loraUi.view !== 'messages'; chtab.hidden = loraUi.view !== 'channels';
   // when each channel last gave a decoded frame: the newest packet of any node heard on it
-  const lastFrame = (c: LoraSnap['channels'][number]) => all.reduce((m, n) => Math.abs(n.hz - c.hz) <= c.bw / 4 && n.lastMs > m ? n.lastMs : m, 0);
+  const lastSeen = new Map<LoraSnap['channels'][number], number>();
+  const lastFrame = (c: LoraSnap['channels'][number]) => {
+    let t = lastSeen.get(c);
+    if (t === undefined) { t = all.reduce((m, n) => Math.abs(n.hz - c.hz) <= c.bw / 4 && n.lastMs > m ? n.lastMs : m, 0); lastSeen.set(c, t); }
+    return t;
+  };
   if (loraUi.view === 'channels') { const top = chtab.scrollTop; chtab.innerHTML = loraChannelsTab(snap?.channels ?? [], lastFrame, now); chtab.scrollTop = top; }
   logEl.hidden = loraUi.view !== 'log'; stage.hidden = loraUi.view === 'log';
   const compose = q('#lr-compose'); if (compose) compose.hidden = loraUi.view !== 'messages';
