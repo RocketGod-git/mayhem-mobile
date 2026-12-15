@@ -5450,7 +5450,24 @@ function setTrainsFull(on: boolean): void {
 const trDrawn = new WeakMap<Element, string>();
 function trSet(el: Element, html: string): void {
   if (trDrawn.get(el) === html) return;
-  el.innerHTML = html; trDrawn.set(el, html);
+  trDrawn.set(el, html);
+  const t = document.createElement('template'); t.innerHTML = html;
+  trPatch(el, t.content);
+}
+// ages and countdowns change every tick: patching in place keeps the nodes that did not change, and with them focus and text selection
+function trPatch(to: Node, from: Node): void {
+  const old = to.childNodes, next = Array.from(from.childNodes);
+  next.forEach((n, i) => {
+    const o = old[i];
+    if (!o) { to.appendChild(n); return; }
+    if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName) { to.replaceChild(n, o); return; }
+    if (o instanceof Element && n instanceof Element) {
+      for (const a of Array.from(o.attributes)) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+      for (const a of Array.from(n.attributes)) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+      trPatch(o, n);
+    } else if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue;
+  });
+  while (old.length > next.length) to.removeChild(to.lastChild!);
 }
 function refreshTrains(force = false): void {
   if (state.app !== 'trains') return;
