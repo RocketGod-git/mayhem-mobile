@@ -184,7 +184,7 @@ fun WlanScreen(accent: Color) {
         lamp = {
             val n = snap.nets.size; val z = snap.pans.size
             if (n + z > 0) Lamp("$n NETWORK${if (n == 1) "" else "S"}${if (z > 0) " · $z PAN${if (z == 1) "" else "S"}" else ""}", Palette.ok)
-            else Lamp("LISTENING", Palette.accent2, blink = true)
+            else ListenLamp()
         },
         controls = {
             TileRow(Wlan.STOPS.mapIndexed { i, sp -> Tile(sp.label, mhz(sp.hz.toDouble()), i == stop && !sweep, dim = false) } +

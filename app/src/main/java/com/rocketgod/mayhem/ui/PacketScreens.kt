@@ -176,7 +176,7 @@ internal fun PacketFrame(accent: Color, log: PacketLog, tag: String, title: Stri
                 left = if (burstDb != null) "BURST +%.0f dB".format(burstDb) else "SIGNAL +%.0f dB".format(level),
                 right = right ?: if (snap.total > 0) "${snap.total} decoded" else "nothing decoded yet",
                 onTune = if (tunable) ({ f: Long -> tuneTo(f) }) else null,
-                lamp = lamp ?: { if (snap.total > 0) Lamp("${snap.total} DECODED", Palette.ok) else Lamp("LISTENING", Palette.accent2, blink = true) },
+                lamp = lamp ?: { if (snap.total > 0) Lamp("${snap.total} DECODED", Palette.ok) else ListenLamp() },
                 titleRow = titleRow)
         },
         visual = { m ->

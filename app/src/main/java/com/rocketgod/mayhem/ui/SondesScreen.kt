@@ -165,7 +165,7 @@ fun SondesScreen(accent: Color) {
         onWaterfall = { Apps.setWaterfall(MayhemApp.SONDES, !wf) },
         lamp = {
             if (live.isNotEmpty()) Lamp("${live.size} SONDE${if (live.size == 1) "" else "S"}", Palette.ok)
-            else Lamp("LISTENING", Palette.accent2, blink = true)
+            else ListenLamp()
         },
         controls = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {

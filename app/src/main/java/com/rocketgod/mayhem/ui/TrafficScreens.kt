@@ -117,7 +117,7 @@ private fun TrafficFrame(
             FreqCard(accent, tag = tag, title = title, freq = freq - shift, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level),
                 right = if (count > 0) "$count ${unit.lowercase()}" else "listening",
                 onTune = if (tunable) ({ f: Long -> SdrEngine.tune(f + shift) }) else null,
-                lamp = { if (count > 0) Lamp("$count $unit", Palette.ok) else Lamp("LISTENING", Palette.accent2, blink = true) })
+                lamp = { if (count > 0) Lamp("$count $unit", Palette.ok) else ListenLamp() })
         },
         visual = { m ->
             Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) {

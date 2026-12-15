@@ -475,7 +475,7 @@ fun FleetScreen(accent: Color) {
             if (onAirNow.any { it.emergency }) Lamp("EMERGENCY", Palette.danger, blink = true)
             else if (onAirNow.isNotEmpty()) Lamp("${onAirNow.size} ON AIR", Palette.ok, blink = true)
             else if (s != null && s.systems.isNotEmpty()) Lamp("${s.systems.size} SYSTEM${if (s.systems.size == 1) "" else "S"}", Palette.ok)
-            else Lamp("LISTENING", Palette.accent2, blink = true)
+            else ListenLamp()
         },
         controls = {
             // AUTO scans every band; a tap on a band picks it or drops it, and only the picked ones are scanned

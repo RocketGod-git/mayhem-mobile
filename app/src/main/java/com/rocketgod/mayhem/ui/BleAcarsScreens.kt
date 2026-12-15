@@ -278,7 +278,7 @@ fun BtleScreen(accent: Color) {
             when {
                 alerts.isNotEmpty() -> Lamp("${alerts.size} TRACKER${if (alerts.size == 1) "" else "S"}", Palette.danger)
                 live.isNotEmpty() -> Lamp("${live.size} DEVICE${if (live.size == 1) "" else "S"}", Palette.ok)
-                else -> Lamp("LISTENING", Palette.accent2, blink = true)
+                else -> ListenLamp()
             }
         },
         controls = {
@@ -531,7 +531,7 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
     val wf = waterfallOn(app, phoneDefault = true)
     PacketFrame(accent, plog, tag = "FLIGHT MSGS", title = "AIRLINE MESSAGES", roomy = true, shift = shift, emptyKey = key, waterfall = wf,
         onWaterfall = { Apps.setWaterfall(app, !wf) },
-        lamp = { if (live.isNotEmpty()) Lamp("${live.size} AIRCRAFT", Palette.ok) else Lamp("LISTENING", Palette.accent2, blink = true) },
+        lamp = { if (live.isNotEmpty()) Lamp("${live.size} AIRCRAFT", Palette.ok) else ListenLamp() },
         controls = {
             val hfWhy = if (hf) com.rocketgod.mayhem.core.Hfdl.why() else ""
             if (hfWhy.isNotEmpty()) Text(hfWhy, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(10f))

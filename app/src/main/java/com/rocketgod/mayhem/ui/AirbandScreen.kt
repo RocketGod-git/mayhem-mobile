@@ -163,7 +163,7 @@ fun AirbandScreen(accent: Color) {
         lamp = {
             if (s?.replay?.active == true) Lamp("REPLAYING", Palette.accent2, blink = true)
             else if (onAir > 0) Lamp("$onAir ON AIR", Palette.ok, blink = true)
-            else Lamp("LISTENING", Palette.accent2, blink = true)
+            else ListenLamp()
         },
         controls = {
             SegBar(listOf("CIVIL VHF", "MILITARY UHF"), if (uhf) 1 else 0, accent, Modifier.fillMaxWidth()) { Airband.setBand(it == 1) }

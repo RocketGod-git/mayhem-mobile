@@ -314,7 +314,7 @@ fun UatScreen(accent: Color) {
         widePane = uatPane,
         lamp = {
             if (snap.up > 0 || snap.down > 0) Lamp("RECEIVING", Palette.ok)
-            else Lamp("LISTENING", Palette.accent2, blink = true)
+            else ListenLamp()
         },
         controls = { summary() },
         body = {

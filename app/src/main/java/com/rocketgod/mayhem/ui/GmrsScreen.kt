@@ -211,7 +211,7 @@ fun GmrsScreen(accent: Color) {
             if (s?.replay?.active == true) Lamp("REPLAYING", Palette.accent2, blink = true)
             else if (onAir > 0) Lamp("$onAir ON AIR", Palette.ok, blink = true)
             else if (tiles.isNotEmpty()) Lamp("${tiles.size} CHANNEL${if (tiles.size == 1) "" else "S"}", Palette.ok)
-            else Lamp("LISTENING", Palette.accent2, blink = true)
+            else ListenLamp()
         },
         controls = {}, body = {
             if (!wide) {

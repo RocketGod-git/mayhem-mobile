@@ -155,7 +155,8 @@ fun MilitaryScreen(accent: Color) {
         lamp = {
             if (live?.replay?.active == true) Lamp("REPLAYING", Palette.accent2, blink = true)
             else if (onAir > 0) Lamp("$onAir ON AIR", Palette.ok, blink = true)
-            else Lamp(if (watch.kind.isNotEmpty()) "LISTENING" else "IDLE", Palette.accent2, blink = watch.kind.isNotEmpty())
+            else if (watch.kind.isNotEmpty()) ListenLamp()
+            else Lamp("IDLE", Palette.accent2)
         },
         controls = {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {

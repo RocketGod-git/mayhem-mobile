@@ -160,7 +160,7 @@ fun Js8Screen(accent: Color) {
             lamp = {
                 if (sending) Lamp("SENDING", Palette.danger, blink = true)
                 else if (s.stations.isNotEmpty()) Lamp("${s.stations.size} HEARD", Palette.ok)
-                else Lamp("LISTENING", Palette.accent2, blink = true)
+                else ListenLamp()
             })
     }
 

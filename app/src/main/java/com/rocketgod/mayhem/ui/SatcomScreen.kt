@@ -65,7 +65,7 @@ fun SatcomScreen(accent: Color) {
             when {
                 egc && msgs.isNotEmpty() -> Lamp("${msgs.size} MESSAGE${if (msgs.size == 1) "" else "S"}", Palette.ok)
                 locked -> Lamp("LOCKED", Palette.ok)
-                else -> Lamp("LISTENING", Palette.accent2, blink = true)
+                else -> ListenLamp()
             }
         },
         controls = {

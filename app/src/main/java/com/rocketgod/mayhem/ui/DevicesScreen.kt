@@ -106,7 +106,7 @@ fun DevicesScreen(accent: Color) {
                     when {
                         hop -> Lamp("HOPPING", Palette.accent2, blink = true)
                         heard.isNotEmpty() -> Lamp("${heard.size} HEARD", Palette.ok)
-                        else -> Lamp("LISTENING", Palette.accent2, blink = true)
+                        else -> ListenLamp()
                     }
                 })
         },
