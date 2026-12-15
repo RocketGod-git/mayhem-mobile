@@ -10433,13 +10433,15 @@ function loraTxChannels(): LoraTxCh[] {
 }
 const loraTxStatus = (s: string) => { const e = q('#lr-txst'); if (e) e.textContent = s; };
 /** One packet on the air from your node, through the app's transmit gate (Settings, and the safety prompt once). */
-function loraTransmit(payload: Uint8Array, ch: LoraTxCh, what: string): boolean {
+function loraTransmit(payload: Uint8Array, ch: LoraTxCh, what: string, onFail?: () => void): boolean {
   if (!radio || radio.kind !== 'hackrf') { loraTxStatus('sending needs a HackRF; this radio only receives'); return false; }
   if (!tx.enabled) { loraTxStatus('transmit is switched off in Settings'); return false; }
   if (tx.needsPrompt) { showTxSafetyPrompt(); return false; }
   const rate = 2_000_000;
   const iq = LoraTx.loraModulate(payload, { sf: ch.sf, bw: ch.bw, cr: ch.cr, syncWord: ch.net === 'Meshtastic' ? LoraTx.MESHTASTIC_SYNC : LoraTx.MESHCORE_SYNC, preamble: ch.net === 'Meshtastic' ? 16 : 8, explicitHeader: true, crc: true }, rate);
-  tx.onStatus = loraTxStatus;
+  // Tx reports how a burst ended only through its status line: 'done · …' or 'TX failed: …'
+  let open = true;
+  tx.onStatus = s => { loraTxStatus(s); if (!open) return; if (s.startsWith('TX failed')) { open = false; onFail?.(); } else if (s.startsWith('done')) open = false; };
   return tx.loraBurst(ch.hz, iq, rate, `${what} · ${ch.label}`);
 }
 /** The emoji under the send bar's ☺: the ones people use on the mesh. */
@@ -10470,8 +10472,15 @@ function loraSend(): void {
   try {
     payload = ch.net === 'Meshtastic' ? LoraTx.meshtasticText({ from: me.id, text, channelName: ch.preset, licensed: me.licensed }) : LoraTx.meshcorePublicText({ senderName: loraMyName(me), text });
   } catch (e) { loraTxStatus((e as Error).message); return; }
-  if (!loraTransmit(payload, ch, 'message')) return;
-  loraHist.msgs.push({ id: -Date.now(), ms: Date.now(), proto: ch.net, from: `${me.short} (you)`, nodeKey: null, text, channel: ch.preset });
+  const sent: LoraEventRow = { id: -Date.now(), ms: Date.now(), proto: ch.net, from: `${me.short} (you)`, nodeKey: null, text, channel: ch.preset };
+  const drop = () => { const i = loraHist.msgs.indexOf(sent); if (i >= 0) loraHist.msgs.splice(i, 1); };
+  loraHist.msgs.push(sent);
+  const failed = () => {
+    drop(); loraHistKeep();
+    const box = q<HTMLInputElement>('#lr-txtext'); if (box && !box.value) { box.value = text; loraTxCount(); }
+    refreshLora(true);
+  };
+  if (!loraTransmit(payload, ch, 'message', failed)) { drop(); return; }
   loraHistKeep();
   input.value = ''; loraTxCount();
   refreshLora(true);
