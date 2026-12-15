@@ -15,11 +15,9 @@ import { MeshDecoder, MetersProcessor } from './dsp/mesh.js';
 import { LoraHub } from './dsp/lora/hub.js';
 import { setLocalChannels, type LocalChannel } from './dsp/lora/plan.js';
 import { POOL_WORKER_NAME, WorkerPool, startPoolWorker } from './dsp/lora/pool.js';
-import { PocsagDecoder } from './dsp/pocsag.js';
 import { PagerSingle } from './dsp/pagersingle.js';
 import { PagerHunter } from './dsp/pagerhunt.js';
 import { SweepProcessor } from './dsp/sweep.js';
-import { TpmsDecoder } from './dsp/tpms.js';
 import { AcarsDecoder } from './dsp/acars.js';
 import { Vdl2Decoder } from './dsp/vdl2.js';
 import { HfdlDecoder } from './dsp/hfdl/decoder.js';
@@ -36,7 +34,6 @@ import { ZbRemote, ZB_WORKER_NAME, startZbWorker } from './dsp/wlan/zbworker.js'
 import { TEA1_SIEVE_NAME, startTea1SieveWorker } from './tea1crack.js';
 import { SondeProcessor } from './dsp/sonde/front.js';
 import { UatProcessor } from './dsp/uat/demod.js';
-import { IsmDecoder } from './dsp/ism/ism.js';
 import { R433Processor, protocolList } from './dsp/r433/index.js';
 import { AnalyzerProcessor, burstOf, captureFile, captureSource, REGION_LEAD_S, type Burst } from './dsp/analyzer/capture.js';
 import { blobReader, openFile, openPcm, type OpenOpts, type Source } from './dsp/analyzer/source.js';
@@ -101,7 +98,6 @@ let lastProcRate = 0;
 const adsb = new AdsbDecoder(emit);
 const ais = new AisDecoder(emit);
 const aprs = new AprsDecoder(emit);
-const pocsag = new PocsagDecoder(emit);
 /** Pager SINGLE: the tuned channel into FLEX and POCSAG. */
 const pager = new PagerSingle(emit);
 /** The pager app's MULTI: up to four channels across the span at once, the heard one through the speaker. */
@@ -139,7 +135,6 @@ function loraPoolFor(r: number): WorkerPool | null {
   return loraPool.failed ? null : loraPool;
 }
 const btle = new BtleDecoder(emit);
-const tpms = new TpmsDecoder(emit);
 const acars = new AcarsDecoder(emit);
 const vdl2 = new Vdl2Decoder(emit);
 // every frame, ACARS or not, for the per-address aircraft and ground stations (posted before the frame's ACARS line)
@@ -190,7 +185,6 @@ function wlanOpen(): WlanCensus {
 const sonde = new SondeProcessor(emit);
 /** UAT on 978 MHz: FIS-B weather uplinks and aircraft downlinks. */
 const uat = new UatProcessor(emit);
-const ism = new IsmDecoder(emit);
 /** The rtl_433 port: every registered protocol, run over every burst found anywhere in the sampled span. */
 const r433 = new R433Processor(emit);
 /** The Analyzer: the same burst front end, every burst kept whole for the interface to read. */
@@ -507,8 +501,6 @@ self.onmessage = (e: MessageEvent) => {
       }
       break;
     case 'btleChannel': btle.channel = m.ch as number; break;
-    case 'trainsBand': trains.band = m.band === 'PTC' ? 'PTC' : 'EOT'; break;
-    case 'trainsClear': trains.clear(); break;
     case 'satcom': if (m.cmd === 'mode') satcom.mode = m.mode as SatcomMode; else if (m.cmd === 'clear') satcom.clear(); break;
     case 'cell':
       if (m.cmd === 'detail') { const d = cell.detail(m.key as string); if (d) emit({ type: 'cellDetail', ...d }); }
@@ -542,7 +534,6 @@ self.onmessage = (e: MessageEvent) => {
     case 'nfmIds': idsOn = !!m.on; idsN = 0; ids = null; break;
     case 'pager': pager.select(m.which); break;
     case 'hunt': hunter.command(m.cmd as string, m.hz as number | undefined); break;
-    case 'ismFamilies': ism.weather = !!m.weather; ism.remotes = !!m.remotes; ism.cars = !!m.cars; break;
     // Every list screen's CLEAR: whichever decoder is running forgets its table, if it keeps one.
     case 'clear': (processor as { clear?: () => void } | null)?.clear?.(); break;
     // The radio has confirmed the frequency the sweep asked for (see ackTune in main).
@@ -619,13 +610,11 @@ function makeProcessor(app: string, m: Record<string, unknown>): IqProcessor | n
     case 'orbcomm': orbcomm.channelHz = centreHz + offsetHz; return orbcomm;
     case 'ais': return ais;
     case 'aprs': return aprs;
-    case 'pocsag': return pocsag;
     case 'pager': return pager;
     case 'pagerhunt': hunter.reset(); return hunter;
     case 'ert': mesh.centerHz = centreHz; mesh.flush(); return meters;
     case 'lora': lora.setCenter(centreHz); lora.flush(); return lora;
     case 'btle': return btle;
-    case 'tpms': return tpms;
     case 'acars': return acars;
     case 'vdl2': vdl2.centerHz = centreHz; return vdl2;
     case 'hfdl': hfdl.centerHz = centreHz; if (Array.isArray(m.khz)) hfdl.setChannels(m.khz as number[]); return hfdl;
@@ -638,7 +627,6 @@ function makeProcessor(app: string, m: Record<string, unknown>): IqProcessor | n
     case 'fleet': fleet.centerHz = centreHz; return fleet;
     case 'atsc': atsc.centerHz = centreHz; return atsc;
     case 'wlan': return wlanOpen();
-    case 'subghz': return ism;
     case 'r433': r433.centerHz = centreHz; return r433;
     case 'analyzer': return analyzer;
     case 'liveeye': return liveEye;
