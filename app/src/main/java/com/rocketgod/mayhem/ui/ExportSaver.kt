@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -37,16 +38,25 @@ internal fun writeStaged(path: String, open: () -> OutputStream?): Boolean {
     }
 }
 
+internal class StagedExport(path: String = "", name: String = "") {
+    var path by mutableStateOf(path)
+    var name by mutableStateOf(name)
+    fun clear() { path = ""; name = "" }
+    companion object { val saver = listSaver<StagedExport, String>({ listOf(it.path, it.name) }, { StagedExport(it[0], it[1]) }) }
+}
+
+// the bytes wait in a cache file while the picker is open: plain state is lost if the activity is recreated meanwhile
+@Composable
+internal fun rememberStagedExport(): StagedExport = rememberSaveable(saver = StagedExport.saver) { StagedExport() }
+
 @Composable
 internal fun rememberBytesSaver(mime: String, onSaved: (String) -> Unit = {}): (String, ByteArray) -> Unit {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    // the bytes wait in a cache file while the picker is open: plain state is lost if the activity is recreated meanwhile
-    var staged by rememberSaveable { mutableStateOf("") }
-    var stagedName by rememberSaveable { mutableStateOf("") }
+    val staged = rememberStagedExport()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { uri ->
-        val path = staged; val name = stagedName
-        staged = ""; stagedName = ""
+        val path = staged.path; val name = staged.name
+        staged.clear()
         scope.launch {
             if (uri == null) { if (path.isNotEmpty()) withContext(Dispatchers.IO) { File(path).delete() }; return@launch }
             val gone = withContext(Dispatchers.IO) { path.isEmpty() || !File(path).isFile }
@@ -55,13 +65,13 @@ internal fun rememberBytesSaver(mime: String, onSaved: (String) -> Unit = {}): (
             else Toast.makeText(ctx, if (gone) "Could not save the file, export it again" else "Could not save the file", Toast.LENGTH_LONG).show()
         }
     }
-    return remember(launcher, scope) {
+    return remember(launcher, scope, staged) {
         { name, bytes ->
             scope.launch {
                 val f = withContext(Dispatchers.IO) { stageExport(File(ctx.cacheDir, "export"), bytes) }
                 if (f == null) { Toast.makeText(ctx, "Could not save the file", Toast.LENGTH_LONG).show(); return@launch }
-                staged = f.path; stagedName = name
-                runCatching { launcher.launch(name) }.onFailure { staged = ""; stagedName = ""; withContext(Dispatchers.IO) { f.delete() } }
+                staged.path = f.path; staged.name = name
+                runCatching { launcher.launch(name) }.onFailure { staged.clear(); withContext(Dispatchers.IO) { f.delete() } }
             }
         }
     }
