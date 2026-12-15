@@ -11799,7 +11799,7 @@ function renderTroll(view: HTMLElement): void {
   tx.onStatus = txStatus;
   if (!tx.enabled) {
     view.innerHTML = `<div class="notice tx-off"><b>Transmit is switched off in Settings.</b> Most Troll tricks transmit, so turn it back on there — the shopping-cart one is phone audio and works regardless.<div class="row" style="margin-top:10px"><button id="tx-settings" class="chip">OPEN SETTINGS</button><button id="tr-cart-only" class="chip">CART · UNLOCK</button></div></div>`;
-    $('tx-settings').onclick = () => open('settings');
+    $('tx-settings').onclick = openTxSettings;
     $('tr-cart-only').onclick = () => cartSound('gatekeeper', 'unlock');
     return;
   }
@@ -11948,6 +11948,12 @@ async function replayCapture(name: string): Promise<void> {
     tx.replay(name, iq, hz, rate);
   } catch (e) { txStatus(`${name}: ${(e as Error).message}`); }
 }
+function openTxSettings(): void {
+  open('settings');
+  const sec = q<HTMLElement>('#sec-tx'); if (!sec) return;
+  if (sec.classList.contains('fold')) q<HTMLElement>('.sset-h', sec)?.click();
+  sec.scrollIntoView({ block: 'start' });
+}
 function txField(id: string, name: string, max: number, hex = false, min = 0): number | null {
   const v = ($(id) as HTMLInputElement).value.trim();
   const n = (hex ? /^[0-9a-f]{1,8}$/i : /^\d{1,10}$/).test(v) ? parseInt(v, hex ? 16 : 10) : NaN;
@@ -11968,7 +11974,7 @@ function renderTx(view: HTMLElement): void {
   tx.onStatus = txStatus;
   if (!tx.enabled) {
     view.innerHTML = `<div class="notice tx-off"><b>Transmit is switched off in Settings.</b> Turn it back on there when you want to use it.<div class="row" style="margin-top:10px"><button id="tx-settings" class="chip">OPEN SETTINGS</button></div></div>`;
-    $('tx-settings').onclick = () => open('settings');
+    $('tx-settings').onclick = openTxSettings;
     return;
   }
   if (tx.needsPrompt) showTxSafetyPrompt();
