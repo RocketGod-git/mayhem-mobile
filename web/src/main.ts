@@ -6821,9 +6821,9 @@ let recPlay = { token: 0, timer: 0 };
 async function dispatchRecPlay(id: string): Promise<void> {
   const token = ++recPlay.token; clearTimeout(recPlay.timer);
   void ensureAudio();
-  let pcm: Int16Array | null = null;
-  try { const w = await recWav(id); pcm = w ? wavPcm(w) : null; } catch { pcm = null; }
-  if (!pcm || token !== recPlay.token) { if (!pcm) dispatchNote('REC', 'that call has no audio kept'); return; }
+  let pcm: Int16Array | null = null, err = '';
+  try { const w = await recWav(id); pcm = w ? wavPcm(w) : null; } catch (e) { err = (e as Error)?.message ?? String(e); }
+  if (!pcm || token !== recPlay.token) { if (!pcm) dispatchNote('REC', err ? `that call's recording could not be read (${err})` : 'that call has no audio kept'); return; }
   const PART = 80_000, all = recFloat(pcm);
   const send = (part: number) => {
     if (token !== recPlay.token) return;
