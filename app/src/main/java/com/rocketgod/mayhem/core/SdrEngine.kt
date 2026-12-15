@@ -1024,7 +1024,7 @@ object SdrEngine {
     private fun stopWorker() {
         val t = worker; worker = null
         t?.interrupt()
-        queue.clear(); pool.clear()
+        dropQueued(); pool.clear()
     }
 
     // ---- DSP worker ---------------------------------------------------------------------------------------
