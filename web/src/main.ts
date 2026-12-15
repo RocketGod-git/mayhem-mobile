@@ -1748,7 +1748,7 @@ function renderPacketSats(view: HTMLElement): void {
   view.innerHTML = `
     <section class="visual">${readoutHtml()}<div id="scope" class="panel short"></div></section>
     <section class="controls">${satStrip()}
-      <div class="caption">ABOVE THE HORIZON NOW &middot; tap to listen</div>
+      <div class="caption" id="psat-cap">ABOVE THE HORIZON NOW &middot; tap to listen</div>
       <div id="psat-list" class="panel list short"></div>
       <div id="psat-note" class="health"></div>
       <div id="psat-pic" hidden><div class="caption">PICTURE &middot; built up as the pass goes on</div>
@@ -1824,6 +1824,7 @@ function refreshPacketSats(): void {
   if (el) {
     const up = p.sats.filter(s => s.el > -1);
     const show = (up.length ? up : p.sats).slice(0, 60);
+    const cap = q('#psat-cap'); if (cap) cap.textContent = `${up.length ? 'ABOVE THE HORIZON NOW' : 'ALL TRANSMITTERS'} · tap to listen`;
     el.innerHTML = show.length
       ? show.map((s, i) => `<div class="li tap ${i % 2 ? 'alt' : ''}${s.norad === p.sel ? ' sel' : ''}" data-psat="${s.norad}">${
           esc(s.name)} · ${(s.hz / 1e6).toFixed(4)} · ${s.baud}bd${s.framing === 'geoscan' ? ' · 📷' : ''} · ${s.el > -1 ? `el ${s.el.toFixed(0)}°` : s.sgp ? 'below the horizon' : 'no orbit'}</div>`).join('')
