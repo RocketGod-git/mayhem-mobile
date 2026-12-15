@@ -6254,8 +6254,8 @@ const milUi = {
   hf: [...HFGCS_FREQS] as number[], hfCenter: 0,
   audioOn: true, gain: 1, mute: [] as string[],
   snapHf: null as HfgcsSnap | null, snapAle: null as AleSnap | null, snapUhf: null as AirSnap | null,
-  /** Where the radio is: HF, or a UHF window (its index); until when, held by traffic until when, paused. */
-  cur: '' as 'hf' | 'uhf' | '', uhfIdx: 0, until: 0, hold: 0, paused: false, stepping: false,
+  /** Where the radio is: HF, or a UHF window (its index, -1 before the first); until when, held by traffic until when, paused. */
+  cur: '' as 'hf' | 'uhf' | '', uhfIdx: -1, until: 0, hold: 0, paused: false, stepping: false,
   rate: 0, hfC: 0, watching: [] as number[], uhfWins: [] as number[], uhfLabels: new Map<number, string>([[GUARD_HZ, GUARD_LABEL]]),
   timer: 0, drawn: 0, pending: 0, hold2: false, wired: false, note: '', noteAt: 0,
 };
@@ -6304,8 +6304,7 @@ function milApply(): void {
   milUi.rate = milRate(); milUi.uhfWins = milWindows(milUi.rate);
   milUi.uhfLabels = milLabels(milFields());
   milSend({ cmd: 'bands', on: { hfgcs: milUi.on.hfgcs && !milWhy('hfgcs'), ale: milUi.on.ale && !milWhy('ale'), uhf: milUhfOn() } });
-  if (milUi.uhfIdx >= milUi.uhfWins.length) milUi.uhfIdx = 0;
-  if (!milUi.uhfIdx) milUi.uhfIdx = Math.max(0, milWindowOf(GUARD_HZ, milUi.rate));
+  if (milUi.uhfIdx < 0 || milUi.uhfIdx >= milUi.uhfWins.length) milUi.uhfIdx = Math.max(0, milWindowOf(GUARD_HZ, milUi.rate));
   const first = milHfOn() ? 'hf' : milUhfOn() ? 'uhf' : '';
   milUi.cur = '';
   const hz = first === 'uhf' ? milUi.uhfWins[milUi.uhfIdx] : milHfPlan().centerHz;
@@ -6410,7 +6409,7 @@ function renderMilitary(view: HTMLElement): void {
     const t = e.target as HTMLElement;
     const b = t.closest<HTMLElement>('[data-mlband]'); if (b) { milSetBand(b.dataset.mlband as MilBand); return; }
     const h = t.closest<HTMLElement>('[data-mlhf]'); if (h) { milSetHf(Number(h.dataset.mlhf)); return; }
-    if (t.closest('[data-mlpause]')) { milUi.paused = !milUi.paused; if (!milUi.paused) milUi.until = Date.now() + MIL_DWELL_MS; refreshMilitary(true); return; }
+    if (t.closest('[data-mlpause]')) { milUi.paused = !milUi.paused; if (!milUi.paused) milUi.until = Date.now() + (milUi.cur === 'hf' ? MIL_HF_DWELL_MS : MIL_DWELL_MS); refreshMilitary(true); return; }
     if (t.closest('[data-mlnext]')) { milNext(); refreshMilitary(true); return; }
     const mu = t.closest<HTMLElement>('[data-abmute]'); if (mu) { const k = mu.dataset.abmute!; milUi.mute = milUi.mute.includes(k) ? milUi.mute.filter(x => x !== k) : [...milUi.mute, k]; milSave(); milPushPrefs(); refreshMilitary(true); return; }
     const pl = t.closest<HTMLElement>('[data-mlplay]'); if (pl) { void ensureAudio(); milSend({ cmd: 'replay', eng: pl.dataset.mleng, ids: [Number(pl.dataset.mlplay)], label: pl.dataset.mllabel ?? '', kind: 'tx' }); return; }
