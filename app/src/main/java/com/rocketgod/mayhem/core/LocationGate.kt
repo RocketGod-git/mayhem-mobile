@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,7 +86,7 @@ object LocationGate {
     fun use(ctx: Context, app: MayhemApp) {
         if (decide(ctx, app) == LocationAsk.BLOCKED) { openSettings(ctx); return }
         val a = activity(ctx) ?: return
-        prefs?.edit()?.putBoolean("asked", true)?.apply()
+        prefs?.edit { putBoolean("asked", true) }
         (a as? Geo.Asker)?.askLocation(PERMS)
     }
 
@@ -97,7 +98,7 @@ object LocationGate {
 
     fun notNow(app: MayhemApp) {
         val p = prefs ?: return
-        p.edit().putStringSet("notNow", p.getStringSet("notNow", emptySet()).orEmpty() + app.name).apply()
+        p.edit { putStringSet("notNow", p.getStringSet("notNow", emptySet()).orEmpty() + app.name) }
         _rev.value++
     }
 
@@ -106,7 +107,7 @@ object LocationGate {
         val p = prefs ?: return
         val s = p.getStringSet("notNow", emptySet()).orEmpty()
         if (app == null || app.name !in s) return
-        p.edit().putStringSet("notNow", s - app.name).apply()
+        p.edit { putStringSet("notNow", s - app.name) }
         _rev.value++
     }
 
