@@ -10439,12 +10439,16 @@ function loraTransmit(payload: Uint8Array, ch: LoraTxCh, what: string, onFail?: 
   if (!radio || radio.kind !== 'hackrf') { loraTxStatus('sending needs a HackRF; this radio only receives'); return false; }
   if (!tx.enabled) { loraTxStatus('transmit is switched off in Settings'); return false; }
   if (tx.needsPrompt) { showTxSafetyPrompt(); return false; }
+  // an earlier burst still on the air keeps its handler, so its own failure reaches its own message
+  if (tx.active) { loraTxStatus('already transmitting'); return false; }
   const rate = 2_000_000;
   const iq = LoraTx.loraModulate(payload, { sf: ch.sf, bw: ch.bw, cr: ch.cr, syncWord: ch.net === 'Meshtastic' ? LoraTx.MESHTASTIC_SYNC : LoraTx.MESHCORE_SYNC, preamble: ch.net === 'Meshtastic' ? 16 : 8, explicitHeader: true, crc: true }, rate);
   // Tx reports how a burst ended only through its status line: 'done · …' or 'TX failed: …'
   let open = true;
   tx.onStatus = s => { loraTxStatus(s); if (!open) return; if (s.startsWith('TX failed')) { open = false; onFail?.(); } else if (s.startsWith('done')) open = false; };
-  return tx.loraBurst(ch.hz, iq, rate, `${what} · ${ch.label}`);
+  if (tx.loraBurst(ch.hz, iq, rate, `${what} · ${ch.label}`)) return true;
+  open = false;
+  return false;
 }
 /** The emoji under the send bar's ☺: the ones people use on the mesh. */
 const LORA_EMOJI = ['👍', '👋', '✅', '❌', '🙏', '😀', '😂', '😎', '🤔', '👀', '❤️', '🔥', '🎉', '📡', '📶', '🔋', '📍', '🗺️', '🏠', '🚗', '🚲', '⛰️', '🌲', '☀️', '🌧️', '❄️', '⚡', '🌊', '🤖', '💬', '🆗', '⚠️'];
