@@ -8,7 +8,7 @@ name: Release
 # Signing: ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD (optional ANDROID_KEY_ALIAS)
 # must be set as repo secrets. Without them the release fails and nothing is published: a debug-signed APK would
 # carry a different key on every run, so a sideloaded copy could never update in place.
-# Play upload is deliberately not wired yet.
+# android-play.yml uploads to Google Play.
 on:
   push:
     branches: [ main ]
@@ -43,7 +43,7 @@ jobs:
           # newer - the sideload APK here or a Play upload - always carries the higher code and installs as an update.
           C=$(( ($(date -u +%s) - $(date -u -d 2026-01-01 +%s)) / 60 ))
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="latest"; fi
-          [ -n "$V" ] && [ -n "$C" ] || { echo "::error::could not read versionName / BASE_VERSION_CODE from app/build.gradle.kts"; exit 1; }
+          [ -n "$V" ] && [ -n "$C" ] || { echo "::error::could not read versionName from app/build.gradle.kts"; exit 1; }
           echo "version=$V" >> "$GITHUB_OUTPUT"; echo "code=$C" >> "$GITHUB_OUTPUT"; echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version $V ($C) → release $TAG"
 
