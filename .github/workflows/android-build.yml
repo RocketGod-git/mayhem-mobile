@@ -1,7 +1,7 @@
 name: Android Build
 
-# Compile check for branches and PRs: assembles the DEBUG APK and the release bundle (no secrets needed; the release
-# build falls back to the debug key), and uploads the APK as a workflow
+# Compile check for branches and PRs: assembles the DEBUG APK and the qa bundle (the release build type signed with
+# the debug key, so no secrets are needed), and uploads the APK as a workflow
 # artifact. main is built and published by release.yml (APK + web site from the same commit).
 on:
   push:
@@ -32,10 +32,11 @@ jobs:
           ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee android_build.log
 
       # The release build is the one that runs R8 and packs native symbols; catch its failures before main does.
-      - name: Release bundle
+      # qa is the release build type on the debug key, since release itself refuses to build without the keystore.
+      - name: Release-optimized bundle (qa)
         run: |
           set -o pipefail
-          ./gradlew bundleRelease --no-daemon --stacktrace 2>&1 | tee -a android_build.log
+          ./gradlew bundleQa --no-daemon --stacktrace 2>&1 | tee -a android_build.log
 
       - name: Upload debug APK
         if: ${{ success() }}

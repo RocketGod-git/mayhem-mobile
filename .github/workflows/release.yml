@@ -4,9 +4,10 @@ name: Release
 # release), then the web app is deployed to GitHub Pages from the same commit. The app is on Google Play, so the
 # site sends Android users there; it no longer carries an APK of its own.
 #
-# Signing: with ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD (optional
-# ANDROID_KEY_ALIAS) set as repo secrets the APK is release-signed; without them it is debug-signed and still
-# published so it can be sideloaded. Play upload is deliberately not wired yet.
+# Signing: ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD (optional ANDROID_KEY_ALIAS)
+# must be set as repo secrets. Without them the release fails and nothing is published: a debug-signed APK would
+# carry a different key on every run, so a sideloaded copy could never update in place.
+# Play upload is deliberately not wired yet.
 on:
   push:
     branches: [ main ]
@@ -60,8 +61,7 @@ jobs:
             echo "path=$RUNNER_TEMP/release.keystore" >> "$GITHUB_OUTPUT"
             echo "keystore: from ANDROID_KEYSTORE_B64 secret"
           else
-            echo "path=" >> "$GITHUB_OUTPUT"
-            echo "keystore: none — release will be DEBUG-signed"
+            echo "::error::ANDROID_KEYSTORE_B64 is not set, so the release cannot be signed"; exit 1
           fi
 
       - name: Assemble release APK + AAB
