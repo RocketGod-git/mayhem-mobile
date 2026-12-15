@@ -29,7 +29,7 @@ import { CellProcessor } from './dsp/cell/cell.js';
 import { setCellRegion, type CellRegion } from './dsp/cell/bands.js';
 import { AtscProcessor } from './dsp/atsc/atsc.js';
 import { AtscPool, ATSC_POOL_NAME, startAtscPoolWorker } from './dsp/atsc/pool.js';
-import { WlanCensus } from './dsp/wlan/census.js';
+import { WlanCensus, ZbBank } from './dsp/wlan/census.js';
 import { ZbRemote, ZB_WORKER_NAME, startZbWorker } from './dsp/wlan/zbworker.js';
 import { TEA1_SIEVE_NAME, startTea1SieveWorker } from './tea1crack.js';
 import { SondeProcessor } from './dsp/sonde/front.js';
@@ -181,6 +181,12 @@ function wlanOpen(): WlanCensus {
   }
   wlan.setCenter(centreHz); wlan.zb.setCenter(centreHz);
   return wlan;
+}
+let poolIdle = 0;
+function closeIdlePools(): void {
+  if (processor !== lora && loraPool) { lora.scanner.pool = null; loraPool.close(); loraPool = null; }
+  if (processor !== atsc && atscPool) { atsc.pool = null; atscPool.close(); atscPool = null; }
+  if (processor !== wlan && wlanZbRemote) { wlan.zb.close?.(); wlan.zb = new ZbBank(f => wlan.onZb(f)); wlanZbRemote = false; }
 }
 /** Sondes: every carrier in the 400–406 MHz band (or 1680 MHz), every sonde type on each. */
 const sonde = new SondeProcessor(emit);
@@ -479,7 +485,11 @@ self.onmessage = (e: MessageEvent) => {
       break;
     }
     case 'audioPort': audioPort = m.port as MessagePort; break;
-    case 'app': demodHold = false; if (m.app !== 'js8') js8On = false; processor = makeProcessor(m.app as string, m); break;
+    case 'app':
+      demodHold = false; if (m.app !== 'js8') js8On = false; processor = makeProcessor(m.app as string, m);
+      // configure() sends 'none' just before every app, so the pools are closed only once another app has stayed
+      clearTimeout(poolIdle); poolIdle = setTimeout(closeIdlePools, 2000) as unknown as number;
+      break;
     case 'geo': adsb.ref = { lat: m.lat as number, lon: m.lon as number }; fleet.setRef(m.lat as number, m.lon as number); break;
     case 'fleetRef': fleet.setRef(m.lat as number, m.lon as number); break;
     case 'fleet':
