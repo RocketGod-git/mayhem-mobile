@@ -369,7 +369,7 @@ body.offspan .scope .zoomctl [data-c] { display: inline-block; }
 .trollcard .txin.mono { width: 100%; margin-top: 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
 /* The running/STOP strip lives inside whichever card is transmitting (moved there in JS), under its buttons. */
 .trollrun { display: flex; align-items: center; gap: 10px; margin-top: 11px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
-.trollrun .health { flex: 1; margin: 0; font-size: 11px; color: var(--danger); font-weight: 700; letter-spacing: 1px; }
+.trollrun .health { flex: 1; margin: 0; font-size: 11px; color: var(--danger); font-weight: 700; letter-spacing: 1px; white-space: normal; }
 .trollrun .chip.rec { flex: none; padding: 9px 20px; }
 .trollcard.spoof { border-left-color: var(--danger); }
 .trollcard.cart { border-left-color: var(--ok); }

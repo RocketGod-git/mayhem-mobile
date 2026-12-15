@@ -3442,6 +3442,7 @@ function pttStart(freqHz?: number, toneHz?: number, button?: HTMLElement): void 
     micR = micW;                                             // drop whatever buffered while idle
     const f = freqHz ?? (h.rev ? h.freq : (repeaterInput(h.freq) ?? h.freq));   // talk on the repeater input when listening to an output
     const tone = toneHz ?? h.ptt.tone;
+    if (!tx.active) tx.onStatus = txStatus;
     if (!tx.fmVoice(f, h.ptt.dev, tone, micReader)) return false;
     h.ptt.on = true; pttButton = button ?? q('#ptt'); if (pttButton) { pttButton.classList.add('on'); pttButton.textContent = `TX ${(f / 1e6).toFixed(4)}${tone ? ` · ${tone.toFixed(1)} Hz` : ''}`; }
     return true;
@@ -11863,8 +11864,10 @@ function renderTroll(view: HTMLElement): void {
   ctl.addEventListener('click', (e) => { const c = (e.target as HTMLElement).closest('.trollcard'); if (c) activeCard = c as HTMLElement; }, true);
   tx.onStatus = (s) => {
     const st = q('#tx-status'); if (st) st.textContent = s;
-    if (tx.active) { (activeCard ?? ctl).appendChild(runStrip); runStrip.hidden = false; }
+    // a refused or failed send stays on screen in the card tapped; only a finished one hides the strip
+    if (tx.active || !s.startsWith('done')) { (activeCard ?? ctl).appendChild(runStrip); runStrip.hidden = false; }
     else runStrip.hidden = true;
+    (runStrip.querySelector('#tx-stop') as HTMLElement).hidden = !tx.active;
   };
 
   $('tr-tesla-us').onclick = () => { tune(315_000_000); tx.teslaChargePort(315_000_000); };
