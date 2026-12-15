@@ -21,8 +21,12 @@ import java.util.concurrent.TimeUnit
  * center_frequency. A writer thread drains a queue so the DSP thread never blocks on flash.
  */
 class IqRecorder(private val dir: File) : IqProcessor {
-    private val queue = LinkedBlockingQueue<ByteArray>(64)
-    @Volatile private var out: OutputStream? = null
+    // One per recording, so a writer still draining after stop() never takes buffers meant for the next file.
+    private class Session(val out: OutputStream) {
+        val queue = LinkedBlockingQueue<ByteArray>(64)
+        @Volatile var open = true
+    }
+    @Volatile private var session: Session? = null
     private var thread: Thread? = null
     private val _bytes = MutableStateFlow(0L)
     val bytes: StateFlow<Long> = _bytes.asStateFlow()
@@ -30,28 +34,28 @@ class IqRecorder(private val dir: File) : IqProcessor {
     val file: StateFlow<String?> = _file.asStateFlow()
     private val _dropped = MutableStateFlow(0)
     val dropped: StateFlow<Int> = _dropped.asStateFlow()
-    val recording: Boolean get() = out != null
+    val recording: Boolean get() = session != null
 
     fun start(freqHz: Long, rate: Int) {
         stop()
         dir.mkdirs()
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val base = "${ts}_${"%.3f".format(freqHz / 1e6)}MHz_${rate / 1000}k"
+        val base = "${ts}_${"%.3f".format(Locale.ROOT, freqHz / 1e6)}MHz_${rate / 1000}k"
         File(dir, "$base.txt").writeText("sample_rate=$rate\ncenter_frequency=$freqHz\nformat=c8 (signed int8 I,Q)\n")
         val f = File(dir, "$base.c8")
-        val o = BufferedOutputStream(FileOutputStream(f), 1 shl 20)
-        out = o
+        val s = Session(BufferedOutputStream(FileOutputStream(f), 1 shl 20))
         _file.value = f.name
         _bytes.value = 0L
         _dropped.value = 0
-        queue.clear()
-        thread = Thread({ writer(o) }, "iq-writer").apply { isDaemon = true; start() }
+        session = s
+        thread = Thread({ writer(s, f.name) }, "iq-writer").apply { isDaemon = true; start() }
         Diag.log("capture: recording to ${f.absolutePath}")
     }
 
     fun stop() {
-        if (out == null) return
-        out = null
+        val s = session ?: return
+        session = null
+        s.open = false
         thread?.join(3000)
         thread = null
         Diag.log("capture: stopped, ${_bytes.value} bytes, ${_dropped.value} dropped buffers")
@@ -71,25 +75,37 @@ class IqRecorder(private val dir: File) : IqProcessor {
     override fun reset(rate: Int) {}
 
     override fun onIq(iq: ByteArray, len: Int, rate: Int) {
-        if (out == null) return
+        val s = session ?: return
         val c = ByteArray(len)
         for (i in 0 until len) c[i] = (iq[i].toInt() xor 0x80).toByte()   // offset-128 → signed int8
-        if (!queue.offer(c)) _dropped.value = _dropped.value + 1
+        if (!s.queue.offer(c)) _dropped.value = _dropped.value + 1
     }
 
-    private fun writer(o: OutputStream) {
+    private fun writer(s: Session, name: String) {
+        var n = 0L
+        fun put(b: ByteArray) { s.out.write(b); n += b.size; if (session === s || session == null) _bytes.value = n }
         try {
             while (true) {
-                val b = queue.poll(200, TimeUnit.MILLISECONDS)
-                if (b == null) { if (out == null) break else continue }
-                o.write(b)
-                _bytes.value = _bytes.value + b.size
+                val b = s.queue.poll(200, TimeUnit.MILLISECONDS)
+                if (b == null) { if (!s.open) break else continue }
+                put(b)
             }
-            while (true) { val b = queue.poll() ?: break; o.write(b); _bytes.value = _bytes.value + b.size }
+            while (true) { put(s.queue.poll() ?: break) }
+            runCatching { s.out.flush() }.onFailure { fail(s, name, it) }
         } catch (t: Throwable) {
-            Diag.log("capture write error: ${t.message}")
+            fail(s, name, t)
         } finally {
-            runCatching { o.flush() }; runCatching { o.close() }
+            runCatching { s.out.close() }
         }
+    }
+
+    private fun fail(s: Session, name: String, t: Throwable) {
+        Diag.log("capture write error: ${t.message}")
+        val live = session === s
+        if (live) session = null
+        s.open = false
+        val lost = 1 + s.queue.size
+        s.queue.clear()
+        if (live) { _dropped.value = _dropped.value + lost; _file.value = "$name · write failed: ${t.message}" }
     }
 }
