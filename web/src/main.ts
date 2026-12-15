@@ -11245,7 +11245,7 @@ const uatData = {
   texts: new Map<string, UatText>(),
   products: new Map<number, number>(),
   /** Icing, turbulence, cloud tops and lightning blocks by product, keyed level:block, and each product's time. */
-  hazards: new Map<number, Map<string, UatHazard>>(), hazardTime: new Map<number, string>(),
+  hazards: new Map<number, Map<string, UatHazard>>(), hazardTime: new Map<number, string>(), hazardAt: new Map<number, number>(),
   /** G-AIRMETs and other drawn hazards. */
   shapes: new Map<string, UatShape>(),
   planes: new Map<string, UatPlane>(),
@@ -11294,7 +11294,7 @@ function uatOnUp(msg: Uint8Array): void {
     if (p.id === 70 || p.id === 71 || p.id === 84 || p.id === 90 || p.id === 91 || p.id === 103) {
       const map = uatData.hazards.get(p.id) ?? new Map<string, UatHazard>(); uatData.hazards.set(p.id, map);
       for (const b of hazardBlocks(p)) { const k = `${b.level}:${b.block}`; if (b.bins) map.set(k, { ...b, at: now }); else map.delete(k); }
-      uatData.hazardTime.set(p.id, `${String(p.hh).padStart(2, '0')}:${String(p.mm).padStart(2, '0')}Z`); uatUi.radarDirty = true;
+      uatData.hazardTime.set(p.id, `${String(p.hh).padStart(2, '0')}:${String(p.mm).padStart(2, '0')}Z`); uatData.hazardAt.set(p.id, now); uatUi.radarDirty = true;
       continue;
     }
     if ((p.id === 14 || p.id === 8 || (p.id >= 11 && p.id <= 17)) && p.payload[0] >> 4 === 8) {
@@ -11611,7 +11611,13 @@ function uatPruneWeather(now: number): void {
   const prune = <K>(m: Map<K, { at: number }>, maxMs: number) => { let n = 0; for (const [k, b] of m) if (now - b.at > maxMs) { m.delete(k); n++; } if (n) gone = true; return n; };
   prune(d.regional, UAT_REGIONAL_MAX_MS); prune(d.national, UAT_NATIONAL_MAX_MS);
   for (const [k, at] of d.regionalSeen) if (now - at > UAT_REGIONAL_MAX_MS) { d.regionalSeen.delete(k); gone = true; }
-  for (const [id, m] of d.hazards) if (prune(m, id === 103 ? UAT_LIGHTNING_MAX_MS : UAT_HAZARD_MAX_MS) && !m.size) { d.hazards.delete(id); d.hazardTime.delete(id); }
+  // a product the tower last sent all clear holds an empty map, so the product itself ages out by its last receive time
+  for (const [id, m] of d.hazards) {
+    const maxMs = id === 103 ? UAT_LIGHTNING_MAX_MS : UAT_HAZARD_MAX_MS;
+    prune(m, maxMs);
+    if (now - (d.hazardAt.get(id) ?? 0) > maxMs) { d.hazards.delete(id); d.hazardTime.delete(id); d.hazardAt.delete(id); gone = true; }
+  }
+  if (d.radarTime && now - d.radarAt > UAT_NATIONAL_MAX_MS) { d.radarTime = ''; d.radarAt = 0; }
   if (gone) uatUi.radarDirty = true;
 }
 function refreshUat(force = false): void {
@@ -12585,7 +12591,7 @@ function clearApp(id: string): void {
     case 'ert': meters.snap = null; meters.sel = ''; break;
     case 'lora': loraUi.snap = null; loraUi.sel = ''; loraHistClear(); break;
     case 'sondes': sondeUi.snap = null; sondeUi.sel = ''; break;
-    case 'uat': uatData.towers.clear(); uatData.regional.clear(); uatData.national.clear(); uatData.metars.clear(); uatData.texts.clear(); uatData.planes.clear(); uatData.products.clear(); uatData.regionalSeen.clear(); uatData.hazards.clear(); uatData.hazardTime.clear(); uatData.shapes.clear(); uatData.up = uatData.down = 0; uatData.firstAt = 0; uatData.radarTime = ''; uatUi.sel = ''; uatUi.radarDirty = true; break;
+    case 'uat': uatData.towers.clear(); uatData.regional.clear(); uatData.national.clear(); uatData.metars.clear(); uatData.texts.clear(); uatData.planes.clear(); uatData.products.clear(); uatData.regionalSeen.clear(); uatData.hazards.clear(); uatData.hazardTime.clear(); uatData.hazardAt.clear(); uatData.shapes.clear(); uatData.up = uatData.down = 0; uatData.firstAt = 0; uatData.radarTime = ''; uatUi.sel = ''; uatUi.radarDirty = true; break;
     case 'trains': trainsUi.snap = null; break;
     case 'satcom': if (satcomUi.snap) satcomUi.snap.messages = []; worker?.postMessage({ type: 'satcom', cmd: 'clear' }); break;
     case 'fleet': fleetUi.snap = null; fleetUi.sel = null; fleetUi.unit = null; try { localStorage.removeItem(KNOWN_KEY); } catch { /* storage blocked */ } break;
