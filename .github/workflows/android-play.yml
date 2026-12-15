@@ -51,9 +51,9 @@ on:
 permissions:
   contents: read
 
-# one upload to a track at a time; a push's internal build gives way to a newer push
+# a push's internal build gives way to a newer push; manual runs go one per track and a push never cancels them
 concurrency:
-  group: play-${{ inputs.track || 'internal' }}
+  group: play-${{ github.event_name }}-${{ inputs.track || 'internal' }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
