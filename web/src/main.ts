@@ -1638,9 +1638,13 @@ function renderOrbcomm(view: HTMLElement): void {
  * so propagating the published orbits and seeing which one is in that spot names it — and, usefully, says how far
  * apart the two answers are, which is an independent check that the decode is right.
  */
-async function orbLoadOrbits(): Promise<void> {
+let orbLoading: Promise<void> | null = null;
+function orbLoadOrbits(): Promise<void> {
+  if (state.orb.orbits.length) return Promise.resolve();
+  return orbLoading ??= orbFetchOrbits().finally(() => { orbLoading = null; });
+}
+async function orbFetchOrbits(): Promise<void> {
   const o = state.orb;
-  if (o.orbits.length) return;
   try {
     const tles = await fetchGroup('orbcomm');
     for (const tle of tles) { try { o.orbits.push({ name: tle.name, sgp: new Sgp4(tle) }); } catch { /* a bad element set is not fatal */ } }
@@ -1763,12 +1767,18 @@ function renderPacketSats(view: HTMLElement): void {
   refreshPacketSats();
 }
 
+let packetOrbits: Promise<void> | null = null;
 async function packetLoad(): Promise<void> {
   const p = state.psat;
-  if (p.sats.length) { packetRank(); return; }
-  for (const [norad, hz, baud, name] of PACKET_SATS) p.sats.push({ norad, hz, baud, what: '', name, el: -90, sgp: null, framing: 'g3ruh' });
-  for (const [norad, hz, name] of GEOSCAN_SATS) p.sats.push({ norad, hz, baud: 9600, what: 'pictures', name, el: -90, sgp: null, framing: 'geoscan' });
-  refreshPacketSats();
+  if (!p.sats.length) {
+    for (const [norad, hz, baud, name] of PACKET_SATS) p.sats.push({ norad, hz, baud, what: '', name, el: -90, sgp: null, framing: 'g3ruh' });
+    for (const [norad, hz, name] of GEOSCAN_SATS) p.sats.push({ norad, hz, baud: 9600, what: 'pictures', name, el: -90, sgp: null, framing: 'geoscan' });
+    refreshPacketSats();
+  } else if (p.sats.some(s => s.sgp)) { packetRank(); return; }
+  await (packetOrbits ??= packetFetchOrbits().finally(() => { packetOrbits = null; }));
+}
+async function packetFetchOrbits(): Promise<void> {
+  const p = state.psat;
   // Orbits are what make the list useful: without them everything reads the same and you cannot tell what is up.
   try {
     const groups = await Promise.all([fetchGroup('amateur'), fetchGroup('cubesat')]);
@@ -1778,6 +1788,7 @@ async function packetLoad(): Promise<void> {
       const tle = byNorad.get(s.norad);
       if (tle) { try { s.sgp = new Sgp4(tle); } catch { s.sgp = null; } }
     }
+    p.note = '';
     log(`packet satellites: ${p.sats.length} transmitters, ${p.sats.filter(s => s.sgp).length} with orbits`);
   } catch { p.note = 'no orbits — the list still tunes, but cannot be sorted by what is overhead'; }
   packetRank();
