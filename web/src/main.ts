@@ -1868,9 +1868,9 @@ function setMeter(frac: number, left: string, tick: number | null = null, scale?
 }
 /** A meter caption with no radio: its label word and a dash ("SIGNAL —", "SLICE —"), never a stale or made-up level. */
 function meterIdle(left: string): string {
-  if (!/\d/.test(left)) return left;
+  if (left.includes(NO_DATA)) return left;
   const w = left.split(' ')[0] ?? '';
-  return `${/^[A-Z]+$/.test(w) ? w : 'SIGNAL'} ${NO_DATA}`;
+  return `${/^[A-Z]{3,}$/.test(w) ? w : 'SIGNAL'} ${NO_DATA}`;
 }
 /** Paint hz into the digit readout (leading zeros dimmed down to the MHz units digit). */
 function setFreqDisplay(hz: number): void {
@@ -12550,6 +12550,8 @@ function redrawLive(): void {
   if (!state.connected) setMeter(0, q('#capl')?.textContent ?? '');
   refreshSquelch();
   if (id === 'ham' || id === 'sat') refreshHamMeter();
+  if (id === 'pager' && state.pagerMulti) drawHunt();
+  if (id === 'prowl') refreshProwl();
   redraw(id);
 }
 function redraw(id: string): void {
