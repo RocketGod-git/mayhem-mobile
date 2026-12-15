@@ -57,22 +57,27 @@ class PacketLog(private val cap: Int = 300) {
     /** Called with each line as it is added (on the decoder's thread): ACARS groups its lines by aircraft from here. */
     @Volatile var onAdd: ((String) -> Unit)? = null
 
+    // decoder threads add while the UI clears: the three flows change together under this lock
+    private val lock = Any()
+
     fun add(s: String) {
-        val cur = _lines.value
-        val next = if (cur.size >= cap) listOf(s) + cur.subList(0, cap - 1) else listOf(s) + cur
-        val total = _count.value + 1
-        val st = _snapshot.value.stamps
-        val stamps = listOf(System.currentTimeMillis()) + if (st.size >= cap) st.subList(0, cap - 1) else st
-        _lines.value = next
-        _count.value = total
-        _snapshot.value = Snapshot(next, total, stamps)
+        synchronized(lock) {
+            val cur = _lines.value
+            val next = if (cur.size >= cap) listOf(s) + cur.subList(0, cap - 1) else listOf(s) + cur
+            val total = _count.value + 1
+            val st = _snapshot.value.stamps
+            val stamps = listOf(System.currentTimeMillis()) + if (st.size >= cap) st.subList(0, cap - 1) else st
+            _lines.value = next
+            _count.value = total
+            _snapshot.value = Snapshot(next, total, stamps)
+        }
         onAdd?.invoke(s)
     }
-    fun clear() { _lines.value = emptyList(); _count.value = 0; _snapshot.value = Snapshot(emptyList(), 0) }
+    fun clear() { synchronized(lock) { _lines.value = emptyList(); _count.value = 0; _snapshot.value = Snapshot(emptyList(), 0) } }
     /** Lines kept from an earlier run (newest first) and the count they had, put back before anything new arrives. */
     fun restore(lines: List<String>, total: Int) {
         val l = lines.take(cap)
-        _lines.value = l; _count.value = maxOf(total, l.size); _snapshot.value = Snapshot(l, maxOf(total, l.size), List(l.size) { 0L })
+        synchronized(lock) { _lines.value = l; _count.value = maxOf(total, l.size); _snapshot.value = Snapshot(l, maxOf(total, l.size), List(l.size) { 0L }) }
     }
 }
 
