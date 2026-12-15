@@ -1535,18 +1535,21 @@ function renderProwl(view: HTMLElement): void {
     if (h) prowlHoldAt(h.hz, h.mode);
   };
   $('prowl-tiles').onclick = (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-pt]'); if (b) { prowlHoldAt(Number(b.dataset.pt)); wakeAudio(); } };
+  $('prowl-tiles').onpointerdown = () => { prowlTilesPressed = true; addEventListener('pointerup', releaseProwlTiles); addEventListener('pointercancel', releaseProwlTiles); };
   setMeter(0, 'SPEECH —', PROWL_VOICE, [[0, '0'], [0.5, '0.5'], [1, '1.0 SPEECH']]);
   refreshProwl();
 }
 
+// Chrome drops a mouse click when its pressed element is moved, and syncRows moves every tile, so they hold still while pressed
+let prowlTilesPressed = false;
+function releaseProwlTiles(): void { prowlTilesPressed = false; }
 /** The strongest signals in view (the native app's tiles): a tap holds the receiver on one. */
 function refreshProwlTiles(): void {
-  const el = q('#prowl-tiles'); if (!el) return;
+  const el = q('#prowl-tiles'); if (!el || prowlTilesPressed) return;
   const t = state.prowl.target, at = t ? t.hz : state.prowl.held;
   const top = [...lastSignals].sort((a, b) => b.snr - a.snr).slice(0, 8);
   const dup = new Map<number, number>();
   const keyed = top.map(s => { const k = prowlKey(s.hz), n = dup.get(k) ?? 0; dup.set(k, n + 1); return { s, key: `${k}.${n}` }; });
-  // patched in place: a tile replaced between pointerdown and pointerup loses the tap
   syncRows<{ s: SeenSignal; key: string }, HTMLButtonElement>(el, keyed, x => x.key, 'ptk', key => {
     const b = document.createElement('button');
     b.dataset.ptk = key; b.append(document.createElement('b'), document.createElement('small'));
