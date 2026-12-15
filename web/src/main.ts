@@ -4252,7 +4252,7 @@ function renderHunt(view: HTMLElement): void {
     if (hz) { const h = Number(hz.dataset.hhz); hunt.hz = hunt.hz === h ? null : h; refreshHunt(); return; }
     if (card) {
       const m = hunt.messages.find(x => x.id === Number(card.dataset.hid)); if (!m) return;
-      void navigator.clipboard?.writeText(m.page.text.trim() || `CAP ${m.page.cap}`).then(() => setStatus('copied', false), () => undefined);
+      void navigator.clipboard?.writeText(m.page.text.trim() || `CAP ${m.page.cap}`).then(() => setStatus('copied', state.connected), () => undefined);
     }
   };
   hunt.drawn = 0;
