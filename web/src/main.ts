@@ -13462,28 +13462,33 @@ function ensureWorker(): Worker {
   return worker;
 }
 
+let audioBuilding: Promise<AudioContext> | null = null;
+async function buildAudio(): Promise<AudioContext> {
+  // latencyHint 'playback' asks the browser for a larger output buffer. The default low-latency buffer (~24 ms on
+  // this hardware) glitches at the device layer under any load and is heard as an occasional pop, even though the
+  // samples we render are clean. A receiver has no need for low latency, so trade ~150 ms of delay for a buffer the
+  // device can sustain. Confirmed on a bench HackRF: pops with the default buffer, none with this.
+  const ctx = new AudioContext({ sampleRate: 48_000, latencyHint: 'playback' });
+  try { await ctx.audioWorklet.addModule('./audio-worklet.js'); } catch (e) { void ctx.close().catch(() => undefined); throw e; }
+  // 6 outputs where the device has them; the unused four stay silent and a stereo destination downmixes them away
+  const node = playerNode = new AudioWorkletNode(ctx, 'mayhem-player', { outputChannelCount: [ctx.destination.maxChannelCount >= 6 ? 6 : 2] });
+  appGain = ctx.createGain(); applyAppGain();
+  muteGain = ctx.createGain(); muteGain.gain.value = state.muted ? 0 : 1;
+  node.connect(appGain); appGain.connect(muteGain); muteGain.connect(ctx.destination);
+  // The worklet reports its pop counters here, about once a second when they change, so the health line can say
+  // whether a click was an audio underrun or an overflow drop (as against a USB sample loss from the radio).
+  node.port.onmessage = (e) => { const d = e.data; if (d && d.type === 'audiodiag') { audioDiag.underruns = d.underruns; audioDiag.concealed = d.concealed ?? 0; audioDiag.overflowDrops = d.overflowDrops; } };
+  const ch = new MessageChannel();
+  node.port.postMessage({ port: ch.port1 }, [ch.port1]);
+  audioPort = ch.port2;
+  if (worker) { worker.postMessage({ type: 'audioPort', port: audioPort }, [audioPort]); audioPort = null; }
+  // set only once the graph is whole: a worklet that failed to load leaves it null, so the next call builds again
+  audioCtx = ctx;
+  hdApplySurround();
+  return ctx;
+}
 async function ensureAudio(): Promise<void> {
-  if (!audioCtx) {
-    // latencyHint 'playback' asks the browser for a larger output buffer. The default low-latency buffer (~24 ms on
-    // this hardware) glitches at the device layer under any load and is heard as an occasional pop, even though the
-    // samples we render are clean. A receiver has no need for low latency, so trade ~150 ms of delay for a buffer the
-    // device can sustain. Confirmed on a bench HackRF: pops with the default buffer, none with this.
-    audioCtx = new AudioContext({ sampleRate: 48_000, latencyHint: 'playback' });
-    await audioCtx.audioWorklet.addModule('./audio-worklet.js');
-    // 6 outputs where the device has them; the unused four stay silent and a stereo destination downmixes them away
-    const node = playerNode = new AudioWorkletNode(audioCtx, 'mayhem-player', { outputChannelCount: [audioCtx.destination.maxChannelCount >= 6 ? 6 : 2] });
-    appGain = audioCtx.createGain(); applyAppGain();
-    muteGain = audioCtx.createGain(); muteGain.gain.value = state.muted ? 0 : 1;
-    node.connect(appGain); appGain.connect(muteGain); muteGain.connect(audioCtx.destination);
-    // The worklet reports its pop counters here, about once a second when they change, so the health line can say
-    // whether a click was an audio underrun or an overflow drop (as against a USB sample loss from the radio).
-    node.port.onmessage = (e) => { const d = e.data; if (d && d.type === 'audiodiag') { audioDiag.underruns = d.underruns; audioDiag.concealed = d.concealed ?? 0; audioDiag.overflowDrops = d.overflowDrops; } };
-    const ch = new MessageChannel();
-    node.port.postMessage({ port: ch.port1 }, [ch.port1]);
-    audioPort = ch.port2;
-    if (worker) { worker.postMessage({ type: 'audioPort', port: audioPort }, [audioPort]); audioPort = null; }
-    hdApplySurround();
-  }
+  const ctx = audioCtx ?? await (audioBuilding ??= buildAudio().finally(() => { audioBuilding = null; }));
   // A browser will not start audio until the page has been interacted with. When the radio comes up on its own
   // at start-up there has been no gesture yet, so a refusal here is expected and must not stop the receiver: the
   // first tap anywhere resumes it.
@@ -13491,7 +13496,7 @@ async function ensureAudio(): Promise<void> {
   // later resume() runs inside one. Awaited, that parked the radio's start-up behind audio forever, because the
   // listener that makes that later call (armAudioResume) was only set up after this line.
   armAudioResume();
-  void audioCtx.resume().catch(() => { /* resumed on the first gesture instead */ });
+  void ctx.resume().catch(() => { /* resumed on the first gesture instead */ });
 }
 let audioArmed = false;
 /** The audio player, told to keep a deeper cushion while the tab is hidden. */
