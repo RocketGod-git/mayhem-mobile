@@ -40,6 +40,7 @@ import { SpectrumUi } from './spectrum-ui.js';
 import { FirmwareUi } from './firmware-ui.js';
 import type { Burst } from './dsp/analyzer/capture.js';
 import { Tx, type SigMode } from './tx.js';
+import { PttGate } from './ptt-gate.js';
 import * as Apps from './tx-apps.js';
 import { squawkMeaning, type Aircraft } from './dsp/adsb.js';
 import { classifyNotable, NOTABLE_CAT, type NotableHit, type NotableCat } from './dsp/adsb-notable.js';
@@ -3392,40 +3393,61 @@ function renderLog(view: HTMLElement, tabs: string): void {
 // ---- PTT (FM voice from the microphone) ----------------------------------------------------------------------------
 let micNode: AudioWorkletNode | null = null; let micRing: Float32Array | null = null; let micR = 0; let micW = 0;
 let micStream: MediaStream | null = null;
-async function ensureMic(): Promise<boolean> {
-  if (micNode) return true;
+let micGen = 0; let micOpening: Promise<boolean> | null = null;
+function ensureMic(): Promise<boolean> {
+  if (micNode) return Promise.resolve(true);
+  if (micOpening) return micOpening;
+  const p = openMic(micGen); micOpening = p;
+  void p.finally(() => { if (micOpening === p) micOpening = null; });
+  return p;
+}
+async function openMic(gen: number): Promise<boolean> {
+  let stream: MediaStream | null = null;
   try {
-    const stream = micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
     await ensureAudio();
     const ctx = audioCtx!;
     await ctx.audioWorklet.addModule('./mic-worklet.js');
+    // released while opening: this stream is nobody's, so it is closed here
+    if (gen !== micGen) { stream.getTracks().forEach(t => t.stop()); return false; }
+    micStream = stream;
     const src = ctx.createMediaStreamSource(stream);
     micNode = new AudioWorkletNode(ctx, 'mayhem-mic', { numberOfOutputs: 0 });
     micRing = new Float32Array(48_000 * 2); micR = 0; micW = 0;
     micNode.port.onmessage = (e) => { const a = e.data as Float32Array; for (let i = 0; i < a.length; i++) { micRing![micW] = a[i]; micW = (micW + 1) % micRing!.length; } };
     src.connect(micNode);
     return true;
-  } catch (e) { log(`mic: ${(e as Error).message}`); return false; }
+  } catch (e) { stream?.getTracks().forEach(t => t.stop()); log(`mic: ${(e as Error).message}`); return false; }
 }
 /** The microphone is open only while talking: held open, Windows and the browser show it in use all the time. */
 function releaseMic(): void {
+  micGen++; micOpening = null;
   micStream?.getTracks().forEach(t => t.stop()); micStream = null;
   micNode?.disconnect(); micNode = null; micRing = null; micR = micW = 0;
 }
 const micReader = { read: () => { if (!micRing || micR === micW) return 0; const v = micRing[micR]; micR = (micR + 1) % micRing.length; return v; } };
 let pttButton: HTMLElement | null = null;
+// a common transceiver time-out timer: a stuck key or a lost pointerup cannot hold the transmitter on
+const PTT_TIMEOUT_MS = 180_000;
+const pttGate = new PttGate({
+  openMic: ensureMic, releaseMic,
+  unkey: () => { tx.stop(); state.ham.ptt.on = false; const b = pttButton; if (b) { b.classList.remove('on'); b.textContent = b.id === 'sat-ptt' ? 'PUSH TO TALK · UPLINK' : 'PUSH TO TALK'; } },
+  onTimeout: () => txStatus('TX time-out after 3 minutes: release, then press again'),
+  timeoutMs: PTT_TIMEOUT_MS,
+});
 function pttStart(freqHz?: number, toneHz?: number, button?: HTMLElement): void {
-  const h = state.ham; if (h.ptt.on) return;
+  const h = state.ham;
   if (tx.needsPrompt) { showTxSafetyPrompt(); return; }
-  void ensureMic().then(ok => {
-    if (!ok) { txStatus('no microphone'); return; }
+  void pttGate.down(() => {
     micR = micW;                                             // drop whatever buffered while idle
     const f = freqHz ?? (h.rev ? h.freq : (repeaterInput(h.freq) ?? h.freq));   // talk on the repeater input when listening to an output
     const tone = toneHz ?? h.ptt.tone;
-    if (tx.fmVoice(f, h.ptt.dev, tone, micReader)) { h.ptt.on = true; pttButton = button ?? q('#ptt'); if (pttButton) { pttButton.classList.add('on'); pttButton.textContent = `TX ${(f / 1e6).toFixed(4)}${tone ? ` · ${tone.toFixed(1)} Hz` : ''}`; } }
-  });
+    if (!tx.fmVoice(f, h.ptt.dev, tone, micReader)) return false;
+    h.ptt.on = true; pttButton = button ?? q('#ptt'); if (pttButton) { pttButton.classList.add('on'); pttButton.textContent = `TX ${(f / 1e6).toFixed(4)}${tone ? ` · ${tone.toFixed(1)} Hz` : ''}`; }
+    return true;
+  }, () => txStatus('no microphone'));
 }
-function pttStop(): void { const h = state.ham; releaseMic(); if (!h.ptt.on) return; tx.stop(); h.ptt.on = false; const b = pttButton; if (b) { b.classList.remove('on'); b.textContent = b.id === 'sat-ptt' ? 'PUSH TO TALK · UPLINK' : 'PUSH TO TALK'; } }
+function pttStop(): void { pttGate.up(); }
 /** The digital decoders as tiles, with what each one is for. */
 const DIGI_TILES: [string, string][] = [['auto', 'picks one'], ['cw', 'morse'], ['rtty', 'teletype'], ['psk31', 'keyboard chat'], ['ft8', '15 s slots'], ['sstv', 'pictures'],
   ['dmr', 'digital voice'], ['p25', 'digital voice'], ['off', 'audio only']];
