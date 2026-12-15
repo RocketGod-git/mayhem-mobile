@@ -200,8 +200,26 @@ internal fun adifMode(mode: String): String = ADIF_MODES[mode.uppercase()]?.firs
 
 private fun utcParts(ts: Long): Calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = ts }
 
+/** The longest slice of [s] from [start] that is at most [bytes] long in UTF-8. */
+private fun sliceUtf8(s: String, start: Int, bytes: Int): String {
+    var i = start; var n = 0
+    while (i < s.length) {
+        val c = s.codePointAt(i); val len = if (c < 0x80) 1 else if (c < 0x800) 2 else if (c < 0x10000) 3 else 4
+        if (n + len > bytes) break
+        n += len; i += Character.charCount(c)
+    }
+    return s.substring(start, i)
+}
+
+private fun endsField(rec: String, i: Int): Boolean {
+    var j = i
+    while (j < rec.length && rec[j].isWhitespace()) j++
+    return j == rec.length || rec[j] == '<'
+}
+
 fun toAdif(qsos: List<Qso>, myCall: String, myGrid: String): String {
-    fun f(k: String, v: Any?): String { val s = v?.toString() ?: return ""; return if (s.isEmpty()) "" else "<$k:${s.length}>$s" }
+    // the file is written as UTF-8, and ADIF readers count the length in bytes
+    fun f(k: String, v: Any?): String { val s = v?.toString() ?: return ""; return if (s.isEmpty()) "" else "<$k:${s.toByteArray(Charsets.UTF_8).size}>$s" }
     val head = "Mayhem Mobile logbook\n${f("ADIF_VER", "3.1.4")}${f("PROGRAMID", "MayhemMobile")}<EOH>\n"
     return head + qsos.joinToString("\n") { q ->
         val c = utcParts(q.ts)
@@ -221,9 +239,15 @@ fun fromAdif(text: String): List<Qso> {
     val re = Regex("<([A-Za-z_]+):(\\d+)(?::[^>]*)?>")
     for (rec in body.split(Regex("<EOR>", RegexOption.IGNORE_CASE))) {
         val fields = HashMap<String, String>()
-        for (m in re.findAll(rec)) {
-            val start = m.range.last + 1; val n = m.groupValues[2].toInt()
-            fields[m.groupValues[1].uppercase()] = rec.substring(start, minOf(rec.length, start + n))
+        var pos = 0
+        while (true) {
+            val m = re.find(rec, pos) ?: break
+            val at = m.range.last + 1; val n = m.groupValues[2].toIntOrNull() ?: 0
+            // older exports of both apps count UTF-16 chars, so take that slice when only it ends cleanly
+            val bytes = sliceUtf8(rec, at, n); val chars = rec.substring(at, minOf(rec.length, at + n))
+            val v = if (endsField(rec, at + bytes.length) || !endsField(rec, at + chars.length)) bytes else chars
+            fields[m.groupValues[1].uppercase()] = v
+            pos = at + v.length
         }
         val call = fields["CALL"] ?: continue
         val date = fields["QSO_DATE"] ?: "19700101"; val time = (fields["TIME_ON"] ?: "0000").padEnd(6, '0')
