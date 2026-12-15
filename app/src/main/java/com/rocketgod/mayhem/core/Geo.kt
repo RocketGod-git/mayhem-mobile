@@ -8,7 +8,6 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Looper
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.rocketgod.mayhem.Diag
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -109,11 +108,14 @@ object Geo {
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    // MainActivity asks through the ActivityResult contract, so a refused tap can point to the app's settings
+    interface Asker { fun askLocation(perms: Array<String>, tapped: Boolean) }
+
     /** Ask for it from a screen that wants it (ADS-B, AIS, APRS); only when it is not already allowed. */
-    fun ask(ctx: Context) {
+    fun ask(ctx: Context, tapped: Boolean = false) {
         var c: Context? = ctx
         while (c is android.content.ContextWrapper && c !is Activity) c = c.baseContext
-        if (c is Activity) request(c) else start(ctx)
+        if (c is Activity) request(c, tapped) else start(ctx)
     }
 
     fun precise(ctx: Context): Boolean =
@@ -125,20 +127,20 @@ object Geo {
      * the app opens (Android itself stops showing it after two refusals). Never allowed: asked once on the first open of
      * this version, then a no is remembered (Settings can still allow it). The result comes back through [start].
      */
-    fun request(activity: Activity) {
+    fun request(activity: Activity, tapped: Boolean = false) {
         val perms = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         if (precise(activity)) { start(activity); return }
         if (granted(activity)) {
             start(activity)
             if (preciseAsked) return
             preciseAsked = true
-            ActivityCompat.requestPermissions(activity, perms, 7)
+            (activity as? Asker)?.askLocation(perms, false)
             return
         }
         val p = activity.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (p.getBoolean("askedPrecise", false)) return
+        if (!tapped && p.getBoolean("askedPrecise", false)) return
         p.edit().putBoolean("askedPrecise", true).apply()
-        ActivityCompat.requestPermissions(activity, perms, 7)
+        (activity as? Asker)?.askLocation(perms, tapped)
     }
 
     /** Use the last known fix right away and keep listening at a low rate. Safe to call repeatedly. */

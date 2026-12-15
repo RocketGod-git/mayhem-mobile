@@ -1074,7 +1074,7 @@ private fun agencySec(x: SystemRow, s: FleetSnap, col: Color): CardSec? {
 private fun AgencyNoPos() {
     val d = rememberDims()
     val ctx = LocalContext.current
-    Text(AGENCY_NO_POS, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.fillMaxWidth().clickable { Geo.ask(ctx); Geo.start(ctx) }.padding(vertical = d.dp(4f)))
+    Text(AGENCY_NO_POS, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.fillMaxWidth().clickable { Geo.ask(ctx, tapped = true); Geo.start(ctx) }.padding(vertical = d.dp(4f)))
 }
 
 /** A candidate as the AGENCY section lists it: kind, frequencies matched (or its frequency), distance, call sign and source. */

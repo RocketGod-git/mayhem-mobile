@@ -303,7 +303,7 @@ fun LoraScreen(accent: Color) {
             geoAsked = false
         }
     }
-    val askGeo = { geoAsked = true; Geo.ask(ctx) }
+    val askGeo = { geoAsked = true; Geo.ask(ctx, tapped = true) }
 
     /** Move the span so it holds this channel, and as many of the area's other channels as fit with it, with no channel
      *  on the spike at the center. Narrow: the channel itself. The span picked is kept: Mesh opens there next time. */
