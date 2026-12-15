@@ -1024,8 +1024,7 @@ async function analyzerFiles(m: Record<string, unknown>): Promise<void> {
     // only a file that failed to open is marked failed; a failed job clears its own progress
     if (job === 'open') { emit({ type: 'anfile', fid, name, error }); return; }
     emit({ type: 'log', line: `Analyzer ${job}: ${name}: ${error}` });
-    if (job === 'scan' || job === 'convert') emit({ type: 'anprog', fid, what: job, done: 0, total: 0, stopped: true, error });
-    else if (job === 'region') emit({ type: 'animport', name, count: 0, note: error });
+    emit({ type: 'anprog', fid, what: job, done: 0, total: 0, stopped: true, error });
   }
 }
 
