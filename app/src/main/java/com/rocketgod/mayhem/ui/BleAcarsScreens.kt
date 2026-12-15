@@ -945,7 +945,7 @@ private fun HfdlWatchPanel(rows: List<com.rocketgod.mayhem.core.hfdl.HfdlWatchRo
     fun ago(ms: Long) = if (ms < 60_000) "${max(0L, Math.round(ms / 1000.0))} s ago" else if (ms < 3_600_000) "${Math.round(ms / 60_000.0)} min ago" else "${Math.round(ms / 3_600_000.0)} h ago"
     val heard = rows.filter { it.heard }; val quiet = rows.filter { !it.heard }
     Column(Modifier.fillMaxWidth().heightIn(max = d.dp(260f)).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-        PanelCaption("HFDL · WATCHING ${rows.size} · HEARD ${heard.size}", accent)
+        PanelCaption("HFDL · WATCHING ${rows.size} · HEARD ${orDash("${heard.size}")}", accent)
         if (rows.isEmpty()) Text("no HFDL frequency inside this span", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
             for (r in heard) Column(Modifier.then(if (Palette.glass) Modifier.raised(RoundedCornerShape(d.dp(12f)), edge = Palette.ok.copy(alpha = 0.6f), elevation = 3.dp).background(Palette.ok.copy(alpha = 0.08f))

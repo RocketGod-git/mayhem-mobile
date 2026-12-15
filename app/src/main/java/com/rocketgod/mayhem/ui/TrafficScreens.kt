@@ -223,7 +223,7 @@ fun AdsbScreen(accent: Color) {
     }
     // 1090 MHz pulses hardly show on a waterfall: a phone gives its room to the map
     val wf = waterfallOn(MayhemApp.ADSB, phoneDefault = false)
-    TrafficFrame(accent, tunable = false, tag = "AIRCRAFT", title = "$frames FRAMES", count = planes.size, unit = "AIRCRAFT",
+    TrafficFrame(accent, tunable = false, tag = "AIRCRAFT", title = "${orDash("$frames")} FRAMES", count = planes.size, unit = "AIRCRAFT",
         waterfall = wf, onWaterfall = { Apps.setWaterfall(MayhemApp.ADSB, !wf) },
         views = listOf(View.MAP, View.LIST, View.JOURNAL), view = view, onView = { view = it },
         paused = frozen != null, onPause = { frozen = if (frozen == null) live else null }, onClear = { AdsbStore.clear(); sel = null; if (frozen != null) frozen = emptyList() }) {
@@ -468,7 +468,7 @@ fun AisScreen(accent: Color) {
     val vessels = frozen ?: live
     val now = ticker()
     val v = live.firstOrNull { it.mmsi == sel } ?: vessels.firstOrNull { it.mmsi == sel }
-    TrafficFrame(accent, tunable = true, tag = "SHIPS", title = "$count PACKETS", count = vessels.size, unit = "VESSELS",
+    TrafficFrame(accent, tunable = true, tag = "SHIPS", title = "${orDash("$count")} PACKETS", count = vessels.size, unit = "VESSELS",
         views = listOf(View.MAP, View.LIST, View.LOG), view = view, onView = { view = it },
         paused = frozen != null, onPause = { frozen = if (frozen == null) live else null },
         onClear = { Apps.ais.clear(); Apps.aisLog.clear(); sel = 0; if (frozen != null) frozen = emptyList() },
@@ -581,7 +581,7 @@ fun AprsScreen(accent: Color) {
     // distances from your position, else from the grid in Settings
     val ref = home ?: com.rocketgod.mayhem.core.ham.gridToLatLon(com.rocketgod.mayhem.core.Station.grid())
     val gap = rememberDims().dp(6f)
-    TrafficFrame(accent, tunable = true, tag = "HAM MAP", title = "$count PACKETS" + if (spots.isNotEmpty()) " · ${spots.size} GRIDS" else "",
+    TrafficFrame(accent, tunable = true, tag = "HAM MAP", title = "${orDash("$count")} PACKETS" + if (spots.isNotEmpty()) " · ${spots.size} GRIDS" else "",
         count = stations.size + spots.size, unit = "STATIONS",
         views = listOf(View.MAP, View.LIST, View.LOG), view = view, onView = { view = it },
         paused = frozen != null, onPause = { if (frozen == null) { frozen = live; frozenSpots = spotsAll } else { frozen = null; frozenSpots = null } },

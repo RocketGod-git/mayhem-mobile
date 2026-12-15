@@ -134,10 +134,8 @@ const val NO_RADIO_HINT = "plug in a HackRF or RTL-SDR"
 
 fun dashText(up: Boolean, text: String, label: String = ""): String = if (up) text else if (label.isEmpty()) DASH else "$label $DASH"
 
-/** A live reading ("SIGNAL +12 dB", a count heard), or a dash in its place with no radio ("SIGNAL —"); [label] is kept. */
 fun orDash(text: String, label: String = ""): String = dashText(radioUp(), text, label)
 
-/** A live meter's fill, empty with no radio. */
 fun liveFrac(frac: Float): Float = if (radioUp()) frac else 0f
 
 /**
