@@ -12956,7 +12956,7 @@ function acRowFill(row: HTMLElement, a: Aircraft): void {
   }
   row.classList.toggle('notable', !!hit);
   row.style.setProperty('--nc', hit ? NOTABLE_CAT[hit.cat].color : '');
-  set('id', [info?.reg, info?.typeIcao].filter(Boolean).join(' · ') || (info && !info.done ? 'looking up…' : ''));
+  set('id', [info?.reg, info?.typeIcao].filter(Boolean).join(' · ') || (info && !info.done && !info.failed ? 'looking up…' : ''));
   set('op', info?.owner ?? [info?.maker, info?.type].filter(Boolean).join(' '));
   set('alt', a.alt !== undefined ? `${a.alt.toLocaleString()} ft` : '— ft');
   set('gs', a.gs !== undefined ? `${a.gs} kt` : '— kt');
@@ -13107,21 +13107,42 @@ function renderStationCard(s: AprsStation | undefined): void {
   set('PACKETS', String(s.packets));
 }
 // ---- ADS-B details card: what the frames say plus what the registries know ------------------------------------------
-interface AcInfo { reg?: string; type?: string; typeIcao?: string; maker?: string; owner?: string; country?: string; photo?: string; done: boolean }
+// done: adsbdb answered, with a record or without one; failed: the last try got no answer and is repeated at retryAt
+interface AcInfo { reg?: string; type?: string; typeIcao?: string; maker?: string; owner?: string; country?: string; photo?: string; done: boolean; failed: boolean; busy: boolean; tries: number; retryAt: number }
 const acInfo = new Map<string, AcInfo>();
 let acCardKey = '';
+const AC_LOOKUPS_AT_ONCE = 4;
+const acQueue: string[] = [];
+let acLookups = 0;
 /** Registration / type / operator from the adsbdb registry mirror (free, CORS-friendly), cached per hex. (No route lookup: the callsign→route table is crowd-sourced and often stale.) */
 function lookupAircraft(a: Aircraft): void {
   const key = a.icao;
-  if (acInfo.has(key)) return;
-  const info: AcInfo = { done: false }; acInfo.set(key, info);
-  const jobs: Promise<void>[] = [
-    fetch(`https://api.adsbdb.com/v0/aircraft/${a.icao.toUpperCase()}`).then(r => r.ok ? r.json() : null).then((j: any) => {
-      const x = j?.response?.aircraft; if (!x) return;
-      info.reg = x.registration; info.type = x.type; info.typeIcao = x.icao_type; info.maker = x.manufacturer; info.owner = x.registered_owner; info.country = x.registered_owner_country_name; info.photo = x.url_photo_thumbnail;
-    }).catch(() => undefined),
-  ];
-  void Promise.all(jobs).then(() => { info.done = true; if (state.app === 'adsb') refreshAdsb(); });
+  let info = acInfo.get(key);
+  if (!info) { info = { done: false, failed: false, busy: false, tries: 0, retryAt: 0 }; acInfo.set(key, info); }
+  if (info.done || info.busy || Date.now() < info.retryAt) return;
+  info.busy = true; acQueue.push(key); acLookupNext();
+}
+function acLookupNext(): void {
+  while (acLookups < AC_LOOKUPS_AT_ONCE && acQueue.length) {
+    const key = acQueue.shift()!, info = acInfo.get(key)!;
+    acLookups++;
+    fetch(`https://api.adsbdb.com/v0/aircraft/${key.toUpperCase()}`).then(r => {
+      // adsbdb answers 404 for a hex it has no record of; anything else that is not ok (429, 5xx) is tried again later
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    }).then((j: any) => {
+      const x = j?.response?.aircraft;
+      if (x) { info.reg = x.registration; info.type = x.type; info.typeIcao = x.icao_type; info.maker = x.manufacturer; info.owner = x.registered_owner; info.country = x.registered_owner_country_name; info.photo = x.url_photo_thumbnail; }
+      info.done = true; info.failed = false;
+    }, () => {
+      info.failed = true; info.tries++;
+      info.retryAt = Date.now() + Math.min(15 * 60_000, 30_000 * 2 ** (info.tries - 1));
+    }).finally(() => {
+      info.busy = false; acLookups--; acLookupNext();
+      if (state.app === 'adsb') refreshAdsb();
+    });
+  }
 }
 const ageText = (ms: number) => ms < 1000 ? 'now' : ms < 60_000 ? `${Math.round(ms / 1000)} s ago` : `${Math.round(ms / 60_000)} min ago`;
 /** The selected aircraft's card: rebuilt when the selection or the registry data changes, live fields refreshed every frame. */
@@ -13134,7 +13155,7 @@ function renderAcCard(a: Aircraft | undefined): void {
   const hit = classifyNotable(a.icao, a.flight, a.squawk, info?.owner, info?.reg);
   card.classList.toggle('notable', !!hit);
   card.style.setProperty('--nc', hit ? NOTABLE_CAT[hit.cat].color : '');
-  const key = `${a.icao}|${a.flight ?? ''}|${info?.done ? 1 : 0}|${a.squawk ?? ''}`;
+  const key = `${a.icao}|${a.flight ?? ''}|${info?.done ? 1 : info?.failed ? 2 : 0}|${a.squawk ?? ''}`;
   const call = (a.flight ?? '').trim();
   if (key !== acCardKey) {
     acCardKey = key;
@@ -13148,7 +13169,7 @@ function renderAcCard(a: Aircraft | undefined): void {
     if (info?.country) lines.push(`<div class="accard-country">${esc(info.country)}</div>`);
     // the squawk, and what 7500, 7600 and 7700 mean, in red
     if (a.squawk) { const why = squawkMeaning(a.squawk); lines.push(`<div class="accard-sq${why ? ' alert' : ''}">squawk ${esc(a.squawk)}${why ? ` · ${why}` : ''}</div>`); }
-    if (!lines.length) lines.push(`<div class="accard-country">${info && !info.done ? 'looking up the registry…' : info?.done ? 'not in the registry' : ''}</div>`);
+    if (!lines.length) lines.push(`<div class="accard-country">${info?.done ? 'not in the registry' : info?.failed ? 'registry lookup failed, trying again' : info ? 'looking up the registry…' : ''}</div>`);
     const side = info?.photo ? `<img class="accard-photo" src="${esc(info.photo)}" alt="" onerror="this.remove()">` : '';
     card.innerHTML = `
       <div class="accard-bar">
