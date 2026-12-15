@@ -11230,18 +11230,22 @@ const UAT_GAIRMET: Record<number, [string, string]> = { 1: ['TURBULENCE', '#f39a
 const UAT_ICE_WORD = ['none', 'trace', 'light', 'moderate', 'severe', 'heavy', '', 'no data'];
 type UatShape = Overlay & { key: string; at: number };
 type UatPlane = UatTarget & { at: number; first: number; frames: number; track: [number, number][] };
+type UatRadar = RadarBlock & { at: number };
+type UatHazard = HazardBlock & { at: number };
+// FIS-B resends regional radar every 2.5 min, lightning every 5, CONUS radar and hazard grids every 15: ~3 missed rounds age a block out
+const UAT_REGIONAL_MAX_MS = 8 * 60_000, UAT_NATIONAL_MAX_MS = 45 * 60_000, UAT_LIGHTNING_MAX_MS = 15 * 60_000, UAT_HAZARD_MAX_MS = 45 * 60_000;
 interface UatText { kind: string; station: string; text: string; at: number }
 const uatData = {
   towers: new Map<string, { lat: number; lon: number; at: number; frames: number }>(),
-  regional: new Map<number, RadarBlock>(), national: new Map<number, RadarBlock>(),
-  /** Every regional block the tower has reported, clear ones too: the national radar is drawn only outside them. */
-  regionalSeen: new Set<number>(),
+  regional: new Map<number, UatRadar>(), national: new Map<number, UatRadar>(),
+  /** Every regional block the tower has reported, clear ones too, and when: the national radar is drawn only outside them. */
+  regionalSeen: new Map<number, number>(),
   radarTime: '', radarAt: 0,
   metars: new Map<string, { m: Metar; at: number }>(),
   texts: new Map<string, UatText>(),
   products: new Map<number, number>(),
   /** Icing, turbulence, cloud tops and lightning blocks by product, keyed level:block, and each product's time. */
-  hazards: new Map<number, Map<string, HazardBlock>>(), hazardTime: new Map<number, string>(),
+  hazards: new Map<number, Map<string, UatHazard>>(), hazardTime: new Map<number, string>(),
   /** G-AIRMETs and other drawn hazards. */
   shapes: new Map<string, UatShape>(),
   planes: new Map<string, UatPlane>(),
@@ -11283,13 +11287,13 @@ function uatOnUp(msg: Uint8Array): void {
     uatData.products.set(p.id, (uatData.products.get(p.id) ?? 0) + 1);
     if (p.id === 63 || p.id === 64) {
       const map = p.id === 63 ? uatData.regional : uatData.national;
-      for (const b of radarBlocks(p)) { if (p.id === 63 && b.scale === 0) uatData.regionalSeen.add(b.block); if (b.bins) map.set(b.block, b); else map.delete(b.block); }
+      for (const b of radarBlocks(p)) { if (p.id === 63 && b.scale === 0) uatData.regionalSeen.set(b.block, now); if (b.bins) map.set(b.block, { ...b, at: now }); else map.delete(b.block); }
       uatData.radarTime = `${String(p.hh).padStart(2, '0')}:${String(p.mm).padStart(2, '0')}Z`; uatData.radarAt = now; uatUi.radarDirty = true;
       continue;
     }
     if (p.id === 70 || p.id === 71 || p.id === 84 || p.id === 90 || p.id === 91 || p.id === 103) {
-      const map = uatData.hazards.get(p.id) ?? new Map<string, HazardBlock>(); uatData.hazards.set(p.id, map);
-      for (const b of hazardBlocks(p)) { const k = `${b.level}:${b.block}`; if (b.bins) map.set(k, b); else map.delete(k); }
+      const map = uatData.hazards.get(p.id) ?? new Map<string, UatHazard>(); uatData.hazards.set(p.id, map);
+      for (const b of hazardBlocks(p)) { const k = `${b.level}:${b.block}`; if (b.bins) map.set(k, { ...b, at: now }); else map.delete(k); }
       uatData.hazardTime.set(p.id, `${String(p.hh).padStart(2, '0')}:${String(p.mm).padStart(2, '0')}Z`); uatUi.radarDirty = true;
       continue;
     }
@@ -11602,6 +11606,14 @@ function uatSuaCard(t: UatText, now: number): string {
   return `<div class="mt-card ua-tx"><div class="mt-h"><span class="mt-id ua-kind">SUA</span><span class="mt-k"><b>${esc(s.name || 'special use airspace')}</b><small>${uatAge(t.at, now)}</small></span></div>`
     + `<div class="lr-name">${esc([ft(s.bottomFt), ft(s.topFt)].filter(Boolean).join(' to '))}</div><div class="lr-last">${esc([s.from, s.to].filter(Boolean).join(' – '))}</div></div>`;
 }
+function uatPruneWeather(now: number): void {
+  const d = uatData; let gone = false;
+  const prune = <K>(m: Map<K, { at: number }>, maxMs: number) => { let n = 0; for (const [k, b] of m) if (now - b.at > maxMs) { m.delete(k); n++; } if (n) gone = true; return n; };
+  prune(d.regional, UAT_REGIONAL_MAX_MS); prune(d.national, UAT_NATIONAL_MAX_MS);
+  for (const [k, at] of d.regionalSeen) if (now - at > UAT_REGIONAL_MAX_MS) { d.regionalSeen.delete(k); gone = true; }
+  for (const [id, m] of d.hazards) if (prune(m, id === 103 ? UAT_LIGHTNING_MAX_MS : UAT_HAZARD_MAX_MS) && !m.size) { d.hazards.delete(id); d.hazardTime.delete(id); }
+  if (gone) uatUi.radarDirty = true;
+}
 function refreshUat(force = false): void {
   if (state.app !== 'uat') return;
   const now = Date.now();
@@ -11610,6 +11622,7 @@ function refreshUat(force = false): void {
   const d = uatData;
   // aircraft not heard for two minutes leave the map and the list
   for (const [k, p] of d.planes) if (now - p.at > 120_000) d.planes.delete(k);
+  uatPruneWeather(now);
   const sum = q('#ua-sum');
   if (sum) {
     const mins = d.firstAt ? Math.max(1, (now - d.firstAt) / 60000) : 1;
