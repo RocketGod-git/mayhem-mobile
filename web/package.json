@@ -1,6 +1,6 @@
 {
   "name": "mayhem-mobile-web",
-  "version": "0.4.0",
+  "version": "0.9.98",
   "private": true,
   "description": "Mayhem Mobile in the browser: HackRF over WebUSB, DSP in a worker.",
   "type": "module",
