@@ -5263,6 +5263,7 @@ function trainsBurst(): number | null {
 }
 const trAgo = (ms: number) => ms < 2_000 ? 'now' : ms < 60_000 ? `${Math.floor(ms / 1000)} s ago` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)} min ago` : `${Math.floor(ms / 3_600_000)} h ago`;
 const trClock = (ms: number) => new Date(ms).toLocaleTimeString();
+const trDb = (db: number) => `${db >= 0 ? '+' : ''}${db} dB`;
 const trPill = (text: string, tone: '' | 'ok' | 'red' | 'acc' = '') => `<span class="tr-pill ${tone}">${esc(text)}</span>`;
 
 /** What the rear unit's brake pipe says: a drop from where it was charged is a brake application, the line vented near
@@ -5352,7 +5353,7 @@ function trUnitCard(u: EotUnit, now: number): string {
     + `<div class="mt-h"><span class="mt-k"><span class="tr-id">${u.unit}</span><b>${u.channel === 'DPU' ? 'DISTRIBUTED POWER' : 'END OF TRAIN'}</b><small>${u.frames} report${u.frames === 1 ? '' : 's'} · first ${trAgo(now - u.firstMs)}</small></span>${trGauge(p.psig, br?.[1] === 'red')}</div>`
     + `<div class="tr-pills">${br ? trPill(br[0], br[1]) : ''}${trPill(p.motion ? 'MOVING' : 'STOPPED', p.motion ? 'acc' : '')}${trPill(p.markerLight ? 'MARKER ON' : 'MARKER OFF', p.markerLight ? 'ok' : '')}${trPill(`BATT ${p.batteryPct}%`, batt)}${p.arm !== 'NORMAL' ? trPill(p.arm, 'red') : ''}${u.hotMs > 0 && now - u.hotMs < 600_000 ? trPill('HOT LINK', 'acc') : ''}</div>`
     + trPressure(u)
-    + `<div class="tr-foot"><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE · ' : ''}${trAgo(age)}</span><small>battery ${p.batteryCond.toLowerCase()} · turbine ${p.turbine ? 'on' : 'off'}${u.snr.length ? ` · +${u.snr[u.snr.length - 1]} dB` : ''}</small></div></div>`;
+    + `<div class="tr-foot"><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE · ' : ''}${trAgo(age)}</span><small>battery ${p.batteryCond.toLowerCase()} · turbine ${p.turbine ? 'on' : 'off'}${u.snr.length ? ` · ${trDb(u.snr[u.snr.length - 1])}` : ''}</small></div></div>`;
 }
 /** One PTC station: where, what it is, how often it speaks, when it should speak next, whether its message changes,
  *  and the last five minutes. */
@@ -5380,10 +5381,10 @@ function trStationCard(s: PtcStation, now: number): string {
     + next
     + `<svg class="tr-time" viewBox="0 0 100 20" preserveAspectRatio="none"><g class="g">${[20, 40, 60, 80].map(x => `<line x1="${x}" x2="${x}" y1="1" y2="19"/>`).join('')}</g>${ticks}</svg>`
     + `<svg class="tr-print" viewBox="0 0 100 12" preserveAspectRatio="none">${print}</svg>`
-    + `<div class="tr-foot"><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE · ' : ''}${trAgo(age)}</span><small>π/4-DQPSK 16 kbps${s.snr.length ? ` · +${s.snr[s.snr.length - 1]} dB` : ''}</small></div></div>`;
+    + `<div class="tr-foot"><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE · ' : ''}${trAgo(age)}</span><small>π/4-DQPSK 16 kbps${s.snr.length ? ` · ${trDb(s.snr[s.snr.length - 1])}` : ''}</small></div></div>`;
 }
 function trHotRow(h: HotHeard, now: number): string {
-  return `<div class="tr-hot panel"><b>HOT</b><span><em>command ${h.data.toString(16).toUpperCase().padStart(8, '0')}${h.unit !== null ? ` → unit ${h.unit}` : ''}</em><small>sync ${h.sync24.toString(16).toUpperCase().padStart(6, '0')} · ${h.agree} of 3 copies agree${h.parityOk ? '' : ' · parity?'} · +${h.snrDb} dB</small></span><small>${trAgo(now - h.ms)}</small></div>`;
+  return `<div class="tr-hot panel"><b>HOT</b><span><em>command ${h.data.toString(16).toUpperCase().padStart(8, '0')}${h.unit !== null ? ` → unit ${h.unit}` : ''}</em><small>sync ${h.sync24.toString(16).toUpperCase().padStart(6, '0')} · ${h.agree} of 3 copies agree${h.parityOk ? '' : ' · parity?'} · ${trDb(h.snrDb)}</small></span><small>${trAgo(now - h.ms)}</small></div>`;
 }
 /** The PTC band, 216-222.5 MHz: the wayside, base and locomotive sub-bands, and every station heard as a mark at its
  *  frequency that flares on each burst. The waterfall at 8 MHz can't show a 20 ms burst; this can. */
@@ -5411,7 +5412,7 @@ function trEotFields(u: EotUnit, now: number): [string, string][] {
     ['ARM STATUS', p.arm.toLowerCase()], ['MESSAGE TYPE', `${p.type} (${p.type.toString(2).padStart(3, '0')})`], ['CONFIRM BIT', p.confirm ? '1' : '0'],
     ['HEAD UNIT LINK', u.hotMs > 0 ? `command heard ${trAgo(now - u.hotMs)}` : 'none heard'], ['REPORTS', `${u.frames}`],
     ['FIRST HEARD', trClock(u.firstMs)], ['LAST HEARD', `${trClock(u.lastMs)} · ${trAgo(now - u.lastMs)}`],
-    ['SIGNAL', u.snr.length ? `+${u.snr[u.snr.length - 1]} dB (best +${Math.max(...u.snr)} dB)` : '—'], ['CHECK', 'BCH(63,45) passed'], ['FRAME', hex],
+    ['SIGNAL', u.snr.length ? `${trDb(u.snr[u.snr.length - 1])} (best ${trDb(Math.max(...u.snr))})` : '—'], ['CHECK', 'BCH(63,45) passed'], ['FRAME', hex],
   ];
 }
 /** Everything that can be read off a PTC station without the network's keys. */
@@ -5423,7 +5424,7 @@ function trPtcFields(s: PtcStation, now: number): [string, string][] {
     ['PERIOD', per > 0 ? `${per.toFixed(2)} s (${s.gaps.slice(-4).map(g => g.toFixed(1)).join(' · ')})` : '—'], ['BURSTS', `${s.bursts}`],
     ['MESSAGE LENGTHS', s.lengths.map(n => `${n} sym`).join(' · ')], ['CONTENT', stationVaries(s) ? 'new every burst (a running counter or time)' : s.steady >= 1 ? `same ×${s.steady + 1}` : '—'],
     ['STATUS CHANGES', s.changes > 0 ? `${s.changes} · last ${trAgo(now - s.lastChangeMs)}` : 'none'], ['STATION HEADER', symHex(s.last, 0, 16)],
-    ['CARRIER', `${s.carrierHz >= 0 ? '+' : ''}${s.carrierHz.toFixed(0)} Hz off channel (its own crystal)`], ['SIGNAL', `+${s.snr[s.snr.length - 1] ?? 0} dB (best +${s.snrMax} dB)`],
+    ['CARRIER', `${s.carrierHz >= 0 ? '+' : ''}${s.carrierHz.toFixed(0)} Hz off channel (its own crystal)`], ['SIGNAL', `${trDb(s.snr[s.snr.length - 1] ?? 0)} (best ${trDb(s.snrMax)})`],
     ['FIRST HEARD', trClock(s.firstMs)], ['LAST HEARD', `${trClock(s.lastMs)} · ${trAgo(now - s.lastMs)}`],
     ['MODULATION', 'π/4-DQPSK · 8000 sym/s · 16 kbps · 25 kHz'], ['SYNC', '9-symbol preamble + shared 30-symbol word'], ['MESSAGE', symHex(s.last)],
   ];
@@ -5444,6 +5445,12 @@ function setTrainsFull(on: boolean): void {
   v.classList.toggle('trainsfull', on);
   const b = q('#tr-full'); if (b) { b.innerHTML = on ? EXIT_SVG : FULL_SVG; b.title = on ? 'leave full screen' : 'full screen'; }
   refreshTrains(true);
+}
+/** The HTML last written to each Trains pane: a tick that would write the same is skipped. */
+const trDrawn = new WeakMap<Element, string>();
+function trSet(el: Element, html: string): void {
+  if (trDrawn.get(el) === html) return;
+  el.innerHTML = html; trDrawn.set(el, html);
 }
 function refreshTrains(force = false): void {
   if (state.app !== 'trains') return;
@@ -5491,16 +5498,16 @@ function refreshTrains(force = false): void {
     q('b', banner)!.textContent = head; q('small', banner)!.textContent = bits.join(' · ');
   }
   const strip = q('#tr-strip');
-  if (strip) { strip.hidden = !(band === 'PTC' || trainsUi.auto || stations.length > 0); if (!strip.hidden) strip.innerHTML = trStrip(stations, now); }
+  if (strip) { strip.hidden = !(band === 'PTC' || trainsUi.auto || stations.length > 0); if (!strip.hidden) trSet(strip, trStrip(stations, now)); }
   const cards = q('#tr-cards'), det = q('#tr-detail');
   if (cards && !paused.has('trains')) {
     const top = cards.scrollTop, v = trainsUi.view;
-    cards.innerHTML = v === 'units'
+    trSet(cards, v === 'units'
       ? (units.length ? [...units].sort((a, b) => a.firstMs - b.firstMs).map(u => trUnitCard(u, now)).join('') : `<div class="empty">${band === 'EOT' || trainsUi.auto ? 'no end-of-train unit heard yet · they report about once a minute and on every brake change' : 'switch to EOT · HOT to hear the rear units'}</div>`)
       : v === 'ptc'
         // in the order first heard: a new station joins at the end, so nothing the eye is on moves
         ? (stations.length ? [...stations].sort((a, b) => a.firstMs - b.firstMs).map(x => trStationCard(x, now)).join('') : `<div class="empty">${band === 'PTC' || trainsUi.auto ? `watching ${trainsSpan().map(x => x.toFixed(2)).join('–')} MHz for the train-control network${s && s.other > 0 ? ` · ${s.other} other bursts` : ''}` : 'switch to PTC 220 or BOTH to watch the train-control network'}</div>`)
-        : (hots.length ? hots.map(h => trHotRow(h, now)).join('') : '<div class="empty">no head-of-train command heard yet · a locomotive sends one when it checks on its rear unit or brakes</div>');
+        : (hots.length ? hots.map(h => trHotRow(h, now)).join('') : '<div class="empty">no head-of-train command heard yet · a locomotive sends one when it checks on its rear unit or brakes</div>'));
     cards.scrollTop = top;
   }
   if (det) {
@@ -5508,12 +5515,12 @@ function refreshTrains(force = false): void {
     const st = trainsUi.view === 'ptc' ? stations.find(x => 's' + x.hz === trainsUi.sel) : undefined;
     det.hidden = !u && !st;
     const top = det.scrollTop;
-    if (u) det.innerHTML = trDetail(`${u.unit}`, u.channel === 'DPU' ? 'DISTRIBUTED POWER' : 'END OF TRAIN', trEotFields(u, now), false);
-    else if (st) det.innerHTML = trDetail((st.hz / 1e6).toFixed(4), PTC_KIND_LABEL[st.kind], trPtcFields(st, now), st.kind === 'LOCOMOTIVE');
+    if (u) trSet(det, trDetail(`${u.unit}`, u.channel === 'DPU' ? 'DISTRIBUTED POWER' : 'END OF TRAIN', trEotFields(u, now), false));
+    else if (st) trSet(det, trDetail((st.hz / 1e6).toFixed(4), PTC_KIND_LABEL[st.kind], trPtcFields(st, now), st.kind === 'LOCOMOTIVE'));
     det.scrollTop = top;
   }
   const b = trainsBurst();
-  if (b !== null) setMeter(b / 40, `BURST +${b} dB`);
+  if (b !== null) setMeter(b / 40, `BURST ${trDb(b)}`);
   if (train) setLamp('TRAIN NEARBY', 'amber', true); else if (stations.length) setLamp(`${stations.length} PTC STATION${stations.length === 1 ? '' : 'S'}`, 'ok');
 }
 
