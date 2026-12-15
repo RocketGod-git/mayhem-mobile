@@ -12874,7 +12874,8 @@ function acRowFill(row: HTMLElement, a: Aircraft): void {
   const photo = info?.photo ?? '';
   if (th.dataset.src !== photo) {
     th.dataset.src = photo;
-    th.innerHTML = photo ? `<img src="${esc(photo)}" alt="" loading="lazy" onerror="this.parentElement.dataset.src='';this.remove()">` : glyph('adsb', 'currentColor', 26);
+    th.innerHTML = photo ? `<img src="${esc(photo)}" alt="" loading="lazy">` : glyph('adsb', 'currentColor', 26);
+    th.querySelector('img')?.addEventListener('error', function (this: HTMLImageElement) { if (this.parentElement) this.parentElement.dataset.src = ''; this.remove(); });
   }
   const call = (a.flight ?? '').trim();
   set('call', call || a.icao.toUpperCase());
@@ -13087,7 +13088,7 @@ function renderAcCard(a: Aircraft | undefined): void {
     // the squawk, and what 7500, 7600 and 7700 mean, in red
     if (a.squawk) { const why = squawkMeaning(a.squawk); lines.push(`<div class="accard-sq${why ? ' alert' : ''}">squawk ${esc(a.squawk)}${why ? ` · ${why}` : ''}</div>`); }
     if (!lines.length) lines.push(`<div class="accard-country">${info && !info.done ? 'looking up the registry…' : info?.done ? 'not in the registry' : ''}</div>`);
-    const side = info?.photo ? `<img class="accard-photo" src="${esc(info.photo)}" alt="" onerror="this.remove()">` : '';
+    const side = info?.photo ? `<img class="accard-photo" src="${esc(info.photo)}" alt="">` : '';
     card.innerHTML = `
       <div class="accard-bar">
         <b>${esc(call || a.icao.toUpperCase())}</b><span class="accard-hex">${call ? esc(a.icao.toUpperCase()) : 'no callsign yet'}</span>
@@ -13100,6 +13101,7 @@ function renderAcCard(a: Aircraft | undefined): void {
       <div class="accard-grid">
         ${['ALTITUDE', 'GROUND SPEED', 'TRACK', 'CLIMB', 'POSITION', 'FROM YOU', 'HEARD', 'FIRST HEARD'].map(k => `<div><span class="k">${k}</span><span class="v" data-f="${k}">—</span></div>`).join('')}
       </div>`;
+    card.querySelector('.accard-photo')?.addEventListener('error', function (this: HTMLImageElement) { this.remove(); });
     qa<HTMLButtonElement>('[data-acclose]', card).forEach(b => b.onclick = () => { state.adsbSel = ''; refreshAdsb(); });
     qa<HTMLButtonElement>('[data-acfly]', card).forEach(b => b.onclick = () => {
       state.adsbView = 'map'; refreshAdsb();
