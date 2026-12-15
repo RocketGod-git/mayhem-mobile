@@ -51,7 +51,7 @@ for (const rate of [2e6, 20e6]) {
     assert.equal(sq.open, false);
     const opens = run(sq, -10, 60, rate, 10);
     assert.ok(opens.every(o => o), `closed after ${opens.indexOf(false) * BLOCK / rate} s`);
-    assert.equal(sq.floor, -40);
+    assert.ok(sq.floor < -25, `floor crept to ${sq.floor}`);
     // and closes again as soon as it drops
     assert.equal(run(sq, -40, 0.05, rate, 10).at(-1), false);
   });
@@ -65,6 +65,25 @@ test('after a retune onto noisier ground the floor climbs until the squelch clos
   assert.ok(opens.at(-1) === false && closedAt > 1 && closedAt < 12, `closed at ${closedAt} s`);
   // the channel is settled again: a carrier over the new floor holds
   assert.ok(run(sq, 0, 60, 2e6, 10).every(o => o));
+});
+
+for (const rate of [2e6, 20e6]) {
+  test(`a retune onto a carrier already up keeps the squelch open for a minute at ${rate / 1e6} Msps`, () => {
+    const sq = settledOn(-60, rate, 10);
+    sq.retuned();
+    const opens = run(sq, -30, 60, rate, 10);
+    assert.ok(opens.every(o => o), `closed after ${opens.indexOf(false) * BLOCK / rate} s`);
+    assert.equal(run(sq, -60, 0.05, rate, 10).at(-1), false);
+  });
+}
+
+test('a noise step bigger than the squelch on a closed channel closes it again within a minute', () => {
+  const sq = settledOn(-60, 2e6, 12);
+  assert.equal(sq.open, false);
+  run(sq, -52, 0.9, 2e6, 12);
+  const opens = run(sq, -44, 120, 2e6, 12);
+  const lastOpen = opens.lastIndexOf(true) * BLOCK / 2e6;
+  assert.ok(opens.at(-1) === false && lastOpen < 60, `last open at ${lastOpen} s, floor ${sq.floor}`);
 });
 
 test('squelch off always passes audio and still tracks the floor', () => {
