@@ -40,6 +40,7 @@ test('the frequency hopper retunes once per dwell, between bulk-OUT transfers, a
   radio.targetFreqHz = 433_920_000;
   const running = radio.run();
   const tx = new Tx(() => radio);
+  tx.enabled = true;
   tx.acknowledgeSafety();
   const done = new Promise(r => { tx.onStatus = (s) => { if (/^(done|TX failed)/.test(s)) r(s); }; });
 

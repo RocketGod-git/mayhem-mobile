@@ -8,6 +8,7 @@ const R = 1_920_000, MIC = 48_000;
 function deviationAt(toneHz, { amp = 0.05, devHz = 5000, measureHz = toneHz } = {}) {
   const radio = { running: true, job: null, transmit(job) { this.job = job; return true; }, abortTx() {} };
   const tx = new Tx(() => radio);
+  tx.enabled = true;
   tx.acknowledgeSafety();
   let n = 0;
   assert.ok(tx.fmVoice(146_520_000, devHz, 0, { read: () => amp * Math.sin(2 * Math.PI * toneHz * n++ / MIC) }));

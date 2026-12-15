@@ -5,6 +5,7 @@ import * as Enc from './tx-encoders.js';
 import * as Apps from './tx-apps.js';
 import * as Weather from './dsp/tx-weather.js';
 import { rampAt } from './dsp/js8/synth.js';
+import { blockedBand, blockedMessage } from './tx-bands.js';
 
 const RATE = 2_000_000, OFFSET = 100_000, AMP = 100;
 
@@ -31,7 +32,8 @@ function lowpass4(fc: number, fs: number): (x: number) => number {
 }
 
 export class Tx {
-  enabled = true;   // default on; a session-scoped safety modal confirms the antenna before the first send
+  enabled = false;   // off until switched on in Settings; a session-scoped safety modal then confirms the antenna before the first send
+  allowProtected = false;
   active = false;
   gain = 20;
   amp = false;
@@ -40,19 +42,29 @@ export class Tx {
 
   constructor(private radioGetter: () => HackRf | null) {
     try { const v = localStorage.getItem('mayhem.tx'); if (v !== null) this.enabled = v === '1'; } catch { /* ignore */ }
+    try { this.allowProtected = localStorage.getItem('mayhem.tx.protected') === '1'; } catch { /* ignore */ }
   }
   setEnabled(on: boolean): void { this.enabled = on; try { localStorage.setItem('mayhem.tx', on ? '1' : '0'); } catch { /* ignore */ } if (!on) this.stop(); }
+  setAllowProtected(on: boolean): void { this.allowProtected = on; try { localStorage.setItem('mayhem.tx.protected', on ? '1' : '0'); } catch { /* ignore */ } }
   acknowledgeSafety(): void { this.needsPrompt = false; }
 
-  private begin(label: string, freqHz: number, rateHz: number, offsetHz: number, fill: (buf: Int8Array) => number, hopHz?: () => number): boolean {
+  /** hops: every frequency hopHz can return. halfSpanHz: how far the signal reaches either side of freqHz. */
+  private begin(label: string, freqHz: number, rateHz: number, offsetHz: number, fill: (buf: Int8Array) => number,
+    hop?: { hopHz: () => number; hops: number[] }, halfSpanHz = 0): boolean {
     if (!this.enabled) { this.onStatus('transmit is switched off in Settings'); return false; }
+    if (!this.allowProtected) {
+      for (const f of hop ? hop.hops : [freqHz]) {
+        const b = blockedBand(f - halfSpanHz, f + halfSpanHz);
+        if (b) { this.onStatus(blockedMessage(b)); return false; }
+      }
+    }
     if (this.needsPrompt) { this.onStatus('confirm the safety prompt first'); return false; }
     const radio = this.radioGetter();
     if (!radio || !radio.running) { this.onStatus('no HackRF'); return false; }
     if (this.active) { this.onStatus('already transmitting'); return false; }
     const ok = radio.transmit({
       label, freqHz: freqHz - offsetHz, rateHz, txVgaDb: this.gain, amp: this.amp, fill,
-      hopHz: hopHz && (() => hopHz() - offsetHz),
+      hopHz: hop && (() => hop.hopHz() - offsetHz),
       onDone: (err) => { this.active = false; this.onStatus(err ? `TX failed: ${err}` : `done · ${label}`); },
     });
     if (!ok) { this.onStatus('radio busy'); return false; }
@@ -185,7 +197,7 @@ export class Tx {
       const n = Math.min(buf.length, iq.length - pos);
       buf.set(iq.subarray(pos, pos + n)); pos += n;
       return n;
-    });
+    }, undefined, rateHz / 2);
   }
 
   ookPrinceton(freqHz: number, code: number, bits: number, teUs: number, repeats: number): boolean {
@@ -405,11 +417,13 @@ export class Tx {
       for (let i = 0; i < n; i++) { buf[2 * i] = AMP; buf[2 * i + 1] = 0; }
       samplesLeft -= n;
       return n * 2;
-    }, () => freqs[Math.min(samplesLeft > 0 ? hi : hi + 1, freqs.length - 1)]);
+    }, { hopHz: () => freqs[Math.min(samplesLeft > 0 ? hi : hi + 1, freqs.length - 1)], hops: freqs });
   }
 
   /** ADS-B DF17 short broadcast at 1090 MHz — illegal to rebroadcast in most places. */
-  adsb(icao: number, meLo: number, meHi: number): boolean {
+  adsb(icaoHex: string, meLo: number, meHi: number): boolean {
+    const icao = /^[0-9a-f]{6}$/i.test(icaoHex.trim()) ? parseInt(icaoHex.trim(), 16) : 0;
+    if (!icao) { this.onStatus('ICAO address: enter 6 hex digits, 000001 to FFFFFF'); return false; }
     const frame = Apps.adsbFrame(icao, meLo, meHi);
     const slots = Apps.adsbSymbols(frame);
     const rate = 8_000_000;
