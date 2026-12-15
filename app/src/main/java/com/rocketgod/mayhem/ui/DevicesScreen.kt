@@ -101,11 +101,11 @@ fun DevicesScreen(accent: Color) {
         share = true, noVisual = !wf,
         face = {
             FreqCard(accent, tag = "DEVICES", title = if (rep.span > 0) "${rep.protocols} PROTOCOLS · ${rep.decoded} DECODED" else "KEYS · REMOTES · SENSORS",
-                freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level), right = if (rep.span > 0) "${rep.followed} bursts followed" else "listening",
+                freq = freq, meter = level / 40f, left = orDash("SIGNAL +%.0f dB".format(level), "SIGNAL"), right = orDash(if (rep.span > 0) "${rep.followed} bursts followed" else "listening"),
                 lamp = {
                     when {
                         hop -> Lamp("HOPPING", Palette.accent2, blink = true)
-                        heard.isNotEmpty() -> Lamp("${heard.size} HEARD", Palette.ok)
+                        heard.isNotEmpty() && radioUp() -> Lamp("${heard.size} HEARD", Palette.ok)
                         else -> ListenLamp()
                     }
                 })
@@ -135,7 +135,7 @@ fun DevicesScreen(accent: Color) {
                 Text("${rep.followed} bursts followed · ${rep.decoded} decoded · ${rep.protocols} sensor protocols and every car key and remote run on each" +
                     (if (rep.badChecksum > 0) " · ${rep.badChecksum} near misses" else ""), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
-            } else Text("listening…", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+            } else Text(orDash("listening…"), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 SegBar(listOf("${heard.size} DEVICE${if (heard.size == 1) "" else "S"}", "${Devices.protocols.size} PROTOCOLS"), if (showProtocols) 1 else 0, accent,
                     Modifier.weight(1f).fillMaxHeight()) { showProtocols = it == 1 }

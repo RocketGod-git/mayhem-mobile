@@ -199,7 +199,7 @@ fun MetersScreen(accent: Color) {
         // the log is a tab of its own (LOG), so the cards and the waterfall share the height between them
         Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Column(verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
-                if (nets.isEmpty() && ertCount == 0 && fnCount == 0) Text(if (bursts > 0) "$bursts bursts heard, no network locked yet" else "watching the band for meters",
+                if (nets.isEmpty() && ertCount == 0 && fnCount == 0) Text(orDash(if (bursts > 0) "$bursts bursts heard, no network locked yet" else "watching the band for meters"),
                     color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                 for (n in nets.take(3)) NetLine(n, accent)
                 if (ertCount > 0) Text("METERS · ${meterCounts(devices)}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)

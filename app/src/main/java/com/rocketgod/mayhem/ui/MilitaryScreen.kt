@@ -86,7 +86,7 @@ internal fun milWatchText(w: Military.Watch): Pair<String, String> {
         w.next.isEmpty() -> "staying here"
         w.paused -> "PAUSED here, ${w.next} when resumed"
         w.held -> "staying while traffic is on the air, then ${w.next}"
-        else -> "${w.next} in ${w.left} s"
+        else -> "${w.next} in ${orDash("${w.left} s")}"
     }
     return where to then
 }
@@ -150,11 +150,11 @@ fun MilitaryScreen(accent: Color) {
     val uhfOk = on[MilBand.UHF] == true && why[MilBand.UHF].isNullOrEmpty()
 
     PacketFrame(accent, Military.log, tag = "MILITARY", title = "HFGCS · ALE · UHF AIR", roomy = true, titleRow = true, waterfall = wf,
-        right = if (heard > 0) "$heard heard" else "nothing heard yet",
+        right = if (heard > 0) orDash("$heard heard") else "nothing heard yet",
         onWaterfall = { Apps.setWaterfall(MayhemApp.MILITARY, !wf) }, retune = { Military.retune(it) },
         lamp = {
             if (live?.replay?.active == true) Lamp("REPLAYING", Palette.accent2, blink = true)
-            else if (onAir > 0) Lamp("$onAir ON AIR", Palette.ok, blink = true)
+            else if (onAir > 0 && radioUp()) Lamp("$onAir ON AIR", Palette.ok, blink = true)
             else if (watch.kind.isNotEmpty()) ListenLamp()
             else Lamp("IDLE", Palette.accent2)
         },

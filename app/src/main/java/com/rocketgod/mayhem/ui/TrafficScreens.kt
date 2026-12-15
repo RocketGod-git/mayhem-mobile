@@ -114,10 +114,10 @@ private fun TrafficFrame(
         // the card keeps its height; the waterfall and the map or list split the rest evenly
         share = true, noVisual = !waterfall,
         face = {
-            FreqCard(accent, tag = tag, title = title, freq = freq - shift, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level),
-                right = if (count > 0) "$count ${unit.lowercase()}" else "listening",
+            FreqCard(accent, tag = tag, title = title, freq = freq - shift, meter = level / 40f, left = orDash("SIGNAL +%.0f dB".format(level), "SIGNAL"),
+                right = orDash(if (count > 0) "$count ${unit.lowercase()}" else "listening"),
                 onTune = if (tunable) ({ f: Long -> SdrEngine.tune(f + shift) }) else null,
-                lamp = { if (count > 0) Lamp("$count $unit", Palette.ok) else ListenLamp() })
+                lamp = { if (count > 0 && radioUp()) Lamp("$count $unit", Palette.ok) else ListenLamp() })
         },
         visual = { m ->
             Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) {

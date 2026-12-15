@@ -183,7 +183,7 @@ fun WlanScreen(accent: Color) {
         onWaterfall = { Apps.setWaterfall(MayhemApp.WLAN, !wf) },
         lamp = {
             val n = snap.nets.size; val z = snap.pans.size
-            if (n + z > 0) Lamp("$n NETWORK${if (n == 1) "" else "S"}${if (z > 0) " · $z PAN${if (z == 1) "" else "S"}" else ""}", Palette.ok)
+            if (n + z > 0 && radioUp()) Lamp("$n NETWORK${if (n == 1) "" else "S"}${if (z > 0) " · $z PAN${if (z == 1) "" else "S"}" else ""}", Palette.ok)
             else ListenLamp()
         },
         controls = {

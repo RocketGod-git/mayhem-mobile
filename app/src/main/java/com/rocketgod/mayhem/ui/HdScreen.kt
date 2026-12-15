@@ -297,7 +297,7 @@ fun HdScreen(accent: Color) {
     val selProg = progs.firstOrNull { it.n == prog } ?: progs.firstOrNull()
     val playN = selProg?.n ?: prog
     LaunchedEffect(playN) { HdApp.setProgram(playN) }
-    val (lock, tone) = hdLock(m, now)
+    val (lock, tone) = if (radioUp()) hdLock(m, now) else "NO RADIO" to null
     val tabs = if (wide) HD_WIDE_VIEWS else HD_VIEWS.indices.toList()
 
     fun pick(hz: Long) { HdApp.pick(hz); if (wide) left = 0 else view = 0 }
@@ -472,7 +472,7 @@ private fun HdHead(m: HdSnap?, tuned: Long, call: String, rec: HdStationRec?, sc
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("${hdMhz(tuned)} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 1.sp, maxLines = 1)
             if (call.isNotEmpty()) Text(call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-            Text(st?.sis?.slogan?.ifEmpty { null } ?: rec?.slogan?.ifEmpty { null } ?: (if ((st?.frames ?: 0) > 0) "" else "no digital data yet"),
+            Text(st?.sis?.slogan?.ifEmpty { null } ?: rec?.slogan?.ifEmpty { null } ?: (if (!radioUp()) NO_RADIO_HINT else if ((st?.frames ?: 0) > 0) "" else "no digital data yet"),
                 color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             HdPill(lock, tone ?: Palette.muted)
         }
@@ -499,14 +499,14 @@ private fun HdHead(m: HdSnap?, tuned: Long, call: String, rec: HdStationRec?, sc
         if (scan.auto) {
             val text = if (scan.phase == "rest") "AUTO · NO HD HEARD · LOOKING AGAIN SOON" else if (scan.phase != "dwell") "AUTO · FINDING STATIONS ${hdMhz(HdScanPlan.BAND_LO)}–${(HdScanPlan.BAND_HI / 1e6).roundToInt()}"
                 else "AUTO · ${if (scan.locked != 0L) "FILLING IN" else "CHECKING"} ${max(0L, (scan.until - now + 999) / 1000)} s · ${scan.queue.size} NEXT"
-            Text(text, color = if (scan.locked != 0L) Palette.ok else Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+            Text(orDash(text), color = if (scan.locked != 0L) Palette.ok else Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             val progs = st?.programs?.count { it.lastMs > 0 } ?: rec?.programs?.size ?: 0
             val ber = if (st != null && st.frames > 0) "%.2f%%".format(java.util.Locale.US, st.ber * 100) else "-"
             for ((n, l) in listOf("$progs" to "PROGRAMS", "$nStations" to "STATIONS", "$nObjects" to "OBJECTS", "${st?.frames ?: 0}" to "FRAMES", ber to "RAW BER")) {
                 Column(Modifier.weight(1f).panel().padding(horizontal = d.dp(6f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1)
+                    Text(if (l == "STATIONS") n else orDash(n), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1)
                     Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp, maxLines = 1)
                 }
             }
@@ -571,7 +571,7 @@ private fun HdQuality(st: StationSnap?) {
             val bw = 4.dp.toPx(); val gap = (size.width - 5 * bw) / 4
             for (k in 1..5) { val h = size.height * k / 5f; drawRoundRect(if (k <= bars) on else off, topLeft = Offset((k - 1) * (bw + gap), size.height - h), size = Size(bw, h), cornerRadius = CornerRadius(1.dp.toPx())) }
         }
-        Text(if (st != null && st.frames > 0) "BER %.2f%%".format(java.util.Locale.US, st.ber * 100) else "NO DIGITAL", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+        Text(orDash(if (st != null && st.frames > 0) "BER %.2f%%".format(java.util.Locale.US, st.ber * 100) else "NO DIGITAL"), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
     }
 }
 
@@ -642,7 +642,7 @@ private fun HdHero(m: HdSnap?, now: Long, tuned: Long, call: String, rec: HdStat
                                 Text("${hdMhz(tuned)} MHz${typeName?.let { " · $it" } ?: ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 1.sp)
                             }
                         }
-                        val waiting = if (st == null || st.frames == 0) (if (lock == "ANALOG ONLY") "No digital sidebands on this station: the analog audio plays" else "Waiting for the digital side") else "Waiting for this program's song data"
+                        val waiting = if (!radioUp()) "No radio" else if (st == null || st.frames == 0) (if (lock == "ANALOG ONLY") "No digital sidebands on this station: the analog audio plays" else "Waiting for the digital side") else "Waiting for this program's song data"
                         val title = sel?.title.orEmpty()
                         Text(title.ifEmpty { waiting }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.ExtraBold,
                             fontSize = d.sp(if (narrow) 20f else if (d.wide) 24f else 22f), lineHeight = d.sp(if (narrow) 23f else 27f),

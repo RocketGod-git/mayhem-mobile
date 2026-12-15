@@ -56,7 +56,7 @@ fun ProwlScreen(accent: Color) {
         t != null -> Triple("${t.cls.ifEmpty { "unclassified" }} · ${t.peak.roundToInt()} dB · ${v.dwellS}s".uppercase(),
             "speech ${"%.2f".format(v.score)} · best ${"%.2f".format(v.best)}${if (t.judged) "" else " · deciding"}", "")
         held != null -> Triple("HOLDING HERE", "listening until you press HUNT", "${v.seen} in view · ${v.remembered} remembered")
-        else -> Triple("${v.seen} IN VIEW · ${v.ready} WORTH A TRY", "${v.remembered} remembered${if (v.sweep) " · ${v.band.ifEmpty { "this span" }}" else ""}", "")
+        else -> Triple("${orDash("${v.seen}")} IN VIEW · ${orDash("${v.ready}")} WORTH A TRY", "${v.remembered} remembered${if (v.sweep) " · ${v.band.ifEmpty { "this span" }}" else ""}", "")
     }
     AdaptivePane(
         visualHeightNarrow = d.dp(170f),
@@ -69,6 +69,7 @@ fun ProwlScreen(accent: Color) {
                 right = listOf(mid, low).filter { it.isNotEmpty() }.joinToString(" · ").let { if (t != null) low.ifEmpty { if (t.judged) "judged" else "deciding" } else it },
                 lamp = {
                     when {
+                        !radioUp() -> NoRadioLamp()
                         voice -> Lamp("VOICE", Palette.ok)
                         held != null -> Lamp("HOLDING", Palette.ok)
                         v.on -> Lamp("HUNTING", Palette.accent2, blink = true)

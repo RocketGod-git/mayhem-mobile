@@ -277,7 +277,7 @@ fun BtleScreen(accent: Color) {
         lamp = {
             when {
                 alerts.isNotEmpty() -> Lamp("${alerts.size} TRACKER${if (alerts.size == 1) "" else "S"}", Palette.danger)
-                live.isNotEmpty() -> Lamp("${live.size} DEVICE${if (live.size == 1) "" else "S"}", Palette.ok)
+                live.isNotEmpty() && radioUp() -> Lamp("${live.size} DEVICE${if (live.size == 1) "" else "S"}", Palette.ok)
                 else -> ListenLamp()
             }
         },
@@ -531,7 +531,7 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
     val wf = waterfallOn(app, phoneDefault = true)
     PacketFrame(accent, plog, tag = "FLIGHT MSGS", title = "AIRLINE MESSAGES", roomy = true, shift = shift, emptyKey = key, waterfall = wf,
         onWaterfall = { Apps.setWaterfall(app, !wf) },
-        lamp = { if (live.isNotEmpty()) Lamp("${live.size} AIRCRAFT", Palette.ok) else ListenLamp() },
+        lamp = { if (live.isNotEmpty() && radioUp()) Lamp("${live.size} AIRCRAFT", Palette.ok) else ListenLamp() },
         controls = {
             val hfWhy = if (hf) com.rocketgod.mayhem.core.Hfdl.why() else ""
             if (hfWhy.isNotEmpty()) Text(hfWhy, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(10f))
@@ -878,7 +878,7 @@ private fun AcarsStatsView(vdl: Boolean, aircraft: Int, accent: Color, now: Long
                             .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.10f), Palette.panel))).border(1.dp, accent.copy(alpha = 0.22f), RoundedCornerShape(d.dp(12f)))
                             .padding(horizontal = d.dp(10f), vertical = d.dp(8f)) else Modifier)) {
                             if (t != null) {
-                                Text("${t.second}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), maxLines = 1)
+                                Text(orDash("${t.second}"), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), maxLines = 1)
                                 Text(t.first, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }

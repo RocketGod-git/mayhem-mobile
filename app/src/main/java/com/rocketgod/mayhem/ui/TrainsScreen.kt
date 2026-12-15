@@ -222,7 +222,7 @@ private fun ChannelLamps(band: TrainsProcessor.Band, activity: Map<String, Long>
             for ((name, mhz) in listOf("EOT" to "457.9375", "HOT" to "452.9375", "DPU" to "457.925")) {
                 val on = name in hears
                 val live = on && now - (activity[name] ?: 0L) < 1500
-                Lamp("$name $mhz", if (live) accent else if (on) Palette.ok.copy(alpha = 0.7f) else Palette.muted)
+                Lamp("$name $mhz", if (!radioUp()) Palette.muted else if (live) accent else if (on) Palette.ok.copy(alpha = 0.7f) else Palette.muted)
             }
             // HOT and EOT are 5 MHz apart: a radio narrower than that (an RTL-SDR) hears the rear units and DPU only
             if ("HOT" !in hears) Text("HOT needs a radio 6 MHz wide", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
@@ -230,7 +230,7 @@ private fun ChannelLamps(band: TrainsProcessor.Band, activity: Map<String, Long>
             // each sub-band lit where the span reaches it
             for ((name, a, b) in listOf(Triple("WAYSIDE", 217.0, 220.0), Triple("BASE", 220.0, 221.0), Triple("LOCO", 221.0, 222.0))) {
                 val cover = (minOf(b, spanHi) - maxOf(a, spanLo)).coerceAtLeast(0.0) / (b - a)
-                Lamp(if (cover >= 0.99) name else if (cover > 0) "$name PART" else "$name —", if (cover > 0) Palette.ok.copy(alpha = 0.7f) else Palette.muted)
+                Lamp(if (cover >= 0.99) name else if (cover > 0) "$name PART" else "$name —", if (cover > 0 && radioUp()) Palette.ok.copy(alpha = 0.7f) else Palette.muted)
             }
             Text("HEARS %.2f–%.2f MHz".format(maxOf(spanLo, 216.0), minOf(spanHi, 222.5)), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
         }
@@ -267,6 +267,7 @@ private fun TrainBanner(units: List<EotUnit>, stations: List<PtcStation>, hots: 
                 loco.isNotEmpty() -> "PTC TRAIN APPROACHING"
                 train -> "TRAIN NEARBY"
                 stations.isNotEmpty() -> "PTC TERRITORY"
+                !radioUp() -> "NO RADIO"
                 else -> "LISTENING FOR TRAINS"
             }
             Text(head, color = if (train) c else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), letterSpacing = 1.sp, maxLines = 1,

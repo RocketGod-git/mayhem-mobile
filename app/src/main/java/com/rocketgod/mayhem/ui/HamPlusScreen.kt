@@ -235,8 +235,8 @@ fun HamPlusScreen(accent: Color) {
         onWaterfall = { Apps.setWaterfall(MayhemApp.HAMPLUS, !wf) },
         lamp = {
             if (s?.replay?.active == true) Lamp("REPLAYING", Palette.accent2, blink = true)
-            else if (onAir > 0) Lamp("$onAir ON AIR", Palette.ok, blink = true)
-            else if (tiles.isNotEmpty()) Lamp("${tiles.size} CHANNEL${if (tiles.size == 1) "" else "S"}", Palette.ok)
+            else if (onAir > 0 && radioUp()) Lamp("$onAir ON AIR", Palette.ok, blink = true)
+            else if (tiles.isNotEmpty() && radioUp()) Lamp("${tiles.size} CHANNEL${if (tiles.size == 1) "" else "S"}", Palette.ok)
             else ListenLamp()
         },
         controls = {
@@ -386,21 +386,21 @@ private fun HpHead(s: HpSnap?, now: Long, accent: Color) {
             if (s != null && s.rate > 0) Text("%.3f–%.3f MHz".format(java.util.Locale.US, s.spanLo / 1e6, s.spanHi / 1e6), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
         }
         // the scan's line has a line of its own, one line high whatever it says, so nothing under it moves as it changes
-        Text(HamPlus.scanText(now), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+        Text(orDash(HamPlus.scanText(now)), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             val nets = tiles.count { it.net != null }
             val onAir = s?.stats?.onAir ?: 0
             val mins = (s?.stats?.clipS ?: 0L) / 60
             for ((n, l) in listOf("${tiles.size}" to "CHANNELS", "$onAir" to "ON AIR", "${s?.stats?.stations ?: 0}" to "STATIONS", "${s?.convs?.size ?: 0}" to "CONVOS", "$nets" to "NETS", "$mins" to "MIN KEPT")) {
-                val air = l == "ON AIR" && onAir > 0
+                val air = l == "ON AIR" && onAir > 0 && radioUp()
                 Column(Modifier.weight(1f).panel(if (air) Palette.ok else Palette.line).padding(horizontal = d.dp(3f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(n, color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1, softWrap = false)
+                    Text(if (l == "MIN KEPT") n else orDash(n), color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1, softWrap = false)
                     Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 0.5.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
-        if (s != null) Text("demodulating ${s.stats.probes} now · this device keeps up with ${s.stats.cap} at once${if (s.stats.costMs > 0) " (%.0f ms a channel a second)".format(java.util.Locale.US, s.stats.costMs) else ""} · time machine ${s.stats.clipMB} of ${s.stats.capMB} MB${hpSteadyText(s.stats.steady, s.stats.own)}",
+        if (s != null) Text("demodulating ${orDash("${s.stats.probes}")} now · this device keeps up with ${s.stats.cap} at once${if (s.stats.costMs > 0) " (%.0f ms a channel a second)".format(java.util.Locale.US, s.stats.costMs) else ""} · time machine ${s.stats.clipMB} of ${s.stats.capMB} MB${hpSteadyText(s.stats.steady, s.stats.own)}",
             color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -499,8 +499,8 @@ internal fun HpLiveBar(s: HpSnap?, now: Long, audioOn: Boolean, hold: String, ac
             return@Column
         }
         if (r == null) {
-            Text("LISTENING", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp)
-            Text(if (!audioOn) "audio is off · every channel is still recorded" else if (hold.isNotEmpty()) "waiting for ${nm.waiting(hold)} to key up" else "nothing on the air · every channel is heard the moment it keys up",
+            Text(if (radioUp()) "LISTENING" else "NO RADIO", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp)
+            Text(if (!radioUp()) NO_RADIO_HINT else if (!audioOn) "audio is off · every channel is still recorded" else if (hold.isNotEmpty()) "waiting for ${nm.waiting(hold)} to key up" else "nothing on the air · every channel is heard the moment it keys up",
                 color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = lines, overflow = TextOverflow.Ellipsis)
             return@Column
         }
@@ -679,7 +679,7 @@ internal fun hpSteadyText(n: Int, own: List<Long> = emptyList()): String =
 /** What the readout's caption counts: the transmissions logged, so it agrees with the channels heard. */
 internal fun hpCountText(tiles: List<HpTile>): String {
     val n = tiles.sumOf { it.txs }
-    return if (n > 0) "$n transmission${if (n == 1) "" else "s"} logged" else "no transmissions logged yet"
+    return if (n > 0) orDash("$n transmission${if (n == 1) "" else "s"} logged") else "no transmissions logged yet"
 }
 
 /** A tap within this many dp of a transmission's bar replays that transmission. */

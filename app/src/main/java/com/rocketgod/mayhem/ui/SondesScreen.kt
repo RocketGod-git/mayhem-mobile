@@ -164,7 +164,7 @@ fun SondesScreen(accent: Color) {
     PacketFrame(accent, Apps.sondesLog, tag = "BALLOONS", title = "WEATHER BALLOONS", emptyKey = "sondes", waterfall = wf,
         onWaterfall = { Apps.setWaterfall(MayhemApp.SONDES, !wf) },
         lamp = {
-            if (live.isNotEmpty()) Lamp("${live.size} SONDE${if (live.size == 1) "" else "S"}", Palette.ok)
+            if (live.isNotEmpty() && radioUp()) Lamp("${live.size} SONDE${if (live.size == 1) "" else "S"}", Palette.ok)
             else ListenLamp()
         },
         controls = {
@@ -220,7 +220,7 @@ private fun SondeSummary(snap: SondeSnap?, bandId: String, accent: Color) {
     val ch = snap?.channels?.size ?: 0
     val text = if (n > 0) "$n SONDE${if (n == 1) "" else "S"} · $hunt"
         else hunt + if (ch > 0) " · trying $ch carrier${if (ch == 1) "" else "s"}" else ""
-    Text(text, color = if (n > 0) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp,
+    Text(orDash(text), color = if (n > 0) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp,
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
