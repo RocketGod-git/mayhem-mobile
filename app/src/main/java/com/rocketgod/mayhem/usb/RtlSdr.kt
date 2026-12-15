@@ -182,7 +182,7 @@ object RtlSdr {
         return Triple(lna, mix, total)
     }
 
-    private lateinit var conn: UsbDeviceConnection
+    private lateinit var conn: UsbCtl
     private val tunerRegs = IntArray(32)
     private var tunerAddr = R820T_ADDR
     private var tunerXtal = RTL_XTAL
@@ -192,7 +192,9 @@ object RtlSdr {
     @Volatile var appliedFreq = 0L; private set
     @Volatile private var appliedRate = 0
     @Volatile private var appliedGain = Int.MAX_VALUE
-    @Volatile private var appliedBiasTee = false
+    // null: not known since this open, so the next applyBias writes GPIO0 whatever the target is
+    @Volatile private var appliedBiasTee: Boolean? = null
+    private var biasRetryAt = 0L
     @Volatile private var appliedRtlAgc = -1
     @Volatile private var appliedPpm = 0
     /** Direct sampling engaged (R820T/R820T2 below 24 MHz): the tuner is bypassed and the ADC read straight. */
@@ -201,27 +203,44 @@ object RtlSdr {
     @Volatile private var upconvert = false
 
     /** Apply a pending bias-tee change on the USB thread (GPIO0), between buffers. Independent of retune. */
-    private fun applyBias() {
-        if (targetBiasTee == appliedBiasTee) return
-        val on = targetBiasTee
-        runCatching { setGpio(0, on) }
-            .onSuccess { appliedBiasTee = on; Diag.log("RTL-SDR: bias tee ${if (on) "on" else "off"}") }
-            .onFailure { Diag.log("RTL-SDR: bias tee write failed — ${it.message}") }
+    internal fun applyBias() {
+        if (targetBiasTee == appliedBiasTee || System.currentTimeMillis() < biasRetryAt) return
+        writeBias(targetBiasTee)
     }
+
+    // Called at the end of every open, whatever the target, so no DC is left on the antenna port.
+    internal fun biasOff() {
+        if (appliedBiasTee == false) return
+        writeBias(false)
+    }
+
+    private fun writeBias(on: Boolean) {
+        val before = writeFails
+        runCatching { setGpio(0, on); check(writeFails == before) { "control transfer refused" } }
+            .onSuccess { appliedBiasTee = on; biasRetryAt = 0L; Diag.log("RTL-SDR: bias tee ${if (on) "on" else "off"}") }
+            .onFailure {
+                appliedBiasTee = null
+                // each try is six control transfers of up to 300 ms, too slow to repeat between every buffer
+                biasRetryAt = System.currentTimeMillis() + 1000L
+                Diag.log("RTL-SDR: bias tee write failed — ${it.message}")
+            }
+    }
+
+    internal fun attach(c: UsbCtl) { conn = c; appliedBiasTee = null; biasRetryAt = 0L }
     private var dbgBuffers = 0
 
     /** Blocking: opens the dongle, brings it up and streams until [abort] or an error. Run on its own thread. */
     fun run(ctx: Context, device: UsbDevice, onStatus: (String) -> Unit) {
         if (running) return
         running = true; stop = false
-        appliedFreq = 0L; appliedRate = 0; appliedGain = Int.MAX_VALUE; appliedBiasTee = false; dbgBuffers = 0
+        appliedFreq = 0L; appliedRate = 0; appliedGain = Int.MAX_VALUE; dbgBuffers = 0
         appliedRtlAgc = -1
         directSampling = false; upconvert = false
         quietRetune = false; needQuietRetune = false; retuneAfter = 0L
         SdrEngine.syncDriver()
         val mgr = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
         var c = mgr.openDevice(device) ?: run { onStatus("RTL-SDR: couldn't open device"); running = false; return }
-        conn = c
+        attach(c.ctl())
         this.device = device
         val reopenTimes = ArrayList<Long>()
         try {
@@ -263,12 +282,13 @@ object RtlSdr {
                 if (reopenTimes.size > 6) { Diag.log("RTL-SDR: reopened the dongle 6 times in 10 s and it still fails — stopping"); break }
                 Diag.log(if (stalled) "RTL-SDR: no samples for 2 s — reopening the dongle"
                          else "RTL-SDR: retune to %.3f MHz would not land, reopening the dongle there".format(targetFreqHz / 1e6))
+                biasOff()
                 runCatching { c.releaseInterface(device.getInterface(0)) }
                 runCatching { c.close() }
                 Thread.sleep(100)
                 val nc = mgr.openDevice(device)
                 if (nc == null) { Diag.log("RTL-SDR: could not reopen the dongle"); onStatus("RTL-SDR: lost the dongle, replug it"); break }
-                c = nc; conn = nc
+                c = nc; attach(nc.ctl())
                 ep = claim(nc, device) ?: run { Diag.log("RTL-SDR: no bulk-IN endpoint after reopening"); null } ?: break
                 bringUp(nc, ep, onStatus)
             }
@@ -276,6 +296,7 @@ object RtlSdr {
             Diag.log("RTL-SDR error: ${t.message}")
             onStatus("RTL-SDR stopped: ${t.message}")
         } finally {
+            biasOff()
             SdrEngine.setActive(false)
             val last = c
             runCatching { last.close() }
@@ -305,7 +326,7 @@ object RtlSdr {
         // a dongle another app left streaming can have its endpoint halted; clear it before touching anything
         clearHalt(c, ep)
         // a fresh open is a fresh chip: nothing is applied yet
-        appliedFreq = 0L; appliedGain = Int.MAX_VALUE; appliedBiasTee = false; appliedRtlAgc = -1
+        appliedFreq = 0L; appliedGain = Int.MAX_VALUE; appliedRtlAgc = -1
         directSampling = false; upconvert = false; dbgBuffers = 0
         appliedPpm = ppm   // everything below tunes against the corrected crystal
         initBaseband()
@@ -314,6 +335,7 @@ object RtlSdr {
         setCenterFreq(targetFreqHz); appliedFreq = targetFreqHz
         val g = wantGain(); applyGain(g); appliedGain = g
         applyRtlAgc()
+        applyBias()
         resetBuffer()
         SdrEngine.sourceLabel = label
         SdrEngine.onSource(targetRateHz)
