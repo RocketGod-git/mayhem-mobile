@@ -3,6 +3,7 @@
  * from the CDN the first time a map is opened; OpenStreetMap tiles, inverted to match the dark skins.
  */
 import { currentSkin } from './theme.js';
+import { escapeHtml as esc } from './util/html.js';
 
 declare const L: any;
 
@@ -119,7 +120,6 @@ function ensureLeaflet(log?: (s: string) => void): Promise<void> {
   });
   return leafletReady;
 }
-const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 const SHAPES: Record<GeoKind, (heading: number | undefined) => string> = {
   plane: () => '<path d="M0 -1.25 L0.15 -0.45 L1.15 0.18 L1.15 0.4 L0.15 0.1 L0.13 0.8 L0.55 1.12 L0.55 1.28 L0 1 L-0.55 1.28 L-0.55 1.12 L-0.13 0.8 L-0.15 0.1 L-1.15 0.4 L-1.15 0.18 L-0.15 -0.45 Z"/>',

@@ -24,6 +24,7 @@ import {
   DETECTORS, THERMAL_DBM_HZ, fmScale, steadyMask, TRACE_MODES, TRIG_MODES, ZS_BWS, ZS_MAX_POINTS, ZS_OFFSET, zsPlan,
   type Detector, type GainState, type Marker, type PulseStats, type SpanPlan, type SpecConfig, type Trace, type TraceMode, type TrigMode, type WindowKind,
 } from './dsp/spectrum/index.js';
+import { escapeHtml as esc } from './util/html.js';
 
 /** What the screen needs from the app around it. */
 export interface Host {
@@ -102,7 +103,6 @@ function defaults(_dial: number): Settings {
   };
 }
 
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const db1 = (v: number) => (Number.isFinite(v) ? v.toFixed(1) : '—');
 const sgn = (v: number) => (v >= 0 ? '+' : '−');
 const bwText = (hz: number) => (hz >= 1e6 ? `${+(hz / 1e6).toFixed(3)} MHz` : hz >= 1e3 ? `${+(hz / 1e3).toFixed(2)} kHz` : `${+hz.toFixed(1)} Hz`);

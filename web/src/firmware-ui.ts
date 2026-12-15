@@ -11,6 +11,7 @@ import {
 } from './firmware.js';
 import { runBackup, runFlash, type FlowHooks, type FlowResult, type StageId, type StageState, type WriteSummary } from './firmware-flow.js';
 import { deleteBackup, listBackups, storeBackup, type StoredBackup } from './firmware-store.js';
+import { escapeHtml as esc } from './util/html.js';
 
 export interface FirmwareHost {
   /** Stop the app's own radio and wait until it has let go of the USB device. */
@@ -20,7 +21,6 @@ export interface FirmwareHost {
   log(m: string): void;
 }
 
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const STAGES: [StageId, string][] = [['backup', 'BACKUP'], ['check', 'CHECK'], ['write', 'ERASE AND WRITE'], ['verify', 'VERIFY']];
 const isWindows = () => /Windows/i.test(navigator.userAgent);
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));

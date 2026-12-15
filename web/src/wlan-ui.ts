@@ -6,8 +6,8 @@
 import type { WifiClient, WifiNet, WlanSnap, ZbNode, ZbPan } from './dsp/wlan/model.js';
 import { wifiCenter, zbCenter } from './dsp/wlan/model.js';
 import { matchDevice, devIdReady, DEV_CAT, type DevHit } from './devid.js';
+import { escapeHtml as esc } from './util/html.js';
 
-const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 /** The sweep: Wi-Fi channels 1 to 13, then 2480 MHz for 802.15.4 channels 25 and 26. */
 export const WLAN_STOPS: { label: string; hz: number }[] = [

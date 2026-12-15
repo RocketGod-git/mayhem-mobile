@@ -9,8 +9,8 @@ import type { GmrsChanState, GmrsRow, GmrsSnap } from './dsp/gmrs/engine.js';
 import type { HpTile, HpTxRow } from './dsp/hamplus/tracker.js';
 import { HEAT_SLOTS } from './dsp/hamplus/tracker.js';
 import { hpClock, hpColor, hpConvHtml, hpDur, hpHeard, hpIdentLine, hpMhz, hpTone, sparkSvg, type HpNamer } from './hamplus-ui.js';
+import { escapeHtml as esc } from './util/html.js';
 
-const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const pill = (text: string, cls = '') => `<em class="hp-pill ${cls}">${esc(text)}</em>`;
 
 /** 'CH 15', 'CH 15R', 'MURS 4', or the frequency off the plans. */
