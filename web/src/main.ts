@@ -3423,6 +3423,8 @@ async function openMic(gen: number): Promise<boolean> {
 function releaseMic(): void {
   micGen++; micOpening = null;
   micStream?.getTracks().forEach(t => t.stop()); micStream = null;
+  // the worklet's port still delivers blocks queued before the release, and micRing is gone
+  if (micNode) micNode.port.onmessage = null;
   micNode?.disconnect(); micNode = null; micRing = null; micR = micW = 0;
 }
 const micReader = { read: () => { if (!micRing || micR === micW) return 0; const v = micRing[micR]; micR = (micR + 1) % micRing.length; return v; } };
