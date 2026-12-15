@@ -106,6 +106,7 @@ import { HOP_DRAIN_MS, HOP_LOOK_MS, bandHops, bandPick, channelScore, dialStays,
 import { BANDS as LORA_BANDS, stepDown as loraStepDown, MESHCORE as LORA_MESHCORE } from './dsp/lora/plan.js';
 import { LoraLocal } from './dsp/lora/local.js';
 import * as LoraTx from './dsp/lora/tx.js';
+import { LORA_NAME_MAX, loraClipBytes, loraMeStore, type LoraMe } from './lora-me.js';
 import { SONDE_BANDS, SONDE_WIDE, SONDE_NARROW, wideCenter as sondeWideCenter, narrowWindows as sondeWindows, type SondeChannelRow } from './dsp/sonde/front.js';
 import type { SondeRow } from './dsp/sonde/track.js';
 import type { HamMode, AgcMode } from './dsp/ham/demod.js';
@@ -10409,30 +10410,10 @@ function loraHistClear(): void {
   loraHist.msgs = []; loraHist.nodes = [];
   try { localStorage.removeItem(LORA_HIST_KEY); } catch { /* blocked */ }
 }
+const loraMeKept = loraMeStore({ getItem: k => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) }, () => crypto.getRandomValues(new Uint32Array(1))[0]);
 /** Your own node, for sending: an id made up once and kept, the names it goes by, and licensed (ham) mode. */
-interface LoraMe { id: number; long: string; short: string; licensed: boolean }
-/** Your node's names, in bytes: MeshCore keeps 31 of a name (Meshtastic 39, the same name goes to both), Meshtastic 4 of a short name. */
-const LORA_NAME_MAX = { long: 31, short: 4 } as const;
-/** The longest start of `s` that fits in `max` UTF-8 bytes, never cutting an emoji or accented letter in half. */
-function loraClipBytes(s: string, max: number): string {
-  const enc = new TextEncoder();
-  if (enc.encode(s).length <= max) return s;
-  let out = '';
-  const parts = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? Array.from(new (Intl as unknown as { Segmenter: new () => { segment(s: string): Iterable<{ segment: string }> } }).Segmenter().segment(s), x => x.segment) : Array.from(s);
-  for (const g of parts) { if (enc.encode(out + g).length > max) break; out += g; }
-  return out;
-}
-function loraMe(): LoraMe {
-  let m: Partial<LoraMe> = {};
-  try { m = JSON.parse(localStorage.getItem('mm.lora.me') ?? '{}') as Partial<LoraMe>; } catch { /* a fresh node */ }
-  let id = typeof m.id === 'number' ? m.id >>> 0 : 0;
-  if (id === 0 || id === 0xffffffff) { const a = new Uint32Array(1); crypto.getRandomValues(a); id = (a[0] >>> 0) || 0x4d4d4d4d; if (id === 0xffffffff) id = 0x4d4d4d4d; }
-  const hex = id.toString(16).padStart(8, '0');
-  const me: LoraMe = { id, long: loraClipBytes(m.long?.trim() || `Mayhem ${hex.slice(-4)}`, LORA_NAME_MAX.long), short: loraClipBytes(m.short?.trim() || hex.slice(-4), LORA_NAME_MAX.short), licensed: !!m.licensed };
-  loraStore('mm.lora.me', JSON.stringify(me));
-  return me;
-}
-const loraSaveMe = (me: LoraMe) => loraStore('mm.lora.me', JSON.stringify(me));
+const loraMe = (): LoraMe => loraMeKept.get();
+const loraSaveMe = (me: LoraMe) => loraMeKept.save(me);
 /** The name a licensed node goes by: the station's callsign from Settings when there is one. */
 const loraMyName = (me: LoraMe) => (me.licensed && state.ham.station.call.trim() ? state.ham.station.call.trim().toUpperCase() : me.long);
 /** Meshtastic's slow presets use coding rate 4/8, the rest 4/5 (a receiver reads it from the packet's header either way). */
