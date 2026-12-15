@@ -5446,7 +5446,7 @@ function setTrainsFull(on: boolean): void {
   const b = q('#tr-full'); if (b) { b.innerHTML = on ? EXIT_SVG : FULL_SVG; b.title = on ? 'leave full screen' : 'full screen'; }
   refreshTrains(true);
 }
-/** The HTML last written to each Trains pane: a tick that would write the same is skipped. */
+// compared with what was written, not el.innerHTML: the browser reserializes it (an SVG <line/> reads back as <line></line>)
 const trDrawn = new WeakMap<Element, string>();
 function trSet(el: Element, html: string): void {
   if (trDrawn.get(el) === html) return;
