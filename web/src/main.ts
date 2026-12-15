@@ -2919,7 +2919,8 @@ function refreshHamCard(): void {
 function refreshHamMeter(): void {
   const h = state.ham, bar = q('#sbar'), val = q('#sval'), tone = q('#ham-tone');
   if (bar) { const dbm = hamDbm(); const s9 = h.freq >= 30e6 ? -93 : -73; const frac = Math.min(1, Math.max(0, (dbm - (s9 - 54)) / 114)); bar.style.width = `${(frac * 100).toFixed(1)}%`; bar.classList.toggle('hot', dbm > s9 + 30); }
-  if (val) val.textContent = `${sUnits(hamDbm(), h.freq)} · ${hamDbm().toFixed(0)} dBm est · +${(h.db - h.floor).toFixed(0)} dB · audio ${Math.round(h.audioPeak * 100)}%`;
+  const snrDb = Math.round(h.db - h.floor);
+  if (val) val.textContent = `${sUnits(hamDbm(), h.freq)} · ${hamDbm().toFixed(0)} dBm est · ${snrDb >= 0 ? '+' : ''}${snrDb} dB · audio ${Math.round(h.audioPeak * 100)}%`;
   if (tone) {
     const parts: string[] = [];
     if (h.mode === 'NFM') { parts.push(h.open ? 'OPEN' : 'SQL'); if (h.tone) parts.push(`CTCSS ${h.tone.toFixed(1)}`); if (h.dcs) parts.push(`DCS ${String(h.dcs).padStart(3, '0')}${h.dcsInv ? 'I' : ''}`); if (!h.tone && !h.dcs && h.open) parts.push('no tone'); }
@@ -5120,7 +5121,7 @@ function meshCard(d: MeshDev, now: number, nets: MeshNetRow[]): string {
   return `<div class="mt-card net ${meters.sel === d.key ? 'sel' : ''} ${live ? '' : 'dim'} ${who.known ? 'known' : ''}" data-mdev="${esc(d.key)}" style="--flash:${flash.toFixed(2)};--net:${color}">`
     + `<div class="mt-h"><span class="mt-k who"><b>${esc(who.owner)}</b><small>${esc(who.what)} · <span class="mt-uid">${esc(id)}</span></small></span><span class="mt-live ${live ? 'on' : ''}"><i></i>${status}</span></div>`
     + `<div class="mt-clk"><b>${big}</b><small>${small}</small></div>`
-    + (ertM ? (d.intervals ? meterBars(d.intervals, 34) : meshSpark(d.consHistory, false, '')) : meshHopTrail(d, now) + meshSpark(d.snr, true, d.snr.length ? `+${d.snr[d.snr.length - 1]} dB` : ''))
+    + (ertM ? (d.intervals ? meterBars(d.intervals, 34) : meshSpark(d.consHistory, false, '')) : meshHopTrail(d, now) + meshSpark(d.snr, true, d.snr.length ? `${d.snr[d.snr.length - 1] >= 0 ? '+' : ''}${d.snr[d.snr.length - 1]} dB` : ''))
     + `<div class="mt-foot"><span class="mt-net"><i></i>${esc(who.netLabel)}</span>${d.lat !== null ? '<span class="mt-pos">ON THE MAP</span>' : ''}</div></div>`;
 }
 /** Everything decoded from one device, field by field, with MAP when it has a position. */
