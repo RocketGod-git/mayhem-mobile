@@ -465,6 +465,7 @@ object Chat {
         prefs.edit().remove("refresh").remove("uid").remove("src").remove("name").apply()
         uid.value = null; src.value = null; myName.value = null; profileLoaded.value = false
         msgs.value = emptyList(); unread.value = false; banned.value = false; linked.value = null
+        clearPhotos()
         reconcile()
     }
 
@@ -663,19 +664,33 @@ object Chat {
 
     // ================================================================ photos in
 
+    private const val PHOTO_DISK_MAX = 16L shl 20
     private val photoMem = object : LruCache<String, ByteArray>(4 * 1024 * 1024) { override fun sizeOf(key: String, value: ByteArray) = value.size }
-    private fun photoFile(id: String) = File(File(app.cacheDir, "mm_chat_img").apply { mkdirs() }, "$id.jpg")
+    private val photoDir get() = File(app.cacheDir, "mm_chat_img")
+    private fun photoFile(id: String) = File(photoDir.apply { mkdirs() }, "$id.jpg")
 
     private fun savePhoto(id: String, b: ByteArray) {
         photoMem.put(id, b)
         runCatching { photoFile(id).writeBytes(b) }
+        runCatching { trimPhotos() }
+    }
+
+    private fun trimPhotos() {
+        val files = photoDir.listFiles()?.sortedByDescending { it.lastModified() } ?: return
+        var total = 0L
+        for (f in files) { total += f.length(); if (total > PHOTO_DISK_MAX) f.delete() }
+    }
+
+    private fun clearPhotos() {
+        photoMem.evictAll()
+        scope.launch { runCatching { photoDir.deleteRecursively() } }
     }
 
     /** A photo's JPEG: memory, then disk, then once from the database. */
     suspend fun photo(id: String): ByteArray? {
         photoMem.get(id)?.let { return it }
         val f = photoFile(id)
-        if (f.exists()) runCatching { f.readBytes() }.getOrNull()?.let { photoMem.put(id, it); return it }
+        if (f.exists()) runCatching { f.readBytes() }.getOrNull()?.let { f.setLastModified(System.currentTimeMillis()); photoMem.put(id, it); return it }
         return try {
             val s = db("GET", "images/$id/data") as? String ?: return null
             val b = Base64.decode(s, Base64.DEFAULT)
