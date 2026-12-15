@@ -833,11 +833,11 @@ function process(iq: Int8Array): void {
           if (mode === 'NFM') { dcFmI += 2e-3 * (ci - dcFmI); dcFmQ += 2e-3 * (cq - dcFmQ); fi = ci - dcFmI; fq = cq - dcFmQ; }
           s = Math.atan2(fq * prevI - fi * prevQ, fi * prevI + fq * prevQ); prevI = fi; prevQ = fq;
         }
-        if (wantFm) { fmBuf[fmN++] = s; if (fmN >= fmBuf.length) { p!.onFm!(fmBuf, fmN, interRate); fmN = 0; } }
-        if (rdsOn && mode === 'WFM') { rdsBuf[rdsN++] = s; if (rdsN >= rdsBuf.length) { rds.push(rdsBuf, rdsN, interRate); rdsN = 0; } }
+        if (wantFm) { fmBuf[fmN++] = s; if (fmN >= fmBuf.length) { const n = fmN; fmN = 0; fmTapRun('processor', () => p!.onFm!(fmBuf, n, interRate)); } }
+        if (rdsOn && mode === 'WFM') { rdsBuf[rdsN++] = s; if (rdsN >= rdsBuf.length) { const n = rdsN; rdsN = 0; fmTapRun('RDS', () => rds.push(rdsBuf, n, interRate)); } }
         // weather alerts and radio IDs ride on the plain receiver only, never under an app of its own
-        if (sameOn && !p && mode === 'NFM') { if (sameRate !== interRate) { same.reset(interRate); sameRate = interRate; } sameBuf[sameN++] = s; if (sameN >= sameBuf.length) { same.onFm(sameBuf, sameN, interRate); sameN = 0; } }
-        if (idsOn && !p && mode === 'NFM') { idsBuf[idsN++] = s; if (idsN >= idsBuf.length) { idsAt(interRate).push(idsBuf, idsN); idsN = 0; } }
+        if (sameOn && !p && mode === 'NFM') { if (sameRate !== interRate) { same.reset(interRate); sameRate = interRate; } sameBuf[sameN++] = s; if (sameN >= sameBuf.length) { const n = sameN; sameN = 0; fmTapRun('SAME', () => same.onFm(sameBuf, n, interRate)); } }
+        if (idsOn && !p && mode === 'NFM') { idsBuf[idsN++] = s; if (idsN >= idsBuf.length) { const n = idsN; idsN = 0; fmTapRun('radio ID', () => idsAt(interRate).push(idsBuf, n)); } }
         if (fmTap) {
           fmTapRate = interRate;
           if (!fmBurst) { if (fmTapN < fmTap.length) fmTap[fmTapN++] = s; else { const t = fmTap; fmTap = null; post({ type: 'fmTap', rate: fmTapRate, samples: t }, [t.buffer]); } }
@@ -868,7 +868,7 @@ function process(iq: Int8Array): void {
       }
     }
     if (ars && rsN > 0) audioRsFlush(ars);
-    if (wantFm && fmN > 0) { p!.onFm!(fmBuf, fmN, interRate); fmN = 0; }
+    if (wantFm && fmN > 0) { const n = fmN; fmN = 0; fmTapRun('processor', () => p!.onFm!(fmBuf, n, interRate)); }
     if (audioLen > 0) flushAudio();
     if (voiceOn && now - voiceLast > 250) { voiceLast = now; post({ type: 'voice', ...voice.read() }); }
     if (chN > 0) {
@@ -893,6 +893,10 @@ function process(iq: Int8Array): void {
   if (p === hdApp) { hdApp.centerHz = centreHz; hdApp.offsetHz = offsetHz; }
   if (p === satcom) { satcom.centerHz = centreHz; satcom.channelHz = centreHz + offsetHz; }
   if (p) { try { p.onIq(iq, rate); } catch (e) { emit({ type: 'log', line: `processor error: ${(e as Error).message}` }); } }
+}
+
+function fmTapRun(what: string, f: () => void): void {
+  try { f(); } catch (e) { emit({ type: 'log', line: `${what} error: ${(e as Error).message}` }); }
 }
 
 function flushAudio(): void {
