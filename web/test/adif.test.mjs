@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { toAdif, fromAdif, newQsos } from '../dist/callsign.js';
+
+// the same vectors are read by the Android app's AdifInteropTest
+const vectors = JSON.parse(readFileSync(new URL('./adif-vectors.json', import.meta.url), 'utf8'));
 
 const T0 = Date.UTC(2026, 11, 15, 12, 34, 56, 789);
 let seq = 0;
@@ -109,4 +113,13 @@ test('a contact with an unreadable time does not stop the export', () => {
   const back = fromAdif(text);
   assert.deepEqual(back.map(x => x.call), ['VK2ABC', 'ZL1ABC']);
   assert.equal(back[1].ts, Math.floor(good.ts / 1000) * 1000);
+});
+
+test('shared vectors: the export counts UTF-8 bytes, and both length styles read whole', () => {
+  const text = toAdif([vectors.qso], 'N0CALL', 'FN31');
+  for (const f of vectors.written) assert.ok(text.includes(f), `${f} in ${text}`);
+  for (const v of vectors.read) {
+    const [r] = fromAdif(v.adif);
+    assert.deepEqual([r.call, r.name, r.qth, r.notes], [v.call, v.name, v.qth, v.notes], v.what);
+  }
 });
