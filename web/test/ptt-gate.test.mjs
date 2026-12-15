@@ -33,9 +33,11 @@ test('a held press keys once the microphone opens, and release unkeys', async ()
   await r.resolveAll();
   assert.equal(r.keys, 1);
   assert.equal(r.gate.keyed, true);
+  assert.equal(r.micOpen, true);
   r.gate.up();
   assert.equal(r.unkeys, 1);
   assert.equal(r.gate.keyed, false);
+  assert.equal(r.micOpen, false, 'release must close the microphone');
 });
 
 test('repeated key-down events (key repeat) key only once', async () => {
@@ -86,6 +88,7 @@ test('the transmit time-out unkeys a held press, and key repeat does not key aga
   assert.equal(r.unkeys, 1);
   assert.equal(r.timeouts, 1);
   assert.equal(r.gate.keyed, false);
+  assert.equal(r.micOpen, false, 'the time-out must close the microphone');
   r.down();
   await r.resolveAll();
   assert.equal(r.keys, 1, 'held key after a time-out must not key again');
@@ -105,4 +108,5 @@ test('release cancels the time-out', async (t) => {
   t.mock.timers.tick(5000);
   assert.equal(r.timeouts, 0);
   assert.equal(r.unkeys, 1);
+  assert.equal(r.micOpen, false);
 });
