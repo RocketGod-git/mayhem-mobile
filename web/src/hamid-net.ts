@@ -9,18 +9,16 @@
  *   · callook.info for US callsigns heard on the air, one at a time, cached 30 days (a miss for a day).
  * What it may not: radioid.net (user list and per-ID answers) and HearHam send no CORS header. A radio ID is looked
  * up one at a time through [radioIdUrl]: by default our own pass-through (firebase/functions, radioidLookup), which
- * forwards one ID to radioid.net's per-ID API and adds the CORS header, storing nothing. radioid.net's own address
- * (RADIOID_API_URL) still works where the page runs without the browser's CORS rule, and a user list file the user
- * picks also works. Android and iOS download radioid.net's list and HearHam's directory directly.
+ * forwards one ID to radioid.net's per-ID API and adds the CORS header, storing nothing. Android and iOS download
+ * radioid.net's list and HearHam's directory directly.
  */
 import { HamIdResolver } from './dsp/hamid/resolve.js';
-import { RadioIdTable, parseCallook, parseBrandmeisterDevices, parseRadioIdApi } from './dsp/hamid/directory.js';
+import { parseCallook, parseBrandmeisterDevices, parseRadioIdApi } from './dsp/hamid/directory.js';
 import { HAMID_CACHE } from './util/cache-names.js';
 
 export const BM_TALKGROUPS_URL = 'https://api.brandmeister.network/v2/talkgroup';
 export const BM_DEVICES_URL = 'https://api.brandmeister.network/v2/device';
 export const RADIOID_USERS_URL = 'https://radioid.net/static/user.csv';
-export const RADIOID_API_URL = (id: number) => `https://radioid.net/api/dmr/user/?id=${id}`;
 export const RADIOID_PROXY_URL = (id: number) => `https://us-central1-wardrive-go-ff393.cloudfunctions.net/radioidLookup?id=${id}`;
 /** NXDN IDs through the same pass-through (radioid.net's NXDN list). */
 export const RADIOID_NXDN_PROXY_URL = (id: number) => `https://us-central1-wardrive-go-ff393.cloudfunctions.net/radioidLookup?id=${id}&kind=nxdn`;
@@ -71,13 +69,6 @@ export async function loadBrandmeisterRepeaters(res: HamIdResolver): Promise<num
   try { const list = parseBrandmeisterDevices(t); res.repeaters.add(list); return list.length; } catch { return 0; }
 }
 
-/** A user list from a URL the browser may read (a blob: URL of a file the user picked, or a permitted mirror). */
-export async function loadRadioIds(res: HamIdResolver, url: string): Promise<number> {
-  const text = await getText(url, 60_000);
-  res.users = RadioIdTable.fromCsv(text);
-  return res.users.size;
-}
-
 /** Looks up to [max] of the DMR radio IDs the resolver has queued, one request each, cached 30 days (a miss a day). */
 export async function lookupWantedIds(res: HamIdResolver, max = 2, radioIdUrl = RADIOID_PROXY_URL): Promise<number> {
   let n = 0;
@@ -108,13 +99,6 @@ export async function lookupWantedNxdn(res: HamIdResolver, max = 2, url = RADIOI
     } catch { /* blocked or offline: try again later */ }
   }
   return n;
-}
-
-/** The NXDN ID list from a URL the browser may read (a mirror, or a blob: URL of a file the user picked). */
-export async function loadNxdnIds(res: HamIdResolver, url: string): Promise<number> {
-  const text = await getText(url, 60_000);
-  res.nxdnUsers = RadioIdTable.fromCsv(text);
-  return res.nxdnUsers.size;
 }
 
 /** Looks up to [max] of the callsigns the resolver has queued (US callsigns, callook.info). */
