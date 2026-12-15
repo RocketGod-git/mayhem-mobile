@@ -4760,3 +4760,14 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
   .le-views canvas { height: max(200px, 30vh); }
   .le-iq canvas { height: min(80vw, 320px); }
 }
+
+/* The location card: why the open app wants your position, asked only from its button */
+.geo-ask { margin: 0 0 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.geo-ask b { flex: 1 0 100%; letter-spacing: 2px; font-size: 11px; color: var(--accent2); }
+.geo-ask p { flex: 1 1 220px; margin: 0; font-size: 12px; line-height: 1.4; color: var(--ink); }
+.geo-ask .geo-err { flex-basis: 100%; color: var(--danger); }
+.geo-ask .geo-err[hidden] { display: none; }
+.geo-ask .geo-btns { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
+.geo-ask .chip { flex: none; padding: 9px 14px; }
+.geo-ask .chip:focus-visible, .ab-geo:focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
+.ab-pnote.ab-geo { display: block; width: 100%; text-align: left; font: inherit; font-size: 10px; background: none; border: 1px dashed var(--line); border-radius: var(--r); padding: 6px 8px; cursor: pointer; }
