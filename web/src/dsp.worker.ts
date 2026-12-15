@@ -4,7 +4,7 @@
  * IqProcessor (raw IQ + the NFM discriminator tap for the FM-borne packet modes).
  */
 import { CarrierMeter } from './dsp/ppm.js';
-import { fft, hann, loadIqAt, accumulatePower, powerDbFrom } from './fft.js';
+import { fft, hann, loadIq, loadIqAt, accumulatePower, powerDbFrom } from './fft.js';
 import type { Emit, IqProcessor } from './dsp/core.js';
 import { AdsbDecoder } from './dsp/adsb.js';
 import { AisDecoder } from './dsp/ais.js';
@@ -679,8 +679,7 @@ function process(iq: Int8Array): void {
   const skip = Math.max(1, Math.round(rate / 2_400_000));
   if (nSamp >= fftN) { for (let off = 0; off + fftN <= nSamp; off += fftN * skip) { loadIqAt(iq, off, fre, fim, win); fft(fre, fim); accumulatePower(fre, fim, acc); frames++; } }
   else if (frames === 0) {
-    fre.fill(0); fim.fill(0);
-    for (let k = 0; k < nSamp; k++) { fre[k] = iq[2 * k] * win[k]; fim[k] = iq[2 * k + 1] * win[k]; }
+    loadIq(iq, nSamp, fre, fim);
     fft(fre, fim); accumulatePower(fre, fim, acc); frames = 1;
   }
   if (now - lastSpec > SPEC_INTERVAL_MS && frames > 0) {
