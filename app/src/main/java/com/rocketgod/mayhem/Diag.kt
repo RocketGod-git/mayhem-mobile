@@ -72,7 +72,10 @@ object Diag {
             if (synchronized(buf) { buf.size } >= MAX_LINES) " (oldest dropped)" else "",
     )
 
-    fun dump(): String = (header() + "" + synchronized(buf) { buf.toList() }).joinToString("\n")
+    // a crash report reads this, not lines, which can trail the buffer by up to PUBLISH_MS
+    fun snapshot(): List<String> = synchronized(buf) { buf.toList() }
+
+    fun dump(): String = (header() + "" + snapshot()).joinToString("\n")
 
     /** Writes the dump into the cache so it can be handed to the share sheet through the FileProvider. */
     fun writeShareFile(ctx: Context): File {
