@@ -13238,9 +13238,7 @@ function askDeleteCapture(name: string): void {
   el.id = 'cap-del'; el.className = 'modal';
   el.innerHTML = `<div class="modal-card"><h3>Delete capture?</h3><p>${esc(name)} and its .txt sidecar are removed from this browser for good.</p><div class="modal-actions"><button id="cap-keep" class="chip">KEEP</button><button id="cap-delete" class="chip primary">DELETE</button></div></div>`;
   document.body.appendChild(el);
-  const close = () => { el.remove(); document.removeEventListener('keydown', esc1); };
-  const esc1 = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
-  document.addEventListener('keydown', esc1);
+  const close = () => el.remove();
   el.onclick = (e) => { if (e.target === el) close(); };
   $('cap-keep').onclick = close;
   $('cap-delete').onclick = () => { worker?.postMessage({ type: 'capture', cmd: 'remove', name }); close(); };
@@ -13768,16 +13766,26 @@ function scrollHints(): void {
   document.addEventListener('scroll', (e) => { const el = e.target as HTMLElement; if (el instanceof HTMLElement && el.matches(SEL)) update(el); }, true);
   arm();
 }
+// each dialog's own way out; a dialog without one closes the way a tap outside it does
+const MODAL_DISMISS = '#tx-cancel, #bias-cancel, #cap-keep, #fl-plan-cancel, #fl-range-close, #fl-force-close, #fl-keys-close';
 function bindDesktop(): void {
   window.addEventListener('keydown', (e) => {
     // The Firmware tool owns the HackRF while it is open: no shortcut may reach the radio (C would CONNECT).
     if (firmwareOpen()) { if (e.key === 'Escape') void closeFirmware(); return; }
-    if (state.app === 'analyzer' && analyzerUi.onKey(e)) { e.preventDefault(); return; }
-    if (state.app === 'spectrum' && spectrumUi.onKey(e)) { e.preventDefault(); return; }
+    // A dialog, Settings or the RADIO panel over the app keeps every shortcut from the app underneath; Escape closes it.
+    const modal = q<HTMLElement>('body > .modal');
+    if (modal) {
+      if (e.key === 'Escape') { const no = q<HTMLElement>(MODAL_DISMISS, modal); if (no) no.click(); else modal.click(); }
+      return;
+    }
     // Any field you type into keeps its keys: a textarea or select passing a 'c' through would toggle CONNECT and
     // drop the radio mid-session.
     const t = e.target as HTMLElement | null;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+    if (radioPanelOpen() || settingsOpen()) { if (e.key === 'Escape' && !typing) { if (radioPanelOpen()) closeRadioPanel(); else closeSettings(); } return; }
+    if (state.app === 'analyzer' && analyzerUi.onKey(e)) { e.preventDefault(); return; }
+    if (state.app === 'spectrum' && spectrumUi.onKey(e)) { e.preventDefault(); return; }
+    if (typing) return;
     const tunable = !state.app || state.app === 'audio' || state.app === 'capture' || state.app === 'pager' || state.app === 'aprs' || state.app === 'ais' || state.app === 'ert' || state.app === 'lora' || state.app === 'acars' || state.app === 'devices' || state.app === 'analyzer' || state.app === 'liveeye';
     // start typing a number (or F) to key in a frequency; a focused readout digit already took its own keystroke
     if ((tunable || state.app === 'ham') && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.,fF]$/.test(e.key)) {
@@ -13798,7 +13806,7 @@ function bindDesktop(): void {
       case ' ': if (state.app === 'audio') { setScanning(!state.scanning); e.preventDefault(); } break;
       case 'l': case 'L': $('log-toggle').click(); break;
       case 'x': case 'X': toggleMute(); break;
-      case 'Escape': if (radioPanelOpen()) closeRadioPanel(); else if (settingsOpen()) closeSettings(); else if (adsbFull && state.app === 'adsb') setAdsbFull(false); else if (meters.full && state.app === 'ert') setMetersFull(false); else if (fleetUi.full && state.app === 'fleet') setFleetFull(false); else if (loraUi.full && state.app === 'lora') setLoraFull(false); else if (sondeUi.full && state.app === 'sondes') setSondeFull(false); else if (trainsUi.full && state.app === 'trains') setTrainsFull(false); else if (state.app) open(null); break;
+      case 'Escape': if (adsbFull && state.app === 'adsb') setAdsbFull(false); else if (meters.full && state.app === 'ert') setMetersFull(false); else if (fleetUi.full && state.app === 'fleet') setFleetFull(false); else if (loraUi.full && state.app === 'lora') setLoraFull(false); else if (sondeUi.full && state.app === 'sondes') setSondeFull(false); else if (trainsUi.full && state.app === 'trains') setTrainsFull(false); else if (state.app) open(null); break;
     }
   });
   // chip strips, the app strips and lists scroll with a held mouse button (touch already pans natively); a real drag
