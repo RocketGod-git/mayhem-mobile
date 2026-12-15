@@ -1155,16 +1155,17 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 #setview .set-item { display: block; width: 100%; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 #setview .set-item:focus-visible, #setview .set-back:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: -3px; }
 #setview .set-pane > .sset { position: relative; }
-#setview .set-pane > .sset:not(.sel) { display: none; }
+#setview .set-pane > .sset:not(.set-cur) { display: none; }
 #setview .searching .set-pane > .sset:not([hidden]) { display: block; }
 #setview .searching .set-item:not(.link) { display: none; }
 #setview .set-pane .sset-h { cursor: default; }
 #setview .set-pane .sset-h:hover { background: none; }
 #setview .set-pane .sset-h::after { display: none; }
-#setview .set-back { display: none; position: absolute; left: 0; top: 0; z-index: 1; width: 48px; height: 100%; max-height: 52px; padding: 0; border: 0; border-radius: var(--r); background: none; color: var(--accent); cursor: pointer; }
+#setview .set-back { display: none; position: absolute; left: 0; top: 0; z-index: 1; width: 48px; height: 41px; padding: 0; border: 0; border-radius: var(--r); background: none; color: var(--accent); cursor: pointer; }
 #setview .set-back::before { content: ''; position: absolute; left: 20px; top: calc(50% - 5px); width: 9px; height: 9px; border-left: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); }
 #setview .set-back:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-:where(.glass) #setview .set-back { color: var(--ink-hi); }
+/* the height of the section's heading, so the chevron sits on its line */
+:where(.glass) #setview .set-back { color: var(--ink-hi); height: 50px; }
 @media (max-width: 1099.98px) {
   #setview .settings-page:not(.drill):not(.searching) > .set-pane { display: none; }
   #setview .settings-page.drill:not(.searching) > :not(.set-pane) { display: none; }

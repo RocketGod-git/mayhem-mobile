@@ -12370,7 +12370,7 @@ function bindSettings(view: HTMLElement): void {
 /** Settings shows the chosen section: beside the list on a wide screen, in place of it on a phone once opened. */
 function showSetPage(view: HTMLElement): void {
   q('.settings-page', view)?.classList.toggle('drill', setDrill);
-  qa<HTMLElement>('.set-pane > .sset', view).forEach(sec => sec.classList.toggle('sel', sec.id === 'sec-' + setSel));
+  qa<HTMLElement>('.set-pane > .sset', view).forEach(sec => sec.classList.toggle('set-cur', sec.id === 'sec-' + setSel));
   qa<HTMLElement>('.set-item', view).forEach(b => { if (b.dataset.jump === setSel) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
 }
 /** Back from an opened section to the list, its item focused. */
