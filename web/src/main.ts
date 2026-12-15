@@ -621,7 +621,7 @@ function setScanning(on: boolean): void {
     scanIdx = Math.max(0, bookmarks.findIndex(b => b.hz === state.freq));
     scanHopAt = performance.now();
     scanTimer = window.setInterval(() => {
-      if (state.app !== 'audio') { setScanning(false); return; }
+      if (state.app !== 'audio' || bookmarks.length < 2) { setScanning(false); return; }
       const now = performance.now();
       if (state.sqOpen && now - scanHopAt > 250) return;          // busy channel: stay until it goes quiet
       if (now - scanHopAt < 250) return;                          // let the tuner and the floor tracker settle
