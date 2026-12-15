@@ -1474,7 +1474,6 @@ function prowlMove(now: number): void {
 function prowlStart(): void {
   const p = state.prowl;
   p.on = true;
-  try { localStorage.setItem('mayhem.prowl', '1'); } catch { /* ignore */ }
   if (state.squelch === 0) setSquelch(9);
   p.held = null;
   p.movedAt = performance.now();                          // work the span it is already on, do not jump away
@@ -1482,11 +1481,6 @@ function prowlStart(): void {
   refreshProwl();
 }
 function prowlStop(): void {
-  try { localStorage.setItem('mayhem.prowl', '0'); } catch { /* ignore */ }
-  prowlPause();
-}
-/** Stop hunting without deciding you are done with it, so the next visit still starts on its own. */
-function prowlPause(): void {
   const p = state.prowl;
   p.on = false;
   if (prowlTimer) { clearInterval(prowlTimer); prowlTimer = 0; }
@@ -1499,7 +1493,7 @@ function prowlPause(): void {
  * the receiver again until HUNT is pressed.
  */
 function prowlHoldAt(hz: number, mode: Mode = hz > 117e6 && hz < 138e6 ? 'AM' : 'NFM'): void {
-  prowlPause();
+  prowlStop();
   state.prowl.held = hz;
   setMode(mode); tune(hz);
   prowlNote(`holding ${mhz(hz)} · press HUNT to carry on looking`);
