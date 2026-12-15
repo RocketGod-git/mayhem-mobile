@@ -508,7 +508,8 @@ class MainActivity : ComponentActivity() {
         val appCtx = applicationContext
         rxThread = Thread({
             // the USB reads come first: a late one is a lost buffer, whatever the decoders are doing
-            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
+            // kotlin.runCatching in these threads: the bare one is this.runCatching and would hold the Activity until the radio stops
+            kotlin.runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val starts = SdrEngine.streamStarts
             // the thread writes RadioConnection, never this Activity, which a recreation replaces while it runs
             if (rtl) RtlSdr.run(appCtx, d) { s -> RadioConnection.status.value = s } else HackRfOne.run(appCtx, d) { s -> RadioConnection.status.value = s }
@@ -519,7 +520,7 @@ class MainActivity : ComponentActivity() {
             if (back != null && SdrEngine.streamStarts == starts && !RadioChoice.userOff) {
                 val me = Thread.currentThread()
                 Thread({
-                    runCatching { me.join(3000) }
+                    kotlin.runCatching { me.join(3000) }
                     RadioConnection.onActivity { a ->
                         if (a.radioRunning() || RadioChoice.userOff) return@onActivity
                         val again = RadioChoice.attached(a).firstOrNull { it.deviceName == back.deviceName } ?: return@onActivity
@@ -540,7 +541,7 @@ class MainActivity : ComponentActivity() {
         val prev = RadioChoice.running?.takeIf { it != d.deviceName }?.let { n -> RadioChoice.attached(this).firstOrNull { it.deviceName == n } }
         Thread({
             val rx = RadioConnection.rxThread
-            if (HackRfOne.running || RtlSdr.running || rx?.isAlive == true) { HackRfOne.abort(); RtlSdr.abort(); runCatching { rx?.join(3000) } }
+            if (HackRfOne.running || RtlSdr.running || rx?.isAlive == true) { HackRfOne.abort(); RtlSdr.abort(); kotlin.runCatching { rx?.join(3000) } }
             RadioConnection.onActivity { a ->
                 when {
                     HackRfUsb.isMayhemSerial(d) -> if (HackRfUsb.hasPermission(a, d)) Thread({ HackRfUsb.portapackToHackRf(app, d) }, "portapack-switch").start()
