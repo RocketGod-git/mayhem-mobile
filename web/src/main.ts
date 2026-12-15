@@ -2013,7 +2013,7 @@ function emptyState(key: string, title?: string, tips?: string[]): string {
   return `<div class="es"><span class="es-g">${glyph(e[0], 'currentColor', 44)}</span><b>${esc(title ?? e[1])}</b><ul>${(tips ?? e[2]).map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
 }
 const listHtml = (id: string, title: string) => `<div class="panel list" id="list-${id}">${EMPTY[id] ? emptyState(id) : `<div class="empty">${title}</div>`}</div>`;
-const logHtml = (id: string, title: string) => countRowHtml(id, '0 DECODED') + listHtml(id, title);
+const logHtml = (id: string, title: string) => countRowHtml(id, `${orDash(0)} DECODED`) + listHtml(id, title);
 
 /** Where the launcher's app strip was scrolled to, kept across app visits so returning home does not snap it back. */
 const launchScroll = { x: 0, y: 0 };
@@ -4046,7 +4046,7 @@ function drawR433(): void {
   if (c) {
     c.textContent = r.showProtocols
       ? `${r.protocols.length} PROTOCOLS · ALL RUNNING`
-      : `${r.heard.length} DEVICE${r.heard.length === 1 ? '' : 'S'}`;
+      : `${orDash(r.heard.length)} DEVICE${r.heard.length === 1 && state.connected ? '' : 'S'}`;
   }
   drawR433Protocols();
   const el = q('#r433-list');
@@ -4564,7 +4564,7 @@ function refreshWlan(force = false): void {
   if (s) {
     const st = s.stats;
     const zbWhere = st.zbWorker > 0 ? ' on its own core' : st.zbWorker < 0 ? ' inline (its worker did not start)' : '';
-    stats.textContent = `HEARD ${st.wifiFrames} Wi-Fi frames (${st.wifiBad} damaged, ${st.ht} 802.11n, ${st.cck} CCK) · ${st.zbFrames} 802.15.4 · CPU ${st.cpuMs} ms a second for Wi-Fi, ${st.zbCpuMs} for 802.15.4${zbWhere}${st.skipped ? ` · ${st.skipped} bursts skipped` : ''}${st.zbDropped ? ` · ${st.zbDropped} 802.15.4 buffers dropped` : ''}`;
+    stats.textContent = !state.connected ? '' : `HEARD ${st.wifiFrames} Wi-Fi frames (${st.wifiBad} damaged, ${st.ht} 802.11n, ${st.cck} CCK) · ${st.zbFrames} 802.15.4 · CPU ${st.cpuMs} ms a second for Wi-Fi, ${st.zbCpuMs} for 802.15.4${zbWhere}${st.skipped ? ` · ${st.skipped} bursts skipped` : ''}${st.zbDropped ? ` · ${st.zbDropped} 802.15.4 buffers dropped` : ''}`;
   }
   // a notable network or client is announced the first time it is heard this session
   if (s) {
@@ -5203,7 +5203,7 @@ function renderSatcom(view: HTMLElement): void {
       ${egc ? `<div class="row bandstrip">${NCS_CHANNELS.map(([n, hz]) => `<button class="chip" data-schz="${hz}">${n} ${(hz / 1e6).toFixed(3)}</button>`).join('')}</div>`
         : '<div class="caption">TAP A CARRIER · 1545 TO 1555 MHZ</div>'}
       <div id="sc-stats" class="health"></div>
-      ${egc ? `${countRowHtml('satcom', '0 MESSAGES')}<div id="sc-msgs" class="cl-alerts"></div>` : logHtml('satcom', 'listening…')}
+      ${egc ? `${countRowHtml('satcom', `${orDash(0)} MESSAGES`)}<div id="sc-msgs" class="cl-alerts"></div>` : logHtml('satcom', 'listening…')}
       <div class="note about">Inmarsat on L-band, receive only. EGC decodes the broadcasts every Inmarsat-C ship terminal hears on its region's NCS carrier: SafetyNET (NAVAREA and coastal warnings, weather, distress relays, search and rescue) and FleetNET, with the priority and the area each is meant for. Encrypted messages are flagged and not decoded. AERO decodes the ACARS that ground stations send to aircraft on a P-channel; each message also shows in Flight Msgs, marked SATCOM. Needs an L-band patch antenna and an LNA.</div>
     </section>`;
   scope = attach(tunableScope('scope', 80, 70));
@@ -5229,7 +5229,7 @@ function refreshSatcom(): void {
   }
   if (!egc || paused.has('satcom')) return;
   const msgs = s?.messages ?? [];
-  const c = q('#count-satcom'); if (c) c.textContent = `${msgs.length} MESSAGE${msgs.length === 1 ? '' : 'S'}`;
+  const c = q('#count-satcom'); if (c) c.textContent = `${orDash(msgs.length)} MESSAGE${msgs.length === 1 && state.connected ? '' : 'S'}`;
   const el = q('#sc-msgs'); if (el) el.innerHTML = msgs.length ? msgs.map(scMsgHtml).join('') : emptyState('satcom');
   if (msgs.length) setLamp(`${msgs.length} MESSAGE${msgs.length === 1 ? '' : 'S'}`, 'ok');
   else if (s && s.lock > 0.5) setLamp('LOCKED', 'ok');
@@ -6480,7 +6480,7 @@ function refreshMilitary(force = false): void {
     set('ml-hftx', milTxHtml(milUi.snapHf, 'hf', milLabel, 'every HFGCS transmission heard is kept here with its time, frequency and length, a tap on PLAY plays it'));
   }
   if (aleOk) {
-    set('ml-alehead', esc(onHf ? aleHeadText(milUi.snapAle) : 'ALE is read while the span is on HF'));
+    set('ml-alehead', esc(!state.connected ? 'NO RADIO' : onHf ? aleHeadText(milUi.snapAle) : 'ALE is read while the span is on HF'));
     set('ml-ale', aleCallsHtml(milUi.snapAle, 'ALE calls heard anywhere in the HF span show here, who called whom, the frequency and the time'));
   }
   if (uhfOk) {
@@ -7396,7 +7396,7 @@ function renderFleet(view: HTMLElement): void {
       <div id="fl-onair" class="fl-onair" hidden></div>
       ${wide ? '' : `<nav class="fl-jump">${tabs.map(v => `<button data-flview="${v}"><span>${tabName(v)}</span><b></b></button>`).join('')}</nav>`}<div class="ctlrow fl-tabs">${wide ? segHtml(tabs.map(v => `<button data-flview="${v}">${tabName(v)}</button>`)) : ''}${wide ? '' : `<button id="fl-full" class="ib" title="full screen" aria-label="full screen">${fleetUi.full ? EXIT_SVG : FULL_SVG}</button>`}<button id="fl-export" class="ib" title="export the log (CSV) and the tables (JSON)" aria-label="export"><svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zm7-18-5.5 5.5 1.4 1.4L11 5.8V16h2V5.8l3.1 3.1 1.4-1.4L12 2z"/></svg></button>${pauseClearHtml('fleet')}</div>
       <div id="fl-stage" class="mt-stage fl-stage"><div id="fl-detail" class="mt-detail" hidden></div>${wide ? '' : `<div class="fl-sech" data-flsec="map">MAP</div><div class="fl-mapwrap">${mapHtml}</div>`}${wide ? '' : '<div class="fl-sech" data-flsec="tgs">TALKGROUPS</div>'}<div id="fl-tgs" class="fl-tgs"></div>${wide ? '' : '<div class="fl-sech" data-flsec="systems">SYSTEMS</div>'}<div id="fl-cards" class="fl-cards"></div>${wide ? '' : '<div class="fl-sech" data-flsec="calls">CALLS</div>'}<div id="fl-calls" class="fl-calls"></div>${wide ? '' : '<div class="fl-sech" data-flsec="grants">GRANTS</div>'}<div id="fl-grants" class="fl-grants"></div>${wide ? '' : '<div class="fl-sech" data-flsec="freqs">FREQUENCIES</div>'}<div id="fl-freqs" class="fl-freqs"></div></div>
-      <div id="fl-log"><div class="countrow"><span id="count-fleet" class="count">0 DECODED</span></div>${listHtml('fleet', 'watching for control channels…')}</div>
+      <div id="fl-log"><div class="countrow"><span id="count-fleet" class="count">${orDash(0)} DECODED</span></div>${listHtml('fleet', 'watching for control channels…')}</div>
       <div id="fl-recbox" hidden>${wide ? '' : '<div class="fl-sech" data-flsec="rec">RECORDED</div>'}<div id="fl-rec" class="fl-calls fl-rec"></div></div>
       <div class="note about">Trunked radio systems and their calls, receive only, for P25 Phase 1 (C4FM and CQPSK simulcast), P25 Phase 2, DMR, NXDN, TETRA and Motorola Type II (SmartNet, SmartZone). Every carrier in the span is found and the live ones decoded at once, and systems are named by what they send (WACN, system, RFSS, site, NAC; the DMR color code and network; the NXDN system and site; the TETRA network and cell; the CW ID callsign). Grants resolve to MHz through the channel tables on the air, and Phase 2 voice channels are marked TDMA. Each call granted jumps to the top while it is on the air, and its voice channel is followed when it is inside the span, with P25 voice frames and terminators and DMR voice bursts and their link control (talkgroup, unit, emergency, privacy). Encrypted means the call itself says so. Clear calls play through the app\'s own vocoders, and the last calls replay from memory; a receiver that cannot cover the call's channel goes to it and comes back. P25 Phase 2 TDMA calls play too, each timeslot its own call. The channel is descrambled with the system's WACN, system and NAC, and its MAC messages name the talkgroup, the unit and the encryption and end the call. The first call to bring audio is heard until it ends, and a priority talkgroup (then an emergency) takes over; calls fade in and out. ALL hears every system; LOCK stays on one system or site, from its card or a call, and keeps the band scan from moving on. Encryption is shown as the air states it, with the P25 algorithm and key from the encryption sync or the call header, the DMR privacy bit and header, the NXDN cipher type and the TETRA encryption flags; an encrypted call never plays. DMR logical channels are placed on their carriers by matching each grant to the voice that follows it. A call shows where its unit, or a unit in its talkgroup, last reported from, with the distance and direction from you; tap it to see it on the map. Mute, follow and priority are per talkgroup; a tap on a talkgroup tile follows it, so only it is heard, and ALL hears every talkgroup again. DMR unit positions are resolved against your own position (within about 300 km). ALL BANDS steps through the bands until it hears clear voice, then stays on that band and looks at the others only now and then, when nothing clear is playing. Tap bands to scan only those (tap again to drop one); ALL BANDS scans them all. ± RANGES adds your own low-to-high MHz ranges, scanned alongside the bands and pickable the same way, including inside the ham bands AUTO otherwise skips. 1 FREQ pins one frequency to one decoder (P25, P25 Phase 2, DMR, NXDN or TETRA) and holds there instead of scanning, for a channel that will not classify itself; AUTO goes back to the scan. Calls with no talkgroup and no audio fold into one line under the stack, like the encrypted ones. NXDN48 and NXDN96 are read on control, traffic and conventional channels. A Type-C control channel names its system and site, its grants are followed to their traffic channels, and each call's VCALL names the talkgroup or unit and says whether it is ciphered (scramble, DES or AES are encrypted and never play); conventional channels are their own systems by RAN, and Type-D repeaters by their site. A Motorola Type II control channel names its system and its own channel, each grant names the unit and talkgroup and is followed to its voice channel, and that voice is analog FM. NXDN carries no channel plan on the air, so channel numbers become frequencies as they are heard, from the control channel's own number and each grant matched to the voice that follows it. Clear NXDN voice plays through the same AMBE+2 vocoder as DMR, and the 9600 bps full-rate mode through the P25 one. TETRA (EN 300 392-2) is read from the cell's synchronization and broadcast bursts on, giving the network (MCC, MNC), the cell (location area, color code, main carrier) and what it offers, call set-up and transmission grants (group, unit, the carrier and timeslot of the call), releases, registrations and SDS text and status messages. TETRA speech is followed onto its timeslot and carrier and played through the app's own TETRA ACELP decoder, written from EN 300 395-2 and checked against the standard's test sequences. A TETRA call set up end-to-end encrypted is marked encrypted and never plays; a cell that encrypts its air interface (TEA) says so on its card, and its traffic is marked encrypted, not decoded. Tap anything for all it carried.</div>
     </section>`;
@@ -8819,7 +8819,7 @@ function renderHd(view: HTMLElement): void {
       <div class="ctlrow">${segHtml(tabs.map(v => `<button data-hdview="${v}">${v === 'now' ? 'NOW' : v.toUpperCase()}</button>`))}</div>
       <div id="hd-detail" class="mt-detail hd-detail" hidden></div>
       <div id="hd-stage" class="hd-stage">${wide ? '' : `<div id="hd-hero" class="hd-hero"></div>${mapHtml}`}<div id="hd-stations" class="hd-stations"></div><div id="hd-data" class="hd-data"></div></div>
-      <div id="hd-log"><div class="countrow"><span id="count-hd" class="count">0 DECODED</span></div>${listHtml('hd', 'listening for HD Radio…')}</div>
+      <div id="hd-log"><div class="countrow"><span id="count-hd" class="count">${orDash(0)} DECODED</span></div>${listHtml('hd', 'listening for HD Radio…')}</div>
       <div class="note about">HD Radio (NRSC-5) on hybrid FM stations, receive only. Layer 1 is decoded here from the standard: the station's name, ID, location, slogan and message (SIS, majority-voted: its checksum does not verify yet), each program's title, artist and album (PSD), and the data services: album art, station logos, traffic map tiles and weather radar placed on the map, every file shown in DATA. The digital audio of every program is decoded: HD1 plays the station's analog FM until its digital audio is ready, or when it drops out; the other programs are silent until then. The large-object and service-directory formats are derived from our recordings. AUTO first finds the stations across the band, then visits the strong ones from the bottom up and stays on each until it fills in. At the top it looks again.</div>
     </section>`;
   scope = attach(tunableScope('scope', 80, 70));
@@ -9775,7 +9775,7 @@ function renderAtsc(view: HTMLElement): void {
       <div class="ctlrow">${segHtml(tabs.map(v => `<button data-atview="${v}">${v.toUpperCase()}</button>`))}<button id="at-export" class="ib" title="export the log (CSV) and the tables (JSON)" aria-label="export"><svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zm7-18-5.5 5.5 1.4 1.4L11 5.8V16h2V5.8l3.1 3.1 1.4-1.4L12 2z"/></svg></button>${pauseClearHtml('atsc')}</div>
       ${wide ? '<div id="at-detail" class="mt-detail at-dock" hidden></div>' : ''}
       <div id="at-stage" class="mt-stage at-stage">${wide ? '' : '<div id="at-wall" class="at-wall"></div>'}<div id="at-signal" class="at-signal"></div><div id="at-guide" class="at-guide"></div>${wide ? '' : '<div id="at-detail" class="mt-detail" hidden></div>'}</div>
-      <div id="at-log"><div class="countrow"><span id="count-atsc" class="count">0 DECODED</span></div>${listHtml('atsc', 'looking for stations…')}</div>
+      <div id="at-log"><div class="countrow"><span id="count-atsc" class="count">${orDash(0)} DECODED</span></div>${listHtml('atsc', 'looking for stations…')}</div>
       <div class="note about">Over-the-air digital TV (ATSC 1.0), receive only. Stations are found by their pilot, 309 kHz above the bottom of each 6 MHz channel. With a HackRF the whole channel is sampled at 8 MS/s and decoded in bursts through the 8VSB equalizer and trellis decoder, Reed-Solomon, the transport stream and PSIP (the channel list, the program guide, the station clock), with a picture from each subchannel's MPEG-2 video. The CPU decodes what it can and skips the rest. The tables and pictures repeat, so every view still fills in, and the share decoded is shown. AUTO steps through VHF 2–13 and UHF 14–36 and stays on each station until its channels, pictures and guide are in. Everything heard is kept. Tap a subchannel for its guide, its streams and the raw tables.</div>
     </section>`;
   scope = attach(tunableScope('scope', 80, 70));
@@ -11732,7 +11732,7 @@ function renderAdsb(view: HTMLElement): void {
   view.innerHTML = `
     <section class="${visCls('adsb')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
     <section class="controls">
-      ${geoHeadHtml('adsb', `✈ ${state.frames} FRAMES · ${state.aircraft.length} AIRCRAFT`, ['map', 'list', 'journal'])}
+      ${geoHeadHtml('adsb', `✈ ${orDash(state.frames)} FRAMES · ${orDash(state.aircraft.length)} AIRCRAFT`, ['map', 'list', 'journal'])}
       <div id="adsb-banner" class="acbanner" hidden></div>
       <div id="adsb-card" class="accard" hidden></div>
       <div id="adsb-map" class="panel map"></div>
@@ -11753,7 +11753,7 @@ function renderAis(view: HTMLElement): void {
   view.innerHTML = `
     <section class="visual">${readoutHtml()}<div id="scope" class="panel short"></div></section>
     <section class="controls">
-      ${geoHeadHtml('ais', '⚓ 0 PACKETS · 0 VESSELS', ['map', 'list', 'log'])}
+      ${geoHeadHtml('ais', `⚓ ${orDash(0)} PACKETS · ${orDash(0)} VESSELS`, ['map', 'list', 'log'])}
       <div id="ais-card" class="accard" hidden></div>
       <div id="ais-map" class="panel map"></div>
       <div id="ais-list" class="panel list"></div>
@@ -12618,11 +12618,11 @@ const OWN_LAMP = new Set(['btle', 'wlan', 'acars', 'vdl2', 'hfdl', 'ert', 'satco
 /** Apps whose own refresh writes the caption (Repeaters and CB Radio count transmissions, HD Radio shows the song). */
 const OWN_CAPTION = new Set(['hamplus', 'cb', 'airband', 'military', 'gmrs', 'hd']);
 function refreshList(id: string): void {
-  const c = q(`#count-${id}`); if (c) c.textContent = `${counts[id] ?? 0} DECODED`;
+  const c = q(`#count-${id}`); if (c) c.textContent = `${orDash(counts[id] ?? 0)} DECODED`;
   if (id === state.app) {
     const n = counts[id] ?? 0;
-    if (!OWN_LAMP.has(id)) { if (n > 0) setLamp(`${n} DECODED`, 'ok'); else setLamp(state.connected ? 'LISTENING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected); }
-    const r = q('#capr'); if (r && !OWN_CAPTION.has(id)) r.textContent = n > 0 ? `${n} decoded` : 'nothing decoded yet';
+    if (!OWN_LAMP.has(id)) { if (!state.connected) setLamp('NO RADIO'); else if (n > 0) setLamp(`${n} DECODED`, 'ok'); else setLamp('LISTENING', 'amber', true); }
+    const r = q('#capr'); if (r && !OWN_CAPTION.has(id)) r.textContent = n > 0 ? `${orDash(n)} decoded` : 'nothing decoded yet';
   }
   const el = q(`#list-${id}`); if (!el || paused.has(id)) return;
   // a log behind another view (cards, map) is not rebuilt: it is looked at again shortly and drawn once it shows
@@ -12690,7 +12690,7 @@ function logLineHtml(l: string, n: number): string {
 const shipHeading = (v: Vessel) => v.navStatus !== 5 && (v.hdg !== undefined || (v.sog ?? 0) > 0.3) ? v.hdg ?? v.cog : undefined;
 function refreshAis(): void {
   if (state.app !== 'ais') return;
-  const c = q('#ais-count'); if (c) c.textContent = `⚓ ${counts['ais'] ?? 0} PACKETS · ${state.aisTable.length} VESSELS`;
+  const c = q('#ais-count'); if (c) c.textContent = `⚓ ${orDash(counts['ais'] ?? 0)} PACKETS · ${orDash(state.aisTable.length)} VESSELS`;
   qa('[data-aisview]').forEach(b => b.classList.toggle('on', b.dataset.aisview === state.aisView));
   const list = q('#ais-list'), mapEl = q('#ais-map'), logEl = q('#ais-log'); if (!list || !mapEl || !logEl) return;
   list.hidden = state.aisView !== 'list'; mapEl.hidden = state.aisView !== 'map'; logEl.hidden = state.aisView !== 'log';
@@ -12980,7 +12980,7 @@ function acRowFill(row: HTMLElement, a: Aircraft): void {
   row.classList.toggle('nopos', a.lat === undefined);
 }
 function refreshAdsb(): void {
-  const c = q('#adsb-count'); if (c) c.textContent = `✈ ${state.frames} FRAMES · ${state.aircraft.length} AIRCRAFT`;
+  const c = q('#adsb-count'); if (c) c.textContent = `✈ ${orDash(state.frames)} FRAMES · ${orDash(state.aircraft.length)} AIRCRAFT`;
   qa('[data-adsbview]').forEach(b => b.classList.toggle('on', b.dataset.adsbview === state.adsbView));
   const el = q('#adsb-list'), mapEl = q('#adsb-map'), jr = q('#adsb-journal'); if (!el || !mapEl) return;
   el.hidden = !adsbFull && state.adsbView !== 'list'; mapEl.hidden = !adsbFull && state.adsbView !== 'map';

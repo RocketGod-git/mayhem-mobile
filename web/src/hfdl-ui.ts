@@ -3,6 +3,7 @@
  * heard (and how well), and what the stations' squitters say is in use. Every watched frequency shows, heard or not.
  */
 import { hfdlStationName, stationsOn } from './dsp/hfdl/stations.js';
+import { orDash } from './util/live.js';
 
 /** A channel's state from the decoder (dsp/hfdl/decoder.ts HfdlChanStat). */
 export interface HfdlChanState { khz: number; bursts: number; frames: number; bad: number; squitters: number; lastMs: number; snr: number | null; gs: number }
@@ -43,6 +44,6 @@ export function hfdlWatchHtml(rows: HfdlWatchRow[], sq: Map<number, HfdlSquitter
     + (quiet ? `<div class="hf-quiet"><div class="hf-qh">NOT HEARD YET</div>${quiet}</div>` : "");
   const gs = [...sq.entries()].sort((a, b) => b[1].ms - a[1].ms).map(([id, s]) =>
     `<div class="ac-ev"><b>${esc(hfdlStationName(id))}</b><span>${s.khz.length ? `in use ${s.khz.map(mhz).join(', ')}` : 'frequencies in use not known (another system table)'}, heard on ${mhz(s.heardOn)} ${ago(now - s.ms)}</span></div>`).join('');
-  return `<div class="caption">HFDL · WATCHING ${rows.length} · HEARD ${heard}</div><div class="hf-watch">${cards || '<div class="hf-ch"><span>no HFDL frequency inside this span</span></div>'}</div>`
-    + `<div class="caption">STATIONS BY SQUITTER · ${sq.size}</div>${gs || '<div class="ac-ev"><span>no squitter heard yet, each station sends one about every 32 s on every frequency it uses</span></div>'}`;
+  return `<div class="caption">HFDL · WATCHING ${rows.length} · HEARD ${orDash(heard)}</div><div class="hf-watch">${cards || '<div class="hf-ch"><span>no HFDL frequency inside this span</span></div>'}</div>`
+    + `<div class="caption">STATIONS BY SQUITTER · ${orDash(sq.size)}</div>${gs || '<div class="ac-ev"><span>no squitter heard yet, each station sends one about every 32 s on every frequency it uses</span></div>'}`;
 }
