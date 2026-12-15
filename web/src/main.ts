@@ -8456,6 +8456,7 @@ const hdUi = {
     acc: null as Float64Array | null, accN: 0, levels: new Map<number, number>(), found: [] as number[], queue: [] as number[], locked: 0, cur: 0, started: 0,
     /** This pass: the hybrid channels' scores (survey), the stations visited and how loud, and whether any was digital. */
     cands: new Map<number, number>(), visits: [] as number[], loud: null as Map<number, number> | null, digital: false,
+    held: false,
   },
   /** The newest spectrum row on this screen (0..1 of rangeDb), for AUTO's wide look. */
   bins: null as Float32Array | null, binsRange: 0,
@@ -8497,7 +8498,7 @@ function hdOpen(): void {
   hdSetProg(hdUi.prog, true);
   requestGeo();
   if (!dial && !known) hdSetAuto(true);
-  else if (hdUi.auto) hdBandStart();
+  else if (hdUi.auto) hdScanStart();
 }
 /** The speakers this device can play, 0 until audio has started. */
 function hdChannels(): number { return audioCtx?.destination.maxChannelCount ?? 0; }
@@ -8561,7 +8562,7 @@ function hdTune(hz: number, recenter = false, byHand = false): void {
 function hdSetAuto(on: boolean): void {
   const was = hdUi.auto;
   hdUi.auto = on; clearTimeout(hdUi.scanTimer);
-  if (on) { hdBandStart(); hdUi.scanTimer = window.setTimeout(hdScanTick, 500); }
+  if (on) { hdScanStart(); hdUi.scanTimer = window.setTimeout(hdScanTick, 500); }
   else if (was) hdLookEnd();
   refreshHd(true);
 }
@@ -8569,6 +8570,10 @@ function hdSetAuto(on: boolean): void {
 function hdLookRates(): number[] {
   const cap = RX_RATES[Math.min(maxRateIdx(), RX_RATES.length - 1)], widest = radio ? cleanWidest(radio.limits) : RX_RATE;
   return RX_RATES.filter(r => r <= Math.min(cap, widest));
+}
+// With no radio every look ends empty, so AUTO waits for one and starts its pass when it connects.
+function hdScanStart(): void {
+  if (state.connected) { hdUi.scan.held = false; hdBandStart(); } else hdUi.scan.held = true;
 }
 /** AUTO from the bottom of the band: find the stations (wide looks, or windows on a narrow radio), then visit them. */
 function hdBandStart(): void {
@@ -8607,6 +8612,11 @@ function hdVisit(queue: number[], loud: Map<number, number> | null): void {
 /** AUTO: find the stations, then dwell on each, lowest first, long enough to fill it in; at the top, look again. */
 function hdScanTick(): void {
   if (state.app !== 'hd' || !hdUi.auto) return;
+  if (!state.connected || hdUi.scan.held) {
+    hdScanStart(); refreshHd();
+    hdUi.scanTimer = window.setTimeout(hdScanTick, 500);
+    return;
+  }
   const s = hdUi.scan, now = Date.now(), m = hdUi.snap;
   if (s.phase === 'look') {
     const bins = hdUi.bins;
@@ -8838,6 +8848,7 @@ function hdBars(st: StationSnap | null): number {
 
 /** The lock, in words, and how it shows. */
 function hdLock(m: HdSnapMsg | null, now: number): [string, '' | 'ok' | 'amber' | 'red'] {
+  if (!state.connected) return ['NO RADIO', ''];
   if (!hdMine(m)) return ['TUNING', ''];
   const st = m.station, fresh = st.lastFrameMs && now - st.lastFrameMs < 4_000;
   if (fresh) return [st.ber < 0.05 ? 'DIGITAL LOCK' : 'DIGITAL · WEAK', 'ok'];
@@ -8851,7 +8862,7 @@ function hdHead(m: HdSnapMsg | null, now: number): string {
   const call = sis?.callsign && sis.nameVotes[0] >= 3 ? sis.callsign : rec?.call ?? '';
   const [lock, tone] = hdLock(m, now);
   const s = hdUi.scan;
-  const scan = hdUi.auto ? (s.phase === 'rest' ? 'AUTO · NO HD HEARD · LOOKING AGAIN SOON' : s.phase !== 'dwell' ? `AUTO · FINDING STATIONS ${hdMhz(HD_BAND_LO)}–${Math.round(HD_BAND_HI / 1e6)}` : `AUTO · ${s.locked ? 'FILLING IN' : 'CHECKING'} ${Math.max(0, Math.ceil((s.until - now) / 1000))} s · ${s.queue.length} NEXT`) : '';
+  const scan = hdUi.auto && state.connected && !s.held ? (s.phase === 'rest' ? 'AUTO · NO HD HEARD · LOOKING AGAIN SOON' : s.phase !== 'dwell' ? `AUTO · FINDING STATIONS ${hdMhz(HD_BAND_LO)}–${Math.round(HD_BAND_HI / 1e6)}` : `AUTO · ${s.locked ? 'FILLING IN' : 'CHECKING'} ${Math.max(0, Math.ceil((s.until - now) / 1000))} s · ${s.queue.length} NEXT`) : '';
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
   const progs = st ? st.programs.filter(p => p.lastMs).length : rec?.programs.length ?? 0;
   return `<div class="hd-watch"><b>${hdMhz(state.freq)} MHz</b>${call ? `<strong>${esc(call)}</strong>` : ''}<small>${esc(sis?.slogan || rec?.slogan || (st?.frames ? '' : 'no digital data yet'))}</small><em class="${tone}">${lock}</em></div>`
@@ -9138,7 +9149,7 @@ const cellUi = {
   hold: false, wired: false, tuning: false, timer: 0, scanTimer: 0, drawn: 0, pending: 0, restored: false, clearArm: 0, seenAlerts: new Set<string>(), banner: '', alertSel: '', mapSig: '', feedFilter: 'all' as 'all' | 'alerts' | 'changes', openSib: '',
   html: new Map<string, string>(),
   scan: { phase: 'survey' as 'survey' | 'visit' | 'dwell' | 'stay', bandIdx: 0, windows: [] as number[], wi: 0, cands: [] as CarrierGuess[], ci: 0,
-    until: 0, tunedMs: 0, profile: null as Profile | null, stayHz: 0 },
+    until: 0, tunedMs: 0, profile: null as Profile | null, stayHz: 0, held: false },
 };
 const cellRtl = () => !!radio && radio.kind === 'rtlsdr';
 const cellRate = () => cellRtl() ? CELL_RTL_RATE : CELL_HACKRF_RATE;
@@ -9210,6 +9221,9 @@ function cellNextCandidate(): void {
 function cellTick(): void {
   clearTimeout(cellUi.scanTimer);
   if (state.app !== 'cell') return;
+  // with no radio nothing comes in and each window would time out: the sweep waits, and starts over when one connects
+  if (!state.connected) { cellUi.scan.held = true; cellUi.scanTimer = window.setTimeout(cellTick, 300); return; }
+  if (cellUi.scan.held) { cellUi.scan.held = false; if (cellUi.scan.phase !== 'stay') cellSurvey(); }
   const sc = cellUi.scan, s = cellUi.snap, now = Date.now(), here = s && s.centerHz === state.freq && s.rate === state.rate && s.lastBlockMs > sc.tunedMs ? s : null;
   if (sc.phase === 'survey') {
     if (here?.profile && sc.profile) stitch(sc.profile, here.profile.lo, here.profile.step, here.profile.db);
@@ -9319,7 +9333,7 @@ function cellHead(s: CellSnap | null, now: number): string {
   const sc = cellUi.scan, [cap, tone] = cellCapability(), band = cellBandAt(state.freq);
   const cells = s?.cells ?? [], nr = s?.nr ?? [], carriers = new Set(cells.map(c => Math.round(c.hz / 1e5))).size, alerts = s ? groupAlerts(s.alerts).length : 0;
   const sibs = cells.reduce((n, c) => n + c.sibs.length + (c.summary ? 1 : 0), 0);
-  const status = sc.phase === 'stay' ? `STAYING · ${cellMhz(sc.stayHz)} MHz` : sc.phase === 'survey' ? `${cellUi.band === 'AUTO' ? 'AUTO · ' : ''}SWEEP ${Math.min(sc.wi + 1, sc.windows.length)}/${sc.windows.length}`
+  const status = !state.connected ? '' : sc.phase === 'stay' ? `STAYING · ${cellMhz(sc.stayHz)} MHz` : sc.phase === 'survey' ? `${cellUi.band === 'AUTO' ? 'AUTO · ' : ''}SWEEP ${Math.min(sc.wi + 1, sc.windows.length)}/${sc.windows.length}`
     : `${cellUi.band === 'AUTO' ? 'AUTO · ' : ''}CARRIER ${sc.ci + 1}/${sc.cands.length} · ${sc.phase === 'dwell' ? 'READING' : 'LOOKING'} ${Math.max(0, Math.ceil((sc.until - now) / 1000))} s`;
   const here = cells.filter(c => c.hz === state.freq && now - c.lastMs < 10_000), nrHere = nr.filter(c => Math.abs(c.hz - state.freq) < state.rate / 2 && now - c.lastMs < 10_000);
   const tile = (n: number | string, l: string, cls = '') => `<span class="${cls}"><b>${n}</b><small>${l}</small></span>`;
@@ -9573,7 +9587,7 @@ interface AtscDetail { key: string; station: AtscStation; program: number; event
 const atscUi = {
   snap: null as AtscSnap | null, view: 'channels' as AtscView, band: 'AUTO' as AtscBand, sel: '', sigSel: '', detail: null as AtscDetail | null, rawOpen: false,
   stills: new Map<string, AtscStillRec>(), timer: 0, scanTimer: 0, drawn: 0, pending: 0, hold: false, wired: false, restored: false,
-  scan: { list: [] as number[], idx: 0, tunedMs: 0, stayCh: 0 },
+  scan: { list: [] as number[], idx: 0, tunedMs: 0, stayCh: 0, held: false },
 };
 const atscRtl = () => !!radio && radio.kind === 'rtlsdr';
 const atscRate = () => atscRtl() ? (radioCan(2_400_000) ? 2_400_000 : 2_048_000) : ATSC_RATE;
@@ -9617,6 +9631,9 @@ function atscGo(ch: number): void { const sc = atscUi.scan; sc.tunedMs = Date.no
 function atscTick(): void {
   clearTimeout(atscUi.scanTimer);
   if (state.app !== 'atsc') return;
+  // with no radio no pilot is heard and every channel would be passed over: the scan waits for one
+  if (!state.connected) { atscUi.scan.held = true; atscUi.scanTimer = window.setTimeout(atscTick, 300); return; }
+  if (atscUi.scan.held) { atscUi.scan.held = false; if (atscUi.band !== 'HOLD' && atscUi.scan.list.length) atscGo(atscUi.scan.list[atscUi.scan.idx % atscUi.scan.list.length]); }
   const sc = atscUi.scan, s = atscUi.snap, now = Date.now(), e = now - sc.tunedMs;
   if (atscUi.band !== 'HOLD' && sc.list.length) {
     const ch = sc.list[sc.idx % sc.list.length], h = s && s.here && s.here.ch === ch && s.here.since >= sc.tunedMs - 400 ? s.here : null;
@@ -9752,7 +9769,7 @@ function atscPick(key: string): void {
 function atscHead(s: AtscSnap | null): string {
   const [cap, tone] = atscCapability(), sc = atscUi.scan, now = Date.now();
   const ch = s?.ch || (atscUi.band === 'HOLD' ? sc.stayCh : sc.list[sc.idx]) || 0, h = s?.here && s.here.ch === ch ? s.here : null;
-  const status = atscUi.band === 'HOLD' ? `HOLDING CH ${ch}` : `${atscUi.band === 'AUTO' ? 'AUTO' : atscUi.band} · CH ${ch} · ${sc.idx + 1}/${sc.list.length} · ${h && (h.pilotOk || h.sync) ? 'READING' : 'LOOKING'} ${Math.floor((now - sc.tunedMs) / 1000)} s`;
+  const status = !state.connected ? '' : atscUi.band === 'HOLD' ? `HOLDING CH ${ch}` : `${atscUi.band === 'AUTO' ? 'AUTO' : atscUi.band} · CH ${ch} · ${sc.idx + 1}/${sc.list.length} · ${h && (h.pilotOk || h.sync) ? 'READING' : 'LOOKING'} ${Math.floor((now - sc.tunedMs) / 1000)} s`;
   const subs = s ? s.stations.reduce((n, x) => n + x.subs.length, 0) : 0, onAir = s ? s.stations.reduce((n, x) => n + x.subs.filter(y => y.now).length, 0) : 0;
   const pics = s ? s.stations.reduce((n, x) => n + x.subs.filter(y => atscUi.stills.has(y.key)).length, 0) : 0;
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
@@ -9960,7 +9977,8 @@ function refreshAtsc(force = false): void {
   const html = s ? atscDetailHtml(s) : '';
   det.hidden = !html;
   if (html) { const top = det.scrollTop; det.innerHTML = html; det.scrollTop = top; }
-  if (s) {
+  if (!state.connected) setLamp('NO RADIO');
+  else if (s) {
     const h = s.here && s.here.ch === s.ch ? s.here : null;
     if (h && h.pilotOk) setMeter(Math.min(1, h.pilotDb / 40), `PILOT +${h.pilotDb.toFixed(0)} dB${Number.isFinite(h.snrDb) ? ` · SNR ${h.snrDb.toFixed(1)} dB` : ''}`);
     else setMeter(0, `CH ${s.ch || '-'} · NO PILOT`);
@@ -10926,7 +10944,8 @@ function refreshLora(force = false): void {
     + (watched.length ? `<button class="lr-watch" data-lrwatch title="every channel being listened to">WATCHING ${watched.length}</button>` : '');
   scope?.setSignals(loraScopeLabels());
   loraSettingsLive();
-  if (all.length > 0) setLamp(`${all.length} NODE${all.length === 1 ? '' : 'S'}`, 'ok');
+  if (state.connected && all.length > 0) setLamp(`${all.length} NODE${all.length === 1 ? '' : 'S'}`, 'ok');
+  else setLamp(state.connected ? 'LISTENING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected);
 }
 
 // ---- Sondes: weather radiosondes, every type, the whole band
