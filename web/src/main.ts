@@ -2678,11 +2678,18 @@ function satStrip(): string {
   return segHtml([['track', 'TRACK'], ['packet', 'PACKET'], ['orbcomm', 'ORBCOMM']].map(([k, l]) => `<button class="${v === k ? 'on' : ''}" data-satview="${k}">${l}</button>`), 'sattabs');
 }
 
+const HAM_FALLBACK_HZ = 146_520_000;
+let hamParked: { freq: number; mode: HamMode; rev: boolean } | null = null;
 function hamOpen(): void {
   const h = state.ham;
   if (h.tab === 'sat') h.tab = 'rx';                   // satellites left HAM and became their own app
   // a dongle starts at 24 MHz: a channel it cannot reach (FT8 at 14.074, say) opens on the 2 m calling frequency
-  if (radio && !canTune(radio.limits, h.freq)) { h.freq = 146_520_000; h.rev = false; if (h.mode !== 'NFM') hamSetMode('NFM'); }
+  if (radio && !canTune(radio.limits, h.freq)) { hamParked ??= { freq: h.freq, mode: h.mode, rev: h.rev }; h.freq = HAM_FALLBACK_HZ; h.rev = false; if (h.mode !== 'NFM') hamSetMode('NFM'); }
+  else if (hamParked && radio && canTune(radio.limits, hamParked.freq)) {
+    // a radio that reaches the parked channel gets it back, unless the dial was moved off the fallback meanwhile
+    if (h.freq === HAM_FALLBACK_HZ && h.mode === 'NFM') { h.freq = hamParked.freq; h.rev = hamParked.rev; if (hamParked.mode !== h.mode) hamSetMode(hamParked.mode); }
+    hamParked = null;
+  }
   if (h.tab === 'monitor') { monitorOpen(); return; }
   if (h.tab === 'digi' && h.digi.mode === 'ft8' && h.mode !== 'USB') hamSetMode('USB');
   if (h.tab === 'digi' && (h.digi.mode === 'dmr' || h.digi.mode === 'p25') && h.mode !== 'NFM') hamSetMode('NFM');
