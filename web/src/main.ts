@@ -8573,7 +8573,11 @@ function hdLookRates(): number[] {
 }
 // With no radio every look ends empty, so AUTO waits for one and starts its pass when it connects.
 function hdScanStart(): void {
-  if (state.connected) { hdUi.scan.held = false; hdBandStart(); } else hdUi.scan.held = true;
+  const s = hdUi.scan;
+  if (state.connected) { s.held = false; hdBandStart(); return; }
+  // a wide look cut off by the radio dropping would leave the span wide and the decoder resting
+  if (!s.held && s.phase === 'look') hdLookEnd();
+  s.held = true;
 }
 /** AUTO from the bottom of the band: find the stations (wide looks, or windows on a narrow radio), then visit them. */
 function hdBandStart(): void {
