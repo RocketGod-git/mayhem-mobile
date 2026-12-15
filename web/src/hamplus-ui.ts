@@ -156,7 +156,7 @@ export function hpListenHtml(hold: string, mode: 'mix' | 'newest'): string {
 }
 
 /** The live bar: a replay (with STOP), else a short note (a tap with nothing to replay), else what is heard right now, else LISTENING. Always one height. */
-export function hpLiveHtml(s: HpSnap | null, now: number, audioOn: boolean, hold: string, note = '', nm: HpNamer = HAM_NAMER, res: HamIdResolver | null = null): { cls: string; html: string; col: string } {
+export function hpLiveHtml(s: HpSnap | null, now: number, audioOn: boolean, hold: string, note = '', nm: HpNamer = HAM_NAMER, res: HamIdResolver | null = null, connected = true): { cls: string; html: string; col: string } {
   const rp = s?.replay;
   if (note && !rp?.active) return { cls: 'on note', col: 'var(--accent2)', html: `<div class="hp-lb1"><span class="fl-np-l">REPLAY</span><b>${esc(note)}</b></div><div class="hp-lb2"><span class="hp-lbt">a transmission can be replayed as soon as it ends</span></div>` };
   if (rp?.active) {
@@ -169,6 +169,7 @@ export function hpLiveHtml(s: HpSnap | null, now: number, audioOn: boolean, hold
   if (!r) {
     const fl = hpFloodText(s?.flood ?? null);
     if (fl) return { cls: 'on note', col: 'var(--accent2)', html: `<div class="hp-lb1"><span class="fl-np-l">WIDEBAND</span><b>${esc(fl.head)}</b></div><div class="hp-lb2"><span class="hp-lbt">${esc(fl.sub)}</span></div>` };
+    if (!connected) return { cls: '', col: 'var(--line)', html: `<div class="hp-lb1"><span class="fl-np-l">NO RADIO</span></div><div class="hp-lb2"><span class="hp-lbt">${!audioOn ? 'audio is off · every channel is still recorded' : ''}</span></div>` };
     return { cls: '', col: 'var(--line)', html: `<div class="hp-lb1"><span class="fl-np-l">LISTENING</span></div><div class="hp-lb2"><span class="hp-lbt">${!audioOn ? 'audio is off · every channel is still recorded' : hold ? `waiting for ${nm.waiting(hold)} to key up` : 'nothing on the air · every channel is heard the moment it keys up'}</span></div>` };
   }
   const t = s!.tiles.find(x => x.hz === r.hz);

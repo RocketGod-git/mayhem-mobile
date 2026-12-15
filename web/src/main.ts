@@ -2861,7 +2861,7 @@ function refreshHamCard(): void {
   const h = state.ham, dbm = hamDbm(), s9 = h.freq >= 30e6 ? -93 : -73;
   if (state.app === 'ham') setFace(h.mode, ((segmentOf(h.freq) || 'outside the amateur bands') + (h.rev ? ' · reverse' : '')).toUpperCase());
   if (!q('#lscale span')?.textContent?.startsWith('S1')) setMeter(0, '', null, HAM_SCALE);
-  setMeter(Math.min(1, Math.max(0, (dbm - (s9 - 54)) / 114)), `${sUnits(dbm, h.freq)} · ${dbm.toFixed(0)} dBm`);
+  setMeter(state.connected ? Math.min(1, Math.max(0, (dbm - (s9 - 54)) / 114)) : 0, state.connected ? `${sUnits(dbm, h.freq)} · ${dbm.toFixed(0)} dBm` : 'SIGNAL —');
   const tone = q('#ham-tone'), r = q('#capr'); if (r && tone) r.textContent = tone.textContent ?? '';
   if (!state.connected) setLamp('NO RADIO');
   else if (h.mode === 'NFM' && hamSql() > 0 && !h.open) setLamp('SQUELCHED');
@@ -2870,6 +2870,13 @@ function refreshHamCard(): void {
 }
 function refreshHamMeter(): void {
   const h = state.ham, bar = q('#sbar'), val = q('#sval'), tone = q('#ham-tone');
+  if (!state.connected) {
+    if (bar) { bar.style.width = '0%'; bar.classList.remove('hot'); }
+    if (val) val.textContent = '—';
+    if (tone) { tone.textContent = '—'; tone.classList.remove('open'); }
+    refreshHamCard();
+    return;
+  }
   if (bar) { const dbm = hamDbm(); const s9 = h.freq >= 30e6 ? -93 : -73; const frac = Math.min(1, Math.max(0, (dbm - (s9 - 54)) / 114)); bar.style.width = `${(frac * 100).toFixed(1)}%`; bar.classList.toggle('hot', dbm > s9 + 30); }
   if (val) val.textContent = `${sUnits(hamDbm(), h.freq)} · ${hamDbm().toFixed(0)} dBm est · +${(h.db - h.floor).toFixed(0)} dB · audio ${Math.round(h.audioPeak * 100)}%`;
   if (tone) {
@@ -5600,6 +5607,8 @@ function hpSetSpan(r: number): void {
 /** AUTO every half second: each transmission scores its seconds (and two for the transmission), as Dispatch scores calls. */
 function hpTick(now: number): void {
   if (now - hpUi.savedAt > 15_000) { hpUi.savedAt = now; hpSend({ cmd: 'save' }); }
+  // with no radio nothing is heard and each window's turn would run out: AUTO's clocks stand still until one connects
+  if (!state.connected) { if (hpAuto) { hpAuto.pause({ now, calls: [], playing: '', controlLive: false, systems: 0 }); hpUi.until = hpAuto.mode === 'hold' ? now + 8_000 : hpAuto.until; } return; }
   const s = hpUi.snap; if (!s || !hpAuto) return;
   const playing = s.rows.find(r => r.live && s.playing.includes(String(r.hz))) ?? s.rows.find(r => r.live);
   const view = { now, calls: s.rows.map(r => ({ key: String(r.id), onAir: r.live, encrypted: false, tg: 1, audioMs: Math.max(0, (r.live ? s.now : r.endMs) - r.startMs) })), playing: playing ? String(playing.id) : '', controlLive: false, systems: s.tiles.length };
@@ -5611,7 +5620,7 @@ function hpTick(now: number): void {
   if (to !== null && to !== hpUi.idx && hpUi.windows[to]) hpTuneWindow(to);
   if (now - hpAutoSaved > 10_000) { hpAutoSaved = now; try { localStorage.setItem('mm.hamplus.auto2', JSON.stringify({ sig: hpAutoSig, saved: hpAuto.save(now) })); } catch { /* storage full or blocked */ } }
 }
-const hpScanLine = (now: number) => hpScanText(hpUi.windows.length, hpUi.band === 'AUTO', hpUi.autoMode, hpUi.idx, Math.max(0, Math.ceil((hpUi.until - now) / 1000)), hpScan.phase, hpScan.hz, Math.max(0, Math.ceil((hpScan.until - now) / 1000)));
+const hpScanLine = (now: number) => !state.connected ? 'NO RADIO' : hpScanText(hpUi.windows.length, hpUi.band === 'AUTO', hpUi.autoMode, hpUi.idx, Math.max(0, Math.ceil((hpUi.until - now) / 1000)), hpScan.phase, hpScan.hz, Math.max(0, Math.ceil((hpScan.until - now) / 1000)));
 /** SCAN ON: off the busy window at once; it waits a while before AUTO comes back, unless a followed or priority channel is in it. */
 function hpSkip(): void {
   if (!hpAuto) return;
@@ -5750,7 +5759,7 @@ function refreshHamPlus(force = false): void {
   const set = (id: string, html: string) => { const el = q<HTMLElement>(`#${id}`); if (el && el.innerHTML !== html) { const top = el.scrollTop; el.innerHTML = html; el.scrollTop = top; } };
   set('hp-head', hpHeadHtml(s, hpScanLine(now)));
   set('hp-listen', hpListenHtml(hpUi.prefs.hold, hpUi.mode));
-  const lb = hpLiveHtml(s, now, hpUi.audioOn, hpUi.prefs.hold, now < hpUi.noteUntil ? hpUi.note : '', undefined, hpRes), live = q<HTMLElement>('#hp-live');
+  const lb = hpLiveHtml(s, now, hpUi.audioOn, hpUi.prefs.hold, now < hpUi.noteUntil ? hpUi.note : '', undefined, hpRes, state.connected), live = q<HTMLElement>('#hp-live');
   if (live) { live.className = `fl-now hp-live ${lb.cls}`; live.style.setProperty('--sys', lb.col); if (live.innerHTML !== lb.html) live.innerHTML = lb.html; }
   const aud = q<HTMLButtonElement>('#hp-aud'); if (aud) { aud.textContent = hpUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', hpUi.audioOn); }
   const vv = q('#hp-volv'); if (vv) vv.textContent = `${Math.round(hpUi.gain * 100)}%`;
@@ -5920,7 +5929,7 @@ function refreshCb(force = false): void {
   const set = (id: string, html: string) => { const el = q<HTMLElement>(`#${id}`); if (el && el.innerHTML !== html) { const top = el.scrollTop; el.innerHTML = html; el.scrollTop = top; } };
   set('cb-head', cbHeadHtml(s));
   set('cb-listen', cbListenHtml(cbUi.prefs.hold, cbUi.mode));
-  const lb = hpLiveHtml(s, now, cbUi.audioOn, cbUi.prefs.hold, now < cbUi.noteUntil ? cbUi.note : '', CB_NAMER), live = q<HTMLElement>('#cb-live');
+  const lb = hpLiveHtml(s, now, cbUi.audioOn, cbUi.prefs.hold, now < cbUi.noteUntil ? cbUi.note : '', CB_NAMER, null, state.connected), live = q<HTMLElement>('#cb-live');
   if (live) { live.className = `fl-now hp-live ${lb.cls}`; live.style.setProperty('--sys', lb.col); if (live.innerHTML !== lb.html) live.innerHTML = lb.html; }
   const aud = q<HTMLButtonElement>('#cb-aud'); if (aud) { aud.textContent = cbUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', cbUi.audioOn); }
   const vv = q('#cb-volv'); if (vv) vv.textContent = `${Math.round(cbUi.gain * 100)}%`;
@@ -6227,7 +6236,7 @@ function refreshAirband(force = false): void {
   set('ab-head', airHeadHtml(s, scan, rows.length, uhf));
   { const el = q<HTMLElement>('#ab-scan'), sc = airUi.uhfScan, show = uhf && scan && !!sc;
     if (el) { el.hidden = !show; if (show && sc) { const half = milWindowStep(airUi.uhfRate) / 2, c = s && s.rate ? s.centerHz : airUi.uhfWins[sc.idx] ?? 0, t = Date.now(); set('ab-scan', milScanHtml(sc.idx, sc.n, sc.left(t), sc.paused, c - half, c + half - 25_000, sc.hold > t)); } } }
-  const lb = hpLiveHtml(s, now, airUi.audioOn, airUi.solo, '', AIR_NAMER), live = q<HTMLElement>('#ab-live');
+  const lb = hpLiveHtml(s, now, airUi.audioOn, airUi.solo, '', AIR_NAMER, null, state.connected), live = q<HTMLElement>('#ab-live');
   if (live) { live.className = `fl-now hp-live ${lb.cls}`; live.style.setProperty('--sys', lb.col); if (live.innerHTML !== lb.html) live.innerHTML = lb.html; }
   const aud = q<HTMLButtonElement>('#ab-aud'); if (aud) { aud.textContent = airUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', airUi.audioOn); }
   const vv = q('#ab-volv'); if (vv) vv.textContent = `${Math.round(airUi.gain * 100)}%`;
@@ -6438,7 +6447,7 @@ function refreshMilitary(force = false): void {
   set('ml-watch', milWatchHtml({ kind: milUi.cur, lo: c - wh, hi: c + wh, next: milNextName(), left: Math.max(0, Math.ceil((milUi.until - now) / 1000)), held: milUi.hold > now, paused: milUi.paused }));
   // the live bar: what is on the air in the band the radio is on
   const live = milUi.cur === 'uhf' ? milUi.snapUhf : milUi.snapHf;
-  const lb = hpLiveHtml(live, now, milUi.audioOn, '', milUi.note && now - milUi.noteAt < 4_000 ? milUi.note : '', MIL_NAMER), lv = q<HTMLElement>('#ml-live');
+  const lb = hpLiveHtml(live, now, milUi.audioOn, '', milUi.note && now - milUi.noteAt < 4_000 ? milUi.note : '', MIL_NAMER, null, state.connected), lv = q<HTMLElement>('#ml-live');
   if (lv) { lv.className = `fl-now hp-live ${lb.cls}`; lv.style.setProperty('--sys', lb.col); if (lv.innerHTML !== lb.html) lv.innerHTML = lb.html; }
   const aud = q<HTMLButtonElement>('#ml-aud'); if (aud) { aud.textContent = milUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', milUi.audioOn); }
   const vv = q('#ml-volv'); if (vv) vv.textContent = `${Math.round(milUi.gain * 100)}%`;
@@ -6623,7 +6632,7 @@ function refreshGmrs(force = false): void {
   const set = (id: string, html: string) => { const el = q<HTMLElement>(`#${id}`); if (el && el.innerHTML !== html) { const top = el.scrollTop; el.innerHTML = html; el.scrollTop = top; } };
   set('gm-head', gmrsHeadHtml(s, band));
   set('gm-listen', gmrsListenHtml(gmrsUi.prefs.hold, gmrsUi.mode));
-  const lb = hpLiveHtml(s, now, gmrsUi.audioOn, gmrsUi.prefs.hold, now < gmrsUi.noteUntil ? gmrsUi.note : '', GMRS_NAMER), live = q<HTMLElement>('#gm-live');
+  const lb = hpLiveHtml(s, now, gmrsUi.audioOn, gmrsUi.prefs.hold, now < gmrsUi.noteUntil ? gmrsUi.note : '', GMRS_NAMER, null, state.connected), live = q<HTMLElement>('#gm-live');
   if (live) { live.className = `fl-now hp-live ${lb.cls}`; live.style.setProperty('--sys', lb.col); if (live.innerHTML !== lb.html) live.innerHTML = lb.html; }
   const aud = q<HTMLButtonElement>('#gm-aud'); if (aud) { aud.textContent = gmrsUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', gmrsUi.audioOn); }
   const vv = q('#gm-volv'); if (vv) vv.textContent = `${Math.round(gmrsUi.gain * 100)}%`;
@@ -7206,7 +7215,7 @@ function fleetOpen(): void {
 }
 /** Six seconds a window; a window where a control channel decodes keeps the radio for 25. */
 /** AUTO's choice of window, scored by the clear voice heard on each (dsp/fleet/auto.ts). */
-let fleetAuto: FleetAuto | null = null, fleetAutoSig = '', fleetAutoSaved = 0;
+let fleetAuto: FleetAuto | null = null, fleetAutoSig = '', fleetAutoSaved = 0, fleetHeldMs = 0;
 /** The band scores are kept on the device with the systems, for the same set of windows (band choice and span). */
 const fleetWindowSig = () => `${fleetUi.band}|${fleetUi.windows.map(w => w.hz).join(',')}`;
 function fleetAutoLoad(sig: string): AutoSaved | null {
@@ -7231,6 +7240,16 @@ function fleetDwell(): void {
   const check = () => {
     if (state.app !== 'fleet') return;
     const s = fleetUi.snap, now = Date.now();
+    // with no radio nothing is heard and each window's turn would run out: the scan's clocks stand still until one connects
+    if (!state.connected) {
+      const dt = fleetHeldMs ? now - fleetHeldMs : 0; fleetHeldMs = now;
+      if (fleetUi.visit) fleetUi.visit.until += dt;
+      fleetUi.dwellEnd += dt;
+      fleetAuto?.pause({ now, calls: s?.calls ?? [], playing: '', controlLive: false, systems: 0 });
+      fleetUi.scanTimer = window.setTimeout(check, 500);
+      return;
+    }
+    fleetHeldMs = 0;
     if (fleetUi.following) { fleetUi.dwellEnd = Math.max(fleetUi.dwellEnd, now + 6_000); fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     // manual control holds the receiver until the listener releases it: a pinned frequency (ONE FREQ) or a hand pause
     // (the ‹ ❚❚ › control, or a frequency keyed or nudged in). It never leaves for a position look or the band scan.
@@ -7506,7 +7525,7 @@ const flPill = (text: string, tone: '' | 'ok' | 'red' | 'acc' = '') => `<span cl
 function fleetHead(s: FleetSnap | null, now: number): string {
   const sites = s ? s.systems.reduce((n, x) => n + x.sites.length, 0) : 0, units = s?.units.length ?? 0, live = s ? s.carriers.filter(c => c.hz > s.spanLo && c.hz < s.spanHi && now - c.lastMs < 4_000) : [];
   const w = fleetUi.windows[fleetUi.idx], c = s?.centerHz ?? w?.hz ?? 0, band = fleetBandAt(fleetBandList(), c, w?.band);
-  const scan = fleetUi.force ? `ONE FREQ · ${fleetForceLabel(fleetUi.force.proto)}` : fleetUi.visit ? `CHECKING POSITIONS · BACK IN ${Math.max(0, Math.ceil((fleetUi.visit.until - now) / 1000))} s` : fleetUi.lock ? 'LOCKED' : fleetUi.windows.length > 1 && fleetUi.paused ? `PAUSED · ${fleetUi.idx + 1}/${fleetUi.windows.length}` : fleetUi.windows.length > 1 ? (fleetAuto?.mode === 'hold' ? `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · HOLDING WHERE THE VOICE IS` : fleetAuto?.mode === 'survey' ? `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · FIRST PASS · ${fleetUi.idx + 1}/${fleetUi.windows.length} · NEXT ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : fleetAuto?.mode === 'look' ? `LOOKING AROUND · BACK IN ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · ${fleetUi.idx + 1}/${fleetUi.windows.length} · ${fleetUi.found ? 'STAYING' : 'NEXT'} ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s`) : 'HOLDING';
+  const scan = !state.connected ? 'NO RADIO' : fleetUi.force ? `ONE FREQ · ${fleetForceLabel(fleetUi.force.proto)}` : fleetUi.visit ? `CHECKING POSITIONS · BACK IN ${Math.max(0, Math.ceil((fleetUi.visit.until - now) / 1000))} s` : fleetUi.lock ? 'LOCKED' : fleetUi.windows.length > 1 && fleetUi.paused ? `PAUSED · ${fleetUi.idx + 1}/${fleetUi.windows.length}` : fleetUi.windows.length > 1 ? (fleetAuto?.mode === 'hold' ? `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · HOLDING WHERE THE VOICE IS` : fleetAuto?.mode === 'survey' ? `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · FIRST PASS · ${fleetUi.idx + 1}/${fleetUi.windows.length} · NEXT ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : fleetAuto?.mode === 'look' ? `LOOKING AROUND · BACK IN ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · ${fleetUi.idx + 1}/${fleetUi.windows.length} · ${fleetUi.found ? 'STAYING' : 'NEXT'} ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s`) : 'HOLDING';
   const span = s ? `${fleetMhz(s.spanLo, 3)}–${fleetMhz(s.spanHi, 3)} MHz` : '';
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
   const onAir = s?.calls.filter(c => c.onAir && c.kind === 'call' && !c.outside).length ?? 0;
@@ -8369,7 +8388,7 @@ function dispatchNowBar(el: HTMLElement, s: FleetSnap | null, now: number): void
   el.hidden = false;
   el.classList.toggle('on', !!c); el.classList.toggle('emerg', !!c?.emergency);
   if (!c) {
-    const what = !fleetUi.audioOn ? 'audio is off · the calls show below' : dispatchSilentText(s) || `nothing clear on the air · ${listenText(fleetUi.prefs.hold, fleetUi.lock)}`;
+    const what = !fleetUi.audioOn ? 'audio is off · the calls show below' : !state.connected ? '' : dispatchSilentText(s) || `nothing clear on the air · ${listenText(fleetUi.prefs.hold, fleetUi.lock)}`;
     const nt = now < fleetUi.note.until ? fleetUi.note : null;
     el.innerHTML = `<div class="fl-np-r1"><span class="fl-np-l">${esc(nt ? nt.label : state.connected ? 'LISTENING' : 'NO RADIO')}</span></div><div class="fl-np-r2"><span class="fl-np-t">${esc(nt ? nt.text : what)}</span></div>`;
     return;
@@ -9337,7 +9356,7 @@ function cellHead(s: CellSnap | null, now: number): string {
   const sc = cellUi.scan, [cap, tone] = cellCapability(), band = cellBandAt(state.freq);
   const cells = s?.cells ?? [], nr = s?.nr ?? [], carriers = new Set(cells.map(c => Math.round(c.hz / 1e5))).size, alerts = s ? groupAlerts(s.alerts).length : 0;
   const sibs = cells.reduce((n, c) => n + c.sibs.length + (c.summary ? 1 : 0), 0);
-  const status = !state.connected ? '' : sc.phase === 'stay' ? `STAYING · ${cellMhz(sc.stayHz)} MHz` : sc.phase === 'survey' ? `${cellUi.band === 'AUTO' ? 'AUTO · ' : ''}SWEEP ${Math.min(sc.wi + 1, sc.windows.length)}/${sc.windows.length}`
+  const status = !state.connected ? 'NO RADIO' : sc.phase === 'stay' ? `STAYING · ${cellMhz(sc.stayHz)} MHz` : sc.phase === 'survey' ? `${cellUi.band === 'AUTO' ? 'AUTO · ' : ''}SWEEP ${Math.min(sc.wi + 1, sc.windows.length)}/${sc.windows.length}`
     : `${cellUi.band === 'AUTO' ? 'AUTO · ' : ''}CARRIER ${sc.ci + 1}/${sc.cands.length} · ${sc.phase === 'dwell' ? 'READING' : 'LOOKING'} ${Math.max(0, Math.ceil((sc.until - now) / 1000))} s`;
   const here = cells.filter(c => c.hz === state.freq && now - c.lastMs < 10_000), nrHere = nr.filter(c => Math.abs(c.hz - state.freq) < state.rate / 2 && now - c.lastMs < 10_000);
   const tile = (n: number | string, l: string, cls = '') => `<span class="${cls}"><b>${n}</b><small>${l}</small></span>`;
@@ -9773,7 +9792,7 @@ function atscPick(key: string): void {
 function atscHead(s: AtscSnap | null): string {
   const [cap, tone] = atscCapability(), sc = atscUi.scan, now = Date.now();
   const ch = s?.ch || (atscUi.band === 'HOLD' ? sc.stayCh : sc.list[sc.idx]) || 0, h = s?.here && s.here.ch === ch ? s.here : null;
-  const status = !state.connected ? '' : atscUi.band === 'HOLD' ? `HOLDING CH ${ch}` : `${atscUi.band === 'AUTO' ? 'AUTO' : atscUi.band} · CH ${ch} · ${sc.idx + 1}/${sc.list.length} · ${h && (h.pilotOk || h.sync) ? 'READING' : 'LOOKING'} ${Math.floor((now - sc.tunedMs) / 1000)} s`;
+  const status = !state.connected ? 'NO RADIO' : atscUi.band === 'HOLD' ? `HOLDING CH ${ch}` : `${atscUi.band === 'AUTO' ? 'AUTO' : atscUi.band} · CH ${ch} · ${sc.idx + 1}/${sc.list.length} · ${h && (h.pilotOk || h.sync) ? 'READING' : 'LOOKING'} ${Math.floor((now - sc.tunedMs) / 1000)} s`;
   const subs = s ? s.stations.reduce((n, x) => n + x.subs.length, 0) : 0, onAir = s ? s.stations.reduce((n, x) => n + x.subs.filter(y => y.now).length, 0) : 0;
   const pics = s ? s.stations.reduce((n, x) => n + x.subs.filter(y => atscUi.stills.has(y.key)).length, 0) : 0;
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
