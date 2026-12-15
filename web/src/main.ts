@@ -1,6 +1,6 @@
 /** Mayhem Mobile — web. Launcher, screens, WebUSB radio, DSP worker, audio, skins. */
 import { openKeypad, FREQ_UNITS, freqAuto } from './keypad.js';
-import { BB_FILTER_BW, HackRf, HACKRF_FILTERS, isHackRf, isMayhemSerial, MAYHEM_SERIAL_FILTER } from './hackrf.js';
+import { bbFor, HackRf, HACKRF_FILTERS, isHackRf, isMayhemSerial, MAYHEM_SERIAL_FILTER } from './hackrf.js';
 import { RTL_MAX_GAIN_DB, RTLSDR_FILTERS, RTLSDR_READY, RtlSdr, isRtlSdr } from './rtlsdr.js';
 import { appHidden, txAppsHidden } from './app-visibility.js';
 import { APP_NEEDS, RATE_CHOICES, blockedBecause, canSample, canTune, cleanWidest, nearestRate, whyNot, type Radio } from './radio.js';
@@ -14162,8 +14162,7 @@ async function drawRadioList(): Promise<void> {
   box.onclick = async e => {
     const t = e.target as HTMLElement;
     const use = t.closest<HTMLElement>('[data-rpuse]'), fg = t.closest<HTMLElement>('[data-rpforget]');
-    if (t.closest('[data-rpoff]')) disconnectRadio();
-    else if (use) await useRadio(ds[Number(use.dataset.rpuse)]);
+    if (use) await useRadio(ds[Number(use.dataset.rpuse)]);
     else if (fg) {
       const d = ds[Number(fg.dataset.rpforget)];
       if (d === radioDev) { radioUserOff = true; await radioRelease(); }
@@ -14252,13 +14251,7 @@ function tunerGainText(): string {
   return `${rtlRadio()?.tunerAgc ? 'tuner AGC' : `${rtlGainDb()} dB`} · 0–${RTL_MAX_GAIN_DB}`;
 }
 function bbDesc(h: HackRf): string {
-  return h.bbFilterHz ? 'Set by hand' : `AUTO follows the sample rate: ${mhzTxt(bbAuto(state.rate))} now`;
-}
-/** The filter libhackrf picks for a rate: the widest one under it. */
-function bbAuto(rate: number): number {
-  let chosen = BB_FILTER_BW[0];
-  for (const bw of BB_FILTER_BW) { if (bw < rate) chosen = bw; else break; }
-  return chosen;
+  return h.bbFilterHz ? 'Set by hand' : `AUTO follows the sample rate: ${mhzTxt(bbFor({ ...h.snapshot(), bbHz: 0, rateHz: state.rate }))} now`;
 }
 function bindRadioPanel(view: HTMLElement): void {
   const el = <T extends HTMLElement>(id: string) => q<T>('#' + id, view);
