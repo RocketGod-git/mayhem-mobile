@@ -78,6 +78,23 @@ test('a file from another logger that counts bytes is read whole', () => {
   assert.equal(r.qth, 'São Paulo');
 });
 
+test('a file that counts UTF-16 chars (older exports, the Android app) is read whole', () => {
+  const old = '<EOH>\n<CALL:5>DL1AB<QSO_DATE:8>20260101<TIME_ON:6>010203<NAME:6>Müller<QTH:7>München<COMMENT:9>73 tnx 😀<EOR>\n'
+    + '<CALL:5>DL2CD <NAME:5>Müü x <QTH:4>Köln\n<EOR>\n';
+  const [a, b] = fromAdif(old);
+  assert.equal(a.name, 'Müller');
+  assert.equal(a.qth, 'München');
+  assert.equal(a.notes, '73 tnx 😀');
+  assert.equal(b.name, 'Müü x', 'a byte slice that stops before a space inside the value is not the end of the field');
+  assert.equal(b.qth, 'Köln');
+});
+
+test('a Latin-1 file decoded as UTF-8 keeps every character of its fields', () => {
+  const [r] = fromAdif('<CALL:5>DL3EF<NAME:6>M\uFFFDller<QTH:4>Bonn<EOR>');
+  assert.equal(r.name, 'M\uFFFDller');
+  assert.equal(r.qth, 'Bonn');
+});
+
 test('text that looks like a field inside a value stays text', () => {
   const e = qso({ call: 'OH2ABC', notes: '<CALL:4>EVIL and <EOH>' });
   const [r] = fromAdif(toAdif([e], '', ''));

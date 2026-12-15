@@ -191,13 +191,22 @@ export function toAdif(qsos: Qso[], myCall: string, myGrid: string): string {
     return f('CALL', q.call) + f('QSO_DATE', date) + f('TIME_ON', time) + f('BAND', bandOfHz(q.freq)) + f('FREQ', (q.freq / 1e6).toFixed(6)) + f('MODE', mode) + f('SUBMODE', sub) + f('RST_SENT', q.rstS) + f('RST_RCVD', q.rstR) + f('NAME', q.name) + f('QTH', q.qth) + f('GRIDSQUARE', q.grid) + f('COUNTRY', q.country) + f('COMMENT', q.notes) + f('STATION_CALLSIGN', myCall) + f('MY_GRIDSQUARE', myGrid) + '<EOR>';
   }).join('\n') + '\n';
 }
+function endsField(rec: string, i: number): boolean {
+  const tail = /\s*(?:<|$)/y; tail.lastIndex = i; return tail.test(rec);
+}
 export function fromAdif(text: string): Qso[] {
   const body = text.includes('<EOH>') ? text.slice(text.indexOf('<EOH>') + 5) : text;
   const out: Qso[] = [];
   for (const rec of body.split(/<EOR>/i)) {
     const fields: Record<string, string> = {};
     const re = /<([A-Za-z_]+):(\d+)(?::[^>]*)?>/g; let m: RegExpExecArray | null;
-    while ((m = re.exec(rec))) { const k = m[1].toUpperCase(), n = Number(m[2]), v = sliceUtf8(rec, m.index + m[0].length, n); fields[k] = v; re.lastIndex = m.index + m[0].length + v.length; }
+    while ((m = re.exec(rec))) {
+      const k = m[1].toUpperCase(), n = Number(m[2]), at = m.index + m[0].length;
+      // older Mayhem exports and the Android app count UTF-16 chars, so take that slice when only it ends cleanly
+      const bytes = sliceUtf8(rec, at, n), chars = rec.slice(at, at + n);
+      const v = endsField(rec, at + bytes.length) || !endsField(rec, at + chars.length) ? bytes : chars;
+      fields[k] = v; re.lastIndex = at + v.length;
+    }
     if (!fields.CALL) continue;
     const date = fields.QSO_DATE ?? '19700101', time = (fields.TIME_ON ?? '0000').padEnd(6, '0');
     const ts = Date.UTC(Number(date.slice(0, 4)), Number(date.slice(4, 6)) - 1, Number(date.slice(6, 8)), Number(time.slice(0, 2)), Number(time.slice(2, 4)), Number(time.slice(4, 6)));
