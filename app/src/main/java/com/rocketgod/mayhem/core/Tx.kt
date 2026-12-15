@@ -1,6 +1,7 @@
 package com.rocketgod.mayhem.core
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.rocketgod.mayhem.Diag
 import com.rocketgod.mayhem.usb.HackRfOne
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,9 +24,12 @@ object Tx {
     const val OFFSET_HZ = 100_000
     private const val AMP = 100.0   // of 127
 
-    /** TX is on by default now; a one-shot safety prompt runs before the first transmission of the session. */
-    private val _enabled = MutableStateFlow(true)
+    /** TX is off until the user switches it on in Settings; a one-shot safety prompt then runs before the first transmission of the session. */
+    private val _enabled = MutableStateFlow(false)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+    /** Settings, TRANSMIT "Allow protected bands": off, [start] refuses every frequency in [TxBands.BLOCKED]. */
+    private val _allowProtected = MutableStateFlow(false)
+    val allowProtected: StateFlow<Boolean> = _allowProtected.asStateFlow()
     private val _active = MutableStateFlow(false)
     val active: StateFlow<Boolean> = _active.asStateFlow()
     private val _status = MutableStateFlow("")
@@ -59,18 +63,33 @@ object Tx {
     val handoff: StateFlow<SubHandoff?> = _handoff.asStateFlow()
     fun handOff(h: SubHandoff?) { _handoff.value = h }
 
-    fun load(ctx: Context) { _enabled.value = ctx.getSharedPreferences("mayhem", Context.MODE_PRIVATE).getBoolean("tx_enabled", true) }
+    fun load(ctx: Context) = load(ctx.getSharedPreferences("mayhem", Context.MODE_PRIVATE))
+    internal fun load(prefs: SharedPreferences) {
+        _enabled.value = prefs.getBoolean("tx_enabled", false)
+        _allowProtected.value = prefs.getBoolean("tx_protected_bands", false)
+    }
     fun setEnabled(ctx: Context?, on: Boolean) {
         _enabled.value = on
         ctx?.getSharedPreferences("mayhem", Context.MODE_PRIVATE)?.edit()?.putBoolean("tx_enabled", on)?.apply()
         if (!on) stop()
     }
+    fun setAllowProtected(ctx: Context?, on: Boolean) {
+        _allowProtected.value = on
+        ctx?.getSharedPreferences("mayhem", Context.MODE_PRIVATE)?.edit()?.putBoolean("tx_protected_bands", on)?.apply()
+    }
     fun setGain(db: Int) { _gain.value = db.coerceIn(0, 47) }
     fun toggleAmp() { _amp.value = !_amp.value }
 
-    /** Run a generator as one transmission; returns false if TX is disabled, the radio is down, or busy. */
-    fun start(label: String, freqHz: Long, rateHz: Int, offsetHz: Int, fill: (ByteArray) -> Int): Boolean {
+    /**
+     * Run a generator as one transmission; returns false if TX is disabled, the frequency is protected, the radio is
+     * down, or busy. [hops]: every frequency the job retunes to. [halfSpanHz]: how far the signal reaches either side.
+     */
+    fun start(label: String, freqHz: Long, rateHz: Int, offsetHz: Int, hops: LongArray? = null, halfSpanHz: Long = 0, fill: (ByteArray) -> Int): Boolean {
         if (!_enabled.value) { _status.value = "transmit is switched off in Settings"; return false }
+        if (!_allowProtected.value) for (f in hops ?: longArrayOf(freqHz)) {
+            val b = TxBands.blocked(f - halfSpanHz, f + halfSpanHz) ?: continue
+            _status.value = TxBands.message(b); return false
+        }
         if (_needsPrompt.value) { _status.value = "confirm the safety prompt first"; return false }
         if (!Radio.canTransmit) { _status.value = "${Radio.name} receives only, transmitting needs a HackRF"; return false }
         if (!pipe.running) { _status.value = "no HackRF"; return false }
@@ -217,7 +236,7 @@ object Tx {
         }
         if (freq == 0L) { _status.value = "capture has no sidecar with its frequency"; return false }
         val input = try { FileInputStream(c8) } catch (e: Exception) { _status.value = "cannot open ${c8.name}"; return false }
-        return start("replay ${c8.name}", freq, rate, 0) { buf ->
+        return start("replay ${c8.name}", freq, rate, 0, halfSpanHz = rate / 2L) { buf ->
             val n = try { input.read(buf) } catch (e: Exception) { -1 }
             if (n <= 0) { runCatching { input.close() }; 0 } else n
         }.also { if (!it) runCatching { input.close() } }
@@ -388,7 +407,7 @@ object Tx {
         if (freqs.isEmpty()) { _status.value = "empty hop list"; return false }
         var hi = 0; var samplesLeft = (dwellMs * RATE / 1000L)
         var ph = 0.0
-        return start("hop ×${freqs.size} · ${dwellMs}ms", freqs[0], RATE, 0) { buf ->
+        return start("hop ×${freqs.size} · ${dwellMs}ms", freqs[0], RATE, 0, hops = freqs) { buf ->
             if (hi >= freqs.size) return@start 0
             val n = buf.size / 2
             for (i in 0 until n) {
@@ -425,7 +444,9 @@ object Tx {
     }
 
     /** ADS-B Mode-S DF17 transmit: 500 kbps PPM at 1090 MHz. Use a 6+ MHz rate on the HackRF. Rebroadcasts are illegal in most places. */
-    fun adsb(icao: Int, me: Long): Boolean {
+    fun adsb(icaoHex: String, me: Long): Boolean {
+        val icao = icaoHex.trim().takeIf { Regex("[0-9A-Fa-f]{6}").matches(it) }?.toInt(16) ?: 0
+        if (icao == 0) { _status.value = "ICAO address: enter 6 hex digits, 000001 to FFFFFF"; return false }
         val frame = TxApps.adsbFrame(icao, me)
         val slots = TxApps.adsbSymbols(frame)
         val rate = 8_000_000

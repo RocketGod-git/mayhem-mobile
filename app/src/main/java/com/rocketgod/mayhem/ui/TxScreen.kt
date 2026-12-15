@@ -66,7 +66,7 @@ fun TxScreen(defaultAccent: Color) {
         if (!enabled) {
             Column(Modifier.fillMaxWidth().panel(accent).padding(d.dp(12f))) {
                 Text("TRANSMIT IS OFF", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 2.sp)
-                Text("You switched TX off in Settings. Turn it back on there.", color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(top = d.dp(6f)))
+                Text("TX is switched off in Settings. Turn it on there.", color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(top = d.dp(6f)))
                 Box(Modifier.padding(top = d.dp(10f))) { ActionButton("OPEN SETTINGS", accent) { Apps.open(com.rocketgod.mayhem.core.MayhemApp.SETTINGS) } }
             }
             return@ScrollColumn
@@ -418,12 +418,12 @@ private fun txStep(hz: Long): String = if (hz >= 1_000_000L) "${hz / 1_000_000}"
 
 @Composable private fun AdsbTab(accent: Color, active: Boolean) {
     val d = rememberDims()
-    var icao by remember { mutableStateOf("A19E43") }
+    var icao by remember { mutableStateOf("") }
     var me by remember { mutableStateOf("58C382C82F4D4A") }
     TxField(icao, accent, "ICAO 24-bit (hex)", kb = Kb.HEX) { icao = hexOf(it, 6) }
     TxField(me, accent, "ME field (56 bits hex)", kb = Kb.HEX) { me = hexOf(it, 14) }
     Box(Modifier.padding(top = d.dp(10f))) { ActionButton("▶ SQUITTER", accent, Modifier.fillMaxWidth()) {
-        if (!active) Tx.adsb(icao.toIntOrNull(16) ?: 0, me.padStart(14, '0').toULong(16).toLong())
+        if (!active) Tx.adsb(icao, me.padStart(14, '0').toULong(16).toLong())
     } }
     Note("Mode-S DF17 Extended Squitter (1090 MHz). Only for bench test / dummy load — real airspace is illegal.")
 }

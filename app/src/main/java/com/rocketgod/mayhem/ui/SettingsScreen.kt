@@ -156,6 +156,7 @@ fun SettingsScreen(accent: Color) {
     val ham by Ham.state.collectAsState()
     val opensLast by NavBar.opensOnLast.collectAsState()
     val txOn = com.rocketgod.mayhem.core.Tx.enabled.collectAsState().value
+    val txProtected = com.rocketgod.mayhem.core.Tx.allowProtected.collectAsState().value
     var how by remember { mutableStateOf<MayhemApp?>(null) }
     // Every group starts folded each time Settings opens, so the page reads as a short list of headings.
     val opened = remember { mutableStateListOf<String>() }
@@ -200,7 +201,7 @@ fun SettingsScreen(accent: Color) {
     val barKeys = "bar order apps reorder drag " + NavBar.all().joinToString(" ") { it.title + " " + it.blurb }
     val lookKeys = "look skin theme colour color waterfall palette $UNITS_KEYS " + Skin.entries.joinToString(" ") { it.title }
     val stationKeys = "station callsign call grid license name dmr aprs ssid"
-    val txKeys = "transmit tx enable license dummy load"
+    val txKeys = "transmit tx enable license dummy load protected bands gnss gps aviation adsb cellular override"
     val howApps = NavBar.all()
     val logKeys = "log diagnostics share save problem"
     val aboutKeys = "about version license source credits made by rocketgod pirates data sources fcc ised acma ourairports"
@@ -255,6 +256,10 @@ fun SettingsScreen(accent: Color) {
                 Group(listOf(SRow(txKeys) {
                     SwitchRow("Transmit", txOn, "Signal generator, Morse, OOK. Most bands need a license; use a dummy load or a rated antenna.", tint = Palette.danger) {
                         com.rocketgod.mayhem.core.Tx.setEnabled(ctx, it)
+                    }
+                }, SRow(txKeys) {
+                    SwitchRow("Allow protected bands", txProtected, "Off: the transmit apps refuse GNSS, aviation, emergency beacon and cellular downlink frequencies. ADS-B needs this on.", tint = Palette.danger) {
+                        com.rocketgod.mayhem.core.Tx.setAllowProtected(ctx, it)
                     }
                 }))
             }
