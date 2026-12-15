@@ -282,7 +282,7 @@ fun SettingsScreen(accent: Color) {
             Column(m.verticalScroll(listScroll).padding(top = d.dp(4f), bottom = d.dp(16f)), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SearchField(q, accent) { q = it }
                 Spacer(Modifier.height(d.dp(4f)))
-                if (!searching) for (s in secs) PaneItem(s.title, selected = s.key == shown, accent = accent) { if (s.link != null) s.link.invoke() else pick(s.key) }
+                if (!searching) for (s in secs) PaneItem(s.title, selected = s.key == shown, tab = s.link == null, accent = accent) { if (s.link != null) s.link.invoke() else pick(s.key) }
             }
         }
         val section = @Composable { m: Modifier ->
@@ -330,9 +330,10 @@ fun SettingsScreen(accent: Color) {
 /** One Settings section: its key, its title and note, what it draws, or for RADIO what its row opens instead. */
 private class SetSec(val key: String, val title: String, val sub: String?, val link: (() -> Unit)? = null, val content: @Composable ColumnScope.() -> Unit)
 
-/** A section's name in the list beside the open section: the open one lit, each one a tab a screen reader names as such. */
+/** A section's name in the list beside the open section: the open one lit, each a tab to a screen reader (RADIO, which
+ *  opens its panel instead, a button). */
 @Composable
-private fun PaneItem(title: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
+private fun PaneItem(title: String, selected: Boolean, tab: Boolean, accent: Color, onClick: () -> Unit) {
     val d = rememberDims()
     val shape = RoundedCornerShape(10.dp)
     val glass = Palette.glass
@@ -344,7 +345,7 @@ private fun PaneItem(title: String, selected: Boolean, accent: Color, onClick: (
     }
     val ink = if (selected) Palette.ink else if (glass) Glass.mutedHi else Palette.ink
     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp)
-        .semantics { this.selected = selected; role = Role.Tab }
+        .semantics { if (tab) { this.selected = selected; role = Role.Tab } else role = Role.Button }
         .pressable(look = look, onClick = onClick)
         .padding(horizontal = d.dp(14f), vertical = d.dp(11f)), verticalAlignment = Alignment.CenterVertically) {
         Text(title, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = if (glass) 1.sp else 0.sp, maxLines = 1,
