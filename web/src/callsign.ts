@@ -169,11 +169,24 @@ export function bandOfHz(hz: number): string {
 }
 export interface Qso { id: string; call: string; ts: number; freq: number; mode: string; rstS: string; rstR: string; name: string; qth: string; grid: string; notes: string; country?: string }
 const ADIF_MODES: Record<string, [string, string]> = { NFM: ['FM', ''], FM: ['FM', ''], USB: ['SSB', 'USB'], LSB: ['SSB', 'LSB'], SSB: ['SSB', ''], CW: ['CW', ''], AM: ['AM', ''], FT8: ['FT8', ''], PSK31: ['PSK', 'PSK31'], RTTY: ['RTTY', ''], SSTV: ['SSTV', ''], DMR: ['DIGITALVOICE', 'DMR'], APRS: ['PKT', ''] };
+const utf8 = new TextEncoder();
+/** The longest slice of `s` from `start` that is at most `bytes` long in UTF-8. */
+function sliceUtf8(s: string, start: number, bytes: number): string {
+  let i = start, n = 0;
+  while (i < s.length) {
+    const c = s.codePointAt(i)!, len = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    if (n + len > bytes) break;
+    n += len; i += c > 0xffff ? 2 : 1;
+  }
+  return s.slice(start, i);
+}
 export function toAdif(qsos: Qso[], myCall: string, myGrid: string): string {
-  const f = (k: string, v: string | number | undefined) => v === undefined || v === '' ? '' : `<${k}:${String(v).length}>${v}`;
+  // the file is written as UTF-8, and ADIF readers count the length in bytes
+  const f = (k: string, v: string | number | undefined) => v === undefined || v === '' ? '' : `<${k}:${utf8.encode(String(v)).length}>${v}`;
   const head = `Mayhem Mobile logbook\n${f('ADIF_VER', '3.1.4')}${f('PROGRAMID', 'MayhemMobile')}<EOH>\n`;
   return head + qsos.map(q => {
-    const d = new Date(q.ts), date = d.toISOString().slice(0, 10).replace(/-/g, ''), time = d.toISOString().slice(11, 16).replace(':', '');
+    const d = new Date(q.ts), ok = Number.isFinite(d.getTime()), iso = ok ? d.toISOString() : '';
+    const date = iso.slice(0, 10).replace(/-/g, ''), time = iso.slice(11, 19).replace(/:/g, '');
     const [mode, sub] = ADIF_MODES[q.mode.toUpperCase()] ?? [q.mode.toUpperCase(), ''];
     return f('CALL', q.call) + f('QSO_DATE', date) + f('TIME_ON', time) + f('BAND', bandOfHz(q.freq)) + f('FREQ', (q.freq / 1e6).toFixed(6)) + f('MODE', mode) + f('SUBMODE', sub) + f('RST_SENT', q.rstS) + f('RST_RCVD', q.rstR) + f('NAME', q.name) + f('QTH', q.qth) + f('GRIDSQUARE', q.grid) + f('COUNTRY', q.country) + f('COMMENT', q.notes) + f('STATION_CALLSIGN', myCall) + f('MY_GRIDSQUARE', myGrid) + '<EOR>';
   }).join('\n') + '\n';
@@ -184,12 +197,28 @@ export function fromAdif(text: string): Qso[] {
   for (const rec of body.split(/<EOR>/i)) {
     const fields: Record<string, string> = {};
     const re = /<([A-Za-z_]+):(\d+)(?::[^>]*)?>/g; let m: RegExpExecArray | null;
-    while ((m = re.exec(rec))) { const k = m[1].toUpperCase(), n = Number(m[2]); fields[k] = rec.substr(m.index + m[0].length, n); }
+    while ((m = re.exec(rec))) { const k = m[1].toUpperCase(), n = Number(m[2]), v = sliceUtf8(rec, m.index + m[0].length, n); fields[k] = v; re.lastIndex = m.index + m[0].length + v.length; }
     if (!fields.CALL) continue;
     const date = fields.QSO_DATE ?? '19700101', time = (fields.TIME_ON ?? '0000').padEnd(6, '0');
     const ts = Date.UTC(Number(date.slice(0, 4)), Number(date.slice(4, 6)) - 1, Number(date.slice(6, 8)), Number(time.slice(0, 2)), Number(time.slice(2, 4)), Number(time.slice(4, 6)));
     const mode = fields.SUBMODE || fields.MODE || '';
     out.push({ id: `${ts}-${fields.CALL}`, call: fields.CALL.toUpperCase(), ts, freq: fields.FREQ ? Math.round(Number(fields.FREQ) * 1e6) : 0, mode: mode === 'SSB' ? 'USB' : mode === 'FM' ? 'NFM' : mode, rstS: fields.RST_SENT ?? '', rstR: fields.RST_RCVD ?? '', name: fields.NAME ?? '', qth: fields.QTH ?? '', grid: fields.GRIDSQUARE ?? '', notes: fields.COMMENT ?? fields.NOTES ?? '', country: fields.COUNTRY });
+  }
+  return out;
+}
+/** The same contact, whichever way it was logged or imported: call, UTC minute, band and ADIF mode. */
+function qsoKey(q: Qso): string {
+  const mode = ADIF_MODES[q.mode.toUpperCase()]?.[0] ?? q.mode.toUpperCase();
+  return `${q.call.toUpperCase()}|${Math.floor(q.ts / 60_000)}|${bandOfHz(q.freq)}|${mode}`;
+}
+/** The imported contacts the logbook does not have yet, each with an id no other entry uses. */
+export function newQsos(have: Qso[], got: Qso[]): Qso[] {
+  const keys = new Set(have.map(qsoKey)), ids = new Set(have.map(q => q.id)), out: Qso[] = [];
+  for (const q of got) {
+    const k = qsoKey(q); if (keys.has(k)) continue;
+    keys.add(k);
+    let id = q.id; for (let i = 2; ids.has(id); i++) id = `${q.id}-${i}`;
+    ids.add(id); out.push(id === q.id ? q : { ...q, id });
   }
   return out;
 }
