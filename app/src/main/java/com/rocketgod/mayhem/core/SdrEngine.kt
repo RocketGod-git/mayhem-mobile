@@ -623,6 +623,11 @@ object SdrEngine {
             streamStart(0, 0, 1)
             _spectrum.value = FloatArray(0)
             _rxHealth.value = ""
+            _levelDb.value = 0f
+            _signals.value = emptyList()
+            _rds.value = null; _hd.value = null
+            _voice.value = null; _nfmId.value = null
+            sqFloor = Float.NaN; sqOpen = true; _squelchOpen.value = true
         }
     }
 
