@@ -11948,6 +11948,20 @@ async function replayCapture(name: string): Promise<void> {
     tx.replay(name, iq, hz, rate);
   } catch (e) { txStatus(`${name}: ${(e as Error).message}`); }
 }
+function txField(id: string, name: string, max: number, hex = false, min = 0): number | null {
+  const v = ($(id) as HTMLInputElement).value.trim();
+  const n = (hex ? /^[0-9a-f]{1,8}$/i : /^\d{1,10}$/).test(v) ? parseInt(v, hex ? 16 : 10) : NaN;
+  if (n >= min && n <= max) return n;
+  const fmt = (x: number) => (hex ? x.toString(16).toUpperCase() : String(x));
+  txStatus(`${name}: ${hex ? 'hex' : 'a whole number'} from ${fmt(min)} to ${fmt(max)}`);
+  return null;
+}
+function txHex(id: string, name: string, digits: number): string | null {
+  const v = ($(id) as HTMLInputElement).value.trim();
+  if (new RegExp(`^[0-9a-f]{1,${digits}}$`, 'i').test(v)) return v;
+  txStatus(`${name}: 1 to ${digits} hex digits`);
+  return null;
+}
 /** TX gain as one bar, IF 0–47 dB, with the +14 dB amp beside it. */
 const txGainHtml = () => `<div class="ctlrow"><span class="rl">GAIN</span>${segHtml([0, 10, 20, 30, 47].map(g => `<button data-txg="${g}">${g}</button>`))}<button id="tx-amp" class="tog" title="the amp adds +14 dB">AMP</button></div>`;
 function renderTx(view: HTMLElement): void {
@@ -11992,7 +12006,7 @@ function renderTx(view: HTMLElement): void {
       let baud = 1200, numeric = false;
       $('p-baud').onclick = () => { baud = baud === 1200 ? 2400 : baud === 2400 ? 512 : 1200; $('p-baud').textContent = `${baud} bd`; };
       const nb = $('p-num'); nb.onclick = () => { numeric = !numeric; nb.classList.toggle('on', numeric); nb.textContent = numeric ? 'numeric' : 'alpha'; };
-      $('p-send').onclick = () => tx.pocsagTx(parseInt(($('p-addr') as HTMLInputElement).value || '0', 10), 3, ($('p-msg') as HTMLInputElement).value, numeric ? 1 : 0, baud, state.freq);
+      $('p-send').onclick = () => { const addr = txField('p-addr', 'POCSAG address', 0x1FFFFF); if (addr !== null) tx.pocsagTx(addr, 3, ($('p-msg') as HTMLInputElement).value, numeric ? 1 : 0, baud, state.freq); };
     } else if (tab === 3) {
       body.innerHTML = `<input id="r-text" class="txin" value="RYRYRY DE ${state.ham.station.call || 'MAYHEM'}" maxlength="120"><div class="row" style="margin-top:6px"><button class="chip" id="r-shift">170 Hz</button><button class="chip primary" id="r-send" style="flex:1.4">▶ SEND 45 bd</button></div><div class="caption">ITA2 Baudot 45.45 baud — decodes in fldigi etc.</div>`;
       let shift = 170;
@@ -12017,7 +12031,10 @@ function renderTx(view: HTMLElement): void {
       $('tx-ooksend').onclick = () => tx.ookPrinceton(state.freq, parseInt(($('tx-hex') as HTMLInputElement).value || '0', 16) >>> 0, bits, te, 8);
     } else if (tab === 7) {
       body.innerHTML = `<div class="row"><input id="m-op" class="txin" value="01" maxlength="2" style="flex:1"><input id="m-arg" class="txin" value="00" maxlength="2" style="flex:1"><input id="m-unit" class="txin" value="1234" maxlength="4" style="flex:2"></div><div class="caption">MDC-1200 Motorola PTT-ID · op / arg (hex) / 16-bit unit ID (hex) · 1200 bd AFSK</div><button class="chip primary" id="m-send" style="margin-top:6px;width:100%">▶ PTT-ID</button>`;
-      $('m-send').onclick = () => tx.mdc1200(parseInt(($('m-op') as HTMLInputElement).value || '0', 16), parseInt(($('m-arg') as HTMLInputElement).value || '0', 16), parseInt(($('m-unit') as HTMLInputElement).value || '0', 16), state.freq);
+      $('m-send').onclick = () => {
+        const op = txField('m-op', 'MDC op', 0xFF, true), arg = op === null ? null : txField('m-arg', 'MDC arg', 0xFF, true), unit = arg === null ? null : txField('m-unit', 'MDC unit ID', 0xFFFF, true);
+        if (op !== null && arg !== null && unit !== null) tx.mdc1200(op, arg, unit, state.freq);
+      };
     } else if (tab === 8) {
       body.innerHTML = `<div class="row"><input id="q-a" class="txin" value="1122.5" style="flex:1"><input id="q-b" class="txin" value="1465.5" style="flex:1"></div><div class="caption">Motorola Quick-Call II two-tone paging · tone A 1 s + tone B 3 s + 26 s carrier tail</div><button class="chip primary" id="q-send" style="margin-top:6px;width:100%">▶ PAGE QC-II</button>`;
       $('q-send').onclick = () => tx.quickCall2(parseFloat(($('q-a') as HTMLInputElement).value || '0'), parseFloat(($('q-b') as HTMLInputElement).value || '0'), state.freq);
@@ -12032,10 +12049,17 @@ function renderTx(view: HTMLElement): void {
       let reps = 3;
       $('k-repm').onclick = () => { reps = Math.max(1, reps - 1); $('k-rep').textContent = `×${reps}`; };
       $('k-repp').onclick = () => { reps = Math.min(8, reps + 1); $('k-rep').textContent = `×${reps}`; };
-      $('k-send').onclick = () => tx.keeloqTx(BigInt('0x' + (($('k-key') as HTMLInputElement).value || '0')), parseInt(($('k-serial') as HTMLInputElement).value || '0', 16), parseInt(($('k-btn') as HTMLInputElement).value || '0', 10), parseInt(($('k-cnt') as HTMLInputElement).value || '0', 10), state.freq, reps);
+      $('k-send').onclick = () => {
+        const key = txHex('k-key', 'KeeLoq key', 16), serial = key === null ? null : txField('k-serial', 'KeeLoq serial', 0xFFFFFFF, true);
+        const btn = serial === null ? null : txField('k-btn', 'KeeLoq button', 15), cnt = btn === null ? null : txField('k-cnt', 'KeeLoq counter', 0xFFFFFFF);
+        if (key !== null && serial !== null && btn !== null && cnt !== null) tx.keeloqTx(BigInt('0x' + key), serial, btn, cnt, state.freq, reps);
+      };
     } else if (tab === 11) {
       body.innerHTML = `<div class="row"><input id="n-chip" class="txin" value="100" style="flex:1"><input id="n-sec" class="txin" value="3" style="flex:1"></div><div class="caption">Pseudo-random OOK · chipUs µs per chip, [seconds] total · authorized RF-lab work on your own gear</div><button class="chip primary" id="n-send" style="margin-top:6px;width:100%">▶ NOISE</button>`;
-      $('n-send').onclick = () => tx.ookNoise(parseInt(($('n-chip') as HTMLInputElement).value || '0', 10), parseInt(($('n-sec') as HTMLInputElement).value || '0', 10), state.freq);
+      $('n-send').onclick = () => {
+        const chip = txField('n-chip', 'Noise chip µs', 1_000_000, false, 1), sec = chip === null ? null : txField('n-sec', 'Noise seconds', 60, false, 1);
+        if (chip !== null && sec !== null) tx.ookNoise(chip, sec, state.freq);
+      };
     } else if (tab === 12) {
       body.innerHTML = `<div class="row"><input id="b-bits" class="txin" value="24" style="flex:1"><input id="b-from" class="txin" value="0" style="flex:1"><input id="b-to" class="txin" value="255" style="flex:1"></div><input id="b-te" class="txin" value="350" style="margin-top:6px"><div class="caption">Princeton PT2262 brute-force · bits (12/24/32), start-end (decimal), te µs · a gate you own on ISM</div><button class="chip primary" id="b-send" style="margin-top:6px;width:100%">▶ BRUTE</button>`;
       $('b-send').onclick = () => tx.ookBrute(parseInt(($('b-bits') as HTMLInputElement).value || '24', 10), parseInt(($('b-from') as HTMLInputElement).value || '0', 10), parseInt(($('b-to') as HTMLInputElement).value || '0', 10), parseInt(($('b-te') as HTMLInputElement).value || '350', 10), state.freq);
@@ -12049,9 +12073,8 @@ function renderTx(view: HTMLElement): void {
       }
       $('h-send').onclick = () => {
         const lo = Number($('h-lo').dataset.hz), hi = Number($('h-hi').dataset.hz);
-        const n = parseInt(($('h-count') as HTMLInputElement).value || '16', 10);
-        const d = parseInt(($('h-dwell') as HTMLInputElement).value || '20', 10);
-        tx.frequencyHopper(Apps.hopList(lo, hi, n), d);
+        const n = txField('h-count', 'Hop count', 1000, false, 1), d = n === null ? null : txField('h-dwell', 'Hop dwell ms', 60_000, false, 1);
+        if (n !== null && d !== null) tx.frequencyHopper(Apps.hopList(lo, hi, n), d);
       };
     } else if (tab === TX_REPLAY) {
       // the Capture app's recordings, each sent back on the frequency and at the rate it was recorded
@@ -12063,8 +12086,9 @@ function renderTx(view: HTMLElement): void {
     } else {
       body.innerHTML = `<input id="a-icao" class="txin" value="A19E43" maxlength="6"><input id="a-me" class="txin" value="58C382C82F4D4A" maxlength="14" style="margin-top:6px"><div class="caption">Mode-S DF17 Extended Squitter · ICAO 24-bit hex + ME 56-bit hex · dummy load only, real airspace is illegal</div><button class="chip primary" id="a-send" style="margin-top:6px;width:100%">▶ SQUITTER</button>`;
       $('a-send').onclick = () => {
-        const icao = parseInt(($('a-icao') as HTMLInputElement).value || '0', 16);
-        const meStr = (($('a-me') as HTMLInputElement).value || '').padStart(14, '0');
+        const icao = txField('a-icao', 'ICAO address', 0xFFFFFF, true), me = icao === null ? null : txHex('a-me', 'ADS-B ME', 14);
+        if (icao === null || me === null) return;
+        const meStr = me.padStart(14, '0');
         const meHi = parseInt(meStr.slice(0, 6), 16);
         const meLo = parseInt(meStr.slice(6, 14), 16);
         tx.adsb(icao, meLo, meHi);
