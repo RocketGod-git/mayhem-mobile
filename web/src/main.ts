@@ -6107,7 +6107,7 @@ function milAirApply(): void {
     airUi.uhfBase = []; airUi.uhfMissing = 0;
     const rate = milAirRate(), wins = milWindows(rate), now = Date.now();
     const idx = airUi.uhfScan && airUi.uhfRate === rate ? airUi.uhfScan.idx : Math.max(0, milWindowOf(GUARD_HZ, rate));
-    airUi.uhfRate = rate; airUi.uhfWins = wins; airUi.uhfScan = new MilScan(wins.length, now, idx);
+    airUi.uhfRate = rate; airUi.uhfWins = wins; airUi.uhfScan = new MilScan(wins.length, now, idx); airHeldMs = now;
     configure('NONE', wins[airUi.uhfScan.idx], rate, 32, 40, true, 'airband');
     milAirWindow(wins[airUi.uhfScan.idx]);
   }
@@ -6128,10 +6128,14 @@ function milAirTuned(hz: number): void {
   airSend({ cmd: 'center', hz });
   refreshAirband(true);
 }
+let airHeldMs = 0;
 /** SCAN BAND on UHF, twice a second: the next window once this one has had its time and nothing in it is on the air. */
 function milAirStep(): void {
   const sc = airUi.uhfScan;
   if (airUi.band !== 'uhf' || airUi.uhfAp || !sc) return;
+  // with no radio nothing is heard and each window's turn would run out: the scan's clock stands still until one connects
+  if (!state.connected) { const now = Date.now(); sc.until += now - (airHeldMs || now); airHeldMs = now; return; }
+  airHeldMs = 0;
   const s = airUi.snap, open = !!s && s.chans.some(c => c.open);
   const to = sc.step(Date.now(), open);
   if (to !== null) milAirGo(to);
@@ -6235,7 +6239,7 @@ function refreshAirband(force = false): void {
     : airPickerHtml(airUi.aps, airUi.ap?.ident ?? '', km => U.fmtDist(km), !atlasPos() ? 'Turn on location to list the airports near you' : '')); }
   set('ab-head', airHeadHtml(s, scan, rows.length, uhf));
   { const el = q<HTMLElement>('#ab-scan'), sc = airUi.uhfScan, show = uhf && scan && !!sc;
-    if (el) { el.hidden = !show; if (show && sc) { const half = milWindowStep(airUi.uhfRate) / 2, c = s && s.rate ? s.centerHz : airUi.uhfWins[sc.idx] ?? 0, t = Date.now(); set('ab-scan', milScanHtml(sc.idx, sc.n, sc.left(t), sc.paused, c - half, c + half - 25_000, sc.hold > t)); } } }
+    if (el) { el.hidden = !show; if (show && sc) { const half = milWindowStep(airUi.uhfRate) / 2, c = s && s.rate ? s.centerHz : airUi.uhfWins[sc.idx] ?? 0, t = Date.now(); set('ab-scan', milScanHtml(sc.idx, sc.n, sc.left(t), sc.paused, c - half, c + half - 25_000, sc.hold > t, !state.connected)); } } }
   const lb = hpLiveHtml(s, now, airUi.audioOn, airUi.solo, '', AIR_NAMER, null, state.connected), live = q<HTMLElement>('#ab-live');
   if (live) { live.className = `fl-now hp-live ${lb.cls}`; live.style.setProperty('--sys', lb.col); if (live.innerHTML !== lb.html) live.innerHTML = lb.html; }
   const aud = q<HTMLButtonElement>('#ab-aud'); if (aud) { aud.textContent = airUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', airUi.audioOn); }
@@ -6326,7 +6330,7 @@ function milApply(): void {
 function milGo(kind: 'hf' | 'uhf' | ''): void {
   const now = Date.now();
   milUi.cur = kind; milUi.hold = 0;
-  milUi.until = now + (kind === 'hf' ? MIL_HF_DWELL_MS : MIL_DWELL_MS);
+  milUi.until = now + (kind === 'hf' ? MIL_HF_DWELL_MS : MIL_DWELL_MS); milHeldMs = now;
   if (!kind) { milUi.watching = []; return; }
   let hz: number;
   if (kind === 'hf') {
@@ -6354,10 +6358,14 @@ function milNextName(): string {
   if (milUi.cur === 'uhf') return hf ? 'HF' : milUi.uhfWins.length > 1 ? 'the next UHF window' : '';
   return '';
 }
+let milHeldMs = 0;
 /** Twice a second: stay while traffic is on the air (and a little after), else move on when this turn is over. */
 function milStep(): void {
   if (!milUi.cur) return;
   const now = Date.now();
+  // with no radio nothing is heard and each turn would run out: the watch's clock stands still until one connects
+  if (!state.connected) { milUi.until += now - (milHeldMs || now); milHeldMs = now; return; }
+  milHeldMs = 0;
   const busy = milUi.cur === 'hf'
     ? !!milUi.snapHf?.chans.some(c => c.open) || !!milUi.snapAle?.readers.some(r => r.locked)
     : !!milUi.snapUhf?.chans.some(c => c.open);
@@ -6444,7 +6452,7 @@ function refreshMilitary(force = false): void {
   set('ml-bands', milBandsHtml(milUi.on, why));
   set('ml-why', milWhyHtml(why));
   const half = (milUi.rate ? airSpanHalf(milUi.rate) : 0), c = milUi.cur === 'hf' ? milUi.hfC : milUi.uhfWins[milUi.uhfIdx] ?? 0, wh = milUi.cur === 'uhf' ? milWindowStep(milUi.rate) / 2 : half;
-  set('ml-watch', milWatchHtml({ kind: milUi.cur, lo: c - wh, hi: c + wh, next: milNextName(), left: Math.max(0, Math.ceil((milUi.until - now) / 1000)), held: milUi.hold > now, paused: milUi.paused }));
+  set('ml-watch', milWatchHtml({ kind: milUi.cur, lo: c - wh, hi: c + wh, next: milNextName(), left: Math.max(0, Math.ceil((milUi.until - now) / 1000)), held: milUi.hold > now, paused: milUi.paused, noRadio: !state.connected }));
   // the live bar: what is on the air in the band the radio is on
   const live = milUi.cur === 'uhf' ? milUi.snapUhf : milUi.snapHf;
   const lb = hpLiveHtml(live, now, milUi.audioOn, '', milUi.note && now - milUi.noteAt < 4_000 ? milUi.note : '', MIL_NAMER, null, state.connected), lv = q<HTMLElement>('#ml-live');
