@@ -5475,7 +5475,7 @@ function refreshTrains(force = false): void {
   const train = recent.length > 0 || loco.length > 0 || !!hot, moving = recent.some(u => u.last.motion);
   const braking = recent.map(trBrake).find(b => b !== null) ?? null;
   const red = braking?.[1] === 'red' || loco.length > 0;
-  const head = braking?.[1] === 'red' ? (braking[0].startsWith('EMERGENCY') ? 'EMERGENCY BRAKING' : 'TRAIN BRAKING') : train && moving ? 'TRAIN NEARBY · MOVING' : recent.length ? 'TRAIN NEARBY · STOPPED' : loco.length ? 'PTC TRAIN APPROACHING' : train ? 'TRAIN NEARBY' : stations.length ? 'PTC TERRITORY' : 'LISTENING FOR TRAINS';
+  const head = braking?.[1] === 'red' ? (braking[0].startsWith('EMERGENCY') ? 'EMERGENCY BRAKING' : 'TRAIN BRAKING') : train && moving ? 'TRAIN NEARBY · MOVING' : recent.length ? 'TRAIN NEARBY · STOPPED' : loco.length ? 'PTC TRAIN APPROACHING' : train ? 'TRAIN NEARBY' : stations.length ? 'PTC TERRITORY' : state.connected ? 'LISTENING FOR TRAINS' : 'NO RADIO';
   const bits: string[] = [];
   if (recent[0]) bits.push(`rear unit ${recent[0].unit} · ${U.fmtPsig(recent[0].last.psig)}`);
   if (loco.length) bits.push(`${loco.length} locomotive${loco.length > 1 ? 's' : ''} on PTC`);
@@ -5768,7 +5768,7 @@ function refreshHamPlus(force = false): void {
   if (s?.replay.active) setLamp('REPLAYING', 'amber', true);
   else if (onAir) setLamp(`${onAir} ON AIR`, 'ok', true);
   else if (s?.tiles.length) setLamp(`${s.tiles.length} CHANNEL${s.tiles.length === 1 ? '' : 'S'}`, 'ok');
-  else setLamp('LISTENING', 'amber', true);
+  else setLamp(state.connected ? 'LISTENING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected);
 }
 HP_WIDE.addEventListener('change', () => { if (state.app === 'hamplus') { render('hamplus'); refreshReadout(); } });
 
@@ -5940,7 +5940,7 @@ function refreshCb(force = false): void {
   if (s?.replay.active) setLamp('REPLAYING', 'amber', true);
   else if (onAir) setLamp(`${onAir} ON AIR`, 'ok', true);
   else if (s?.tiles.length) setLamp(`${s.tiles.length} CHANNEL${s.tiles.length === 1 ? '' : 'S'}`, 'ok');
-  else setLamp('LISTENING', 'amber', true);
+  else setLamp(state.connected ? 'LISTENING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected);
 }
 HP_WIDE.addEventListener('change', () => { if (state.app === 'cb') { render('cb'); refreshReadout(); } });
 
@@ -6240,7 +6240,7 @@ function refreshAirband(force = false): void {
   const onAir = s?.stats.onAir ?? 0;
   if (s?.replay.active) setLamp('REPLAYING', 'amber', true);
   else if (onAir) setLamp(`${onAir} ON AIR`, 'ok', true);
-  else setLamp('LISTENING', 'amber', true);
+  else setLamp(state.connected ? 'LISTENING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected);
 }
 
 // ---- Military: HFGCS voice, ALE and military air UHF, the bands picked watched in turn ------------------------------
@@ -6347,7 +6347,7 @@ function milNextName(): string {
 }
 /** Twice a second: stay while traffic is on the air (and a little after), else move on when this turn is over. */
 function milStep(): void {
-  if (!milUi.cur) return;
+  if (!milUi.cur || !state.connected) return;
   const now = Date.now();
   const busy = milUi.cur === 'hf'
     ? !!milUi.snapHf?.chans.some(c => c.open) || !!milUi.snapAle?.readers.some(r => r.locked)
@@ -6464,6 +6464,7 @@ function refreshMilitary(force = false): void {
   { const r = q('#capr'); const n = (milUi.snapHf?.rows.filter(x => !x.live).length ?? 0) + (milUi.snapAle?.calls.length ?? 0) + (milUi.snapUhf?.rows.filter(x => !x.live).length ?? 0); const t = n ? `${n} heard` : 'nothing heard yet'; if (r && r.textContent !== t) r.textContent = t; }
   if (s?.replay.active) setLamp('REPLAYING', 'amber', true);
   else if (onAir) setLamp(`${onAir} ON AIR`, 'ok', true);
+  else if (!state.connected) setLamp('NO RADIO');
   else setLamp(milUi.cur ? 'LISTENING' : 'IDLE', 'amber', !!milUi.cur);
 }
 
@@ -6641,7 +6642,7 @@ function refreshGmrs(force = false): void {
   if (s?.replay.active) setLamp('REPLAYING', 'amber', true);
   else if (onAir) setLamp(`${onAir} ON AIR`, 'ok', true);
   else if (s?.tiles.length) setLamp(`${s.tiles.length} CHANNEL${s.tiles.length === 1 ? '' : 'S'}`, 'ok');
-  else setLamp('LISTENING', 'amber', true);
+  else setLamp(state.connected ? 'LISTENING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected);
 }
 HP_WIDE.addEventListener('change', () => { if (state.app === 'gmrs') { render('gmrs'); refreshReadout(); } });
 
@@ -8370,7 +8371,7 @@ function dispatchNowBar(el: HTMLElement, s: FleetSnap | null, now: number): void
   if (!c) {
     const what = !fleetUi.audioOn ? 'audio is off · the calls show below' : dispatchSilentText(s) || `nothing clear on the air · ${listenText(fleetUi.prefs.hold, fleetUi.lock)}`;
     const nt = now < fleetUi.note.until ? fleetUi.note : null;
-    el.innerHTML = `<div class="fl-np-r1"><span class="fl-np-l">${esc(nt ? nt.label : 'LISTENING')}</span></div><div class="fl-np-r2"><span class="fl-np-t">${esc(nt ? nt.text : what)}</span></div>`;
+    el.innerHTML = `<div class="fl-np-r1"><span class="fl-np-l">${esc(nt ? nt.label : state.connected ? 'LISTENING' : 'NO RADIO')}</span></div><div class="fl-np-r2"><span class="fl-np-t">${esc(nt ? nt.text : what)}</span></div>`;
     return;
   }
   const sys = s!.systems.find(x => x.key === c.sys), sel = c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`, col = c.sys ? fleetColor(c.sys) : 'var(--accent)';
