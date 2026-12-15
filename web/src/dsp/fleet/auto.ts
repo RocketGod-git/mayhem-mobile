@@ -69,7 +69,7 @@ export class FleetAuto {
   /** The window held, or -1. */
   held = -1;
   lastClear = 0; lastLook = 0;
-  private lastMs = 0; private enter = 0; private lookIdx = -1;
+  private lastMs = 0; private holdFrom = 0; private enter = 0; private lookIdx = -1;
   private readonly surveyed = new Set<number>();
   private readonly seen = new Map<string, number>();
   private readonly counted = new Set<string>();
@@ -102,7 +102,7 @@ export class FleetAuto {
   clearPlaying(v: AutoView): boolean { return v.calls.some(c => c.key === v.playing && c.onAir && !c.encrypted); }
   /** The receiver was tuned to a window from outside (a band picked, a lock, a visit back): AUTO goes on from it. */
   moved(idx: number, now: number): void {
-    this.idx = idx; this.enter = now; this.found = false; this.until = now + AUTO_SURVEY_MS[0];
+    this.idx = idx; this.enter = now; this.found = false; this.until = now + AUTO_SURVEY_MS[0]; this.holdFrom = now;
     if (this.mode === 'look' || this.mode === 'scan') this.mode = this.held >= 0 ? 'hold' : 'scan';
   }
   /**
@@ -111,7 +111,8 @@ export class FleetAuto {
    * was (the same window, the same mode, the same time left) once the hold ends.
    */
   pause(v: AutoView): void {
-    const dt = Math.max(0, v.now - this.lastMs); this.lastMs = v.now;
+    // the time before the last move (the app closed meanwhile) is no part of the hold: no turn grows by it
+    const dt = Math.max(0, v.now - Math.max(this.lastMs, this.holdFrom)); this.lastMs = v.now;
     this.until += dt; this.enter += dt; this.lastLook += dt; if (this.lastClear > 0) this.lastClear += dt;
     for (const c of v.calls) {
       if (c.audioMs > (this.seen.get(c.key) ?? 0)) this.seen.set(c.key, c.audioMs);

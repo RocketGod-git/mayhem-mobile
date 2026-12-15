@@ -7228,7 +7228,7 @@ function fleetAutoSave(now: number): void {
 }
 function fleetDwell(): void {
   clearTimeout(fleetUi.scanTimer);
-  fleetUi.found = false; fleetUi.dwellEnd = Date.now() + 6_000;
+  fleetUi.found = false; fleetUi.dwellEnd = Date.now() + 6_000; fleetHeldMs = Date.now();
   const sig = fleetWindowSig();
   if (!fleetAuto || fleetAutoSig !== sig) {
     fleetAutoSig = sig;
