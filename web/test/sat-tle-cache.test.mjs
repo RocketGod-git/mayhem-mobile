@@ -62,7 +62,7 @@ test('with no cache, a 403 is an error, not an empty set saved for a day', async
   assert.equal(localStorage.getItem('mayhem.tle'), null);
 });
 
-test('a supplementary group that fails keeps the stale entry and saves nothing', async () => {
+test('a supplementary group that fails keeps the stale entry and saves the good groups for a few hours', async () => {
   const cached = JSON.stringify({ at: Date.now() - 2 * DAY, absent: [], list: [{ norad: 25544, ...ISS }] });
   localStorage.setItem('mayhem.tle', cached);
   const calls = fakeFetch((url) => url.includes('GROUP=amateur') ? reply(200, tleText(AO7)) : reply(403, HTML_403));
@@ -70,7 +70,24 @@ test('a supplementary group that fails keeps the stale entry and saves nothing',
   assert.ok(calls.some(u => u.includes('GROUP=stations')));
   assert.deepEqual(elements(got.get(25544)), ISS);
   assert.deepEqual(elements(got.get(7530)), AO7);
-  assert.equal(localStorage.getItem('mayhem.tle'), cached);
+  const saved = JSON.parse(localStorage.getItem('mayhem.tle'));
+  assert.deepEqual(saved.list, [{ norad: 7530, ...AO7 }, { norad: 25544, ...ISS }]);
+});
+
+test('with no cache, a failed supplementary group does not make the next open download amateur again', async () => {
+  localStorage.removeItem('mayhem.tle');
+  let calls = fakeFetch((url) => url.includes('GROUP=amateur') ? reply(200, tleText(AO7)) : reply(403, HTML_403));
+  await fetchTles([25544, 7530]);
+  calls = fakeFetch(() => reply(403, HTML_403));
+  const again = await fetchTles([25544, 7530]);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(elements(again.get(7530)), AO7);
+  const saved = JSON.parse(localStorage.getItem('mayhem.tle'));
+  localStorage.setItem('mayhem.tle', JSON.stringify({ ...saved, at: Date.now() - 4 * 3_600_000 }));
+  calls = fakeFetch((url) => url.includes('GROUP=stations') ? reply(200, tleText(ISS)) : reply(200, tleText(AO7)));
+  const later = await fetchTles([25544, 7530]);
+  assert.ok(calls.some(u => u.includes('GROUP=stations')), 'the partial set is retried after a few hours, not kept for a day');
+  assert.deepEqual(elements(later.get(25544)), ISS);
 });
 
 test('a good reply is cached and an ISS found in stations is kept', async () => {

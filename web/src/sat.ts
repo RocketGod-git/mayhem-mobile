@@ -291,7 +291,7 @@ export async function fetchGroup(group: string): Promise<Tle[]> {
 export async function fetchTles(ids: number[]): Promise<Map<number, Tle>> {
   const key = 'mayhem.tle', out = new Map<number, Tle>();
   const stale = new Map<number, Tle>();
-  try { const c = JSON.parse(localStorage.getItem(key) ?? 'null'); if (c) { const fresh = Date.now() - c.at < 86_400_000; for (const t of c.list as (Tle & { norad: number })[]) (fresh ? out : stale).set(t.norad, t); if (fresh && ids.every(i => out.has(i) || (c.absent ?? []).includes(i))) return out; } } catch { /* ignore */ }
+  try { const c = JSON.parse(localStorage.getItem(key) ?? 'null'); if (c) { const fresh = Date.now() - c.at < (c.ttl ?? 86_400_000); for (const t of c.list as (Tle & { norad: number })[]) (fresh ? out : stale).set(t.norad, t); if (fresh && ids.every(i => out.has(i) || (c.absent ?? []).includes(i))) return out; } } catch { /* ignore */ }
   // off-grid, the last set (however old) still predicts passes, a little less exactly each day
   let amateur: Tle[];
   try { amateur = await fetchTleText('https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=TLE'); } catch (e) { if (out.size || stale.size) return out.size ? out : stale; throw e; }
@@ -304,9 +304,11 @@ export async function fetchTles(ids: number[]): Promise<Map<number, Tle>> {
       for (const t of await fetchTleText(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=TLE`)) out.set(noradOf(t), t);
     } catch { groupDown = true; /* one group down is not fatal */ }
   }
-  // a group that did not answer keeps its last set, and nothing is saved, so the next open asks again
-  if (groupDown) { for (const i of ids) { const t = stale.get(i); if (!out.has(i) && t) out.set(i, t); } return out; }
-  try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), absent: ids.filter(i => !out.has(i)), list: [...out.entries()].map(([norad, t]) => ({ norad, ...t })) })); } catch { /* ignore */ }
+  // a group that did not answer keeps its last set
+  if (groupDown) for (const i of ids) { const t = stale.get(i); if (!out.has(i) && t) out.set(i, t); }
+  // CelesTrak refuses a repeat download of a group within about 2 h, so a partial set is retried after 3 h
+  const ttl = groupDown ? 3 * 3_600_000 : undefined;
+  try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), ttl, absent: ids.filter(i => !out.has(i)), list: [...out.entries()].map(([norad, t]) => ({ norad, ...t })) })); } catch { /* ignore */ }
   return out;
 }
 
