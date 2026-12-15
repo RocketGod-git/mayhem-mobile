@@ -26,7 +26,7 @@ async function precache() {
   const list = await res.clone().json();
   const c = await caches.open(CACHE);
   const had = await c.match('./precache.json');
-  if (had && (await had.json()).commit === list.commit) return;
+  if (had && (await had.json()).commit === list.commit && !(await c.match(PROGRESS))) return;
   const files = ['./', ...list.files.filter(f => !isAtlas(f))];
   // the files of this deploy already stored by an earlier run that did not finish
   const done = new Set();
@@ -38,9 +38,9 @@ async function precache() {
       try { const r = await fetch(f, { cache: 'no-cache' }); if (r.ok) { await c.put(f, r); done.add(f); } } catch { /* the next visit tries again */ }
     }));
   }
-  // the list is the mark of a complete save, so it is written only once every file is in
+  // the page counts missing files against the cached list, and the progress entry marks a save the next run resumes
   if (files.every(f => done.has(f))) { await c.put('./precache.json', res); await c.delete(PROGRESS); }
-  else await c.put(PROGRESS, new Response(JSON.stringify({ commit: list.commit, done: [...done] }), { headers: { 'content-type': 'application/json' } }));
+  else { await c.put(PROGRESS, new Response(JSON.stringify({ commit: list.commit, done: [...done] }), { headers: { 'content-type': 'application/json' } })); await c.put('./precache.json', res); }
 }
 
 let tilePuts = 0;

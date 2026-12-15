@@ -45,7 +45,7 @@ test('sw.js keeps the same caches the page uses, and activate deletes only the o
   assert.deepEqual((await caches.keys()).sort(), [...CACHE_NAMES].sort());
 });
 
-test('precache.json is written only once every file is stored, and the next run fetches only the missing file', async () => {
+test('an unfinished save leaves the list the page counts missing files from, and the next run fetches only the missing file', async () => {
   const list = { commit: 'abc1234', files: ['./build/app.js', './build/dsp-worker.js', './styles.css', './atlas/v1/index.json'] };
   let failing = new Set(['./build/dsp-worker.js']);
   const fetched = [];
@@ -60,7 +60,11 @@ test('precache.json is written only once every file is stored, and the next run 
   const app = await caches.open(APP_CACHE);
 
   await ctx.precache();
-  assert.equal(await app.match('./precache.json'), undefined, 'no list while a file is missing');
+  const shown = await app.match('./precache.json');
+  assert.ok(shown, 'the Settings offline line reads this list');
+  const missing = [];
+  for (const f of (await shown.json()).files) if (!(await app.match(f)) && !f.startsWith('./atlas/')) missing.push(f);
+  assert.deepEqual(missing, ['./build/dsp-worker.js']);
   assert.ok(await app.match('./build/app.js'));
   assert.equal(await app.match('./build/dsp-worker.js'), undefined);
   assert.ok(!fetched.includes('./atlas/v1/index.json'));
@@ -70,8 +74,8 @@ test('precache.json is written only once every file is stored, and the next run 
   await ctx.precache();
   assert.deepEqual(fetched, ['./precache.json', './build/dsp-worker.js']);
   const saved = await app.match('./precache.json');
-  assert.ok(saved, 'the list is written once all files are in');
   assert.equal((await saved.json()).commit, 'abc1234');
+  assert.equal(await app.match('./precache-progress.json'), undefined, 'a complete save leaves nothing to resume');
 
   fetched.length = 0;
   await ctx.precache();
