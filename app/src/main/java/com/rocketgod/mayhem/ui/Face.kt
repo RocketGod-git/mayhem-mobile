@@ -120,11 +120,8 @@ fun Lamp(label: String, c: Color, blink: Boolean = false) {
     }
 }
 
-@Composable
-fun radioUp(): Boolean {
-    val kind by Radio.kind.collectAsState()
-    return kind != Radio.Kind.NONE && RadioStatus.connected
-}
+// connected alone: every real radio attaches a Radio.kind first, and the debug demo and replay feeds attach none
+fun radioUp(): Boolean = RadioStatus.connected
 
 @Composable
 fun ListenLamp() { if (radioUp()) Lamp("LISTENING", Palette.accent2, blink = true) else Lamp("NO RADIO", Palette.muted) }
