@@ -12492,7 +12492,7 @@ function refreshReadout(): void {
   refreshFav();
   const h = q('#health'); if (h && lastHealth) h.textContent = lastHealth;
   const ll = q('#launch-line'); if (ll) ll.textContent = lastHealth ? `${(state.freq / 1e6).toFixed(3)} MHz${state.mode === 'NONE' ? '' : ` ${state.mode}`} · ${lastHealth}` : 'no IQ yet, connect a HackRF or an RTL-SDR';
-  if (!meterOwned()) setMeter(lastLevel / 40, `SIGNAL +${Math.max(0, Math.round(lastLevel))} dB`);
+  if (!meterOwned()) setMeter(state.connected ? lastLevel / 40 : 0, state.connected ? `SIGNAL +${Math.max(0, Math.round(lastLevel))} dB` : 'SIGNAL —');
 }
 /** Apps that drive the card's meter themselves (Audio's channel over the noise, HAM's S-meter, sweeps' progress). */
 const meterOwned = () => (state.app === 'trains' && trainsBurst() !== null) || state.app === 'audio' || state.app === 'ham' || state.app === 'sat' || state.app === 'lookingglass' || state.app === 'search' || state.app === 'prowl' || state.app === 'transmit' || state.app === 'troll';
