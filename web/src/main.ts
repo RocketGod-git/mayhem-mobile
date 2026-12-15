@@ -7565,6 +7565,24 @@ function dispatchPlanHtml(site: FleetSite): string {
   const btn = !p.text || p.how === 'entered' || p.how === 'learned' ? `<button class="chip fl-planb" data-flplan="${p.ccHz}">ENTER PLAN</button>` : '';
   return p.text ? `<div class="fl-kv fl-plan"><span>CHANNEL PLAN <b>${esc(p.text)}</b></span>${btn}</div>` : `<div class="fl-plan none"><span>${esc(SN_NO_PLAN)}</span>${btn}</div>`;
 }
+function flModal(el: HTMLElement, close: () => void): () => void {
+  const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true');
+  const h = el.querySelector('h3'); if (h) { h.id = `${el.id}-h`; el.setAttribute('aria-labelledby', h.id); }
+  // capture phase, so the window handler's Esc, which closes the app, never sees it
+  const key = (e: KeyboardEvent) => {
+    if (!el.isConnected) { window.removeEventListener('keydown', key, true); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key !== 'Tab') return;
+    const f = qa<HTMLElement>('button, input', el).filter(x => !(x as HTMLButtonElement | HTMLInputElement).disabled && x.offsetParent !== null);
+    if (!f.length) return;
+    const i = f.indexOf(document.activeElement as HTMLElement);
+    if (e.shiftKey ? i <= 0 : i < 0 || i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+  };
+  window.addEventListener('keydown', key, true);
+  el.onclick = e => { if (e.target === el) close(); };
+  return () => { window.removeEventListener('keydown', key, true); el.remove(); if (back?.isConnected) back.focus(); };
+}
 /**
  * The channel plan of a VHF or UHF Type II system, typed in from its published plan: base and high MHz, the spacing
  * and the first channel number. Kept for the control channel on [ccHz]; FORGET goes back to learning it from the air.
@@ -7579,8 +7597,7 @@ function dispatchPlanDialog(ccHz: number, kept: boolean): void {
     <div id="fl-plan-err" class="note" hidden>${esc(SN_PLAN_ERR)}</div>
     <div class="modal-actions">${kept ? '<button id="fl-plan-forget" class="chip">FORGET</button>' : ''}<button id="fl-plan-cancel" class="chip">CANCEL</button><button id="fl-plan-save" class="chip primary">SAVE</button></div></div>`;
   document.body.appendChild(el);
-  const close = () => el.remove();
-  el.onclick = e => { if (e.target === el) close(); };
+  const close = flModal(el, () => close());
   $('fl-plan-cancel').onclick = close;
   const fg = q('#fl-plan-forget'); if (fg) fg.onclick = () => { close(); worker?.postMessage({ type: 'fleet', cmd: 'plan', ccHz, plan: null }); };
   const num = (id: string) => { const v = ($(id) as HTMLInputElement).value.trim().replace(',', '.'); return v ? Number(v) : NaN; };
@@ -7613,8 +7630,8 @@ function dispatchRangeDialog(): void {
     if (fleetUi.windows[fleetUi.idx]) tune(fleetUi.windows[fleetUi.idx].hz);
     fleetDwell();
   };
-  const close = () => { el.remove(); if (changed && state.app === 'fleet') render('fleet'); };
-  el.onclick = e => { if (e.target === el) close(); };
+  const done = flModal(el, () => close());
+  const close = () => { done(); if (changed && state.app === 'fleet') render('fleet'); };
   $('fl-range-close').onclick = close;
   const paint = () => {
     const box = $('fl-range-list');
@@ -7648,8 +7665,7 @@ function dispatchForceDialog(): void {
     <div id="fl-force-err" class="note" hidden>${esc('Enter a frequency from 25 to 1300 MHz, then pick a protocol.')}</div>
     <div class="modal-actions"><button id="fl-force-close" class="chip">CLOSE</button></div></div>`;
   document.body.appendChild(el);
-  const close = () => el.remove();
-  el.onclick = e => { if (e.target === el) close(); };
+  const close = flModal(el, () => close());
   $('fl-force-close').onclick = close;
   qa<HTMLButtonElement>('[data-flfp]', el).forEach(b => b.onclick = () => {
     const proto = b.dataset.flfp ?? '';
