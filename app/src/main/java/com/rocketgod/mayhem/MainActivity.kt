@@ -48,9 +48,11 @@ import kotlinx.coroutines.launch
  * thread. Everything after "IQ is flowing" is [com.rocketgod.mayhem.core.SdrEngine] + the Compose screen.
  */
 class MainActivity : ComponentActivity() {
-    private val status = MutableStateFlow("no radio, plug in a HackRF or an RTL-SDR via USB-OTG, or connect one on your network in RADIO")
-    private val connected = MutableStateFlow(false)
-    private var rxThread: Thread? = null
+    private val status get() = RadioConnection.status
+    private val connected get() = RadioConnection.connected
+    private var rxThread: Thread?
+        get() = RadioConnection.rxThread
+        set(v) { RadioConnection.rxThread = v }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -99,6 +101,9 @@ class MainActivity : ComponentActivity() {
         // first, so a crash anywhere after this leaves a report for the next launch
         CrashReport.install(this)
         super.onCreate(savedInstanceState)
+        RadioConnection.attach(this)
+        // a fresh start with no radio thread left from before shows "no radio", not the last thread's final status
+        if (savedInstanceState == null && !radioUsbRunning() && rxThread?.isAlive != true) { status.value = RadioConnection.NO_RADIO; connected.value = false }
         enableEdgeToEdge()
         hideStatusBar()
         // the auto-pick shows the whole listening band the dial is in, as wide as the band chips show it on this
@@ -505,21 +510,22 @@ class MainActivity : ComponentActivity() {
             // the USB reads come first: a late one is a lost buffer, whatever the decoders are doing
             runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val starts = SdrEngine.streamStarts
-            if (rtl) RtlSdr.run(appCtx, d) { s -> status.value = s } else HackRfOne.run(appCtx, d) { s -> status.value = s }
+            // the thread writes RadioConnection, never this Activity, which a recreation replaces while it runs
+            if (rtl) RtlSdr.run(appCtx, d) { s -> RadioConnection.status.value = s } else HackRfOne.run(appCtx, d) { s -> RadioConnection.status.value = s }
             SdrEngine.onRadio(com.rocketgod.mayhem.core.Radio.Kind.NONE)
-            connected.value = false
+            RadioConnection.connected.value = false
             RadioChoice.running = null
             // a radio that never streamed leaves you with none, so the one before comes back
             if (back != null && SdrEngine.streamStarts == starts && !RadioChoice.userOff) {
                 val me = Thread.currentThread()
                 Thread({
                     runCatching { me.join(3000) }
-                    runOnUiThread {
-                        if (isDestroyed || radioRunning() || RadioChoice.userOff) return@runOnUiThread
-                        val again = RadioChoice.attached(this).firstOrNull { it.deviceName == back.deviceName } ?: return@runOnUiThread
+                    RadioConnection.onActivity { a ->
+                        if (a.radioRunning() || RadioChoice.userOff) return@onActivity
+                        val again = RadioChoice.attached(a).firstOrNull { it.deviceName == back.deviceName } ?: return@onActivity
                         Diag.log("${RadioChoice.name(d)} could not be opened; back to ${RadioChoice.name(again)}")
-                        RadioChoice.remember(this, again)
-                        if (HackRfUsb.hasPermission(this, again)) engage(again)
+                        RadioChoice.remember(a, again)
+                        if (HackRfUsb.hasPermission(a, again)) a.engage(again)
                     }
                 }, "radio-back").start()
             }
@@ -533,14 +539,14 @@ class MainActivity : ComponentActivity() {
         val app = applicationContext
         val prev = RadioChoice.running?.takeIf { it != d.deviceName }?.let { n -> RadioChoice.attached(this).firstOrNull { it.deviceName == n } }
         Thread({
-            if (radioUsbRunning() || rxThread?.isAlive == true) { HackRfOne.abort(); RtlSdr.abort(); runCatching { rxThread?.join(3000) } }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
+            val rx = RadioConnection.rxThread
+            if (HackRfOne.running || RtlSdr.running || rx?.isAlive == true) { HackRfOne.abort(); RtlSdr.abort(); runCatching { rx?.join(3000) } }
+            RadioConnection.onActivity { a ->
                 when {
-                    HackRfUsb.isMayhemSerial(d) -> if (HackRfUsb.hasPermission(this, d)) Thread({ HackRfUsb.portapackToHackRf(app, d) }, "portapack-switch").start()
-                        else HackRfUsb.requestPermission(this, d)
-                    HackRfUsb.hasPermission(this, d) -> engage(d, prev)
-                    else -> { askingPermission = true; status.value = "asking for USB permission…"; HackRfUsb.requestPermission(this, d) }
+                    HackRfUsb.isMayhemSerial(d) -> if (HackRfUsb.hasPermission(a, d)) Thread({ HackRfUsb.portapackToHackRf(app, d) }, "portapack-switch").start()
+                        else HackRfUsb.requestPermission(a, d)
+                    HackRfUsb.hasPermission(a, d) -> a.engage(d, prev)
+                    else -> { a.askingPermission = true; RadioConnection.status.value = "asking for USB permission…"; HackRfUsb.requestPermission(a, d) }
                 }
             }
         }, "radio-switch").start()
@@ -566,6 +572,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         runCatching { unregisterReceiver(receiver) }
+        RadioConnection.detach(this)
         if (isFinishing) { HackRfOne.abort(); RtlSdr.abort(); RtlTcp.shutdown() }
     }
 
