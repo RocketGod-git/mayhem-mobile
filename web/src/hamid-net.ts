@@ -32,6 +32,25 @@ function store(key: string): { at: number; text: string } | null {
 }
 function keep(key: string, text: string): void { try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), text })); } catch { /* storage full or blocked: run without it */ } }
 
+const LOOKUP_PREFIXES = ['hamid.id.', 'hamid.nxdn.', 'hamid.call.'];
+// one answer is up to about 1 KB: 500 keeps the lookups far inside the 5 MB the skin, units and chat sign-in share
+export const LOOKUP_MAX = 500;
+function keepLookup(key: string, text: string): void {
+  try {
+    const now = Date.now(), live: { key: string; at: number }[] = [], dead: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || k === key || !LOOKUP_PREFIXES.some(p => k.startsWith(p))) continue;
+      const s = store(k);
+      if (!s || typeof s.at !== 'number' || now - s.at >= (s.text ? MONTH : DAY)) dead.push(k); else live.push({ key: k, at: s.at });
+    }
+    live.sort((a, b) => b.at - a.at);
+    for (const x of live.slice(LOOKUP_MAX - 1)) dead.push(x.key);
+    for (const k of dead) localStorage.removeItem(k);
+  } catch { /* storage blocked */ }
+  keep(key, text);
+}
+
 async function getText(url: string, ms = 10_000): Promise<string> {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms);
   try { const r = await fetch(url, { signal: ctl.signal }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return await r.text(); } finally { clearTimeout(t); }
@@ -78,7 +97,7 @@ export async function lookupWantedIds(res: HamIdResolver, max = 2, radioIdUrl = 
     try {
       const t = await getText(radioIdUrl(id));
       const u = parseRadioIdApi(t);
-      keep(key, u ? t : '');
+      keepLookup(key, u ? t : '');
       if (u) { res.addUser(u); n++; } else res.wantedIds.delete(id);
     } catch { /* blocked or offline: try again later */ }
   }
@@ -94,7 +113,7 @@ export async function lookupWantedNxdn(res: HamIdResolver, max = 2, url = RADIOI
     try {
       const t = await getText(url(id));
       const u = parseRadioIdApi(t);
-      keep(key, u ? t : '');
+      keepLookup(key, u ? t : '');
       if (u) { res.addNxdnUser(u); n++; } else res.wantedNxdn.delete(id);
     } catch { /* blocked or offline: try again later */ }
   }
@@ -110,7 +129,7 @@ export async function lookupWanted(res: HamIdResolver, max = 2): Promise<number>
     try {
       const t = await getText(CALLOOK_URL(call));
       const r = parseCallook(t);
-      keep(key, r ? t : '');
+      keepLookup(key, r ? t : '');
       if (r) { res.addCall(r); n++; } else res.wanted.delete(call);
     } catch { /* offline: try again later */ }
   }
