@@ -9,6 +9,7 @@ import type { GmrsChanState, GmrsRow, GmrsSnap } from './dsp/gmrs/engine.js';
 import type { HpTile, HpTxRow } from './dsp/hamplus/tracker.js';
 import { HEAT_SLOTS } from './dsp/hamplus/tracker.js';
 import { hpClock, hpColor, hpConvHtml, hpDur, hpHeard, hpIdentLine, hpMhz, hpTone, sparkSvg, type HpNamer } from './hamplus-ui.js';
+import { hasRadio, orDash } from './util/live.js';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const pill = (text: string, cls = '') => `<em class="hp-pill ${cls}">${esc(text)}</em>`;
@@ -48,10 +49,10 @@ export function gmrsBandsHtml(band: GmrsBand): string {
 export function gmrsHeadHtml(s: GmrsSnap | null, band: GmrsBand): string {
   const all = channelsOf(band).length, inSpan = s?.chans.filter(c => c.inSpan).length ?? 0, onAir = s?.stats.onAir ?? 0;
   const span = band === 'murs' ? '151.820–154.600 MHz' : '462.550–467.725 MHz';
-  const cell = (n: string | number, l: string, on = false) => `<div class="${on ? 'on' : ''}"><b>${n}</b><small>${l}</small></div>`;
+  const cell = (n: string | number, l: string, on = false) => `<div class="${on ? 'on' : ''}"><b>${orDash(n)}</b><small>${l}</small></div>`;
   const rpt = s ? new Set(s.rows.filter(r => r.rpt).map(r => r.rpt!.inHz)).size : 0;
   return `<div class="hp-hl"><b>${band === 'murs' ? 'MURS' : 'GMRS'}</b><span>${span}${s && s.rate && inSpan < all ? ` · ${inSpan} of ${all} channels in the span` : ` · all ${all} channels`}</span></div>`
-    + `<div class="hp-stats">${cell(s?.tiles.length ?? 0, 'HEARD')}${cell(onAir, 'ON AIR', onAir > 0)}${cell(s?.calls.length ?? 0, 'CALLS')}${cell(rpt, 'REPEATERS')}${cell(s?.chans.filter(c => c.steady).length ?? 0, 'CARRIERS')}${cell(Math.floor((s?.stats.clipS ?? 0) / 60), 'MIN KEPT')}</div>`
+    + `<div class="hp-stats">${cell(s?.tiles.length ?? 0, 'HEARD')}${cell(onAir, 'ON AIR', onAir > 0 && hasRadio())}${cell(s?.calls.length ?? 0, 'CALLS')}${cell(rpt, 'REPEATERS')}${cell(s?.chans.filter(c => c.steady).length ?? 0, 'CARRIERS')}${cell(Math.floor((s?.stats.clipS ?? 0) / 60), 'MIN KEPT')}</div>`
     + (s ? `<div class="hp-cost">demodulating ${s.stats.probes} now · this device keeps up with ${s.stats.cap} at once${s.stats.costMs > 0 ? ` (${Math.round(s.stats.costMs)} ms a channel a second)` : ''} · time machine ${s.stats.clipMB} of ${s.stats.capMB} MB</div>` : '');
 }
 
@@ -83,7 +84,7 @@ export function gmrsBoardHtml(s: GmrsSnap | null, band: GmrsBand, now: number, h
 /** The channels heard, live first. A tap follows one, the i opens its card. */
 export function gmrsTilesHtml(s: GmrsSnap | null, now: number, hold: string, emptyHtml: string): string {
   const tiles = s?.tiles ?? [];
-  const all = `<div class="fl-tile all hp-tile ${hold ? '' : 'fol'}" role="button" data-hpfollow=""><b>ALL</b><small>EVERY CHANNEL</small><span>${hold ? 'tap to hear them all' : `hearing all ${tiles.length}`}</span></div>`;
+  const all = `<div class="fl-tile all hp-tile ${hold ? '' : 'fol'}" role="button" data-hpfollow=""><b>ALL</b><small>EVERY CHANNEL</small><span>${hold ? 'tap to hear them all' : `hearing all ${orDash(tiles.length)}`}</span></div>`;
   return `<div class="fl-tilegrid hp-grid">${all}${tiles.map(t => {
     const c = s!.chans.find(x => x.key === t.key), playing = s?.playing.includes(t.key), tone = hpTone(t.tone, t.dcs);
     const badges = [c?.id === '20' ? pill('TRAVEL', 'warm') : '', t.inputHz ? pill(`REPEATER, INPUT ${hpMhz(t.inputHz)}`, 'acc') : '', c?.kind === 'input' ? pill('REPEATER INPUT') : '',

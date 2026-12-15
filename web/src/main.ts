@@ -10,6 +10,7 @@ import type { P25Status } from './dsp/ham/p25.js';
 import { lookupCall, offlineInfo, latLonToGrid, gridToLatLon, distanceBearing, toAdif, fromAdif, bandOfHz, parseCall, type Qso, type CallInfo } from './callsign.js';
 import { SKINS, applySkin, currentSkin, loadSkin } from './theme.js';
 import { initGlassMotion } from './glass.js';
+import { NO_DATA, orDash, setRadioOn } from './util/live.js';
 import { glyph } from './glyphs.js';
 import { Scope, WF_ICON, centredLabels, rangeLabels, rowToSpec, setWaterfallLut } from './scope.js';
 import { btleChannelFreq } from './dsp/btle.js';
@@ -409,11 +410,13 @@ function toggleMute(): void {
   refreshShell();
 }
 function setStatus(s: string, connected: boolean): void {
-  state.connected = connected;
+  const was = state.connected;
+  state.connected = connected; setRadioOn(connected);
   $('status').textContent = s;
   $('dot').className = 'dot ' + (connected ? 'on' : 'off');
   $('board').textContent = state.board ? `${state.board} · ${state.firmware}` : 'no device';
   if ($('topnav')) refreshShell();
+  if (was !== connected && state.app) redrawLive();
 }
 
 // ---- radio / engine control -----------------------------------------------------------------------------------
@@ -557,7 +560,8 @@ function setSquelch(db: number): void {
 }
 function refreshSquelch(): void {
   if (state.app === 'audio') {
-    if (state.scanning) setLamp(state.sqOpen && state.squelch > 0 ? 'SCAN · SIGNAL' : 'SCAN', 'amber', true);
+    if (!state.connected) setLamp('NO RADIO');
+    else if (state.scanning) setLamp(state.sqOpen && state.squelch > 0 ? 'SCAN · SIGNAL' : 'SCAN', 'amber', true);
     else if (state.squelch > 0 && !state.sqOpen) setLamp('SQUELCHED');
     else setLamp('OPEN', 'ok');
     const r = q('#capr'); if (r) r.textContent = state.squelch ? `SQL ${state.squelch} dB` : 'SQL OFF';
@@ -1549,8 +1553,8 @@ function refreshProwl(): void {
     st.innerHTML = t
       ? `<b>${esc(mhz(t.hz))} MHz &middot; ${esc(state.mode)}</b><span>${esc(t.cls || 'unclassified')} &middot; ${Math.round(t.peak)} dB &middot; ${((performance.now() - t.at) / 1000).toFixed(0)}s</span><span class="dim">speech ${p.score.toFixed(2)}, best ${p.best.toFixed(2)}${t.judged ? '' : ' &middot; deciding'}</span>${t.id ? `<span>${t.emergency ? '<b>EMERGENCY</b> &middot; ' : ''}${esc(t.id)}</span>` : ''}`
       : p.held !== null
-        ? `<b>HOLDING ${esc(mhz(p.held))} MHz</b><span>listening here until you press HUNT</span><span class="dim">${p.seen} in view · ${p.tracks.size} remembered</span>`
-        : `<b>${p.on ? 'HUNTING' : 'STOPPED'}</b><span>${p.seen} in view · ${p.ready} worth a try</span><span class="dim">${p.tracks.size} remembered${p.sweep ? ` · ${esc(p.band || 'this span')}` : ''}</span>`;
+        ? `<b>HOLDING ${esc(mhz(p.held))} MHz</b><span>listening here until you press HUNT</span><span class="dim">${orDash(p.seen)} in view · ${p.tracks.size} remembered</span>`
+        : `<b>${p.on ? 'HUNTING' : 'STOPPED'}</b><span>${orDash(p.seen)} in view · ${orDash(p.ready)} worth a try</span><span class="dim">${p.tracks.size} remembered${p.sweep ? ` · ${esc(p.band || 'this span')}` : ''}</span>`;
   }
   const note = q('#prowl-note'); if (note) note.textContent = p.note;
   const el = q('#prowl-log');
@@ -1855,11 +1859,18 @@ function setLamp(text: string, tone: '' | 'ok' | 'amber' | 'red' = '', blink = f
 /** Light the meter to [frac] of full scale, with a threshold mark at [tick] (both 0..1), and its caption's left side. */
 function setMeter(frac: number, left: string, tick: number | null = null, scale?: [number, string][]): void {
   const ls = qa<HTMLElement>('#leds i'); if (!ls.length) return;
+  if (!state.connected) { frac = 0; left = meterIdle(left); }
   const lit = Math.max(0, Math.min(32, Math.round(frac * 32)));
   ls.forEach((e, i) => { const c = i >= lit ? '' : i < 14 ? 'l1' : i < 22 ? 'l2' : i < 28 ? 'l3' : 'l4'; if (e.className !== c) e.className = c; });
   const m = q<HTMLElement>('#leds s'); if (m) { m.hidden = tick === null; if (tick !== null) m.style.left = `${Math.max(0, Math.min(1, tick)) * 100}%`; }
   const c = q('#capl'); if (c && c.textContent !== left) c.textContent = left;
   if (scale) { const sc = q('#lscale'); if (sc) sc.innerHTML = scaleHtml(scale); }
+}
+/** A meter caption with no radio: its label word and a dash ("SIGNAL —", "SLICE —"), never a stale or made-up level. */
+function meterIdle(left: string): string {
+  if (!/\d/.test(left)) return left;
+  const w = left.split(' ')[0] ?? '';
+  return `${/^[A-Z]+$/.test(w) ? w : 'SIGNAL'} ${NO_DATA}`;
 }
 /** Paint hz into the digit readout (leading zeros dimmed down to the MHz units digit). */
 function setFreqDisplay(hz: number): void {
@@ -4024,7 +4035,7 @@ function drawR433(): void {
   if (st) {
     const s = r.stats;
     const lo = (state.freq - (s?.span ?? state.rate) / 2) / 1e6, hi = (state.freq + (s?.span ?? state.rate) / 2) / 1e6;
-    st.innerHTML = s
+    st.innerHTML = !state.connected ? `<div>${NO_DATA}</div>` : s
       ? `<div>WATCHING ${lo.toFixed(2)}–${hi.toFixed(2)} MHz${s.zwave?.length ? ` · Z-WAVE ${s.zwave.map(c => c.toFixed(2)).join(', ')}` : ''}${s.channels ? ` · TUNED TO ${s.channels} BURST${s.channels === 1 ? '' : 'S'} NOW` : ''}</div>`
         + `<div class="muted">${s.followed} bursts followed · ${s.decoded} decoded · ${s.protocols} sensor protocols and every car key and remote run on each${s.badChecksum ? ` · ${s.badChecksum} near misses` : ''}</div>`
       : '<div>listening…</div>';
@@ -4240,7 +4251,7 @@ function drawHunt(): void {
   else if (decoding) setLamp(`DECODING ${decoding}`, 'ok');
   else setLamp(state.connected ? 'HUNTING' : 'NO RADIO', state.connected ? 'amber' : '', state.connected);
   const set = (id: string, v: string) => { const e = q('#' + id); if (e && e.textContent !== v) e.textContent = v; };
-  set('hs-p', String(msgs.length)); set('hs-c', String(hunt.caps.size)); set('hs-a', String(alerts)); set('hs-ch', `${decoding} / ${chans.length}`);
+  set('hs-p', String(orDash(msgs.length))); set('hs-c', String(orDash(hunt.caps.size))); set('hs-a', String(orDash(alerts))); set('hs-ch', `${orDash(decoding)} / ${orDash(chans.length)}`);
   // pages a minute over the last thirty, oldest at the left; a minute with a call-out in it is red
   const counts = new Array(30).fill(0), red = new Array(30).fill(false), end = Date.now();
   for (const m of msgs) { const ago = Math.floor((end - m.at) / 60_000); if (ago >= 0 && ago < 30) { counts[29 - ago]++; if (m.alert) red[29 - ago] = true; } }
@@ -4248,10 +4259,10 @@ function drawHunt(): void {
   const sp = q('#hspark'); if (sp) sp.innerHTML = counts.map((c, i) => `<i class="${c ? (red[i] ? 'r' : 'on') : ''}" style="height:${c ? Math.max(25, 100 * c / top) : 17}%"></i>`).join('');
   // the carriers: AUTO, then each one; a carrier decoding has a live dot, a pinned one is lit
   const ch = q('#hchans');
-  if (ch) ch.innerHTML = `<button class="tl hauto ${hunt.hunting ? 'on' : ''}" data-hauto>${RADAR_SVG}<span><b>AUTO</b><small>${hunt.hunting ? 'hunting' : 'off · tap to hunt'}</small></span></button>` + chans.map(c => {
+  if (ch) ch.innerHTML = `<button class="tl hauto ${hunt.hunting ? 'on' : ''}" data-hauto>${RADAR_SVG}<span><b>AUTO</b><small>${hunt.hunting ? orDash('hunting') : 'off · tap to hunt'}</small></span></button>` + chans.map(c => {
     const pinned = hunt.pinned.includes(c.hz), live = c.listening && !!c.protocol;
-    const sub = c.protocol ? `${c.protocol} ${c.rate}${c.pages ? ` · ${c.pages}p` : ''}` : c.listening ? 'trying' : `${c.db.toFixed(0)} dB`;
-    const bars = Math.max(0, Math.min(5, Math.round(c.db / 6)));
+    const sub = !state.connected ? NO_DATA : c.protocol ? `${c.protocol} ${c.rate}${c.pages ? ` · ${c.pages}p` : ''}` : c.listening ? 'trying' : `${c.db.toFixed(0)} dB`;
+    const bars = state.connected ? Math.max(0, Math.min(5, Math.round(c.db / 6))) : 0;
     return `<button class="tl hch ${pinned ? 'on' : ''} ${live ? 'live' : ''}" data-hch="${c.hz}"><b>${live ? '<i class="dot"></i>' : ''}${(c.hz / 1e6).toFixed(4)}</b><small>${sub}</small><span class="bars">${[0, 1, 2, 3, 4].map(i => `<i class="${i < bars ? 'on' : ''}"></i>`).join('')}</span></button>`;
   }).join('');
   // the feed's head
@@ -4792,7 +4803,7 @@ function acStats(ui: AcarsUi, vdl: boolean, rows: AcRow[], now: number, hf = fal
   const tiles: [string, string][] = [['MESSAGES', String(ui.stats.total)], ['AIRCRAFT', String(rows.length)], ['LAST 30 MIN', String(sum)], ['PEAK / MIN', String(peak)]];
   if (vdl) tiles.push(['FRAMES', String(ui.vdl.frames)], ['GROUND STATIONS', String(ui.vdl.stations.size)]);
   if (hf) tiles.push(['FRAMES', String(hfdlUi.stats.reduce((a, c) => a + c.frames, 0))], ['GROUND STATIONS', String(hfdlUi.sq.size)]);
-  return `<div class="ac-tiles">${tiles.map(([k, v]) => `<div><b>${v}</b><small>${k}</small></div>`).join('')}</div>`
+  return `<div class="ac-tiles">${tiles.map(([k, v]) => `<div><b>${orDash(v)}</b><small>${k}</small></div>`).join('')}</div>`
     + `<div class="caption">MESSAGES A MINUTE · last 30 min</div><div class="ac-spark">${spark}<b>${peak}</b><em>30 min ago</em><em class="r">now</em></div>`
     + `<div class="ac-cols"><div><div class="caption">${vdl ? 'FRAMES BY CHANNEL · MHz' : 'MESSAGES BY CHANNEL · MHz'}</div>${acBars(chans, '')}</div>`
     + `<div><div class="caption">TOP AIRLINES · aircraft</div>${acBars(ui.stats.topAirlines(), 'none named yet (by flight number)')}</div>`
@@ -5110,7 +5121,7 @@ function refreshMeters(force = false): void {
   const ertN = devs.filter(d => d.net === MESH_ERT).length, fnN = devs.filter(d => d.net === MESH_FLEXNET).length, pins = metersPins();
   if (meters.full && meters.view === 'log') meters.view = 'cards';
   const sum = q('#mt-sum');
-  if (sum) sum.innerHTML = (nets.length === 0 && ertN === 0 && fnN === 0 ? `<div class="muted">${snap && snap.bursts > 0 ? `${snap.bursts} bursts heard, no network locked yet` : 'watching the band for meters'}</div>` : '')
+  if (sum) sum.innerHTML = (nets.length === 0 && ertN === 0 && fnN === 0 ? `<div class="muted">${!state.connected ? NO_DATA : snap && snap.bursts > 0 ? `${snap.bursts} bursts heard, no network locked yet` : 'watching the band for meters'}</div>` : '')
     + nets.slice(0, 3).map(metersNetLine).join('') + (ertN ? `<div>METERS · ${meterCounts(devs)}</div>` : '')
     + (fnN ? `<div>FLEXNET · ${fnN} base station${fnN === 1 ? '' : 's'}</div>` : '');
   qa<HTMLButtonElement>('[data-mtview]').forEach(b => { const v = b.dataset.mtview; b.classList.toggle('on', v === meters.view); b.textContent = v === 'cards' ? `DEVICES ${devs.length}` : v === 'map' ? `MAP ${pins.length}` : 'LOG'; b.hidden = v === 'log' && meters.full; });
@@ -5211,9 +5222,9 @@ function refreshSatcom(): void {
   const st = q('#sc-stats');
   if (st) {
     const carrier = s && Number.isFinite(s.carrierHz) ? `CARRIER ${s.carrierHz >= 0 ? '+' : '−'}${Math.abs(s.carrierHz / 1000).toFixed(2)} kHz · ${s.lock > 0.5 ? 'LOCKED' : 'NOT LOCKED'}` : 'NO CARRIER YET';
-    const f = s?.egc, a = s?.aero;
+    const f = state.connected ? s?.egc : undefined, a = state.connected ? s?.aero : undefined;
     const utc = f && f.frameNo >= 0 ? ` · FRAME ${f.frameNo} (${new Date(f.frameNo * 8640).toISOString().slice(11, 19)} UTC)` : '';
-    st.textContent = egc ? `${carrier} · ${f?.frames ?? 0} FRAMES · ${f?.packets ?? 0} PACKETS${f?.badPackets ? ` · ${f.badPackets} BAD` : ''}${utc}`
+    st.textContent = !state.connected ? `${NO_DATA} · ${NO_DATA} FRAMES · ${NO_DATA} ${egc ? 'PACKETS' : 'SIGNAL UNITS'}` : egc ? `${carrier} · ${f?.frames ?? 0} FRAMES · ${f?.packets ?? 0} PACKETS${f?.badPackets ? ` · ${f.badPackets} BAD` : ''}${utc}`
       : `${carrier} · ${a?.frames ?? 0} FRAMES · ${a?.units ?? 0} SIGNAL UNITS${a?.badUnits ? ` · ${a.badUnits} BAD` : ''}${a && a.ges >= 0 ? ` · GES ${a.ges}` : ''}`;
   }
   if (!egc || paused.has('satcom')) return;
@@ -6195,7 +6206,7 @@ function renderAirband(view: HTMLElement): void {
     const ap = t.closest<HTMLElement>('[data-abap]'); if (ap) { airPickAirport(ap.dataset.abap ?? ''); return; }
     const md = t.closest<HTMLElement>('[data-abmode]'); if (md) {
       if (md.dataset.abmode === 'mix') { if (airUi.solo) airSolo(airUi.solo); return; }
-      if (!airUi.solo) { const r = airCurRows().filter(x => x.lastMs || x.open).sort((a, b) => Number(b.open) - Number(a.open) || b.lastMs - a.lastMs)[0] ?? airCurRows()[0]; if (r) airSolo(r.key); else setStatus('Airband: pick a channel to SOLO', false); }
+      if (!airUi.solo) { const r = airCurRows().filter(x => x.lastMs || x.open).sort((a, b) => Number(b.open) - Number(a.open) || b.lastMs - a.lastMs)[0] ?? airCurRows()[0]; if (r) airSolo(r.key); else setStatus('Airband: pick a channel to SOLO', state.connected); }
       return;
     }
     const mu = t.closest<HTMLElement>('[data-abmute]'); if (mu) { airMute(mu.dataset.abmute!); return; }
@@ -6396,7 +6407,7 @@ function milOpen(): void {
 }
 /** A band chip: toggles in or out; at least one stays picked. */
 function milSetBand(b: MilBand): void {
-  if (milWhy(b)) { setStatus(`${MIL_BAND_NAMES[b]}, ${milWhy(b)}`, true); return; }
+  if (milWhy(b)) { setStatus(`${MIL_BAND_NAMES[b]}, ${milWhy(b)}`, state.connected); return; }
   const next = { ...milUi.on, [b]: !milUi.on[b] };
   if (!MIL_BANDS.some(x => next[x] && !milWhy(x))) return;
   milUi.on = next; milSave(); milUi.paused = false; milApply(); refreshMilitary(true);
@@ -7531,14 +7542,14 @@ function fleetPick(sel: FleetSel): void {
 }
 const flPill = (text: string, tone: '' | 'ok' | 'red' | 'acc' = '') => `<span class="tr-pill ${tone}">${esc(text)}</span>`;
 function fleetHead(s: FleetSnap | null, now: number): string {
-  const sites = s ? s.systems.reduce((n, x) => n + x.sites.length, 0) : 0, units = s?.units.length ?? 0, live = s ? s.carriers.filter(c => c.hz > s.spanLo && c.hz < s.spanHi && now - c.lastMs < 4_000) : [];
+  const sites = s ? s.systems.reduce((n, x) => n + x.sites.length, 0) : 0, units = s?.units.length ?? 0, heardNow = s ? s.carriers.filter(c => c.hz > s.spanLo && c.hz < s.spanHi && now - c.lastMs < 4_000) : [];
   const w = fleetUi.windows[fleetUi.idx], c = s?.centerHz ?? w?.hz ?? 0, band = fleetBandAt(fleetBandList(), c, w?.band);
   const scan = !state.connected ? 'NO RADIO' : fleetUi.force ? `ONE FREQ · ${fleetForceLabel(fleetUi.force.proto)}` : fleetUi.visit ? `CHECKING POSITIONS · BACK IN ${Math.max(0, Math.ceil((fleetUi.visit.until - now) / 1000))} s` : fleetUi.lock ? 'LOCKED' : fleetUi.windows.length > 1 && fleetUi.paused ? `PAUSED · ${fleetUi.idx + 1}/${fleetUi.windows.length}` : fleetUi.windows.length > 1 ? (fleetAuto?.mode === 'hold' ? `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · HOLDING WHERE THE VOICE IS` : fleetAuto?.mode === 'survey' ? `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · FIRST PASS · ${fleetUi.idx + 1}/${fleetUi.windows.length} · NEXT ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : fleetAuto?.mode === 'look' ? `LOOKING AROUND · BACK IN ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s` : `${fleetUi.band === 'AUTO' ? 'ALL BANDS' : 'PICKED BANDS'} · ${fleetUi.idx + 1}/${fleetUi.windows.length} · ${fleetUi.found ? 'STAYING' : 'NEXT'} ${Math.max(0, Math.ceil((fleetUi.dwellEnd - now) / 1000))} s`) : 'HOLDING';
-  const span = s ? `${fleetMhz(s.spanLo, 3)}–${fleetMhz(s.spanHi, 3)} MHz` : '';
-  const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
+  const span = !s ? '' : state.connected ? `${fleetMhz(s.spanLo, 3)}–${fleetMhz(s.spanHi, 3)} MHz` : `${NO_DATA} MHz`;
+  const tile = (n: number | string, l: string) => `<span><b>${orDash(n)}</b><small>${l}</small></span>`;
   const onAir = s?.calls.filter(c => c.onAir && c.kind === 'call' && !c.outside).length ?? 0;
-  return `<div class="fl-watch"><b>${esc(band ? band[1] + ' MHz' : '')}</b><small>${span}${s ? ` · ${live.length} carriers · ${s.slots} decoding` : ''}</small><em class="${fleetUi.found ? 'on' : ''}">${scan}</em>${fleetUi.windows.length > 1 && !fleetUi.lock && !fleetUi.visit ? `<span class="fl-step"><button class="chip" data-flstep="-1" title="previous window, and stay there">‹</button><button class="chip ${fleetUi.paused ? 'on' : ''}" data-flstep="0" title="${fleetUi.paused ? 'resume the scan' : 'pause the scan here'}">${fleetUi.paused ? '▶' : '❚❚'}</button><button class="chip" data-flstep="1" title="next window, and stay there">›</button></span>` : ''}</div>`
-    + `<div class="fl-count">${tile(s?.systems.length ?? 0, 'SYSTEMS')}${tile(sites, 'SITES')}${tile(units, 'UNITS')}<span class="${onAir ? 'air' : ''}"><b>${onAir}</b><small>ON AIR</small></span>${tile(s?.perMin ?? 0, 'GRANTS/<wbr>MIN')}${tile(s?.blocks ?? 0, 'BLOCKS')}</div>`;
+  return `<div class="fl-watch"><b>${esc(band ? band[1] + ' MHz' : '')}</b><small>${span}${s ? ` · ${orDash(heardNow.length)} carriers · ${orDash(s.slots)} decoding` : ''}</small><em class="${fleetUi.found ? 'on' : ''}">${scan}</em>${fleetUi.windows.length > 1 && !fleetUi.lock && !fleetUi.visit ? `<span class="fl-step"><button class="chip" data-flstep="-1" title="previous window, and stay there">‹</button><button class="chip ${fleetUi.paused ? 'on' : ''}" data-flstep="0" title="${fleetUi.paused ? 'resume the scan' : 'pause the scan here'}">${fleetUi.paused ? '▶' : '❚❚'}</button><button class="chip" data-flstep="1" title="next window, and stay there">›</button></span>` : ''}</div>`
+    + `<div class="fl-count">${tile(s?.systems.length ?? 0, 'SYSTEMS')}${tile(sites, 'SITES')}${tile(units, 'UNITS')}<span class="${onAir && state.connected ? 'air' : ''}"><b>${orDash(onAir)}</b><small>ON AIR</small></span>${tile(s?.perMin ?? 0, 'GRANTS/<wbr>MIN')}${tile(s?.blocks ?? 0, 'BLOCKS')}</div>`;
 }
 function fleetIdenRows(idens: FleetIden[]): string {
   if (!idens.length) return '<div class="fl-dim">no channel table heard yet</div>';
@@ -8896,11 +8907,11 @@ function hdHead(m: HdSnapMsg | null, now: number): string {
   const scan = hdUi.auto && state.connected && !s.held ? (s.phase === 'rest' ? 'AUTO · NO HD HEARD · LOOKING AGAIN SOON' : s.phase !== 'dwell' ? `AUTO · FINDING STATIONS ${hdMhz(HD_BAND_LO)}–${Math.round(HD_BAND_HI / 1e6)}` : `AUTO · ${s.locked ? 'FILLING IN' : 'CHECKING'} ${Math.max(0, Math.ceil((s.until - now) / 1000))} s · ${s.queue.length} NEXT`) : '';
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
   const progs = st ? st.programs.filter(p => p.lastMs).length : rec?.programs.length ?? 0;
-  return `<div class="hd-watch"><b>${hdMhz(state.freq)} MHz</b>${call ? `<strong>${esc(call)}</strong>` : ''}<small>${esc(sis?.slogan || rec?.slogan || (st?.frames ? '' : 'no digital data yet'))}</small><em class="${tone}">${lock}</em></div>`
+  return `<div class="hd-watch"><b>${hdMhz(state.freq)} MHz</b>${call ? `<strong>${esc(call)}</strong>` : ''}<small>${esc(sis?.slogan || rec?.slogan || (!state.connected ? NO_DATA : st?.frames ? '' : 'no digital data yet'))}</small><em class="${tone}">${lock}</em></div>`
     + (sis?.alert ? `<div class="hd-alert" role="alert"><em>EMERGENCY ALERT</em><span>${esc(sis.alert.text || 'no text')}</span><small>${esc(hdAlertMeta(sis.alert))}</small></div>` : '')
     + (sis?.message ? `<div class="hd-ticker${sis.messagePriority ? ' prio' : ''}">${sis.messagePriority ? '<em>PRIORITY</em>' : ''}<span><i>${esc(sis.message)}</i></span></div>` : '')
     + (scan ? `<div class="hd-scan">${scan}</div>` : '')
-    + `<div class="hd-count">${tile(progs, 'PROGRAMS')}${tile(hdUi.stations.size, 'STATIONS')}${tile(hdObjects().length, 'OBJECTS')}${tile(st?.frames ?? 0, 'FRAMES')}${tile(st && st.frames ? (st.ber * 100).toFixed(2) + '%' : '-', 'RAW BER')}</div>`;
+    + `<div class="hd-count">${tile(progs, 'PROGRAMS')}${tile(hdUi.stations.size, 'STATIONS')}${tile(orDash(hdObjects().length), 'OBJECTS')}${tile(orDash(st?.frames ?? 0), 'FRAMES')}${tile(st && st.frames && state.connected ? (st.ber * 100).toFixed(2) + '%' : NO_DATA, 'RAW BER')}</div>`;
 }
 /** The station's transmitter as sent: a place on the map, or why it is not one. */
 function hdLocText(s: SisSummary): string {
@@ -8962,8 +8973,9 @@ function hdFrames(st: StationSnap): string {
     + `<div class="hd-kv"><span>LAST FRAME <b>BER ${(last.ber * 100).toFixed(2)}% · FCS ${last.fcsGood} good${last.fcsBad ? ` · ${last.fcsBad} failed` : ''}</b></span><span>FRAMES <b>${st.framesGood} of ${st.frames} with a clean PCI</b></span></div>`;
 }
 function hdSideband(label: string, snr: number | null, det: number | null, ref: number | null): string {
+  if (!state.connected) snr = det = null;
   const v = snr === null || snr < -50 ? 0 : Math.max(0, Math.min(1, snr / 25));
-  return `<div class="hd-sb"><b>${label}</b><span class="hd-bar"><i style="width:${(100 * v).toFixed(0)}%"></i></span><small>${snr === null || snr < -50 ? '-' : `${snr.toFixed(1)} dB SNR`}${det !== null && ref !== null ? ` · ${(det - ref).toFixed(0)} dB over noise` : ''}</small></div>`;
+  return `<div class="hd-sb"><b>${label}</b><span class="hd-bar"><i style="width:${(100 * v).toFixed(0)}%"></i></span><small>${snr === null || snr < -50 ? NO_DATA : `${snr.toFixed(1)} dB SNR`}${det !== null && ref !== null ? ` · ${(det - ref).toFixed(0)} dB over noise` : ''}</small></div>`;
 }
 function hdHero(m: HdSnapMsg | null, now: number): string {
   const st = hdMine(m) ? m.station : null, rec = hdUi.stations.get(hdKey(state.freq));
@@ -8975,12 +8987,12 @@ function hdHero(m: HdSnapMsg | null, now: number): string {
   const artHtml = art ? `<img src="${art.url}" alt="${art.kind === 'art' ? 'album art' : 'station logo'}" class="${art.kind}">` : `<div class="hd-ph"><span>${glyph('hd', 'currentColor', 54)}</span><b>${esc(call)}</b></div>`;
   const recProg = rec?.programs.find(p => p.n === n), type = sel?.typeName || recProg?.typeName || '';
   const title = sel?.title || '', artist = sel?.artist || '';
-  const waiting = !st?.frames ? (hdLock(m, now)[0] === 'ANALOG ONLY' ? 'No digital sidebands on this station: the analog audio plays' : 'Waiting for the digital side') : 'Waiting for this program\'s song data';
+  const waiting = !state.connected ? 'No radio' : !st?.frames ? (hdLock(m, now)[0] === 'ANALOG ONLY' ? 'No digital sidebands on this station: the analog audio plays' : 'Waiting for the digital side') : 'Waiting for this program\'s song data';
   const [aText, aTone] = sel ? hdAudioText(m, n) : ['ANALOG FM', '' as const];
-  const bars = hdBars(st);
-  const q = `<span class="hd-q" title="signal quality from the raw bit error rate"><span class="hd-qb">${[1, 2, 3, 4, 5].map(k => `<i class="${k <= bars ? 'on' : ''}"></i>`).join('')}</span><small>${st?.frames ? `BER ${(st.ber * 100).toFixed(2)}%` : 'NO DIGITAL'}</small></span>`;
+  const bars = state.connected ? hdBars(st) : 0;
+  const q = `<span class="hd-q" title="signal quality from the raw bit error rate"><span class="hd-qb">${[1, 2, 3, 4, 5].map(k => `<i class="${k <= bars ? 'on' : ''}"></i>`).join('')}</span><small>${!state.connected ? NO_DATA : st?.frames ? `BER ${(st.ber * 100).toFixed(2)}%` : 'NO DIGITAL'}</small></span>`;
   const surround = hdSurroundAvail() ? `<button data-hdsurround class="tog hd-51 ${hdUi.surround ? 'on' : ''}">5.1 SURROUND</button>` : '';
-  const [l, r] = hdUi.vuLv;
+  const [l, r] = state.connected ? hdUi.vuLv : [0, 0];
   const vu = `<div class="hd-vu" data-hdvu style="--l:${l.toFixed(0)}%;--r:${r.toFixed(0)}%"><small>L</small><span><i class="l"></i></span><small>R</small><span><i class="r"></i></span></div>`;
   const tiles = progs.length ? `<div class="hd-progs">${progs.map(p => {
     const a = hdArt(p, state.freq), live = p.lastMs && now - p.lastMs < 10_000, on = p.n === sel?.n;
@@ -9367,9 +9379,9 @@ function cellHead(s: CellSnap | null, now: number): string {
   const status = !state.connected ? 'NO RADIO' : sc.phase === 'stay' ? `STAYING · ${cellMhz(sc.stayHz)} MHz` : sc.phase === 'survey' ? `${cellUi.band === 'AUTO' ? 'AUTO · ' : ''}SWEEP ${Math.min(sc.wi + 1, sc.windows.length)}/${sc.windows.length}`
     : `${cellUi.band === 'AUTO' ? 'AUTO · ' : ''}CARRIER ${sc.ci + 1}/${sc.cands.length} · ${sc.phase === 'dwell' ? 'READING' : 'LOOKING'} ${Math.max(0, Math.ceil((sc.until - now) / 1000))} s`;
   const here = cells.filter(c => c.hz === state.freq && now - c.lastMs < 10_000), nrHere = nr.filter(c => Math.abs(c.hz - state.freq) < state.rate / 2 && now - c.lastMs < 10_000);
-  const tile = (n: number | string, l: string, cls = '') => `<span class="${cls}"><b>${n}</b><small>${l}</small></span>`;
+  const tile = (n: number | string, l: string, cls = '') => `<span class="${cls}"><b>${orDash(n)}</b><small>${l}</small></span>`;
   const banner = cellUi.banner && cellUi.view !== 'alerts' && !CELL_WIDE.matches ? `<button class="cl-banner" data-cldo="alerts">${esc(cellUi.banner)} · VIEW</button>` : '';
-  return banner + `<div class="cl-watch"><b>${band ? esc(band.label) + ' · ' : ''}${cellMhz(state.freq)} MHz</b><small>${here.length ? here.map(c => `PCI ${c.pci}`).join(' · ') : s?.lte ? 'LTE heard, reading the MIB' : 'no LTE cell on this center'}${nrHere.length ? ` · 5G ${nrHere.map(c => `n${c.band} PCI ${c.pci}`).join(', ')}` : ''}${s?.cpuMs ? ` · ${s.cpuMs} ms per block` : ''}</small><em class="${sc.phase === 'dwell' || sc.phase === 'stay' ? 'on' : ''}">${status}</em></div>`
+  return banner + `<div class="cl-watch"><b>${band ? esc(band.label) + ' · ' : ''}${cellMhz(state.freq)} MHz</b><small>${here.length ? here.map(c => `PCI ${c.pci}`).join(' · ') : s?.lte ? 'LTE heard, reading the MIB' : state.connected ? 'no LTE cell on this center' : NO_DATA}${nrHere.length ? ` · 5G ${nrHere.map(c => `n${c.band} PCI ${c.pci}`).join(', ')}` : ''}${s?.cpuMs ? ` · ${s.cpuMs} ms per block` : ''}</small><em class="${sc.phase === 'dwell' || sc.phase === 'stay' ? 'on' : ''}">${status}</em></div>`
     + `<div class="cl-cap ${tone}">${esc(cap)}</div>`
     + `<div class="cl-count">${tile(alerts, 'ALERTS', alerts ? 'al' : '')}${tile(cells.length, 'CELLS')}${tile(nr.length, '5G CELLS')}${tile(carriers, 'CARRIERS')}${tile(sibs, 'SIBS')}${tile(s?.tbOk ?? 0, 'BLOCKS')}</div>`;
 }
@@ -9804,10 +9816,10 @@ function atscHead(s: AtscSnap | null): string {
   const subs = s ? s.stations.reduce((n, x) => n + x.subs.length, 0) : 0, onAir = s ? s.stations.reduce((n, x) => n + x.subs.filter(y => y.now).length, 0) : 0;
   const pics = s ? s.stations.reduce((n, x) => n + x.subs.filter(y => atscUi.stills.has(y.key)).length, 0) : 0;
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
-  const dec = s && s.capability === 'decode' ? `${s.decodedPct.toFixed(0)}%` : '-';
+  const dec = s && s.capability === 'decode' && state.connected ? `${s.decodedPct.toFixed(0)}%` : NO_DATA;
   return `<div class="at-cap ${tone}">${esc(cap)}</div>`
-    + `<div class="at-watch"><b>CH ${ch}${ch ? ` · ${atscMhz(centerOf(ch))} MHz` : ''}</b><small>${h && h.pilotOk ? `${h.tsid >= 0 ? `TSID 0x${h.tsid.toString(16).toUpperCase().padStart(4, '0')} · ` : ''}pilot +${h.pilotDb.toFixed(0)} dB · channel +${h.topDb.toFixed(0)} dB over the floor${h.sync ? ' · segment sync' : ''}${Number.isFinite(h.snrDb) ? ` · SNR ${h.snrDb.toFixed(1)} dB` : ''}` : h && Number.isFinite(h.topDb) ? `no 8VSB pilot · channel +${h.topDb.toFixed(0)} dB over the floor` : 'no 8VSB pilot yet'}${s && s.capability === 'decode' ? ` · ${s.workers || 1} decoder${(s.workers || 1) === 1 ? '' : 's'}` : ''}</small><em class="${h && (h.pilotOk || h.sync) ? 'on' : ''}">${esc(status)}</em></div>`
-    + `<div class="at-count">${tile(s?.stations.length ?? 0, 'STATIONS')}${tile(subs, 'CHANNELS')}${tile(onAir, 'ON NOW')}${tile(pics, 'PICTURES')}${tile(dec, 'DECODED')}</div>`;
+    + `<div class="at-watch"><b>CH ${ch}${ch ? ` · ${atscMhz(centerOf(ch))} MHz` : ''}</b><small>${h && h.pilotOk ? `${h.tsid >= 0 ? `TSID 0x${h.tsid.toString(16).toUpperCase().padStart(4, '0')} · ` : ''}pilot +${h.pilotDb.toFixed(0)} dB · channel +${h.topDb.toFixed(0)} dB over the floor${h.sync ? ' · segment sync' : ''}${Number.isFinite(h.snrDb) ? ` · SNR ${h.snrDb.toFixed(1)} dB` : ''}` : h && Number.isFinite(h.topDb) ? `no 8VSB pilot · channel +${h.topDb.toFixed(0)} dB over the floor` : state.connected ? 'no 8VSB pilot yet' : NO_DATA}${s && s.capability === 'decode' ? ` · ${s.workers || 1} decoder${(s.workers || 1) === 1 ? '' : 's'}` : ''}</small><em class="${h && (h.pilotOk || h.sync) ? 'on' : ''}">${esc(status)}</em></div>`
+    + `<div class="at-count">${tile(s?.stations.length ?? 0, 'STATIONS')}${tile(subs, 'CHANNELS')}${tile(orDash(onAir), 'ON NOW')}${tile(pics, 'PICTURES')}${tile(dec, 'DECODED')}</div>`;
 }
 function atscStillHtml(x: AtscSub, live: boolean): string {
   const r = atscUi.stills.get(x.key);
@@ -10834,9 +10846,9 @@ function loraTiles(nodes: LoraNodeRow[], msgs: LoraEventRow[], now: number): str
   const msgSub = msgs.length ? `last ${loraAgo(msgs[0].ms, now)} ago` : 'none yet';
   // channel use as the Meshtastic nodes heard in the last half hour report it
   const use = nodes.filter(n => n.proto === 'Meshtastic' && now - n.lastMs < 1_800_000).map(n => parseFloat(loraField(n, 'CHANNEL USE'))).filter(x => Number.isFinite(x));
-  const busy = use.length ? `${Math.round(use.reduce((a, b) => a + b, 0) / use.length)}%` : '-';
+  const busy = use.length && state.connected ? `${Math.round(use.reduce((a, b) => a + b, 0) / use.length)}%` : NO_DATA;
   const home = state.home ?? lastKnownPos();
-  let far = '-', farSub = home ? 'no positions yet' : '<button class="lr-geo" data-lrgeo>USE MY LOCATION</button>';
+  let far = NO_DATA, farSub = home ? 'no positions yet' : '<button class="lr-geo" data-lrgeo>USE MY LOCATION</button>';
   if (home) {
     let best: LoraNodeRow | null = null, km = -1;
     for (const n of nodes) if (n.lat !== null && n.lon !== null) { const d = distKm(home, { lat: n.lat, lon: n.lon }); if (d > km) { km = d; best = n; } }
@@ -10969,8 +10981,8 @@ function refreshLora(force = false): void {
     lost ? ['FRAMES LOST TO GAPS', `${snap!.torn} frame${snap!.torn === 1 ? '' : 's'} so far had samples missing: the radio's USB stream dropped some, or the decoder fell behind and skipped ahead. A busy computer or another device on the same USB hub causes it.`] : null,
     loraUi.note ? [loraUi.note.toUpperCase(), 'the radio lost samples at the wider rate, so the span was made narrower'] : null].filter((x): x is string[] => x !== null);
   const lo = (state.freq - state.rate / 2) / 1e6, hi = (state.freq + state.rate / 2) / 1e6;
-  if (ch) ch.innerHTML = `<span class="lr-span">${lo.toFixed(1)}–${hi.toFixed(1)} MHz</span><span class="lr-heard">${heard.length ? 'HEARD ON ' + heard.map(c => { const hot = now - lastFrame(c) < 5000; return `<b class="${hot ? 'hot' : ''}" title="${esc(c.name)} · ${(c.hz / 1e6).toFixed(4)} MHz">${hot ? '<i></i>' : ''}${esc(short(c.name))} ${c.frames}</b>`; }).join(' · ') : (() => { const last = loraHist.nodes.reduce((m, n) => Math.max(m, n.lastMs), 0); return last ? `LISTENING · LAST FRAME ${loraAgo(last, now).toUpperCase()} AGO` : 'LISTENING · NOTHING DECODED YET'; })()}</span>`
-    + (snap ? `<span class="lr-bf" title="LoRa bursts the scanner caught, and the frames it decoded from them">${snap.bursts} BURSTS · ${snap.frames} FRAMES</span>` : '')
+  if (ch) ch.innerHTML = `<span class="lr-span">${lo.toFixed(1)}–${hi.toFixed(1)} MHz</span><span class="lr-heard">${!state.connected ? 'NO RADIO' : heard.length ? 'HEARD ON ' + heard.map(c => { const hot = now - lastFrame(c) < 5000; return `<b class="${hot ? 'hot' : ''}" title="${esc(c.name)} · ${(c.hz / 1e6).toFixed(4)} MHz">${hot ? '<i></i>' : ''}${esc(short(c.name))} ${c.frames}</b>`; }).join(' · ') : (() => { const last = loraHist.nodes.reduce((m, n) => Math.max(m, n.lastMs), 0); return last ? `LISTENING · LAST FRAME ${loraAgo(last, now).toUpperCase()} AGO` : 'LISTENING · NOTHING DECODED YET'; })()}</span>`
+    + (snap ? `<span class="lr-bf" title="LoRa bursts the scanner caught, and the frames it decoded from them">${orDash(snap.bursts)} BURSTS · ${orDash(snap.frames)} FRAMES</span>` : '')
     + trouble.map(([label, why]) => `<span class="warn" title="${esc(why)}">${esc(label)}</span>`).join('')
     + (watched.length ? `<button class="lr-watch" data-lrwatch title="every channel being listened to">WATCHING ${watched.length}</button>` : '');
   scope?.setSignals(loraScopeLabels());
@@ -11618,7 +11630,7 @@ function refreshUat(force = false): void {
   if (sum) {
     const mins = d.firstAt ? Math.max(1, (now - d.firstAt) / 60000) : 1;
     const towers = [...d.towers.values()].filter(t => now - t.at < 120_000).length;
-    sum.innerHTML = d.up || d.down
+    sum.innerHTML = !state.connected ? `<div class="muted">${NO_DATA}</div>` : d.up || d.down
       ? `<div>${towers} TOWER${towers === 1 ? '' : 'S'} · ${Math.round(d.up / mins)} UPLINKS/MIN · ${d.metars.size} AIRPORTS · ${d.planes.size} AIRCRAFT${d.radarTime ? ` · RADAR ${d.radarTime}` : ''}</div>`
       : `<div class="muted">listening on 978 MHz for FIS-B towers and aircraft</div>`;
   }
@@ -12532,6 +12544,14 @@ function togglePause(id: string): void {
 }
 function refreshPauseChips(): void { qa<HTMLButtonElement>('[id^="pause-"]').forEach(b => { const on = paused.has(b.id.slice(6)); b.classList.toggle('on', on); b.innerHTML = pauseInner(on); b.setAttribute('aria-label', on ? 'resume' : 'pause'); }); }
 /** The whole screen for one list, drawn again from what is held in memory. */
+/** After the radio comes or goes: repaint the open app so its readouts switch between live values and dashes at once. */
+function redrawLive(): void {
+  const id = state.app; if (!id) return;
+  if (!state.connected) setMeter(0, q('#capl')?.textContent ?? '');
+  refreshSquelch();
+  if (id === 'ham' || id === 'sat') refreshHamMeter();
+  redraw(id);
+}
 function redraw(id: string): void {
   switch (id) {
     case 'ais': refreshAis(); break;
@@ -13219,6 +13239,7 @@ function ensureWorker(): Worker {
   (window as unknown as { mmFeed: (m: unknown) => void }).mmFeed = (m) => worker!.onmessage!({ data: m } as MessageEvent);   // support hook: inject a worker message
   (window as unknown as { mmWorker: (m: unknown) => void }).mmWorker = (m) => worker!.postMessage(m);                             // support hook: send the worker a message
   (window as unknown as { mmTune: (hz: number) => void }).mmTune = (hz) => tune(hz);                                               // support hook: tune the radio
+  (window as unknown as { mmRadio: (on: boolean) => void }).mmRadio = (on) => setStatus(on ? 'test feed' : 'disconnected', on);    // support hook: show readouts as with or without a radio
   worker.onmessage = (e: MessageEvent) => {
     const m = e.data;
     switch (m.type) {
