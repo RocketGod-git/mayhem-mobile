@@ -17,6 +17,19 @@ const MORSE: Record<string, string> = {
 
 export type SigMode = 'cw' | 'fm' | 'am' | 'sweep';
 
+// two biquads at the same corner with Q 0.5412 and 1.3066 make a 4th-order Butterworth response
+function lowpass4(fc: number, fs: number): (x: number) => number {
+  const w = 2 * Math.PI * fc / fs, cs = Math.cos(w);
+  const stages = [0.5412, 1.3066].map(q => {
+    const al = Math.sin(w) / (2 * q), a0 = 1 + al;
+    return { b0: (1 - cs) / 2 / a0, b1: (1 - cs) / a0, a1: -2 * cs / a0, a2: (1 - al) / a0, z1: 0, z2: 0 };
+  });
+  return (x) => {
+    for (const st of stages) { const y = st.b0 * x + st.z1; st.z1 = st.b1 * x - st.a1 * y + st.z2; st.z2 = st.b0 * x - st.a2 * y; x = y; }
+    return x;
+  };
+}
+
 export class Tx {
   enabled = true;   // default on; a session-scoped safety modal confirms the antenna before the first send
   active = false;
@@ -60,10 +73,12 @@ export class Tx {
     // 530 µs (a 300 Hz corner) undoes the receivers' NFM de-emphasis (dsp/ham/demod.ts), and unity gain at 1 kHz keeps the set deviation
     const p = Math.exp(-1 / (R / UP * 530e-6)), w1k = 2 * Math.PI * 1000 / (R / UP);
     const norm = 1 / Math.hypot(1 - p * Math.cos(w1k), p * Math.sin(w1k));
+    // splatter filter after the limiter: 3.3 kHz meets the TIA-603 mask of 60*log10(f/3 kHz) dB from 3 to 15 kHz
+    const splatter = lowpass4(3300, R / UP);
     return this.begin(`FM voice ${(freqHz / 1e6).toFixed(4)} MHz`, freqHz, R, OFFSET, (buf) => {
       const n = buf.length >> 1;
       for (let i = 0; i < n; i++) {
-        if (sub === 0) { const a = mic.read(), pre = (a - p * prevA) * norm; prevA = a; hold = Math.max(-1, Math.min(1, pre * 2.5)); }   // pre-emphasis + limiter
+        if (sub === 0) { const a = mic.read(), pre = (a - p * prevA) * norm; prevA = a; hold = splatter(Math.max(-1, Math.min(1, pre * 2.5))); }   // pre-emphasis + limiter + splatter filter
         if (++sub >= UP) sub = 0;
         const tone = ctcssHz > 0 ? 0.12 * Math.sin(tph) : 0;
         tph += tInc; if (tph > 2 * Math.PI) tph -= 2 * Math.PI;
