@@ -37,7 +37,7 @@ export const GEO_WHY: Record<string, string> = {
   hd: 'HD Radio uses your position to center the traffic and weather maps and show how far the station is. It stays on this device.',
   cell: 'Cell uses your position to pick the cell bands used in your region and show whether you are inside an alert area. It stays on this device.',
   sat: 'Satellites uses your position to work out passes, look angles and Doppler, and to sort satellites by what is overhead. It stays on this device.',
-  sondes: 'Weather Balloons uses your position to list launch sites near you and show how far each balloon is. To find balloons in the air near you, it sends your position (to about 10 m) to SondeHub the first time you open it, and again after you move about 1 km.',
+  sondes: 'Weather Balloons uses your position to list launch sites near you and show how far each balloon is. To find balloons in the air near you, it sends your position (to about 10 m) to SondeHub once, and again after you move about 1 km.',
 };
 
 /** The apps that picked "Not now", as kept in storage (a JSON list of app ids). */
