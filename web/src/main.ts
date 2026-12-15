@@ -9141,7 +9141,7 @@ function hdMapLayers(): void {
   const radars = new Map<string, HdObj>();
   for (const o of hdUi.objects) { if (o.kind !== 'radar') continue; const r = radarImage(o.name); if (!r || !hdUi.maps.radar[r.area]) continue; const cur = radars.get(r.area); if (!cur || radarImage(cur.name)!.stamp < r.stamp) radars.set(r.area, o); }
   for (const [area, o] of radars) { const info = hdUi.maps.radar[area]; imgs.unshift({ id: `radar:${area}`, url: o.url, north: info.north, south: info.south, west: info.west, east: info.east, opacity: 0.7 }); radarLegend = info; radarStamp = radarImage(o.name)!.stamp; }
-  const key = JSON.stringify([pins.map(p => p.id), imgs.map(i => i.id + i.url)]);
+  const key = JSON.stringify([pins.map(p => p.id), imgs.map(i => i.id + i.url), hdKey(state.freq)]);
   if (key !== hdUi.mapKey) { hdUi.mapKey = key; geo.update(pins, `st:${hdKey(state.freq)}`); geo.setImages(imgs); }
   const fitKey = imgs.length ? imgs.map(i => i.id).sort().join() : '';
   if (geo.ready && fitKey && hdUi.fitted !== fitKey && !pins.length) { const n = Math.max(...imgs.map(i => i.north)), s = Math.min(...imgs.map(i => i.south)), w = Math.min(...imgs.map(i => i.west)), e = Math.max(...imgs.map(i => i.east)); geo.showBounds(n, s, w, e); hdUi.fitted = fitKey; }
