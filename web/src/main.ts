@@ -2861,7 +2861,7 @@ function hamSetMode(m: HamMode): void {
   else if (m === 'CW') { h.lo = 0; h.hi = 500; }
   else if (m === 'AM') { h.lo = 0; h.hi = 3000; }
   else if (m === 'WFM') { h.lo = 0; h.hi = 100_000; }   // ±100 kHz: the 200 kHz broadcast channel
-  else { h.lo = 0; h.hi = 6000; }
+  else { h.lo = 0; h.hi = 6250; }                     // 12.5 kHz, one of the NFM width chips
   hamSend(); refreshHamUi();
 }
 function hamSetWidth(w: number): void {
