@@ -10779,7 +10779,7 @@ const loraMyKey = () => `MT/!${loraMe().id.toString(16).padStart(8, '0')}`;
 function loraWaiting(snap: LoraSnap | null): string {
   const always = (snap?.channels ?? []).filter(c => c.standing);
   const net = loraUi.net === 'all' ? '' : `${loraUi.net} `;
-  return `<div class="lr-wait"><b>LISTENING FOR ${esc(net.toUpperCase())}NODES</b>`
+  return `<div class="lr-wait"><b>${state.connected ? `LISTENING FOR ${esc(net.toUpperCase())}NODES` : 'NO RADIO'}</b>`
     + `<p>${always.length ? `On ${always.length} channel${always.length === 1 ? '' : 's'} all the time: ${always.map(c => `${esc(c.name.replace(/^(Meshtastic|LoRaWAN) /, ''))} ${(c.hz / 1e6).toFixed(3)}`).join(' · ')}` : 'No channel of this area is in the span: the cog changes the area or the band.'}</p>`
     + `<p>${snap ? `${snap.bursts} LoRa bursts caught, ${snap.frames} frames decoded so far.` : 'Waiting for the radio.'}</p>`
     + `<p>Nodes appear as they speak: Meshtastic beacons its name and position about every 15 minutes, MeshCore when it adverts, LoRaWAN devices with each uplink. CHANNELS shows every channel watched; the cog sets the area, band and span.</p></div>`;
@@ -11652,16 +11652,16 @@ function refreshUat(force = false): void {
       const ap = uatAirports?.get(id);
       return { id, e, km: me && ap ? distBearing(me, { lat: ap[0], lon: ap[1] })[0] : 1e9 };
     }).sort((a, b) => a.km - b.km || a.id.localeCompare(b.id));
-    cards.innerHTML = rows.length ? rows.map(r => uatWxCard(r.id, r.e.m, r.e.at, now)).join('') : emptyState('uat');
+    cards.innerHTML = rows.length ? rows.map(r => uatWxCard(r.id, r.e.m, r.e.at, now)).join('') : emptyState('uat', state.connected ? undefined : 'No radio');
   } else if (uatUi.view === 'notices') {
     const rows = [...d.texts.values()].sort((a, b) => b.at - a.at);
     const order = [6, 7, 1, 4, 2, 3, 5];
     const shapes = uatShapesNow().filter(sh => !sh.line).sort((a, b) => order.indexOf(a.element) - order.indexOf(b.element));
-    cards.innerHTML = rows.length || shapes.length ? shapes.map(sh => uatShapeCard(sh, now)).join('') + rows.map(t => (t.kind === 'SUA' ? uatSuaCard(t, now) : uatTextCard(t, now))).join('') : emptyState('uat');
+    cards.innerHTML = rows.length || shapes.length ? shapes.map(sh => uatShapeCard(sh, now)).join('') + rows.map(t => (t.kind === 'SUA' ? uatSuaCard(t, now) : uatTextCard(t, now))).join('') : emptyState('uat', state.connected ? undefined : 'No radio');
   } else if (uatUi.view === 'traffic') {
     // first heard first: a card keeps its place instead of jumping every time a plane reports
     const rows = [...d.planes.values()].sort((a, b) => a.first - b.first || a.address.localeCompare(b.address));
-    cards.innerHTML = rows.length ? rows.map(p => uatPlaneCard(p, now)).join('') : emptyState('uat');
+    cards.innerHTML = rows.length ? rows.map(p => uatPlaneCard(p, now)).join('') : emptyState('uat', state.connected ? undefined : 'No radio');
   }
   if (wide || uatUi.view === 'map') {
     geo?.invalidate();
