@@ -125,7 +125,7 @@ private fun SatTrack(accent: Color) {
             SegBar(steps.map { if (it == 0) "OFF" else "$it" }, steps.indexOf(s.satSquelch), accent, Modifier.weight(1f)) { Ham.setSatSquelch(steps[it]) }
         }
         val radio by com.rocketgod.mayhem.core.Radio.kind.collectAsState()
-        if (svc.up != null && radio == com.rocketgod.mayhem.core.Radio.Kind.RTLSDR) Box(Modifier.padding(top = d.gap)) { ReceiveOnlyNote(accent) }
+        if (svc.up != null && com.rocketgod.mayhem.core.Radio.receiveOnly(radio)) Box(Modifier.padding(top = d.gap)) { ReceiveOnlyNote(accent) }
         else if (svc.up != null) {
             Box(
                 Modifier.fillMaxWidth().padding(top = d.gap).height(d.dp(56f))

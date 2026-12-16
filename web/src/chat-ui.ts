@@ -4,15 +4,18 @@
  * Text from other people is always set with textContent, never as markup.
  */
 import {
-  ChatClient, ChatError, QUICK_REACTS, SERVER_TS, ONLINE_EVERY_MS, ONLINE_FRESH_MS, TYPING_EVERY_MS, TYPING_FRESH_MS, MAX_TEXT, PHOTOS_PER_DAY,
-  actionsFor, applyMsgs, applySse, avatarHue, checkName, claimPatch, dbQuery, firstEmoji, fitPhoto, freshEntries, handleKey, isUnread,
+  ChatClient, ChatError, SERVER_TS, ONLINE_EVERY_MS, ONLINE_FRESH_MS, TYPING_EVERY_MS, TYPING_FRESH_MS, MAX_TEXT, PHOTOS_PER_DAY,
+  actionsFor, applyMsgs, applySse, avatarHue, checkName, claimPatch, dbQuery, fitPhoto, freshEntries, handleKey, isUnread,
   mentionParts, onlineCount, parseMsg, photoQuota, pushId, randomNonce, reactionChips, reactionKey, sha256hex, signInReady, typingLine,
   PROVIDER_NAME, accountCleanupPatch, linkButtons, linkedLabel, linkedText,
-  type Action, type Msg, type Provider, type Roles,
+  MAYHEM_REACTS, FREQUENT_MAX, HEART_KEY, bumpUsage, dayLabel, fxFor, groupsWith, newDay, parseUsage, quickStrip, reactionEmoji, saveUsage,
+  searchEmoji, toggleFav,
+  type Action, type EmojiEntry, type Fx, type Msg, type Provider, type Roles,
 } from './chat.js';
 import { CHAT_CONFIG } from './chat-config.js';
 
 const READ_KEY = 'mm.chat.read', BLOCK_KEY = 'mm.chat.blocked', PHOTO_KEY = 'mm.chat.photos';
+const FAV_KEY = 'mm.chat.react.fav', USAGE_KEY = 'mm.chat.react.usage';
 const GSI_SRC = 'https://accounts.google.com/gsi/client';
 const APPLE_SRC = 'https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js';
 const SEND_GAP_MS = 1200;
@@ -386,10 +389,22 @@ interface Room {
   lastSend: number;
   lastTyping: number;
   typingSet: boolean;
-  els: Map<string, { el: HTMLElement; sig: string }>;
+  /** Per message: its wrapper (day divider + row) and the row itself. */
+  els: Map<string, { el: HTMLElement; row: HTMLElement; sig: string }>;
+  /** The reaction counts last drawn, msgId -> key -> count, to animate what changed. */
+  counts: Map<string, Map<string, number>>;
+  /** My own add that just happened, so its chip bursts and its effect plays. */
+  myAdd: { id: string; key: string } | null;
+  /** Messages that arrived while scrolled up, for the jump button's badge. */
+  unseen: number;
+  /** Newest message id at the last render. */
+  newest: string | null;
+  names: Map<string, string>;
+  reactsLoaded: boolean;
   ui: {
     list: HTMLElement; msgs: HTMLElement; older: HTMLButtonElement; pin: HTMLElement; online: HTMLElement; meBtn: HTMLButtonElement;
     typing: HTMLElement; status: HTMLElement; mode: HTMLElement; input: HTMLInputElement; send: HTMLButtonElement; plus: HTMLButtonElement; file: HTMLInputElement;
+    jump: HTMLButtonElement; fx: HTMLElement;
   };
   io: IntersectionObserver | null;
   first: boolean;
@@ -470,14 +485,22 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   const send = iconBtn(ICON.send, 'c-send', 'Send');
   const file = el('input'); file.type = 'file'; file.accept = 'image/*'; file.hidden = true;
   compose.append(plus, input, send, file);
-  card!.append(bar, pin, list, typing, status, mode, compose);
+  // jump to latest (shown when scrolled up) and the effects layer, both over the list
+  const listWrap = el('div', 'c-listwrap');
+  const jump = el('button', 'c-jump'); jump.type = 'button'; jump.setAttribute('aria-label', 'Jump to latest'); jump.title = 'Jump to latest';
+  jump.innerHTML = svg('<path d="M12 5v14M6 13l6 6 6-6"/>'); jump.hidden = true;
+  const fx = el('div', 'c-fx'); fx.setAttribute('aria-hidden', 'true');
+  listWrap.append(list, jump, fx);
+  card!.append(bar, pin, listWrap, typing, status, mode, compose);
 
   room = {
     me: { uid, name }, stops: [], timers: [], msgs: {}, extra: new Map(), reacts: {}, typing: {}, online: {}, pin: null, roles,
     noOlder: false, replyTo: null, editing: null, lastSend: 0, lastTyping: 0, typingSet: false, els: new Map(),
-    ui: { list, msgs, older, pin, online, meBtn, typing, status, mode, input, send, plus, file }, io: null, first: true,
+    counts: new Map(), myAdd: null, unseen: 0, newest: null, names: new Map(), reactsLoaded: false,
+    ui: { list, msgs, older, pin, online, meBtn, typing, status, mode, input, send, plus, file, jump, fx }, io: null, first: true,
   };
   const r = room;
+  jump.onclick = () => { list.scrollTo({ top: list.scrollHeight, behavior: calm() ? 'auto' : 'smooth' }); };
   r.io = 'IntersectionObserver' in window ? new IntersectionObserver((es) => {
     for (const e of es) if (e.isIntersecting) { r.io?.unobserve(e.target); void showPhoto(e.target as HTMLElement); }
   }, { root: list, rootMargin: '300px' }) : null;
@@ -489,7 +512,7 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   plus.onclick = () => file.click();
   file.onchange = () => { const f = file.files?.[0]; file.value = ''; if (f) void sendPhoto(f); };
   older.onclick = () => void loadOlder();
-  list.addEventListener('scroll', () => { if (atBottom()) markRead(newestKey()); }, { passive: true });
+  list.addEventListener('scroll', () => { if (atBottom()) { markRead(newestKey()); r.unseen = 0; } renderJump(); }, { passive: true });
   pin.addEventListener('contextmenu', (e) => { if (r.roles.owners.has(r.me.uid)) { e.preventDefault(); pinSheet(); } });
   longPress(pin, () => { if (r.roles.owners.has(r.me.uid)) pinSheet(); });
   applyMuted();
@@ -506,7 +529,9 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
       // never a whole-node read: from the oldest loaded message on, or the newest 100 in an empty room
       r.stops.push(c.listen('reactions', keys.length ? dbQuery({ orderBy: '$key', startAt: keys[0] }) : dbQuery({ orderBy: '$key', limitToLast: 100 }), (e2, p2, d2) => {
         if (room !== r) return;
-        r.reacts = applySse(r.reacts, e2, p2, d2); render();
+        // the first load draws the chips without animation
+        const quiet = !r.reactsLoaded; r.reactsLoaded = true;
+        r.reacts = applySse(r.reacts, e2, p2, d2); render(quiet);
       }));
     }
     render();
@@ -557,7 +582,7 @@ function findMsg(id: string): Msg | null {
 }
 
 /** Brings the message list up to date, keeping each unchanged message's element. */
-function render(): void {
+function render(quiet = false): void {
   const r = room; if (!r) return;
   const stick = atBottom();
   const block = blocked();
@@ -565,39 +590,178 @@ function render(): void {
   r.ui.older.hidden = r.noOlder || ms.length === 0;
   const want = new Set(ms.map(m => m.id));
   for (const [id, x] of r.els) if (!want.has(id)) { x.el.remove(); r.els.delete(id); }
-  let prev: HTMLElement | null = null;
+  const now = Date.now();
+  let prev: HTMLElement | null = null, pm: Msg | null = null;
+  const changed: { id: string; row: HTMLElement; was: Map<string, number> }[] = [];
   for (const m of ms) {
     const chips = m.deleted ? [] : reactionChips(r.reacts[m.id] as Record<string, Record<string, unknown>> | undefined, r.me.uid);
     const quoted = m.re ? findMsg(m.re) : null;
-    const sig = JSON.stringify([m, chips, quoted && [quoted.name, quoted.text, quoted.img, quoted.deleted], r.roles.owners.has(m.uid), r.roles.admins.has(m.uid), r.me.name]);
+    const day = m.ts && newDay(pm?.ts ?? null, m.ts) ? dayLabel(m.ts, now) : '';
+    const grouped = !day && groupsWith(pm, m);
+    const sig = JSON.stringify([m, chips, quoted && [quoted.name, quoted.text, quoted.img, quoted.deleted], r.roles.owners.has(m.uid), r.roles.admins.has(m.uid), r.me.name, day, grouped]);
     let x = r.els.get(m.id);
     if (!x || x.sig !== sig) {
-      const e = msgEl(m, chips, quoted);
-      if (x) x.el.replaceWith(e);
-      x = { el: e, sig }; r.els.set(m.id, x);
+      const row = msgEl(m, chips, quoted, grouped);
+      const wrap = el('div', 'c-item');
+      if (day) { const d = el('div', 'c-day'); d.appendChild(el('span', '', day)); wrap.appendChild(d); }
+      wrap.appendChild(row);
+      if (x) { x.el.replaceWith(wrap); changed.push({ id: m.id, row, was: r.counts.get(m.id) ?? new Map() }); }
+      x = { el: wrap, row, sig }; r.els.set(m.id, x);
     }
+    r.counts.set(m.id, new Map(chips.map(c => [c.key, c.count])));
     const shouldFollow: ChildNode | null = prev ? prev.nextSibling : r.ui.msgs.firstChild;
     if (shouldFollow !== x.el) r.ui.msgs.insertBefore(x.el, shouldFollow);
-    prev = x.el;
+    prev = x.el; pm = m;
   }
   if (!ms.length && !r.first) { if (!r.ui.msgs.querySelector('.c-empty')) r.ui.msgs.appendChild(el('div', 'c-empty', 'No messages yet, say hello')); }
   else r.ui.msgs.querySelector('.c-empty')?.remove();
-  if (stick) { r.ui.list.scrollTop = r.ui.list.scrollHeight; if (!document.hidden) markRead(newestKey()); }
+  // reaction counts that moved get their animation
+  if (!quiet) for (const c of changed) animateChips(c.id, c.row, c.was);
+  r.myAdd = null;
+  const newest = ms.length ? ms[ms.length - 1] : null;
+  if (newest && r.newest && newest.id > r.newest && !stick && newest.uid !== r.me.uid) r.unseen++;
+  r.newest = newest?.id ?? r.newest;
+  if (stick) {
+    r.ui.list.scrollTop = r.ui.list.scrollHeight; r.unseen = 0; if (!document.hidden) markRead(newestKey());
+  }
+  renderJump();
+}
+
+/** The round jump-to-latest button: shown when you're more than a screen up, with a count of what arrived since. */
+function renderJump(): void {
+  const r = room; if (!r) return;
+  const l = r.ui.list;
+  const far = l.scrollHeight - l.scrollTop - l.clientHeight > l.clientHeight;
+  r.ui.jump.hidden = !far && !r.unseen || atBottom();
+  r.ui.jump.dataset.n = r.unseen ? (r.unseen > 99 ? '99+' : String(r.unseen)) : '';
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reaction animation
+
+const calm = () => { try { return matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; } };
+
+/** Springs, rolls, bursts and effects for the chips of a message that was just redrawn. */
+function animateChips(id: string, row: HTMLElement, was: Map<string, number>): void {
+  const r = room; if (!r || calm()) return;
+  const mine = r.myAdd && r.myAdd.id === id ? r.myAdd.key : null;
+  row.querySelectorAll<HTMLElement>('.c-chip[data-k]').forEach((chip) => {
+    const k = chip.dataset.k!, n = Number(chip.dataset.n), before = was.get(k) ?? 0;
+    if (n === before) return;
+    const num = chip.querySelector<HTMLElement>('.c-n');
+    if (num && before) num.classList.add(n > before ? 'up' : 'down');
+    if (k === mine && n > before) {
+      chip.classList.add(before ? 'spring' : 'born');
+      burst(chip, chip.dataset.e ?? '');
+      const f = fxFor(k);
+      if (f) playFx(f, chip, chip.dataset.e ?? '');
+    } else if (n > before) chip.classList.add(before ? 'pulse' : 'born');
+  });
+}
+
+/** Six small copies of the emoji fly up out of the chip and fade. */
+function burst(from: HTMLElement, emoji: string): void {
+  const r = room; if (!r || !emoji) return;
+  const box = r.ui.fx.getBoundingClientRect(), b = from.getBoundingClientRect();
+  for (let i = 0; i < 6; i++) {
+    const s = el('span', 'c-bit', emoji);
+    s.style.left = `${b.left - box.left + b.width / 2}px`; s.style.top = `${b.top - box.top + b.height / 2}px`;
+    r.ui.fx.appendChild(s);
+    const ang = (-90 + (i - 2.5) * 22 + (Math.random() * 14 - 7)) * Math.PI / 180, dist = 46 + Math.random() * 30;
+    s.animate([
+      { transform: 'translate(-50%, -50%) scale(.6)', opacity: 1 },
+      { transform: `translate(calc(-50% + ${Math.cos(ang) * dist}px), calc(-50% + ${Math.sin(ang) * dist}px)) scale(1.05)`, opacity: 0 },
+    ], { duration: 650, easing: 'cubic-bezier(.2,.7,.3,1)' }).onfinish = () => s.remove();
+  }
+}
+
+/** The full-chat effect for my own add. Nothing here takes a tap (the layer is pointer-events none). */
+function playFx(f: Fx, from: HTMLElement, emoji: string): void {
+  const r = room; if (!r) return;
+  const layer = r.ui.fx, W = layer.clientWidth, H = layer.clientHeight;
+  if (f === 'hearts') {
+    for (let i = 0; i < 14; i++) {
+      const s = el('span', 'c-float', emoji);
+      s.style.left = `${8 + Math.random() * (W - 40)}px`; s.style.top = `${H}px`;
+      s.style.fontSize = `${18 + Math.random() * 16}px`;
+      layer.appendChild(s);
+      const sway = Math.random() * 60 - 30;
+      s.animate([
+        { transform: 'translate(0, 0) scale(.7)', opacity: 0 },
+        { transform: `translate(${sway / 2}px, ${-H * .35}px) scale(1)`, opacity: 1, offset: .25 },
+        { transform: `translate(${sway}px, ${-H * .9}px) scale(1.1)`, opacity: 0 },
+      ], { duration: 1300 + Math.random() * 500, delay: Math.random() * 350, easing: 'ease-out', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  } else if (f === 'siren') {
+    const red = el('div', 'c-siren red'), blue = el('div', 'c-siren blue');
+    layer.append(red, blue);
+    const blink = (n: HTMLElement, delay: number) => n.animate([{ opacity: 0 }, { opacity: 1 }, { opacity: 0 }], { duration: 430, iterations: 3, delay, easing: 'ease-in-out', fill: 'backwards' });
+    blink(red, 0); blink(blue, 215).onfinish = () => { red.remove(); blue.remove(); };
+  } else if (f === 'waves') {
+    const box = layer.getBoundingClientRect(), b = from.getBoundingClientRect();
+    for (let i = 0; i < 3; i++) {
+      const ring = el('span', 'c-ring');
+      ring.style.left = `${b.left - box.left + b.width / 2}px`; ring.style.top = `${b.top - box.top + b.height / 2}px`;
+      layer.appendChild(ring);
+      ring.animate([{ transform: 'translate(-50%, -50%) scale(.3)', opacity: .9 }, { transform: 'translate(-50%, -50%) scale(3.2)', opacity: 0 }],
+        { duration: 900, delay: i * 150, easing: 'ease-out', fill: 'backwards' }).onfinish = () => ring.remove();
+    }
+  } else {
+    const COLORS = ['#ff4d6d', '#ffd54a', '#39d98a', '#00e5ff', '#b44cff', '#ff9f1c'];
+    for (let i = 0; i < 24; i++) {
+      const s = el('span', 'c-confetti');
+      s.style.left = `${Math.random() * W}px`; s.style.top = '-12px'; s.style.background = COLORS[i % COLORS.length];
+      layer.appendChild(s);
+      s.animate([
+        { transform: 'translateY(0) rotate(0)', opacity: 1 },
+        { transform: `translate(${Math.random() * 80 - 40}px, ${H + 20}px) rotate(${360 + Math.random() * 360}deg)`, opacity: .9 },
+      ], { duration: 1100 + Math.random() * 500, delay: Math.random() * 250, easing: 'cubic-bezier(.3,.1,.6,1)', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  }
+}
+
+/** The big heart over a message after a double-tap. */
+function heartPop(row: HTMLElement): void {
+  const r = room; if (!r || calm()) return;
+  const box = r.ui.fx.getBoundingClientRect(), b = row.getBoundingClientRect();
+  const s = el('span', 'c-pop', '❤️');
+  s.style.left = `${b.left - box.left + b.width / 2}px`; s.style.top = `${b.top - box.top + b.height / 2}px`;
+  r.ui.fx.appendChild(s);
+  s.animate([
+    { transform: 'translate(-50%, -50%) scale(0)', opacity: 1 },
+    { transform: 'translate(-50%, -50%) scale(1.4)', opacity: 1, offset: .3 },
+    { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .55 },
+    { transform: 'translate(-50%, -90%) scale(1)', opacity: 0 },
+  ], { duration: 800, easing: 'ease-out' }).onfinish = () => s.remove();
 }
 
 function fmtTime(ts: number): string {
   if (!ts) return '';
-  const d = new Date(ts), now = new Date();
-  const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return d.toDateString() === now.toDateString() ? t : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${t}`;
+  return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | null): HTMLElement {
+const CROWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 7l4.5 4L12 4l4.5 7L21 7l-2 12H5z"/></svg>';
+const SHIELD = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2l8 3.5v6c0 5-3.4 9.3-8 10.5-4.6-1.2-8-5.5-8-10.5v-6z"/></svg>';
+const ADD_REACT = '<circle cx="11" cy="13" r="8"/><path d="M8 15c.8 1 1.8 1.5 3 1.5s2.2-.5 3-1.5M8.5 11h0M13.5 11h0M19 2v6M16 5h6"/>';
+
+/** The OWNER or MOD capsule after a name. */
+function roleBadge(owner: boolean): HTMLElement {
+  const b = el('span', 'c-badge ' + (owner ? 'owner' : 'mod'));
+  b.innerHTML = owner ? CROWN : SHIELD;
+  b.append(owner ? 'OWNER' : 'MOD');
+  return b;
+}
+
+function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | null, grouped = false): HTMLElement {
   const r = room!;
-  const row = el('div', 'c-msg'); row.dataset.id = m.id;
+  const row = el('div', 'c-msg' + (grouped ? ' grouped' : '')); row.dataset.id = m.id;
   const hue = avatarHue(m.uid);
-  const av = el('div', 'c-av', (m.name[0] ?? '?').toUpperCase()); av.style.setProperty('--h', String(hue)); av.setAttribute('aria-hidden', 'true');
+  const owner = r.roles.owners.has(m.uid), mod = !owner && r.roles.admins.has(m.uid);
+  const av = el('div', 'c-av' + (owner ? ' owner' : mod ? ' mod' : ''), grouped ? '' : (m.name[0] ?? '?').toUpperCase());
+  av.style.setProperty('--h', String(hue)); av.setAttribute('aria-hidden', 'true');
   const main = el('div', 'c-main');
+  /** The photo's pending single-tap timer and when the last heart fired (a touch double-tap can also send dblclick). */
+  const tap = { photo: 0, heartAt: 0 };
   if (m.re) {
     const q = el('button', 'c-quote'); q.type = 'button';
     const qt = quoted ? (quoted.deleted ? 'message deleted' : quoted.text || 'Photo') : 'an earlier message';
@@ -606,13 +770,15 @@ function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | nu
     if (!quoted) void fetchExtra(m.re);
     main.appendChild(q);
   }
-  const meta = el('div', 'c-meta');
-  const owner = r.roles.owners.has(m.uid), mod = !owner && r.roles.admins.has(m.uid);
-  meta.appendChild(el('span', 'c-name' + (owner ? ' owner' : mod ? ' mod' : ''), m.name));
-  if (owner) meta.appendChild(el('span', 'c-badge owner', 'OWNER'));
-  else if (mod) meta.appendChild(el('span', 'c-badge mod', 'MOD'));
-  meta.appendChild(el('span', 'c-time', fmtTime(m.ts)));
-  main.appendChild(meta);
+  if (!grouped) {
+    const meta = el('div', 'c-meta');
+    const nm = el('span', 'c-name' + (owner ? ' owner' : mod ? ' mod' : ''), m.name);
+    nm.style.setProperty('--h', String(hue));
+    meta.appendChild(nm);
+    if (owner || mod) meta.appendChild(roleBadge(owner));
+    meta.appendChild(el('span', 'c-time', fmtTime(m.ts)));
+    main.appendChild(meta);
+  } else row.title = fmtTime(m.ts);
   if (m.deleted) main.appendChild(el('div', 'c-text c-gone', 'message deleted'));
   else {
     if (m.text) {
@@ -624,7 +790,8 @@ function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | nu
     if (m.img) {
       const ph = el('button', 'c-photo'); ph.type = 'button'; ph.dataset.id = m.id; ph.setAttribute('aria-label', 'Photo, open full screen');
       if (m.w && m.h) ph.style.aspectRatio = `${m.w} / ${m.h}`;
-      ph.onclick = () => void viewer(m.id);
+      // one tap opens the viewer, unless a second tap (the heart) follows
+      ph.onclick = () => { if (tap.photo || Date.now() - tap.heartAt < 400) return; tap.photo = setTimeout(() => { tap.photo = 0; void viewer(m.id); }, 260) as unknown as number; };
       main.appendChild(ph);
       const have = photoCache.get(m.id);
       if (have) setPhoto(ph, have); else if (r.io) r.io.observe(ph); else void showPhoto(ph);
@@ -632,16 +799,42 @@ function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | nu
     if (chips.length) {
       const cw = el('div', 'c-chips');
       for (const ch of chips) {
-        const b = el('button', 'c-chip' + (ch.mine ? ' mine' : ''), `${ch.emoji} ${ch.count}`); b.type = 'button';
+        const b = el('button', 'c-chip' + (ch.mine ? ' mine' : '')); b.type = 'button';
+        b.dataset.k = ch.key; b.dataset.n = String(ch.count); b.dataset.e = ch.emoji;
+        b.append(el('span', 'c-e', ch.emoji));
+        const n = el('span', 'c-nw'); n.appendChild(el('span', 'c-n', String(ch.count))); b.appendChild(n);
         b.setAttribute('aria-pressed', String(ch.mine));
-        b.onclick = () => void toggleReact(m, ch.key);
+        b.setAttribute('aria-label', `${ch.emoji} ${ch.count}${ch.mine ? ', yours' : ''}, hold for who reacted`);
+        let held = false;
+        b.onclick = (e) => { e.stopPropagation(); if (held) { held = false; return; } void toggleReact(m, ch.key); };
+        b.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); void whoSheet(m); });
+        longPress(b, () => { held = true; void whoSheet(m); });
         cw.appendChild(b);
       }
+      const add = iconBtn(ADD_REACT, 'c-chip c-chip-add', 'Add a reaction');
+      add.onclick = (e) => { e.stopPropagation(); void pickerSheet(m); };
+      cw.appendChild(add);
       main.appendChild(cw);
     }
   }
   row.append(av, main);
   if (!m.deleted) {
+    // double-tap (or double-click) anywhere on the message = your heart
+    const heart = () => {
+      clearTimeout(tap.photo); tap.photo = 0;
+      if (Date.now() - tap.heartAt < 400) return;
+      tap.heartAt = Date.now();
+      if (mineHas(m, HEART_KEY)) void toggleReact(m, HEART_KEY);
+      else if (!r.roles.muted.has(r.me.uid)) { heartPop(row); void toggleReact(m, HEART_KEY); }
+    };
+    row.addEventListener('dblclick', (e) => { if ((e.target as HTMLElement).closest('.c-chip, .c-more, .c-quote')) return; e.preventDefault(); window.getSelection()?.removeAllRanges(); heart(); });
+    let lastTap = 0, tx = 0, ty = 0;
+    row.addEventListener('pointerup', (e) => {
+      if (e.pointerType === 'mouse' || (e.target as HTMLElement).closest('.c-chip, .c-more, .c-quote')) return;
+      const t = e.timeStamp;
+      if (t - lastTap < 300 && Math.hypot(e.clientX - tx, e.clientY - ty) < 30) { lastTap = 0; e.preventDefault(); heart(); }
+      else { lastTap = t; tx = e.clientX; ty = e.clientY; }
+    });
     const more = iconBtn(ICON.more, 'c-more', 'More'); more.onclick = (e) => { e.stopPropagation(); msgSheet(m); };
     row.appendChild(more);
     row.addEventListener('contextmenu', (e) => { e.preventDefault(); msgSheet(m); });
@@ -682,8 +875,8 @@ async function jumpTo(id: string): Promise<void> {
   let x = r.els.get(id);
   for (let i = 0; !x && i < 5 && !r.noOlder; i++) { const oldest = Object.keys(r.msgs).sort()[0]; if (!oldest || id > oldest) break; await loadOlder(); x = r.els.get(id); }
   if (!x) { say('That message is too old to show'); return; }
-  x.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  x.el.classList.remove('flash'); void x.el.offsetWidth; x.el.classList.add('flash');
+  x.row.scrollIntoView({ block: 'center', behavior: calm() ? 'auto' : 'smooth' });
+  x.row.classList.remove('flash'); void x.row.offsetWidth; x.row.classList.add('flash');
 }
 
 async function loadOlder(): Promise<void> {
@@ -809,11 +1002,129 @@ async function toggleReact(m: Msg, key: string): Promise<void> {
   const mine = !!by && by[r.me.uid] === true;
   if (!mine && (r.roles.muted.has(r.me.uid))) { say('You are muted'); return; }
   const path = `${m.id}/${key}/${r.me.uid}`;
+  if (mine && Object.values(by!).filter(v => v === true).length === 1 && !calm()) {
+    // the last one: the chip shrinks out first
+    const chip = r.els.get(m.id)?.row.querySelector<HTMLElement>(`.c-chip[data-k="${key}"]`);
+    if (chip) { chip.classList.add('gone'); await new Promise(ok => setTimeout(ok, 170)); if (room !== r) return; }
+  }
+  if (!mine) { r.myAdd = { id: m.id, key }; set(USAGE_KEY, saveUsage(bumpUsage(parseUsage(get(USAGE_KEY)), key, Date.now()))); }
   const before = r.reacts;
   r.reacts = applySse(r.reacts, 'put', '/' + path, mine ? null : true);
   render();
   try { await cl().call(mine ? 'DELETE' : 'PUT', `reactions/${path}`, mine ? undefined : true); }
   catch { if (room === r) { r.reacts = before; render(); say("Couldn't react, check your connection"); } }
+}
+
+function mineHas(m: Msg, key: string): boolean {
+  const r = room; if (!r) return false;
+  return (r.reacts[m.id] as Record<string, Record<string, unknown>> | undefined)?.[key]?.[r.me.uid] === true;
+}
+
+const favs = (): string[] => { try { const v = JSON.parse(get(FAV_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : []; } catch { return []; } };
+
+/** One emoji button for the quick strip or the picker; long-press or right-click stars it (picker only). */
+function emojiBtn(m: Msg, key: string, cls: string, close: () => void, starable: boolean): HTMLButtonElement | null {
+  const e = reactionEmoji(key); if (!e) return null;
+  const mine = mineHas(m, key);
+  const b = el('button', cls + (mine ? ' mine' : ''), e); b.type = 'button'; b.setAttribute('aria-pressed', String(mine));
+  let held = false;
+  b.onclick = () => { if (held) { held = false; return; } close(); void toggleReact(m, key); };
+  if (starable) {
+    const star = () => {
+      const was = favs().includes(key);
+      set(FAV_KEY, JSON.stringify(toggleFav(favs(), key)));
+      b.classList.toggle('fav', !was);
+      say(was ? 'Removed from favorites' : 'Added to favorites');
+    };
+    if (favs().includes(key)) b.classList.add('fav');
+    b.addEventListener('contextmenu', (ev) => { ev.preventDefault(); star(); });
+    longPress(b, () => { held = true; star(); });
+  }
+  return b;
+}
+
+let emojiTable: Promise<{ cats: string[]; emoji: EmojiEntry[] }> | null = null;
+function loadEmoji(): Promise<{ cats: string[]; emoji: EmojiEntry[] }> {
+  emojiTable ??= fetch('assets/emoji.json').then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+    .catch((e) => { emojiTable = null; throw e; });
+  return emojiTable;
+}
+
+/** The full picker: search, then FAVORITES, FREQUENTLY USED, MAYHEM and the Unicode groups. */
+async function pickerSheet(m: Msg): Promise<void> {
+  const r = room; if (!r) return;
+  const { panel, close } = sheet();
+  panel.classList.add('c-picker');
+  r.els.get(m.id)?.row.classList.add('sel');
+  const search = el('input', 'c-pick-search'); search.type = 'search'; search.placeholder = 'Search emoji'; search.setAttribute('aria-label', 'Search emoji');
+  search.autocomplete = 'off'; search.spellcheck = false;
+  const body = el('div', 'c-pick-body');
+  panel.append(search, body);
+  const section = (title: string, keys: string[]) => {
+    const btns = keys.map(k => emojiBtn(m, k, 'c-pick', close, true)).filter((b): b is HTMLButtonElement => !!b);
+    if (!btns.length) return;
+    body.appendChild(el('div', 'c-sheet-label', title));
+    const g = el('div', 'c-pick-grid'); g.append(...btns); body.appendChild(g);
+  };
+  const keyOf = (e: string) => reactionKey(e);
+  const fill = (table: { cats: string[]; emoji: EmojiEntry[] } | null) => {
+    body.replaceChildren();
+    const q = search.value.trim();
+    if (q) {
+      if (!table) { body.appendChild(el('div', 'c-pick-none', "Couldn't load the emoji list")); return; }
+      const hits = searchEmoji(table.emoji, q).map(x => keyOf(x.e)).filter((k): k is string => !!k);
+      if (!hits.length) body.appendChild(el('div', 'c-pick-none', 'No emoji found'));
+      else section('RESULTS', hits);
+      return;
+    }
+    section('FAVORITES', favs());
+    section('FREQUENTLY USED', parseUsage(get(USAGE_KEY)).slice(0, FREQUENT_MAX).map(u => u.key));
+    section('MAYHEM', MAYHEM_REACTS.map(keyOf).filter((k): k is string => !!k));
+    if (!table) { body.appendChild(el('div', 'c-pick-none', 'Loading more emoji')); return; }
+    table.cats.forEach((cat, i) => section(cat.toUpperCase(), table.emoji.filter(x => x.c === i).map(x => keyOf(x.e)).filter((k): k is string => !!k)));
+  };
+  let table: { cats: string[]; emoji: EmojiEntry[] } | null = null;
+  fill(null);
+  search.oninput = () => fill(table);
+  try { table = await loadEmoji(); if (panel.isConnected) fill(table); }
+  catch { if (panel.isConnected && !search.value) body.querySelector('.c-pick-none')?.replaceWith(el('div', 'c-pick-none', "Couldn't load the full emoji list, check your connection")); }
+}
+
+/** Who reacted: each emoji with its count, then the names ("You" for you). */
+async function whoSheet(m: Msg): Promise<void> {
+  const r = room; if (!r) return;
+  const byKey = (r.reacts[m.id] ?? {}) as Record<string, Record<string, unknown>>;
+  const chips = reactionChips(byKey, r.me.uid);
+  if (!chips.length) return;
+  const { panel } = sheet();
+  r.els.get(m.id)?.row.classList.add('sel');
+  panel.appendChild(el('div', 'c-sheet-label', 'WHO REACTED'));
+  const lists: [string[], HTMLElement][] = [];
+  for (const c of chips) {
+    const sec = el('div', 'c-who');
+    const head = el('div', 'c-who-head');
+    head.append(el('span', 'c-who-e', c.emoji), el('span', 'c-who-n', String(c.count)));
+    const names = el('div', 'c-who-names');
+    sec.append(head, names); panel.appendChild(sec);
+    const uids = Object.keys(byKey[c.key] ?? {}).filter(u => byKey[c.key][u] === true);
+    // you first, then the others
+    uids.sort((a, b) => (a === r.me.uid ? -1 : b === r.me.uid ? 1 : 0));
+    lists.push([uids, names]);
+  }
+  const draw = () => {
+    for (const [uids, box] of lists) {
+      box.replaceChildren(...uids.map(u => {
+        const nm = u === r.me.uid ? 'You' : r.names.get(u) || 'someone';
+        const s = el('span', 'c-who-name', nm); s.style.setProperty('--h', String(avatarHue(u))); return s;
+      }));
+    }
+  };
+  draw();
+  const unknown = [...new Set(lists.flatMap(([u]) => u))].filter(u => u !== r.me.uid && !r.names.has(u));
+  await Promise.all(unknown.slice(0, 60).map(async (u) => {
+    try { const n = await cl().call('GET', `users/${u}/name`); r.names.set(u, typeof n === 'string' ? n : ''); } catch { /* stays "someone" */ }
+  }));
+  if (panel.isConnected) draw();
 }
 
 async function markDeleted(m: Msg): Promise<void> {
@@ -1019,27 +1330,21 @@ const ACT_ICON: Record<Action, string> = {
 function msgSheet(m: Msg): void {
   const r = room; if (!r) return;
   const { panel, close } = sheet();
-  r.els.get(m.id)?.el.classList.add('sel');
+  r.els.get(m.id)?.row.classList.add('sel');
   panel.appendChild(el('div', 'c-sheet-label', 'REACT'));
   const grid = el('div', 'c-react-grid');
-  const mineKeys = new Set(reactionChips(r.reacts[m.id] as Record<string, Record<string, unknown>> | undefined, r.me.uid).filter(c => c.mine).map(c => c.key));
-  for (const e of QUICK_REACTS) {
-    const key = reactionKey(e)!;
-    const b = el('button', 'c-react' + (mineKeys.has(key) ? ' mine' : ''), e); b.type = 'button'; b.setAttribute('aria-pressed', String(mineKeys.has(key)));
-    b.onclick = () => { close(); void toggleReact(m, key); };
-    grid.appendChild(b);
+  for (const key of quickStrip(favs(), parseUsage(get(USAGE_KEY)))) {
+    const b = emojiBtn(m, key, 'c-react', close, false);
+    if (b) grid.appendChild(b);
   }
-  const more = iconBtn(ICON.plus, 'c-react c-react-more', 'Any emoji');
-  more.onclick = () => {
-    // any one emoji from the keyboard
-    grid.replaceChildren();
-    const inp = el('input', 'c-emoji-in'); inp.placeholder = 'Type or pick one emoji'; inp.setAttribute('aria-label', 'Emoji');
-    inp.oninput = () => { const e = firstEmoji(inp.value); if (e) { close(); void toggleReact(m, reactionKey(e)!); } };
-    grid.appendChild(inp); inp.focus();
-  };
+  const more = iconBtn(ICON.plus, 'c-react c-react-more', 'More emoji');
+  more.onclick = () => { close(); void pickerSheet(m); };
   grid.appendChild(more);
   panel.appendChild(grid);
   const acts = el('div', 'c-acts');
+  if (reactionChips(r.reacts[m.id] as Record<string, Record<string, unknown>> | undefined, r.me.uid).length) {
+    row(acts, ADD_REACT, 'See who reacted', () => { close(); void whoSheet(m); });
+  }
   for (const a of actionsFor(m, r.me.uid, r.roles)) {
     const danger = a === 'delete' || a === 'report' || a === 'ban';
     row(acts, ACT_ICON[a], LABEL[a](m.name), () => { close(); void act(a, m); }, danger);

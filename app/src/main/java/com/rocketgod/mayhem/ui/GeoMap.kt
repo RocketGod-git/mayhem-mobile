@@ -588,7 +588,7 @@ fun GeoMapView(
         )
         MapEmptyOverlay(emptyTitle, emptySub, Modifier.align(Alignment.Center).padding(16.dp))
         // a map inside a page that scrolls says, quietly, how to move it
-        if (twoFinger) Text("✌ two fingers to move the map", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, maxLines = 1,
+        if (twoFinger) Text("✌ two fingers to move the map", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, 
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).background(Palette.surface.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
                 .padding(horizontal = 7.dp, vertical = 3.dp))
         // + / − zoom, top left (the web map's): a zoom by hand stops the follow, as a drag does

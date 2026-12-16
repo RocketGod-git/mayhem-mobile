@@ -9,7 +9,7 @@
 
 import type { DeliveryMeter, Gap } from './delivery.js';
 
-export type RadioKind = 'hackrf' | 'rtlsdr';
+export type RadioKind = 'hackrf' | 'rtlsdr' | 'pluto';
 
 /** The envelope a radio will work inside. Everything here is hardware, not preference. */
 export interface RadioLimits {
@@ -23,6 +23,11 @@ export interface RadioLimits {
    * app that needs more can still ask for any rate in [rates].
    */
   cleanRate?: number;
+  /**
+   * Receive and transmit at the same time. A HackRF is half-duplex (TX and RX share one path); a Pluto's AD936x
+   * has separate RX and TX chains, so it can do both at once - the basis of the full-duplex app. Absent = false.
+   */
+  fullDuplex?: boolean;
 }
 
 /** The widest rate a view should open at on this radio (see [RadioLimits.cleanRate]). */
@@ -68,6 +73,32 @@ export interface Radio {
 }
 
 /**
+ * One transmission: the LO it goes out on, the rate [fill] makes samples at (signed eight-bit I/Q, interleaved;
+ * it returns the bytes it wrote, 0 when done), and the gain in HackRF terms (TX VGA 0 to 47 dB plus a 14 dB amp),
+ * which a radio with another gain maps onto its own.
+ */
+export interface TxJob {
+  label: string;
+  freqHz: number;
+  rateHz: number;
+  txVgaDb: number;
+  amp: boolean;
+  fill: (buf: Int8Array) => number;
+  onDone: (err: string | null) => void;
+}
+
+/** A radio that can send: the HackRF (half duplex, receive pauses) and the Pluto (full duplex, receive carries on). */
+export interface TxRadio {
+  readonly kind: RadioKind;
+  running: boolean;
+  targetFreqHz: number;
+  transmit(job: TxJob): boolean;
+  abortTx(): void;
+  /** Move the transmitter mid-transmission (a hopper), where the radio can. */
+  retuneTx?(hz: number): void;
+}
+
+/**
  * The settings a radio can take beyond frequency, one flag per control on the RADIO panel. A control whose flag
  * is false is not drawn at all: a switch that moves and changes nothing is worse than no switch.
  */
@@ -92,6 +123,10 @@ export interface RadioCaps {
   directSampling: boolean;
   /** The MAX2837's baseband filter bandwidths, in hertz; empty when the radio has no choice. */
   bbFilters: number[];
+  /** One RF gain across the chip's whole range (a Pluto's AD936x), driven by the app's VGA then LNA steps. */
+  oneGain?: boolean;
+  /** The transceiver's own automatic gain (the AD936x's slow attack), in place of the app's. */
+  hwAgc?: boolean;
 }
 
 /** Sample rates worth offering by hand, highest first; each radio shows the ones it accepts. */

@@ -116,7 +116,7 @@ private fun bleChannels(dv: BleDevice): List<Int> = listOf(37, 38, 39).filter { 
 @Composable
 private fun BleChTag(ch: Int) {
     val d = rememberDims()
-    Text("$ch", color = Color(0xFF0B0F16), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1,
+    Text("$ch", color = Color(0xFF0B0F16), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), 
         modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(bleChColor(ch)).padding(horizontal = d.dp(4f)))
 }
 
@@ -166,7 +166,7 @@ private fun LiveDot(live: Boolean, flash: Float, ago: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Box(Modifier.size(d.dp(9f) * (1 + 0.5f * flash)).background(if (live) Palette.ok else Palette.muted, CircleShape))
         Text(if (live) "LIVE" else ago, color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
-            fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+            fontSize = d.sp(9f), letterSpacing = 1.sp)
     }
 }
 
@@ -185,10 +185,8 @@ private fun CardPanel(title: String, kind: String, accent: Color, modifier: Modi
         .border(1.5.dp, edge.copy(alpha = 0.8f), shape).scrollGlow(scroll).verticalScroll(scroll).padding(d.dp(11f)),
         verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(title, color = edge, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false))
-            Text(kind, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 2.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(title, color = edge, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), modifier = Modifier.weight(1f, fill = false))
+            Text(kind, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
             actions?.invoke(this)
             ToggleBox("✕", false, edge, Modifier.fillMaxHeight()) { onClose() }
         }
@@ -337,14 +335,11 @@ private fun BleCard(dv: BleDevice, accent: Color, now: Long, selected: Boolean, 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             val tag = if (dv.tracker) Palette.accent2 else accent
             Text(kind.uppercase(Locale.US), color = tag, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, lineHeight = d.sp(10f),
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = d.dp(92f)).border(1.dp, tag.copy(alpha = if (dv.tracker) 0.6f else 0.5f), RoundedCornerShape(6.dp))
                     .padding(horizontal = d.dp(5f), vertical = d.dp(3f)))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(dv.name.ifEmpty { kind }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 0.5.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(dv.maker.ifEmpty { "unknown maker" } + if (dv.name.isNotEmpty()) " · $kind" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(dv.name.ifEmpty { kind }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 0.5.sp)
+                Text(dv.maker.ifEmpty { "unknown maker" } + if (dv.name.isNotEmpty()) " · $kind" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             LiveDot(live, flash, bleAgo(age))
         }
@@ -352,7 +347,7 @@ private fun BleCard(dv: BleDevice, accent: Color, now: Long, selected: Boolean, 
         dv.notable?.let { DevNoteLine(it) }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("${dv.rssi.lastOrNull() ?: "—"} dB", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-            Text("SIGNAL", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1,
+            Text("SIGNAL", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, 
                 modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
             Text("${dv.count} packets", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(3f)))
         }
@@ -360,7 +355,7 @@ private fun BleCard(dv: BleDevice, accent: Color, now: Long, selected: Boolean, 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
             for (ch in bleChannels(dv)) BleChTag(ch)
             Text("${dv.mac} · ${if (dv.random) "random" else "public"} · first ${bleAgo(now - dv.firstMs)}", color = Palette.muted, fontFamily = Mono,
-                fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                fontSize = d.sp(9f))
         }
     }
 }
@@ -385,10 +380,10 @@ private fun BleDetail(dv: BleDevice, accent: Color, now: Long, modifier: Modifie
                 PanelCaption("RAW ADVERTISEMENTS · newest first · ${dv.history.size} kept", accent)
                 val narrow = d.widthDp < 560
                 for (h in dv.history.asReversed()) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                    Text(clockOf(h.ms), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, modifier = Modifier.width(d.dp(if (narrow) 62f else 70f)))
+                    Text(clockOf(h.ms), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.width(d.dp(if (narrow) 62f else 70f)))
                     Box(Modifier.width(d.dp(36f))) { BleChTag(h.ch) }
-                    Text("${Math.round(h.db)} dB", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, modifier = Modifier.width(d.dp(42f)))
-                    if (!narrow) Text(h.pduType, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, modifier = Modifier.width(d.dp(110f)))
+                    Text("${Math.round(h.db)} dB", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.width(d.dp(42f)))
+                    if (!narrow) Text(h.pduType, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.width(d.dp(110f)))
                     Text(h.raw, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
                 }
             }
@@ -600,8 +595,7 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
 @Composable
 private fun AcChip(text: String, c: Color = Palette.ink, edge: Color = Palette.line) {
     val d = rememberDims()
-    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.border(1.dp, edge, RoundedCornerShape(6.dp)).padding(horizontal = d.dp(5f), vertical = d.dp(2f)))
+    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, modifier = Modifier.border(1.dp, edge, RoundedCornerShape(6.dp)).padding(horizontal = d.dp(5f), vertical = d.dp(2f)))
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -644,29 +638,27 @@ private fun AcarsCard(r: AcRow, ads: Aircraft?, accent: Color, now: Long, select
     }
     Column(Modifier.liveCard(accent, flash, selected, false, live, d, onClick), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(r.title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1)
+            Text(r.title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(head, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (sub.isNotEmpty()) Text(sub, color = if (ads != null) accent else Glass.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(head, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp)
+                if (sub.isNotEmpty()) Text(sub, color = if (ads != null) accent else Glass.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             LiveDot(live, flash, bleAgo(age))
         }
         if (nums.isNotEmpty()) Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(nums.joinToString(" · "), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            Text(bleAgo(now - r.ins.numsMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+            Text(nums.joinToString(" · "), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, modifier = Modifier.weight(1f, fill = false))
+            Text(bleAgo(now - r.ins.numsMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("$count", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-            Text(what, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
+            Text(what, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
             Text(if (v != null) mhzOf(v.hz) else last?.mhz ?: "", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(3f)))
         }
         AcChips(chips, accent)
         Text(li?.summary ?: (if (v != null) "link frames with ${v.stations.size} ground station${if (v.stations.size == 1) "" else "s"}" else ""),
-            color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
         Text(if (last != null) last.text.ifEmpty { "(no text)" } else v?.events?.firstOrNull()?.text ?: "(no ACARS text)", color = Glass.muted, fontFamily = Mono,
-            fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            fontSize = d.sp(9f))
     }
 }
 
@@ -680,23 +672,23 @@ private fun StationCard(g: VdlStation, now: Long, selected: Boolean, onClick: ()
     val apt = if (g.airport.isNotEmpty()) Apps.airportLookup(g.airport) else null
     Column(Modifier.liveCard(c, flash, selected, false, live, d, onClick), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(g.addr, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1)
+            Text(g.addr, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
                 Text(apt?.name?.uppercase(Locale.US) ?: "AIRPORT NOT NAMED YET", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f),
-                    letterSpacing = 2.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    letterSpacing = 2.sp)
                 Text(if (g.airport.isNotEmpty()) "${g.airport} · ${if (g.airportOwn) "from its own XID" else "from an aircraft's XID"}" else "ground station",
-                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             LiveDot(live, flash, bleAgo(age))
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("${g.frames}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
             Text("FRAME${if (g.frames == 1) "" else "S"} · ${g.aircraft.size} AIRCRAFT", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
+                modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
             Text(mhzOf(g.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(3f)))
         }
         Text(g.snr?.let { "heard itself at ${acSnr(it)}" } ?: "not heard itself yet (only aircraft talking to it)", color = Palette.muted, fontFamily = Mono,
-            fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            fontSize = d.sp(9f))
     }
 }
 
@@ -705,7 +697,7 @@ private fun StationCard(g: VdlStation, now: Long, selected: Boolean, onClick: ()
 private fun AcEvent(ms: Long?, text: String, accent: Color) {
     val d = rememberDims()
     Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-        if (ms != null) Text(clockOf(ms), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
+        if (ms != null) Text(clockOf(ms), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
         Text(text, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
     }
 }
@@ -755,7 +747,7 @@ private fun AcarsDetail(r: AcRow, ads: Aircraft?, stations: List<VdlStation>, ac
                     val x = AcReads.of(m, Geo.fix.value?.let { LatLon(it.first, it.second) }, Airports.loaded.value)
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
                     Row(Modifier.padding(top = d.dp(2f)), horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                        Text(clockOf(m.ms), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
+                        Text(clockOf(m.ms), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
                         val mean = labelMeaning(m.label)
                         Text("${if (m.down) "↓ from the aircraft" else "↑ to the aircraft"} · ${m.label}${if (mean.isNotEmpty()) " $mean" else ""} · blk ${m.blk}" +
                             (if (m.msn.isNotEmpty()) " · #${m.msn}" else "") + " · ${m.mhz}" + (if (m.sat) " · SATCOM" else "") + (if (m.crcOk) "" else " · CRC?"),
@@ -878,8 +870,8 @@ private fun AcarsStatsView(vdl: Boolean, aircraft: Int, accent: Color, now: Long
                             .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.10f), Palette.panel))).border(1.dp, accent.copy(alpha = 0.22f), RoundedCornerShape(d.dp(12f)))
                             .padding(horizontal = d.dp(10f), vertical = d.dp(8f)) else Modifier)) {
                             if (t != null) {
-                                Text("${t.second}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), maxLines = 1)
-                                Text(t.first, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${t.second}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
+                                Text(t.first, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
                             }
                         }
                     }
@@ -922,12 +914,11 @@ private fun AcBars(title: String, rows: List<Pair<String, Int>>, empty: String, 
         if (rows.isEmpty()) Text(empty, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
         val top = max(1, rows.maxOfOrNull { it.second } ?: 1)
         for ((k, n) in rows) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(k, color = if (n > 0) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(d.dp(104f)))
+            Text(k, color = if (n > 0) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(104f)))
             Box(Modifier.weight(1f).height(d.dp(8f)).clip(RoundedCornerShape(4.dp)).background(Palette.line.copy(alpha = 0.6f))) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(n / top.toFloat()).clip(RoundedCornerShape(4.dp)).background(accent))
             }
-            Text("$n", color = if (n > 0) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, modifier = Modifier.width(d.dp(36f)))
+            Text("$n", color = if (n > 0) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(36f)))
         }
     }
 }

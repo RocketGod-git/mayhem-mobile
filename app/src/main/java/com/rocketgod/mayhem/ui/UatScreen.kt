@@ -214,7 +214,7 @@ fun UatScreen(accent: Color) {
                 (if (snap.radarTime.isNotEmpty()) " · RADAR ${snap.radarTime}" else "")
         else "listening on 978 MHz for FIS-B towers and aircraft"
         Text(text, color = if (snap.up > 0 || snap.down > 0) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
-            fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            fontSize = d.sp(10f), letterSpacing = 1.sp)
     }
 
     @Composable
@@ -360,7 +360,7 @@ private fun ScrollSeg(labels: List<String>, selected: Int, accent: Color, modifi
                 Box(Modifier.widthIn(min = minW).clip(inner).background(if (on) accent else Color.Transparent).clickable { onPick(i) }
                     .padding(horizontal = d.dp(10f), vertical = d.dp(8f)), contentAlignment = Alignment.Center) {
                     Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f),
-                        letterSpacing = 1.2.sp, maxLines = 1, softWrap = false)
+                        letterSpacing = 1.2.sp)
                 }
             }
         }
@@ -372,7 +372,7 @@ private fun ScrollSeg(labels: List<String>, selected: Int, accent: Color, modifi
 private fun LayerPill(label: String, on: Boolean, accent: Color, onClick: () -> Unit) {
     val d = rememberDims()
     val shape = RoundedCornerShape(50)
-    Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1,
+    Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(shape).background(if (on) accent else Color.Transparent).border(1.dp, if (on) accent else Palette.line, shape)
             .clickable { onClick() }.padding(horizontal = d.dp(11f), vertical = d.dp(5f)))
 }
@@ -384,7 +384,7 @@ private fun AltPill(altFt: Int, accent: Color, onPick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(50)
     Box {
-        Text("%,d FT ▾".format(Locale.US, altFt), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1,
+        Text("%,d FT ▾".format(Locale.US, altFt), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, 
             modifier = Modifier.clip(shape).border(1.dp, accent, shape).clickable { open = true }.padding(horizontal = d.dp(11f), vertical = d.dp(5f)))
         DropdownMenu(open, { open = false }, containerColor = Palette.surface) {
             for (a in 2000..24000 step 2000) DropdownMenuItem(text = { Text("%,d ft".format(Locale.US, a), color = if (a == altFt) accent else Palette.ink, fontFamily = Mono, fontSize = d.sp(12f)) },
@@ -403,10 +403,10 @@ private fun ShapeCard(s: UatProcessor.Shape, now: Long, selected: Boolean, me: P
     val live = ts(s.o.start) <= now && now < ts(s.o.end)
     CardBox(selected, color, onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(if (s.o.product == 14) "G-AIRMET" else "AREA", color = color, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
+            Text(if (s.o.product == 14) "G-AIRMET" else "AREA", color = color, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
             Column(Modifier.weight(1f)) {
-                Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(validText(s.o) + if (live) " · NOW" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
+                Text(validText(s.o) + if (live) " · NOW" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
         }
         Text(altText(s.o), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
@@ -422,7 +422,7 @@ private fun SuaCard(t: UatProcessor.Text, now: Long) {
     CardBox(false, Palette.accent, onClick = null) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             Text("SUA", color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
-            Text(s.name.ifEmpty { "special use airspace" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f), maxLines = 1)
+            Text(s.name.ifEmpty { "special use airspace" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             Text(ago(t.at, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         Text(listOf(ft(s.bottomFt), ft(s.topFt)).filter { it.isNotEmpty() }.joinToString(" to "), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
@@ -476,11 +476,11 @@ private fun WxCard(id: String, m: Metar, at: Long, now: Long, selected: Boolean,
     val from = ap?.let { fromHere(me, it.lat, it.lon) } ?: ""
     CardBox(selected, cat, onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(id, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1)
+            Text(id, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f))
             Column(Modifier.weight(1f)) {
-                Text(ap?.name ?: "", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(ap?.name ?: "", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
                 Text(listOf(hhmm(m.hh, m.mm), ago(at, now), from).filter { it.isNotEmpty() }.joinToString(" · "), color = Palette.muted, fontFamily = Mono,
-                    fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontSize = d.sp(9f))
             }
             if (m.category != null) Text(m.category, color = Color(0xFF05080A), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f),
                 modifier = Modifier.clip(RoundedCornerShape(50)).background(cat).padding(horizontal = d.dp(8f), vertical = d.dp(2f)))
@@ -491,8 +491,8 @@ private fun WxCard(id: String, m: Metar, at: Long, now: Long, selected: Boolean,
                 fontSize = d.sp(9f), modifier = Modifier.weight(1f).padding(bottom = d.dp(4f)))
             m.altimInHg?.let { Text("%.2f inHg".format(Locale.US, it), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(4f))) }
         }
-        Text(plainWx(m), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(m.raw, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(plainWx(m), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+        Text(m.raw, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
     }
 }
 
@@ -501,8 +501,8 @@ private fun TextCard(t: UatProcessor.Text, now: Long) {
     val d = rememberDims()
     CardBox(false, Palette.accent, onClick = null) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(t.kind, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
-            Text(t.station, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f), maxLines = 1)
+            Text(t.kind, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
+            Text(t.station, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             Text(ago(t.at, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         SelectionContainer { Text(t.text.replace('\n', ' '), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10.5f), lineHeight = d.sp(15f)) }
@@ -517,7 +517,7 @@ private fun PlaneCard(p: UatProcessor.Plane, now: Long, selected: Boolean, me: P
     val from = if (t.lat != null && t.lon != null) fromHere(me, t.lat, t.lon) else ""
     CardBox(selected, Palette.accent, dim = !live, onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(t.callsign ?: t.address, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1)
+            Text(t.callsign ?: t.address, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f))
             Column(Modifier.weight(1f)) {
                 Text(UatProcessor.source(t.qualifier), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp)
                 Text(t.address, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
@@ -619,8 +619,8 @@ private fun UatDetail(sel: String, snap: UatProcessor.Snapshot, now: Long, me: P
     Column(modifier.fillMaxWidth().heightIn(max = d.dp(440f)).clip(shape).background(Palette.paper).background(Brush.linearGradient(listOf(accent.copy(alpha = 0.16f), Palette.panel)))
         .border(1.5.dp, accent.copy(alpha = 0.8f), shape).verticalScroll(scroll).padding(d.dp(11f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            Text(title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(20f), maxLines = 1)
-            Text(sub, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(20f))
+            Text(sub, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             if (onMap != null && kind != "tw" && kind != "pt") ToggleBox("MAP", false, accent, Modifier.fillMaxHeight()) { onMap() }
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { onClose() }
         }

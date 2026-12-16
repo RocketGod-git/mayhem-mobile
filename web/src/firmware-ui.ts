@@ -131,21 +131,21 @@ export class FirmwareUi {
     const ver = (c: Channel) => v ? v[c].version : '';
     const netrf = b && netrfOffered(b.kind);
     const act = (id: string, title: string, sub: string, dis = off, cls = '') => `<button class="fw-act ${cls}" data-fw="${id}" ${dis}><b>${title}</b><small>${sub}</small></button>`;
-    const netrfNote = !b ? 'Connect a HackRF to see what it can take.'
-      : netrf ? 'Our HackRF mode for iPhone over USB-C. Only the HackRF mode inside Mayhem changes; your Mayhem apps, settings and files stay as they are. Computers still see a normal HackRF.'
-      : 'NetRF supports the HackRF Pro today. HackRF One support is on the way.';
+    const netrfNote = !b ? 'Only needed to use this HackRF with an iPhone. An iPhone cannot drive a USB radio, so this adds NetRF, which lets the iPhone app reach the HackRF over USB-C. Android, iPad, Mac, Windows and the web use a HackRF as it is. Connect a HackRF to see what it can take.'
+      : netrf ? 'Only needed to use this HackRF with an iPhone. An iPhone cannot drive a USB radio, so this adds NetRF, which lets the iPhone app reach the HackRF over USB-C. Android, iPad, Mac, Windows and the web use a HackRF as it is. Only the HackRF mode inside Mayhem changes. Your Mayhem apps, settings and files stay as they are, and everything else still sees a normal HackRF.'
+      : 'iPhone support works on the HackRF Pro today. HackRF One support is on the way.';
     return `${this.deviceHtml()}
-      <div class="sset fw-netrf"><div class="sset-h">NETRF</div><div class="sset-note">${netrfNote}</div><div class="fw-acts">
-        ${act('netrf', 'INSTALL NETRF', 'into the Mayhem already on this HackRF', netrf ? off : 'disabled', 'primary')}
-        ${act('stable-netrf', `NETRF + MAYHEM STABLE${v ? ' ' + esc(ver('stable')) : ''}`, b?.kind === 'one' ? 'a HackRF One has 1 MB: stable plus NetRF may not fit, nightly does' : 'update Mayhem and add NetRF in one write', netrf ? off || (v ? '' : 'disabled') : 'disabled')}
-        ${act('nightly-netrf', `NETRF + MAYHEM NIGHTLY${v ? ' ' + esc(ver('nightly')) : ''}`, 'newest Mayhem with NetRF in one write', netrf ? off || (v ? '' : 'disabled') : 'disabled')}
+      <div class="sset fw-netrf"><div class="sset-h">IPHONE SUPPORT (NETRF)</div><div class="sset-note">${netrfNote}</div><div class="fw-acts">
+        ${act('netrf', 'ADD IPHONE SUPPORT', 'into the Mayhem already on this HackRF', netrf ? off : 'disabled', 'primary')}
+        ${act('stable-netrf', `MAYHEM STABLE${v ? ' ' + esc(ver('stable')) : ''} + IPHONE SUPPORT`, b?.kind === 'one' ? 'a HackRF One has 1 MB, so stable with iPhone support may not fit, nightly does' : 'update Mayhem and add iPhone support in one write', netrf ? off || (v ? '' : 'disabled') : 'disabled')}
+        ${act('nightly-netrf', `MAYHEM NIGHTLY${v ? ' ' + esc(ver('nightly')) : ''} + IPHONE SUPPORT`, 'newest Mayhem with iPhone support in one write', netrf ? off || (v ? '' : 'disabled') : 'disabled')}
       </div></div>
       <div class="sset"><div class="sset-h">MAYHEM FIRMWARE</div><div class="panel about">
         <div class="kv"><span>On the HackRF</span><span>${this.ident ? verLink(this.ident.version) : 'connect to see'}</span></div>
         <div class="kv"><span>Latest stable</span><span>${v ? verLink(v.stable.version) : esc(this.versionsErr || 'checking...')}</span></div>
         <div class="kv"><span>Latest nightly</span><span>${v ? verLink(v.nightly.version) : esc(this.versionsErr ? '' : 'checking...')}</span></div>
         ${this.versionsErr ? `<div class="fw-row"><button class="chip" data-fw="versions">TRY AGAIN</button><a class="chip" href="${RELEASES_URL}" target="_blank" rel="noopener">MAYHEM RELEASES</a></div>` : ''}
-      </div><div class="sset-note">Official PortaPack Mayhem, as released. These do not add NetRF.</div><div class="fw-acts">
+      </div><div class="sset-note">Official PortaPack Mayhem, as released. These do not add iPhone support.</div><div class="fw-acts">
         ${act('stable', `UPDATE TO STABLE${v ? ' ' + esc(ver('stable')) : ''}`, 'the latest Mayhem release', off || (v ? '' : 'disabled'))}
         ${act('nightly', `UPDATE TO NIGHTLY${v ? ' ' + esc(ver('nightly')) : ''}`, 'newest features, less tested', off || (v ? '' : 'disabled'))}
         ${act('file', 'FLASH A FILE', 'a Mayhem .bin or .ppfw.tar from the releases page')}
@@ -311,11 +311,11 @@ export class FirmwareUi {
       if (withNetrf) {
         try { img = patchHrf1(img, await asset(NETRF_CHUNK[n.dev.board.kind])).out; }
         catch (e) { return { ok: false, written: 'nothing', title: 'Not written', detail: `${(e as Error).message} Nothing was written.`, next: 'none' }; }
-        this.log('NetRF patched into the download');
+        this.log('iPhone support (NetRF) patched into the download');
       }
       this.apps = { version, pkg };
-      const label = `Mayhem ${version} (${channel})${withNetrf ? ' with NetRF' : ''}`;
-      const warning = this.ident?.netrfRunning && !withNetrf ? 'NetRF is running on it now. This update puts back stock HackRF mode; choose the WITH NETRF update to keep NetRF.' : undefined;
+      const label = `Mayhem ${version} (${channel})${withNetrf ? ' with iPhone support' : ''}`;
+      const warning = this.ident?.netrfRunning && !withNetrf ? 'iPhone support (NetRF) is on it now. This update puts back the stock HackRF mode, so an iPhone can no longer use it. Choose an update + IPHONE SUPPORT to keep it.' : undefined;
       return runFlash(n.f, n.dev, { label, kind: 'mayhem', warning, build: () => ({ img }) }, this.hooks());
     });
   }
@@ -326,13 +326,13 @@ export class FirmwareUi {
       const chunk = await asset(NETRF_CHUNK[n.dev.board.kind]);
       this.apps = null;
       const r = await runFlash(n.f, n.dev, {
-        label: 'your Mayhem with NetRF', kind: 'mayhem',
+        label: 'your Mayhem with iPhone support', kind: 'mayhem',
         build: cur => { const p = patchHrf1(cur, chunk); return { img: p.out, same: p.same }; },
-        doneText: 'NetRF is installed. Restart the HackRF, open Mayhem, tap HackRF, then open Mayhem Mobile or Wardrive Go.',
+        doneText: 'iPhone support is installed. Restart the HackRF, open Mayhem, tap HackRF, plug it into the iPhone, then open Mayhem Mobile or Wardrive Go there.',
       }, this.hooks());
-      if (r.same) return { ...r, title: 'NetRF is already installed', detail: 'Nothing needed changing, and nothing was written.' };
+      if (r.same) return { ...r, title: 'iPhone support is already installed', detail: 'Nothing needed changing, and nothing was written.' };
       if (!r.ok && /does not fit/.test(r.detail) && this.versions) {
-        return { ...r, detail: `${r.detail} The Mayhem on this HackRF has no room for it. The nightly build does: use NIGHTLY WITH NETRF, which updates and installs NetRF in one write.` };
+        return { ...r, detail: `${r.detail} The Mayhem on this HackRF has no room for it. The nightly build does. Use MAYHEM NIGHTLY + IPHONE SUPPORT, which updates and adds it in one write.` };
       }
       return r;
     });

@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.rocketgod.mayhem.core.MayhemApp
+import com.rocketgod.mayhem.core.family
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.sin
@@ -82,26 +83,14 @@ object Glass {
     val ink: Color get() = if (Palette.glass) inkHi else Palette.ink
 }
 
-/** The eight app families: each lights its apps' orbs, bar keys and glow under Layered Glass, so families read at a
- *  glance. Transmit wears public safety's red, Analyze and Tools share tools gray-blue (web main.ts FAMILY). */
+/** The ten app families (core AppFamily): each lights its apps' orbs, bar keys and glow under Layered Glass, so
+ *  families read at a glance. Transmit wears public safety's red (web styles.css --fam-*, main.ts FAMILY). */
 enum class Family(val color: Color) {
-    VOICE(Color(0xFF4C9DFF)), BCAST(Color(0xFFB28CFF)), SAFETY(Color(0xFFFF6B5E)), AIR(Color(0xFFFFB547)),
-    HAM(Color(0xFF3DDC84)), SEA(Color(0xFF2FD4C8)), IOT(Color(0xFFFF7AC6)), TOOL(Color(0xFF8FA3C7)),
-    UTIL(Color(0xFF8FA3C7)), TX(Color(0xFFFF6B5E));
+    BCAST(Color(0xFFB28CFF)), AIR(Color(0xFFFFB547)), SAFETY(Color(0xFFFF6B5E)), HAM(Color(0xFF3DDC84)), IOT(Color(0xFFFF7AC6)),
+    SPACE(Color(0xFF2FD4C8)), TOOL(Color(0xFF4C9DFF)), DUPLEX(Color(0xFFFFE14D)), TX(Color(0xFFFF6B5E)), UTIL(Color(0xFF8FA3C7));
 }
 
-fun familyOf(app: MayhemApp): Family = when (app) {
-    MayhemApp.AUDIO, MayhemApp.CB, MayhemApp.GMRS, MayhemApp.PROWL -> Family.VOICE
-    MayhemApp.HD, MayhemApp.ATSC, MayhemApp.CELL -> Family.BCAST
-    MayhemApp.FLEET, MayhemApp.PAGER, MayhemApp.TRAINS, MayhemApp.MILITARY -> Family.SAFETY
-    MayhemApp.ADSB, MayhemApp.AIRBAND, MayhemApp.UAT, MayhemApp.ACARS, MayhemApp.VDL2, MayhemApp.HFDL -> Family.AIR
-    MayhemApp.HAM, MayhemApp.HAMPLUS, MayhemApp.APRS, MayhemApp.JS8, MayhemApp.LORA -> Family.HAM
-    MayhemApp.AIS, MayhemApp.SAT, MayhemApp.SATCOM, MayhemApp.SONDES -> Family.SEA
-    MayhemApp.DEVICES, MayhemApp.ERT, MayhemApp.BTLE, MayhemApp.WLAN -> Family.IOT
-    MayhemApp.SPECTRUM, MayhemApp.ANALYZER, MayhemApp.LIVE_EYE, MayhemApp.LOOKING_GLASS, MayhemApp.SEARCH -> Family.TOOL
-    MayhemApp.CAPTURE, MayhemApp.SETTINGS -> Family.UTIL
-    MayhemApp.TRANSMIT, MayhemApp.TROLL -> Family.TX
-}
+fun familyOf(app: MayhemApp): Family = Family.valueOf(app.family.name)
 
 /** A color a step toward white, for the top of a lit gradient. */
 internal fun Color.lifted(k: Float = 0.36f): Color = lerp(this, Color.White, k)

@@ -5,6 +5,11 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Mayhem Chat's pure rules: reaction keys, chat names, unread, typing and online freshness, message parsing, the
@@ -24,9 +29,8 @@ object ChatLogic {
     const val PHOTO_MAX_BYTES = 110 * 1024
     const val PIN_MAX = 300
 
-    /** The quick reactions, in this order, then a + for any one emoji. */
-    val QUICK = listOf("📡", "📻", "🛰️", "🔊", "⚡", "🔥",
-        "🎈", "✈️", "🎯", "👍", "😂")
+    /** The quick strip's defaults, in this order: what fills it after your favorites and your most used. */
+    val QUICK = listOf("❤️", "🔥", "😂", "📡", "👍", "💀", "👀", "⚡", "🛰️", "📻", "🎯")
 
     private val KEY_RE = Regex("^u[0-9a-f]{2,6}(_[0-9a-f]{2,6}){0,7}$")
     private val NAME_RE = Regex("^[A-Za-z0-9_-]{3,24}$")
@@ -58,7 +62,7 @@ object ChatLogic {
 
     /** What a key shows as: the quick set's own spelling, or a lone code point asked to draw as an emoji. */
     fun displayKey(key: String): String? {
-        QUICK.firstOrNull { reactionKey(it) == key }?.let { return it }
+        KNOWN_SPELLING[key]?.let { return it }
         val plain = decodeKey(key) ?: return null
         return if (plain.codePointCount(0, plain.length) == 1 && plain.codePointAt(0) < 0x1F000) plain + "️" else plain
     }
@@ -73,6 +77,184 @@ object ChatLogic {
         return cps.all { c ->
             c >= 0xA9 || (keycap && (c == 0x23 || c == 0x2A || c in 0x30..0x39))
         } && cps.none { Character.isLetter(it) || Character.isWhitespace(it) }
+    }
+
+    // ---------------------------------------------------------------- reaction picker, usage and effects
+
+    /** The picker's MAYHEM section, in this order. */
+    val MAYHEM_REACTS = listOf("📡", "📻", "🛰️", "🔊", "⚡", "🎈", "✈️", "🎯", "🚨", "📶", "🛸", "🚁", "🚀", "🔭", "🎧",
+        "🔋", "🧲", "🔌", "💾", "🧪", "☢️", "🌩️", "🗼", "🏴‍☠️")
+    const val QUICK_SLOTS = 11
+    const val FREQUENT_MAX = 16
+    const val USAGE_MAX = 200
+    const val FAV_PREF = "mm.chat.react.fav"
+    const val USAGE_PREF = "mm.chat.react.usage"
+
+    enum class Fx { HEARTS, SIREN, WAVES, CONFETTI }
+
+    private val FX_EMOJI: Map<Fx, List<String>> = mapOf(
+        Fx.HEARTS to listOf("❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🩷", "🩵", "💖", "💕", "💗", "💓", "💞", "😍", "🥰"),
+        Fx.SIREN to listOf("🚨", "🚓"),
+        Fx.WAVES to listOf("📡", "📶", "🛰️"),
+        Fx.CONFETTI to listOf("🎉", "🎊", "🥳"),
+    )
+    private val FX_BY_KEY: Map<String, Fx> by lazy {
+        HashMap<String, Fx>().also { m -> FX_EMOJI.forEach { (fx, list) -> list.forEach { e -> reactionKey(e)?.let { m[it] = fx } } } }
+    }
+
+    /** The full-chat effect a reaction plays when you add it, if any. */
+    fun fxFor(key: String): Fx? = FX_BY_KEY[key]
+
+    /** ❤️, what a double-tap toggles. */
+    val HEART_KEY: String = "u2764"
+
+    /** The emoji as they are best spelled (with FE0F where it belongs), for keys from the lists above. */
+    private val KNOWN_SPELLING: Map<String, String> by lazy {
+        LinkedHashMap<String, String>().also { m ->
+            (QUICK + MAYHEM_REACTS + FX_EMOJI.values.flatten()).forEach { e -> reactionKey(e)?.let { k -> m.putIfAbsent(k, e) } }
+        }
+    }
+
+    /** One used reaction: how often you added it and when you last did. */
+    data class Usage(val key: String, val n: Int, val last: Long)
+
+    /** Most used first, the newest wins a tie. */
+    fun rankUsage(u: List<Usage>): List<Usage> = u.sortedWith(compareByDescending<Usage> { it.n }.thenByDescending { it.last })
+
+    /** The stored list (a JSON array of `key|count|lastMs`), dropping anything that isn't a reaction key. */
+    fun parseUsage(raw: String?): List<Usage> {
+        val a = runCatching { JSONArray(raw ?: "[]") }.getOrNull() ?: return emptyList()
+        val out = ArrayList<Usage>()
+        for (i in 0 until a.length()) {
+            val s = a.opt(i) as? String ?: continue
+            val p = s.split('|')
+            if (p.size < 2 || !isReactionKey(p[0])) continue
+            val n = p[1].toDoubleOrNull()?.toInt() ?: continue
+            if (n <= 0) continue
+            out.add(Usage(p[0], n, p.getOrNull(2)?.toDoubleOrNull()?.toLong() ?: 0L))
+        }
+        return rankUsage(out.distinctBy { it.key })
+    }
+
+    fun saveUsage(u: List<Usage>): String = JSONArray(u.map { "${it.key}|${it.n}|${it.last}" }).toString()
+
+    /** Counts one add of [key], keeping at most [USAGE_MAX] entries. */
+    fun bumpUsage(u: List<Usage>, key: String, now: Long): List<Usage> {
+        if (!isReactionKey(key)) return u
+        val was = u.firstOrNull { it.key == key }
+        return rankUsage(u.filter { it.key != key } + Usage(key, (was?.n ?: 0) + 1, now)).take(USAGE_MAX)
+    }
+
+    /** Your top [n] reaction keys. */
+    fun frequent(u: List<Usage>, n: Int = FREQUENT_MAX): List<String> = rankUsage(u).map { it.key }.distinct().take(n)
+
+    /** The stored favorites (a JSON array of keys, oldest first). */
+    fun parseFavs(raw: String?): List<String> {
+        val a = runCatching { JSONArray(raw ?: "[]") }.getOrNull() ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.opt(it) as? String }.filter { isReactionKey(it) }.distinct()
+    }
+
+    fun saveFavs(favs: List<String>): String = JSONArray(favs).toString()
+
+    /** Stars or unstars a key, newest favorite last. */
+    fun toggleFav(favs: List<String>, key: String): List<String> = if (key in favs) favs - key else favs + key
+
+    /** The quick strip: favorites, then most used, then the defaults, no repeats, [n] long. */
+    fun quickStrip(favs: List<String>, usage: List<Usage>, n: Int = QUICK_SLOTS): List<String> {
+        val out = ArrayList<String>(n)
+        fun add(k: String?) { if (k != null && isReactionKey(k) && k !in out && out.size < n) out.add(k) }
+        favs.forEach { add(it) }
+        rankUsage(usage).forEach { add(it.key) }
+        QUICK.forEach { add(reactionKey(it)) }
+        return out
+    }
+
+    /** One picker entry from emoji.json: the emoji, its name, its category index and the Unicode version. */
+    data class EmojiEntry(val e: String, val n: String, val c: Int, val v: Double = 0.0) {
+        val words: List<String> by lazy { n.lowercase().split(WORD_SPLIT).filter { it.isNotEmpty() } }
+    }
+
+    data class EmojiTable(val cats: List<String>, val emoji: List<EmojiEntry>)
+
+    private val WORD_SPLIT = Regex("[\\s:,_.“”&()-]+")
+
+    /** emoji.json (`{"cats":[...],"emoji":[{"e","n","c","v"}]}`); null when it can't be read. */
+    fun parseEmojiTable(json: String): EmojiTable? = runCatching {
+        val o = JSONObject(json)
+        val ca = o.getJSONArray("cats")
+        val arr = o.getJSONArray("emoji")
+        EmojiTable(List(ca.length()) { ca.getString(it) }, List(arr.length()) { i ->
+            val j = arr.getJSONObject(i)
+            EmojiEntry(j.getString("e"), j.optString("n"), j.optInt("c", 0), j.optDouble("v", 0.0))
+        })
+    }.getOrNull()
+
+    /** Emoji whose name has a word starting with every typed word (any case), in table order. */
+    fun searchEmoji(table: List<EmojiEntry>, q: String, max: Int = 160): List<EmojiEntry> {
+        val words = q.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        val out = ArrayList<EmojiEntry>()
+        for (x in table) {
+            if (words.all { w -> x.words.any { it.startsWith(w) } }) { out.add(x); if (out.size >= max) break }
+        }
+        return out
+    }
+
+    // ---------------------------------------------------------------- message list: grouping and day dividers
+
+    const val GROUP_GAP_MS = 5 * 60_000L
+
+    fun sameDay(a: Long, b: Long, tz: TimeZone = TimeZone.getDefault()): Boolean {
+        val ca = Calendar.getInstance(tz).apply { timeInMillis = a }
+        val cb = Calendar.getInstance(tz).apply { timeInMillis = b }
+        return ca.get(Calendar.YEAR) == cb.get(Calendar.YEAR) && ca.get(Calendar.DAY_OF_YEAR) == cb.get(Calendar.DAY_OF_YEAR)
+    }
+
+    /** Whether [m] sits under the previous shown message's name row instead of getting its own. */
+    fun groupsWith(prev: Msg?, m: Msg, tz: TimeZone = TimeZone.getDefault()): Boolean {
+        if (prev == null || prev.uid != m.uid || prev.name != m.name || prev.deleted || m.re != null) return false
+        if (prev.ts <= 0 || m.ts <= 0 || m.ts < prev.ts || m.ts - prev.ts > GROUP_GAP_MS) return false
+        return sameDay(prev.ts, m.ts, tz)
+    }
+
+    /** Whether a day divider goes above a message at [ts] after one at [prevTs]. */
+    fun newDay(prevTs: Long?, ts: Long, tz: TimeZone = TimeZone.getDefault()): Boolean =
+        prevTs == null || prevTs <= 0 || !sameDay(prevTs, ts, tz)
+
+    /** The day divider: TODAY, YESTERDAY, else "MON, NOV 3", with the year when it isn't this year. */
+    fun dayLabel(ts: Long, now: Long, tz: TimeZone = TimeZone.getDefault()): String {
+        if (ts <= 0) return ""
+        if (sameDay(ts, now, tz)) return "TODAY"
+        val y = Calendar.getInstance(tz).apply { timeInMillis = now; add(Calendar.DAY_OF_YEAR, -1) }.timeInMillis
+        if (sameDay(ts, y, tz)) return "YESTERDAY"
+        val d = Calendar.getInstance(tz).apply { timeInMillis = ts }
+        val n = Calendar.getInstance(tz).apply { timeInMillis = now }
+        val s = "${DAYS[d.get(Calendar.DAY_OF_WEEK) - 1]}, ${MONTHS[d.get(Calendar.MONTH)]} ${d.get(Calendar.DAY_OF_MONTH)}"
+        return if (d.get(Calendar.YEAR) == n.get(Calendar.YEAR)) s else "$s, ${d.get(Calendar.YEAR)}"
+    }
+
+    /** A row's stamp, time only ("9:41 PM"): the day lives in the divider above. */
+    /** The hue (0..359) of a uid, the same FNV-1a hash as web avatarHue, so a person has one color everywhere. */
+    fun nameHue(uid: String): Int {
+        var h = 2166136261L.toInt()
+        for (c in uid) { h = h xor c.code; h *= 16777619 }
+        return ((h.toLong() and 0xFFFFFFFFL) % 360L).toInt()
+    }
+
+    fun timeOnly(ts: Long, tz: TimeZone = TimeZone.getDefault()): String {
+        if (ts <= 0) return ""
+        return SimpleDateFormat("h:mm a", Locale.US).apply { timeZone = tz }.format(Date(ts))
+    }
+
+    private val DAYS = listOf("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
+    private val MONTHS = listOf("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+
+    /** Who reacted with one emoji: "You" first, then names (any case order), "someone" for a uid with no name. */
+    fun whoReacted(uids: Set<String>, me: String?, names: Map<String, String?>): List<String> {
+        val mine = me != null && me in uids
+        val others = uids.filter { it != me }.map { names[it]?.takeIf { n -> n.isNotBlank() } ?: "someone" }
+            .sortedWith(compareBy<String> { it == "someone" }.thenBy { it.lowercase() })
+        return if (mine) listOf("You") + others else others
     }
 
     // ---------------------------------------------------------------- names

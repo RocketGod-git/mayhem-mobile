@@ -68,6 +68,10 @@ object HackRfOne {
     /** Queue a transmission; the RX loop picks it up between buffers. False if the radio isn't running or busy. */
     fun transmit(job: TxJob): Boolean { if (!running || txJob != null || txActive) return false; txCancel = false; txJob = job; return true }
     fun abortTx() { txCancel = true }
+    /** A hop the transmit loop applies before the next buffer goes out (0: none). */
+    @Volatile private var txHop = 0L
+    /** Move the transmitter mid-transmission (the frequency hopper). */
+    fun retuneTx(hz: Long) { if (txActive) txHop = hz }
     @Volatile var firmware = ""; private set
 
     // libhackrf vendor request codes (hackrf.h, enum hackrf_vendor_request)
@@ -281,6 +285,9 @@ object HackRfOne {
             while (!stop && !txCancel) {
                 val n = job.fill(buf)
                 if (n <= 0) break
+                // a hop asked for while this buffer was made goes out with it (within one buffer, 4 ms at 2 Msps)
+                val hop = txHop
+                if (hop != 0L) { txHop = 0L; setCenterFreq(hackrfTuneHz(hop, ppm)) }
                 val rc = c.bulkTransfer(epTx, buf, n, 1000)
                 if (rc < 0) { err = "bulk OUT failed ($rc)"; break }
                 sent += rc

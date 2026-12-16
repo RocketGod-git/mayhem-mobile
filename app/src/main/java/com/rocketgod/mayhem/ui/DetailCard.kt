@@ -49,8 +49,8 @@ fun DetailCard(
     val maxH = (LocalConfiguration.current.screenHeightDp * 0.4f).dp
     Column(modifier.fillMaxWidth().padding(bottom = d.dp(6f)).heightIn(max = maxH).panel(frame).verticalScroll(rememberScrollState()).padding(d.dp(8f))) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = gold, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("  $sub", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(title, color = gold, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f))
+            Text("  $sub", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                 if (onMap != null) ToggleBox("MAP", false, gold) { onMap() }
                 ToggleBox("✕", false, gold) { onClose() }
@@ -72,7 +72,7 @@ fun DetailCard(
             // a gap between the columns, so a long reading wraps inside its own column instead of running into the next
             Row(Modifier.fillMaxWidth().padding(top = d.dp(4f)), horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
                 for ((k, v) in row) Column(Modifier.weight(1f)) {
-                    Text(k, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1)
+                    Text(k, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp)
                     Text(v, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
                 }
                 repeat(cols - row.size) { Column(Modifier.weight(1f)) {} }

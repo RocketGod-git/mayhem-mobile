@@ -11,13 +11,26 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * The Wi-Fi app: the census on the radio at 20 Msps, the sweep through Wi-Fi channels 1 to 13 and 2480 MHz (802.15.4
- * channels 25 and 26), and the vendor table the cards name makers from (web: wlan-ui.ts and the main.ts screen glue).
+ * channels 25 and 26), then the 5 GHz channels on a radio that reaches them, and the vendor table the cards name makers
+ * from (web: wlan-ui.ts and the main.ts screen glue).
  */
 object Wlan {
     /** One sweep stop: its chip label and the center it tunes. */
     class Stop(val label: String, val hz: Long)
-    /** The sweep: Wi-Fi channels 1 to 13, then 2480 MHz for 802.15.4 channels 25 and 26. */
-    val STOPS: List<Stop> = (1..13).map { Stop("$it", wifiCenter(it).toLong()) } + Stop("2480", 2_480_000_000L)
+    /** 2.4 GHz: Wi-Fi channels 1 to 13, then 2480 MHz for 802.15.4 channels 25 and 26. */
+    val STOPS_24: List<Stop> = (1..13).map { Stop("$it", wifiCenter(it).toLong()) } + Stop("2480", 2_480_000_000L)
+    /** 5 GHz: the UNII-1/2A/2C/3 20 MHz channels. Only a radio that tunes past 5 GHz (a HackRF or a Pluto, not a dongle)
+     *  reaches these, so [stopsFor] drops them on a radio whose top is below them. */
+    private val CH_5 = intArrayOf(36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165)
+    /** Every stop the sweep knows, 2.4 GHz then 5 GHz; a radio takes the subset it can tune ([stopsFor]). */
+    val STOPS: List<Stop> = STOPS_24 + CH_5.map { Stop("$it", wifiCenter(it).toLong()) }
+    /** A stop at 5 GHz (drawn in its own tint). */
+    fun is5(s: Stop) = s.hz > 3_000_000_000L
+    /** The stops a radio whose highest tunable frequency is [maxHz] reaches. One that reaches none (a dongle tops out at
+     *  1.766 GHz) still gets the 2.4 GHz list, so the screen has a channel to sit on while it says the radio can't. */
+    fun stopsFor(maxHz: Long): List<Stop> = STOPS.filter { it.hz <= maxHz }.ifEmpty { STOPS_24 }
+    /** The stops the radio attached reaches now. */
+    fun stops(): List<Stop> = stopsFor(com.rocketgod.mayhem.core.Radio.limits.maxHz)
     const val DWELL_MS = 400L
     const val RATE = 20_000_000
 
@@ -37,12 +50,14 @@ object Wlan {
 
     fun open() {
         census.centerOf = { SdrEngine.freqHz.value.toDouble() }
-        SdrEngine.configure(SdrEngine.Mode.NONE, STOPS[_stop.value].hz, RATE, 32, 32, false, census)
+        val s = stops()
+        if (_stop.value >= s.size) _stop.value = 0
+        SdrEngine.configure(SdrEngine.Mode.NONE, s[_stop.value].hz, RATE, 32, 32, false, census)
         loadOui()
         ctx?.let { com.rocketgod.mayhem.core.DeviceId.load(it) }
     }
 
-    fun go(i: Int) { val k = ((i % STOPS.size) + STOPS.size) % STOPS.size; _stop.value = k; SdrEngine.tune(STOPS[k].hz) }
+    fun go(i: Int) { val s = stops(); val k = ((i % s.size) + s.size) % s.size; _stop.value = k; SdrEngine.tune(s[k].hz) }
     fun setSweep(on: Boolean) { _sweep.value = on }
     fun clear() { census.clear(); log.clear() }
 

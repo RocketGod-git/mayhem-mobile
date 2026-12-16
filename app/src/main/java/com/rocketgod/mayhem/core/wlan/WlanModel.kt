@@ -11,15 +11,21 @@ import java.util.Locale
  * method holds the model's lock; the screen reads [snapshot] copies.
  */
 
-/** Wi-Fi channel number of a 2.4 GHz center frequency (1..14), or 0. */
+/** Wi-Fi channel number of a center frequency: 2.4 GHz (1..14) or 5 GHz (32..177), else 0. */
 fun wifiChannel(hz: Double): Int {
     val mhz = Math.round(hz / 1e6).toInt()
     if (mhz == 2484) return 14
-    if ((mhz - 2407) % 5 != 0) return 0
-    val c = (mhz - 2407) / 5
-    return if (c in 1..13) c else 0
+    if (mhz in 2412..2472) {
+        if ((mhz - 2407) % 5 != 0) return 0
+        val c = (mhz - 2407) / 5
+        return if (c in 1..13) c else 0
+    }
+    // 5 GHz: channel = (center - 5000) / 5 (ch 36 = 5180, ch 165 = 5825)
+    if (mhz in 5160..5885) return if ((mhz - 5000) % 5 == 0) (mhz - 5000) / 5 else 0
+    return 0
 }
-fun wifiCenter(ch: Int): Double = if (ch == 14) 2484e6 else (2407 + 5 * ch) * 1e6
+/** Center frequency of a Wi-Fi channel: 2.4 GHz for 1..14, 5 GHz for 32 and up. */
+fun wifiCenter(ch: Int): Double = if (ch == 14) 2484e6 else if (ch <= 14) (2407 + 5 * ch) * 1e6 else (5000 + 5 * ch) * 1e6
 fun zbCenter(ch: Int): Double = (2405 + 5 * (ch - 11)) * 1e6
 
 data class WifiWps(

@@ -191,6 +191,12 @@ export class HackRf implements Radio {
     this.txCancel = false; this.txJob = job; return true;
   }
   abortTx(): void { this.txCancel = true; }
+  /** Buffers filled so far in this transmission, and the hops asked for while each was being made. */
+  private txFilled = 0;
+  private txHops: { seq: number; hz: number }[] = [];
+  /** Move the transmitter mid-transmission (a hopper). Asked for while a buffer is being made, so it is applied when
+   *  the buffers before that one have gone out: the hop lands with its samples, within one buffer (8 ms at 2 Msps). */
+  retuneTx(hz: number): void { if (this.txActive) this.txHops.push({ seq: this.txFilled, hz }); }
 
   private async bringUpRx(): Promise<void> {
     this.appliedFreq = 0; this.applied = null;
@@ -234,11 +240,15 @@ export class HackRf implements Radio {
       await this.setTransceiverMode(MODE_TRANSMIT);
       const buf = new Int8Array(32768);
       const N = 4; const inflight: Promise<USBOutTransferResult>[] = [];
-      const fillOne = (): Int8Array | null => { const n = job.fill(buf); if (n <= 0) return null; return buf.slice(0, n); };
+      this.txFilled = 0; this.txHops = [];
+      const fillOne = (): Int8Array | null => { const n = job.fill(buf); this.txFilled++; if (n <= 0) return null; return buf.slice(0, n); };
       for (let i = 0; i < N; i++) { const c = fillOne(); if (c) inflight.push(this.dev.transferOut(this.epOut, c)); }
+      let sent = 0;
       while (inflight.length && !this.stopFlag && !this.txCancel) {
         const r = await inflight.shift()!;
         if (r.status !== 'ok') { err = `bulk OUT ${r.status}`; break; }
+        sent++;
+        while (this.txHops.length && this.txHops[0].seq <= sent) await this.setFreq(hackrfTuneHz(this.txHops.shift()!.hz, this.ppm));
         const c = fillOne(); if (c) inflight.push(this.dev.transferOut(this.epOut, c));
       }
       await Promise.allSettled(inflight);
