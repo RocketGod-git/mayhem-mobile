@@ -135,9 +135,10 @@ private fun DuplexFrame(ctl: DuplexCtl, accent: Color) {
     val face: @Composable () -> Unit = {
         FreqCard(accent, tag = if (ctl.radarApp) "RADAR" else "ANTENNA", title = if (ctl.radarApp) "MOTION · MICRO-DOPPLER" else "SWR · FILTERS · CABLES",
             // while Duplex sweeps, the dial shows the frequency being measured right now
-            freq = if (!ctl.radarApp && ctl.stepHz != 0L) ctl.stepHz else lo, meter = level / 40f, left = "SIGNAL +%.0f dB".format(Locale.US, level), right = "", onTune = null,
+            freq = if (!ctl.radarApp && ctl.stepHz != 0L) ctl.stepHz else lo, meter = level / 40f, left = orDash("SIGNAL +%.0f dB".format(Locale.US, level), "SIGNAL"), right = "", onTune = null,
             lamp = {
                 when {
+                    !radioUp() -> NoRadioLamp()
                     ctl.radarApp && ctl.radar != null -> Lamp("ON", Palette.ok)
                     ctl.radarApp && ctl.starting -> Lamp("STARTING", Palette.accent2, blink = true)
                     !ctl.radarApp && ctl.running -> Lamp(if (ctl.live) "LIVE" else "ENDING", Palette.ok)
@@ -194,7 +195,7 @@ private fun DuplexControls(ctl: DuplexCtl, accent: Color) {
     tick.let { }
     // one short status line, and a note under it only when there is one
     Column(Modifier.fillMaxWidth().padding(top = d.dp(2f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
-        Text(ctl.head(), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.2.sp)
+        Text(ctl.head(radioUp()), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.2.sp)
         if (ctl.note.isNotEmpty()) Text(ctl.note, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))
     }
     DxRow("MODE") {
@@ -477,7 +478,7 @@ private fun RadarControls(ctl: DuplexCtl, accent: Color) {
         while (true) { withFrameMillis { t -> if (t - last >= 33) { last = t; frame++ } } }
     }
     Column(Modifier.fillMaxWidth().padding(top = d.dp(2f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-        Text(ctl.head(), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.2.sp)
+        Text(ctl.head(radioUp()), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.2.sp)
         frame.let { }
         MotionSlots(ctl, accent)
         if (ctl.note.isNotEmpty()) Text(ctl.note, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))

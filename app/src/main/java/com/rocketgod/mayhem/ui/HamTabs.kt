@@ -88,7 +88,7 @@ internal fun HamMonitor(accent: Color) {
     val wide = d.cls != ScreenClass.COMPACT || d.wide
     LaunchedEffect(r) { Ham.monitorActivity(r) }
     val status: @Composable () -> Unit = {
-        Text("${r.count} channels @ ${r.spacing / 1e3} kHz · ${r.open.size} open · ${r.listening.size} playing",
+        Text("${r.count} channels @ ${r.spacing / 1e3} kHz · ${orDash("${r.open.size}")} open · ${orDash("${r.listening.size}")} playing",
             color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(4f)))
     }
     HamLayout(accent, meter = false, status = status) {
@@ -254,7 +254,7 @@ internal fun HamDigitalTab(accent: Color) {
         if (g.mode == HamDigital.Mode.FT8 || g.mode == HamDigital.Mode.AUTO) {
             var now by remember { mutableStateOf(System.currentTimeMillis()) }
             LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(500); now = System.currentTimeMillis() } }
-            SectionLabel("FT8 · ${15 - (now / 1000) % 15} s to next slot · UTC  SNR  DT  Hz  message")
+            SectionLabel("FT8 · ${orDash("${15 - (now / 1000) % 15} s")} to next slot · UTC  SNR  DT  Hz  message")
             Column(Modifier.fillMaxWidth().panel().padding(d.dp(6f))) {
                 if (ft8.isEmpty()) Text("FT8 decodes appear every 15 s — tune a band's FT8 frequency in USB · tap a decode to log the station",
                     color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))
@@ -294,7 +294,7 @@ private fun DmrPanel(accent: Color, s: DmrStatus?, slotSel: Int) {
         s.dv.isNotEmpty() -> "${s.dv} sync seen · identification only"
         else -> "searching for sync · tune a DMR channel in NFM"
     }
-    SectionLabel("DMR · $head")
+    SectionLabel("DMR · ${orDash(head)}")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.gap)) {
         for (i in 0 until 2) {
             val sl = s?.slots?.getOrNull(i)
@@ -322,7 +322,7 @@ private fun P25Panel(s: P25Status?) {
         s.locked -> "LOCKED · NAC ${Integer.toHexString(s.nac).uppercase()} · ${s.frames} frames${if (s.errs > 0) " · ${s.errs} rejected" else ""}"
         else -> "last heard NAC ${Integer.toHexString(s.nac).uppercase()} · ${s.frames} frames"
     }
-    SectionLabel("P25 · $head")
+    SectionLabel("P25 · ${orDash(head)}")
     Column(Modifier.fillMaxWidth().panel().padding(d.dp(6f))) {
         if (s == null || s.nac < 0) { Text("NO CALL SEEN", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f)); return@Column }
         val stale = s.since > 2 * 48_000

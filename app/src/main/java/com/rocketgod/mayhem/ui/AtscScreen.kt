@@ -220,9 +220,9 @@ fun AtscScreen(accent: Color) {
         onWaterfall = { Apps.setWaterfall(MayhemApp.ATSC, !wf) },
         lamp = {
             when {
+                !radioUp() -> NoRadioLamp()
                 subsN > 0 -> Lamp("$subsN CHANNEL${if (subsN == 1) "" else "S"}", Palette.ok)
                 (s?.stations?.size ?: 0) > 0 -> Lamp("${s!!.stations.size} STATION${if (s!!.stations.size == 1) "" else "S"}", Palette.ok)
-                kind == Radio.Kind.NONE -> Lamp("NO RADIO", Palette.muted)
                 else -> Lamp("SCANNING", Palette.accent2, blink = true)
             }
         },
@@ -269,9 +269,9 @@ private fun AtHead(s: AtscSnap?, scan: AtscApp.Scan, stills: Map<String, AtscSti
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(d.dp(8f))).border(1.dp, tc.copy(alpha = 0.45f), RoundedCornerShape(d.dp(8f))).padding(horizontal = d.dp(8f), vertical = d.dp(5f)))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("CH $ch · ${atMhz(centerOf(ch))} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 2.sp)
-            Text(info, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(1f))
+            Text(orDash(info), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(1f))
             val pc = if (reading) Palette.ok else Palette.muted
-            Text(status, color = pc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp, 
+            Text(orDash(status), color = pc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp, 
                 modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, pc.copy(alpha = if (reading) 1f else 0.4f), RoundedCornerShape(50)).padding(horizontal = d.dp(8f), vertical = d.dp(3f)))
         }
         val subs = s?.stations?.sumOf { it.subs.size } ?: 0
@@ -282,7 +282,7 @@ private fun AtHead(s: AtscSnap?, scan: AtscApp.Scan, stills: Map<String, AtscSti
             for ((n, l) in listOf("${s?.stations?.size ?: 0}" to "STATIONS", "$subs" to "CHANNELS", "$onAir" to "ON NOW", "$pics" to "PICTURES", dec to "DECODED")) {
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(d.dp(10f))).background(Palette.surface).border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(d.dp(10f))).padding(vertical = d.dp(5f)),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
+                    Text(if (l == "DECODED") orDash(n) else n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
                     Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp)
                 }
             }

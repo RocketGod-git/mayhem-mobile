@@ -63,16 +63,17 @@ fun SatcomScreen(accent: Color) {
         onWaterfall = { Apps.setWaterfall(MayhemApp.SATCOM, !wf) },
         lamp = {
             when {
+                !radioUp() -> NoRadioLamp()
                 egc && msgs.isNotEmpty() -> Lamp("${msgs.size} MESSAGE${if (msgs.size == 1) "" else "S"}", Palette.ok)
                 locked -> Lamp("LOCKED", Palette.ok)
-                else -> Lamp("LISTENING", Palette.accent2, blink = true)
+                else -> ListenLamp()
             }
         },
         controls = {
             SegBar(listOf("EGC · SHIPS", "AERO 600", "AERO 1200"), mode.ordinal, accent) { Apps.setSatcomMode(SatcomProcessor.Mode.entries[it]) }
             if (egc) TileRow(Stdc.NCS_CHANNELS.map { (n, hz) -> Tile(String.format(Locale.US, "%.3f", hz / 1e6), n, ch == hz) }, accent, 92.dp) { Apps.satcomTune(Stdc.NCS_CHANNELS[it].second) }
             else AppNote("Tap a P-channel carrier on the waterfall, about 1545 to 1555 MHz, or type its frequency.")
-            Text(statusLine(snap, egc), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(4f)))
+            Text(orDash(statusLine(snap, egc)), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(4f)))
         },
         body = if (egc) egcBody else null)
 }

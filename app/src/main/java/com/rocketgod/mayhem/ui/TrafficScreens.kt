@@ -114,10 +114,10 @@ private fun TrafficFrame(
         // the card keeps its height; the waterfall and the map or list split the rest evenly
         share = true, noVisual = !waterfall,
         face = {
-            FreqCard(accent, tag = tag, title = title, freq = freq - shift, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level),
-                right = if (count > 0) "$count ${unit.lowercase()}" else "listening",
+            FreqCard(accent, tag = tag, title = title, freq = freq - shift, meter = level / 40f, left = orDash("SIGNAL +%.0f dB".format(level), "SIGNAL"),
+                right = orDash(if (count > 0) "$count ${unit.lowercase()}" else "listening"),
                 onTune = if (tunable) ({ f: Long -> SdrEngine.tune(f + shift) }) else null,
-                lamp = { if (count > 0) Lamp("$count $unit", Palette.ok) else Lamp("LISTENING", Palette.accent2, blink = true) })
+                lamp = { if (count > 0 && radioUp()) Lamp("$count $unit", Palette.ok) else ListenLamp() })
         },
         visual = { m ->
             Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) {
@@ -223,7 +223,7 @@ fun AdsbScreen(accent: Color) {
     }
     // 1090 MHz pulses hardly show on a waterfall: a phone gives its room to the map
     val wf = waterfallOn(MayhemApp.ADSB, phoneDefault = false)
-    TrafficFrame(accent, tunable = false, tag = "AIRCRAFT", title = "$frames FRAMES", count = planes.size, unit = "AIRCRAFT",
+    TrafficFrame(accent, tunable = false, tag = "AIRCRAFT", title = "${orDash("$frames")} FRAMES", count = planes.size, unit = "AIRCRAFT",
         waterfall = wf, onWaterfall = { Apps.setWaterfall(MayhemApp.ADSB, !wf) },
         views = listOf(View.MAP, View.LIST, View.JOURNAL), view = view, onView = { view = it },
         paused = frozen != null, onPause = { frozen = if (frozen == null) live else null }, onClear = { AdsbStore.clear(); sel = null; if (frozen != null) frozen = emptyList() }) {
@@ -470,7 +470,7 @@ fun AisScreen(accent: Color) {
     val vessels = frozen ?: live
     val now = ticker()
     val v = live.firstOrNull { it.mmsi == sel } ?: vessels.firstOrNull { it.mmsi == sel }
-    TrafficFrame(accent, tunable = true, tag = "SHIPS", title = "$count PACKETS", count = vessels.size, unit = "VESSELS",
+    TrafficFrame(accent, tunable = true, tag = "SHIPS", title = "${orDash("$count")} PACKETS", count = vessels.size, unit = "VESSELS",
         views = listOf(View.MAP, View.LIST, View.LOG), view = view, onView = { view = it },
         paused = frozen != null, onPause = { frozen = if (frozen == null) live else null },
         onClear = { Apps.ais.clear(); Apps.aisLog.clear(); sel = 0; if (frozen != null) frozen = emptyList() },
@@ -583,7 +583,7 @@ fun AprsScreen(accent: Color) {
     // distances from your position, else from the grid in Settings
     val ref = home ?: com.rocketgod.mayhem.core.ham.gridToLatLon(com.rocketgod.mayhem.core.Station.grid())
     val gap = rememberDims().dp(6f)
-    TrafficFrame(accent, tunable = true, tag = "HAM MAP", title = "$count PACKETS" + if (spots.isNotEmpty()) " · ${spots.size} GRIDS" else "",
+    TrafficFrame(accent, tunable = true, tag = "HAM MAP", title = "${orDash("$count")} PACKETS" + if (spots.isNotEmpty()) " · ${spots.size} GRIDS" else "",
         count = stations.size + spots.size, unit = "STATIONS",
         views = listOf(View.MAP, View.LIST, View.LOG), view = view, onView = { view = it },
         paused = frozen != null, onPause = { if (frozen == null) { frozen = live; frozenSpots = spotsAll } else { frozen = null; frozenSpots = null } },

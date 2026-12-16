@@ -275,8 +275,8 @@ fun BtleScreen(accent: Color) {
         lamp = {
             when {
                 alerts.isNotEmpty() -> Lamp("${alerts.size} TRACKER${if (alerts.size == 1) "" else "S"}", Palette.danger)
-                live.isNotEmpty() -> Lamp("${live.size} DEVICE${if (live.size == 1) "" else "S"}", Palette.ok)
-                else -> Lamp("LISTENING", Palette.accent2, blink = true)
+                live.isNotEmpty() && radioUp() -> Lamp("${live.size} DEVICE${if (live.size == 1) "" else "S"}", Palette.ok)
+                else -> ListenLamp()
             }
         },
         controls = {
@@ -526,7 +526,7 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
     val wf = waterfallOn(app, phoneDefault = true)
     PacketFrame(accent, plog, tag = "FLIGHT MSGS", title = "AIRLINE MESSAGES", roomy = true, shift = shift, emptyKey = key, waterfall = wf,
         onWaterfall = { Apps.setWaterfall(app, !wf) },
-        lamp = { if (live.isNotEmpty()) Lamp("${live.size} AIRCRAFT", Palette.ok) else Lamp("LISTENING", Palette.accent2, blink = true) },
+        lamp = { if (live.isNotEmpty() && radioUp()) Lamp("${live.size} AIRCRAFT", Palette.ok) else ListenLamp() },
         controls = {
             val hfWhy = if (hf) com.rocketgod.mayhem.core.Hfdl.why() else ""
             if (hfWhy.isNotEmpty()) Text(hfWhy, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(10f))
@@ -870,7 +870,7 @@ private fun AcarsStatsView(vdl: Boolean, aircraft: Int, accent: Color, now: Long
                             .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.10f), Palette.panel))).border(1.dp, accent.copy(alpha = 0.22f), RoundedCornerShape(d.dp(12f)))
                             .padding(horizontal = d.dp(10f), vertical = d.dp(8f)) else Modifier)) {
                             if (t != null) {
-                                Text("${t.second}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
+                                Text(orDash("${t.second}"), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
                                 Text(t.first, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
                             }
                         }
@@ -936,7 +936,7 @@ private fun HfdlWatchPanel(rows: List<com.rocketgod.mayhem.core.hfdl.HfdlWatchRo
     fun ago(ms: Long) = if (ms < 60_000) "${max(0L, Math.round(ms / 1000.0))} s ago" else if (ms < 3_600_000) "${Math.round(ms / 60_000.0)} min ago" else "${Math.round(ms / 3_600_000.0)} h ago"
     val heard = rows.filter { it.heard }; val quiet = rows.filter { !it.heard }
     Column(Modifier.fillMaxWidth().heightIn(max = d.dp(260f)).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-        PanelCaption("HFDL · WATCHING ${rows.size} · HEARD ${heard.size}", accent)
+        PanelCaption("HFDL · WATCHING ${rows.size} · HEARD ${orDash("${heard.size}")}", accent)
         if (rows.isEmpty()) Text("no HFDL frequency inside this span", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
             for (r in heard) Column(Modifier.then(if (Palette.glass) Modifier.raised(RoundedCornerShape(d.dp(12f)), edge = Palette.ok.copy(alpha = 0.6f), elevation = 3.dp).background(Palette.ok.copy(alpha = 0.08f))

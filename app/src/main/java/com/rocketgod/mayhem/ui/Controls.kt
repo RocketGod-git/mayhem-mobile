@@ -169,7 +169,7 @@ fun SectionLabel(text: String) {
 /** Peak-over-floor level meter, 0..45 dB → full width. */
 @Composable
 fun LevelBar(levelDb: Float, accent: Color, modifier: Modifier = Modifier) {
-    val frac = (levelDb / 45f).coerceIn(0f, 1f)
+    val frac = liveFrac((levelDb / 45f).coerceIn(0f, 1f))
     Box(modifier.clip(RoundedCornerShape(2.dp)).background(Palette.line)) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(frac).background(accent))
     }

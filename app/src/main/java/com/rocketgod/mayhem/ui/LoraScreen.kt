@@ -652,11 +652,11 @@ private fun LoraWaiting(states: List<LoraScanner.ChannelState>, net: String, bur
     val d = rememberDims()
     val always = states.filter { it.standing }
     Column(Modifier.fillMaxSize().panel().verticalScroll(rememberScrollState()).padding(d.dp(14f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-        Text("LISTENING FOR ${if (net == "all") "" else "${net.uppercase()} "}NODES", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 1.5.sp)
+        Text(if (radioUp()) "LISTENING FOR ${if (net == "all") "" else "${net.uppercase()} "}NODES" else "NO RADIO", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 1.5.sp)
         val p = TextStyle(fontFamily = Mono, color = Palette.muted, fontSize = d.sp(11f), lineHeight = d.sp(16f))
         Text(if (always.isNotEmpty()) "On ${always.size} channel${if (always.size == 1) "" else "s"} all the time: " + always.joinToString(" · ") { "${it.name.removePrefix("Meshtastic ").removePrefix("LoRaWAN ")} ${mhz3(it.hz)}" }
             else "No channel of this area is in the span: the cog changes the area or the band.", style = p)
-        Text("$bursts LoRa bursts caught, $frames frames decoded so far.", style = p)
+        Text("${orDash("$bursts")} LoRa bursts caught, ${orDash("$frames")} frames decoded so far.", style = p)
         Text("Nodes appear as they speak: Meshtastic beacons its name and position about every 15 minutes, MeshCore when it adverts, LoRaWAN devices with each uplink. CHANNELS shows every channel watched; the cog sets the area, band and span.", style = p)
     }
 }
@@ -959,7 +959,8 @@ private fun LoraFooter(states: List<LoraScanner.ChannelState>, nodes: List<LoraN
         val lo = (freq - rate / 2) / 1e6; val hi = (freq + rate / 2) / 1e6
         Text("%.1f–%.1f MHz".format(java.util.Locale.US, lo, hi), style = small.copy(color = Palette.ink, fontWeight = FontWeight.Bold), modifier = Modifier.align(Alignment.CenterVertically))
         Text(buildAnnotatedString {
-            if (heard.isEmpty()) {
+            if (!radioUp()) append(DASH)
+            else if (heard.isEmpty()) {
                 val last = nodes.maxOfOrNull { it.lastMs } ?: 0L
                 append(if (last > 0) "LISTENING · LAST FRAME ${agoText(last, now).uppercase()} AGO" else "LISTENING · NOTHING DECODED YET")
             } else {
