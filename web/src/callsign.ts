@@ -13,7 +13,7 @@ export interface CallInfo {
 // [prefix, country, continent] — longest prefix wins; a trailing ':' pins the following character class (digit)
 const P: [string, string, string][] = [
   ['K', 'United States', 'NA'], ['N', 'United States', 'NA'], ['W', 'United States', 'NA'], ['AA', 'United States', 'NA'], ['AB', 'United States', 'NA'], ['AC', 'United States', 'NA'], ['AD', 'United States', 'NA'], ['AE', 'United States', 'NA'], ['AF', 'United States', 'NA'], ['AG', 'United States', 'NA'], ['AI', 'United States', 'NA'], ['AJ', 'United States', 'NA'], ['AK', 'United States', 'NA'], ['AL', 'United States', 'NA'],
-  ['KH6', 'Hawaii', 'OC'], ['KH7', 'Hawaii', 'OC'], ['WH6', 'Hawaii', 'OC'], ['AH6', 'Hawaii', 'OC'], ['NH6', 'Hawaii', 'OC'], ['KL7', 'Alaska', 'NA'], ['KL', 'Alaska', 'NA'], ['AL7', 'Alaska', 'NA'], ['NL7', 'Alaska', 'NA'], ['WL7', 'Alaska', 'NA'], ['KP4', 'Puerto Rico', 'NA'], ['WP4', 'Puerto Rico', 'NA'], ['NP4', 'Puerto Rico', 'NA'], ['KP2', 'US Virgin Islands', 'NA'], ['KH2', 'Guam', 'OC'], ['KH0', 'Mariana Islands', 'OC'], ['KH8', 'American Samoa', 'OC'], ['KG4', 'Guantanamo Bay', 'NA'],
+  ['KH6', 'Hawaii', 'OC'], ['KH7', 'Hawaii', 'OC'], ['WH6', 'Hawaii', 'OC'], ['AH6', 'Hawaii', 'OC'], ['NH6', 'Hawaii', 'OC'], ['KL7', 'Alaska', 'NA'], ['KL', 'Alaska', 'NA'], ['AL7', 'Alaska', 'NA'], ['NL7', 'Alaska', 'NA'], ['WL7', 'Alaska', 'NA'], ['KP4', 'Puerto Rico', 'NA'], ['WP4', 'Puerto Rico', 'NA'], ['NP4', 'Puerto Rico', 'NA'], ['KP2', 'US Virgin Islands', 'NA'], ['KH2', 'Guam', 'OC'], ['KH0', 'Mariana Islands', 'OC'], ['KH8', 'American Samoa', 'OC'],
   ['VE', 'Canada', 'NA'], ['VA', 'Canada', 'NA'], ['VO', 'Canada', 'NA'], ['VY', 'Canada', 'NA'], ['CY', 'Canada', 'NA'], ['XE', 'Mexico', 'NA'], ['XF', 'Mexico', 'NA'], ['4A', 'Mexico', 'NA'], ['6D', 'Mexico', 'NA'],
   ['G', 'England', 'EU'], ['M', 'England', 'EU'], ['2E', 'England', 'EU'], ['GM', 'Scotland', 'EU'], ['MM', 'Scotland', 'EU'], ['2M', 'Scotland', 'EU'], ['GW', 'Wales', 'EU'], ['MW', 'Wales', 'EU'], ['2W', 'Wales', 'EU'], ['GI', 'Northern Ireland', 'EU'], ['MI', 'Northern Ireland', 'EU'], ['2I', 'Northern Ireland', 'EU'], ['GD', 'Isle of Man', 'EU'], ['MD', 'Isle of Man', 'EU'], ['GJ', 'Jersey', 'EU'], ['MJ', 'Jersey', 'EU'], ['GU', 'Guernsey', 'EU'], ['MU', 'Guernsey', 'EU'], ['EI', 'Ireland', 'EU'], ['EJ', 'Ireland', 'EU'],
   ['DA', 'Germany', 'EU'], ['DB', 'Germany', 'EU'], ['DC', 'Germany', 'EU'], ['DD', 'Germany', 'EU'], ['DE', 'Germany', 'EU'], ['DF', 'Germany', 'EU'], ['DG', 'Germany', 'EU'], ['DH', 'Germany', 'EU'], ['DJ', 'Germany', 'EU'], ['DK', 'Germany', 'EU'], ['DL', 'Germany', 'EU'], ['DM', 'Germany', 'EU'], ['DN', 'Germany', 'EU'], ['DO', 'Germany', 'EU'], ['DP', 'Germany', 'EU'], ['DR', 'Germany', 'EU'],
@@ -29,9 +29,11 @@ const P: [string, string, string][] = [
   ['LU', 'Argentina', 'SA'], ['AY', 'Argentina', 'SA'], ['AZ', 'Argentina', 'SA'], ['L2', 'Argentina', 'SA'], ['L3', 'Argentina', 'SA'], ['L4', 'Argentina', 'SA'], ['L5', 'Argentina', 'SA'], ['L6', 'Argentina', 'SA'], ['L7', 'Argentina', 'SA'], ['L8', 'Argentina', 'SA'], ['L9', 'Argentina', 'SA'], ['LO', 'Argentina', 'SA'], ['LP', 'Argentina', 'SA'], ['LQ', 'Argentina', 'SA'], ['LR', 'Argentina', 'SA'], ['LS', 'Argentina', 'SA'], ['LT', 'Argentina', 'SA'], ['LV', 'Argentina', 'SA'], ['LW', 'Argentina', 'SA'], ['PY', 'Brazil', 'SA'], ['PP', 'Brazil', 'SA'], ['PQ', 'Brazil', 'SA'], ['PR', 'Brazil', 'SA'], ['PS', 'Brazil', 'SA'], ['PT', 'Brazil', 'SA'], ['PU', 'Brazil', 'SA'], ['PV', 'Brazil', 'SA'], ['PW', 'Brazil', 'SA'], ['PX', 'Brazil', 'SA'], ['ZV', 'Brazil', 'SA'], ['ZW', 'Brazil', 'SA'], ['ZX', 'Brazil', 'SA'], ['ZY', 'Brazil', 'SA'], ['ZZ', 'Brazil', 'SA'], ['PY0F', 'Fernando de Noronha', 'SA'], ['CE', 'Chile', 'SA'], ['CA', 'Chile', 'SA'], ['CB', 'Chile', 'SA'], ['CC', 'Chile', 'SA'], ['CD', 'Chile', 'SA'], ['XQ', 'Chile', 'SA'], ['XR', 'Chile', 'SA'], ['3G', 'Chile', 'SA'], ['CE0Y', 'Easter Island', 'SA'], ['CE0Z', 'Juan Fernandez', 'SA'], ['HK', 'Colombia', 'SA'], ['HJ', 'Colombia', 'SA'], ['5J', 'Colombia', 'SA'], ['5K', 'Colombia', 'SA'], ['HK0', 'San Andres', 'NA'], ['YV', 'Venezuela', 'SA'], ['YW', 'Venezuela', 'SA'], ['YX', 'Venezuela', 'SA'], ['YY', 'Venezuela', 'SA'], ['4M', 'Venezuela', 'SA'], ['HC', 'Ecuador', 'SA'], ['HD', 'Ecuador', 'SA'], ['HC8', 'Galapagos', 'SA'], ['OA', 'Peru', 'SA'], ['OB', 'Peru', 'SA'], ['OC', 'Peru', 'SA'], ['4T', 'Peru', 'SA'], ['CP', 'Bolivia', 'SA'], ['ZP', 'Paraguay', 'SA'], ['CX', 'Uruguay', 'SA'], ['CV', 'Uruguay', 'SA'], ['CW', 'Uruguay', 'SA'], ['PZ', 'Suriname', 'SA'], ['8R', 'Guyana', 'SA'], ['FY', 'French Guiana', 'SA'], ['VP8', 'Falkland Islands', 'SA'],
   ['TI', 'Costa Rica', 'NA'], ['TE', 'Costa Rica', 'NA'], ['TI9', 'Cocos Island', 'NA'], ['HP', 'Panama', 'NA'], ['HO', 'Panama', 'NA'], ['H3', 'Panama', 'NA'], ['3E', 'Panama', 'NA'], ['YN', 'Nicaragua', 'NA'], ['H6', 'Nicaragua', 'NA'], ['H7', 'Nicaragua', 'NA'], ['HR', 'Honduras', 'NA'], ['HQ', 'Honduras', 'NA'], ['YS', 'El Salvador', 'NA'], ['HU', 'El Salvador', 'NA'], ['TG', 'Guatemala', 'NA'], ['TD', 'Guatemala', 'NA'], ['V3', 'Belize', 'NA'], ['CO', 'Cuba', 'NA'], ['CM', 'Cuba', 'NA'], ['T4', 'Cuba', 'NA'], ['HI', 'Dominican Republic', 'NA'], ['HH', 'Haiti', 'NA'], ['4V', 'Haiti', 'NA'], ['6Y', 'Jamaica', 'NA'], ['C6', 'Bahamas', 'NA'], ['ZF', 'Cayman Islands', 'NA'], ['VP5', 'Turks & Caicos', 'NA'], ['VP9', 'Bermuda', 'NA'], ['V2', 'Antigua & Barbuda', 'NA'], ['V4', 'St Kitts & Nevis', 'NA'], ['J3', 'Grenada', 'NA'], ['J6', 'St Lucia', 'NA'], ['J7', 'Dominica', 'NA'], ['J8', 'St Vincent', 'NA'], ['8P', 'Barbados', 'NA'], ['9Y', 'Trinidad & Tobago', 'SA'], ['9Z', 'Trinidad & Tobago', 'SA'], ['VP2E', 'Anguilla', 'NA'], ['VP2M', 'Montserrat', 'NA'], ['VP2V', 'British Virgin Islands', 'NA'], ['FG', 'Guadeloupe', 'NA'], ['FM', 'Martinique', 'NA'], ['FJ', 'St Barthelemy', 'NA'], ['FS', 'St Martin', 'NA'], ['PJ2', 'Curacao', 'SA'], ['PJ4', 'Bonaire', 'SA'], ['PJ5', 'St Eustatius', 'NA'], ['PJ6', 'Saba', 'NA'], ['PJ7', 'Sint Maarten', 'NA'], ['P4', 'Aruba', 'SA'], ['FP', 'St Pierre & Miquelon', 'NA'],
   ['ZS', 'South Africa', 'AF'], ['ZR', 'South Africa', 'AF'], ['ZT', 'South Africa', 'AF'], ['ZU', 'South Africa', 'AF'], ['ZS8', 'Marion Island', 'AF'], ['V5', 'Namibia', 'AF'], ['A2', 'Botswana', 'AF'], ['Z2', 'Zimbabwe', 'AF'], ['9J', 'Zambia', 'AF'], ['7Q', 'Malawi', 'AF'], ['C9', 'Mozambique', 'AF'], ['3DA', 'Eswatini', 'AF'], ['7P', 'Lesotho', 'AF'], ['5R', 'Madagascar', 'AF'], ['3B8', 'Mauritius', 'AF'], ['3B9', 'Rodrigues', 'AF'], ['FR', 'Reunion', 'AF'], ['FH', 'Mayotte', 'AF'], ['D6', 'Comoros', 'AF'], ['S7', 'Seychelles', 'AF'], ['5H', 'Tanzania', 'AF'], ['5Z', 'Kenya', 'AF'], ['5X', 'Uganda', 'AF'], ['9X', 'Rwanda', 'AF'], ['9U', 'Burundi', 'AF'], ['ET', 'Ethiopia', 'AF'], ['E3', 'Eritrea', 'AF'], ['J2', 'Djibouti', 'AF'], ['6O', 'Somalia', 'AF'], ['T5', 'Somalia', 'AF'], ['ST', 'Sudan', 'AF'], ['Z8', 'South Sudan', 'AF'], ['SU', 'Egypt', 'AF'], ['5A', 'Libya', 'AF'], ['3V', 'Tunisia', 'AF'], ['7X', 'Algeria', 'AF'], ['CN', 'Morocco', 'AF'], ['5T', 'Mauritania', 'AF'], ['TZ', 'Mali', 'AF'], ['5U', 'Niger', 'AF'], ['TT', 'Chad', 'AF'], ['6W', 'Senegal', 'AF'], ['C5', 'The Gambia', 'AF'], ['J5', 'Guinea-Bissau', 'AF'], ['3X', 'Guinea', 'AF'], ['9L', 'Sierra Leone', 'AF'], ['EL', 'Liberia', 'AF'], ['TU', 'Cote d\'Ivoire', 'AF'], ['9G', 'Ghana', 'AF'], ['5V', 'Togo', 'AF'], ['TY', 'Benin', 'AF'], ['5N', 'Nigeria', 'AF'], ['XT', 'Burkina Faso', 'AF'], ['TJ', 'Cameroon', 'AF'], ['TL', 'Central African Rep.', 'AF'], ['TR', 'Gabon', 'AF'], ['TN', 'Congo', 'AF'], ['9Q', 'DR Congo', 'AF'], ['3C', 'Equatorial Guinea', 'AF'], ['S9', 'Sao Tome & Principe', 'AF'], ['D2', 'Angola', 'AF'], ['D4', 'Cape Verde', 'AF'], ['ZD7', 'St Helena', 'AF'], ['ZD8', 'Ascension Island', 'AF'], ['ZD9', 'Tristan da Cunha', 'AF'],
-  ['4X', 'Israel', 'AS'], ['4Z', 'Israel', 'AS'], ['JY', 'Jordan', 'AS'], ['OD', 'Lebanon', 'AS'], ['YK', 'Syria', 'AS'], ['YI', 'Iraq', 'AS'], ['EP', 'Iran', 'AS'], ['EQ', 'Iran', 'AS'], ['HZ', 'Saudi Arabia', 'AS'], ['7Z', 'Saudi Arabia', 'AS'], ['9K', 'Kuwait', 'AS'], ['A9', 'Bahrain', 'AS'], ['A7', 'Qatar', 'AS'], ['A6', 'UAE', 'AS'], ['A4', 'Oman', 'AS'], ['7O', 'Yemen', 'AS'], ['YA', 'Afghanistan', 'AS'], ['T6', 'Afghanistan', 'AS'], ['E4', 'Palestine', 'AS'], ['KC4', 'Antarctica', 'AN'],
+  ['4X', 'Israel', 'AS'], ['4Z', 'Israel', 'AS'], ['JY', 'Jordan', 'AS'], ['OD', 'Lebanon', 'AS'], ['YK', 'Syria', 'AS'], ['YI', 'Iraq', 'AS'], ['EP', 'Iran', 'AS'], ['EQ', 'Iran', 'AS'], ['HZ', 'Saudi Arabia', 'AS'], ['7Z', 'Saudi Arabia', 'AS'], ['9K', 'Kuwait', 'AS'], ['A9', 'Bahrain', 'AS'], ['A7', 'Qatar', 'AS'], ['A6', 'UAE', 'AS'], ['A4', 'Oman', 'AS'], ['7O', 'Yemen', 'AS'], ['YA', 'Afghanistan', 'AS'], ['T6', 'Afghanistan', 'AS'], ['E4', 'Palestine', 'AS'],
 ];
 const PREFIXES = P.sort((a, b) => b[0].length - a[0].length);
+// KC4 and KG4 are ordinary US blocks: only these call shapes belong to Antarctica and Guantanamo Bay
+const WHOLE_CALL: [RegExp, string, string][] = [[/^KC4(AA|US)[A-Z]$/, 'Antarctica', 'AN'], [/^KG4[A-Z]{2}$/, 'Guantanamo Bay', 'NA']];
 
 const US_AREAS: Record<string, string> = { '1': 'New England', '2': 'New York / New Jersey', '3': 'Pennsylvania / Delaware / Maryland / DC', '4': 'Southeast', '5': 'South Central', '6': 'California', '7': 'Northwest / Mountain', '8': 'Michigan / Ohio / West Virginia', '9': 'Illinois / Indiana / Wisconsin', '0': 'Midwest' };
 
@@ -59,7 +61,8 @@ export function offlineInfo(raw: string): CallInfo {
   const p = parseCall(raw);
   const key = p.prefix && p.prefix !== p.base.slice(0, p.prefix.length) ? p.prefix : p.base;
   let hit: [string, string, string] | undefined;
-  for (const e of PREFIXES) if (key.startsWith(e[0])) { hit = e; break; }
+  for (const [re, country, cont] of WHOLE_CALL) if (re.test(key)) { hit = [key, country, cont]; break; }
+  if (!hit) for (const e of PREFIXES) if (key.startsWith(e[0])) { hit = e; break; }
   const info: CallInfo = { call: p.call, base: p.base, prefix: p.prefix, source: 'prefix table' };
   if (hit) {
     info.country = hit[1]; info.continent = hit[2];
@@ -166,14 +169,30 @@ export function bandOfHz(hz: number): string {
 }
 export interface Qso { id: string; call: string; ts: number; freq: number; mode: string; rstS: string; rstR: string; name: string; qth: string; grid: string; notes: string; country?: string }
 const ADIF_MODES: Record<string, [string, string]> = { NFM: ['FM', ''], FM: ['FM', ''], USB: ['SSB', 'USB'], LSB: ['SSB', 'LSB'], SSB: ['SSB', ''], CW: ['CW', ''], AM: ['AM', ''], FT8: ['FT8', ''], PSK31: ['PSK', 'PSK31'], RTTY: ['RTTY', ''], SSTV: ['SSTV', ''], DMR: ['DIGITALVOICE', 'DMR'], APRS: ['PKT', ''] };
+const utf8 = new TextEncoder();
+/** The longest slice of `s` from `start` that is at most `bytes` long in UTF-8. */
+function sliceUtf8(s: string, start: number, bytes: number): string {
+  let i = start, n = 0;
+  while (i < s.length) {
+    const c = s.codePointAt(i)!, len = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    if (n + len > bytes) break;
+    n += len; i += c > 0xffff ? 2 : 1;
+  }
+  return s.slice(start, i);
+}
 export function toAdif(qsos: Qso[], myCall: string, myGrid: string): string {
-  const f = (k: string, v: string | number | undefined) => v === undefined || v === '' ? '' : `<${k}:${String(v).length}>${v}`;
+  // the file is written as UTF-8, and ADIF readers count the length in bytes
+  const f = (k: string, v: string | number | undefined) => v === undefined || v === '' ? '' : `<${k}:${utf8.encode(String(v)).length}>${v}`;
   const head = `Mayhem Mobile logbook\n${f('ADIF_VER', '3.1.4')}${f('PROGRAMID', 'MayhemMobile')}<EOH>\n`;
   return head + qsos.map(q => {
-    const d = new Date(q.ts), date = d.toISOString().slice(0, 10).replace(/-/g, ''), time = d.toISOString().slice(11, 16).replace(':', '');
+    const d = new Date(q.ts), ok = Number.isFinite(d.getTime()), iso = ok ? d.toISOString() : '';
+    const date = iso.slice(0, 10).replace(/-/g, ''), time = iso.slice(11, 19).replace(/:/g, '');
     const [mode, sub] = ADIF_MODES[q.mode.toUpperCase()] ?? [q.mode.toUpperCase(), ''];
     return f('CALL', q.call) + f('QSO_DATE', date) + f('TIME_ON', time) + f('BAND', bandOfHz(q.freq)) + f('FREQ', (q.freq / 1e6).toFixed(6)) + f('MODE', mode) + f('SUBMODE', sub) + f('RST_SENT', q.rstS) + f('RST_RCVD', q.rstR) + f('NAME', q.name) + f('QTH', q.qth) + f('GRIDSQUARE', q.grid) + f('COUNTRY', q.country) + f('COMMENT', q.notes) + f('STATION_CALLSIGN', myCall) + f('MY_GRIDSQUARE', myGrid) + '<EOR>';
   }).join('\n') + '\n';
+}
+function endsField(rec: string, i: number): boolean {
+  const tail = /\s*(?:<|$)/y; tail.lastIndex = i; return tail.test(rec);
 }
 export function fromAdif(text: string): Qso[] {
   const body = text.includes('<EOH>') ? text.slice(text.indexOf('<EOH>') + 5) : text;
@@ -181,12 +200,34 @@ export function fromAdif(text: string): Qso[] {
   for (const rec of body.split(/<EOR>/i)) {
     const fields: Record<string, string> = {};
     const re = /<([A-Za-z_]+):(\d+)(?::[^>]*)?>/g; let m: RegExpExecArray | null;
-    while ((m = re.exec(rec))) { const k = m[1].toUpperCase(), n = Number(m[2]); fields[k] = rec.substr(m.index + m[0].length, n); }
+    while ((m = re.exec(rec))) {
+      const k = m[1].toUpperCase(), n = Number(m[2]), at = m.index + m[0].length;
+      // older Mayhem exports and the Android app count UTF-16 chars, so take that slice when only it ends cleanly
+      const bytes = sliceUtf8(rec, at, n), chars = rec.slice(at, at + n);
+      const v = endsField(rec, at + bytes.length) || !endsField(rec, at + chars.length) ? bytes : chars;
+      fields[k] = v; re.lastIndex = at + v.length;
+    }
     if (!fields.CALL) continue;
     const date = fields.QSO_DATE ?? '19700101', time = (fields.TIME_ON ?? '0000').padEnd(6, '0');
     const ts = Date.UTC(Number(date.slice(0, 4)), Number(date.slice(4, 6)) - 1, Number(date.slice(6, 8)), Number(time.slice(0, 2)), Number(time.slice(2, 4)), Number(time.slice(4, 6)));
     const mode = fields.SUBMODE || fields.MODE || '';
     out.push({ id: `${ts}-${fields.CALL}`, call: fields.CALL.toUpperCase(), ts, freq: fields.FREQ ? Math.round(Number(fields.FREQ) * 1e6) : 0, mode: mode === 'SSB' ? 'USB' : mode === 'FM' ? 'NFM' : mode, rstS: fields.RST_SENT ?? '', rstR: fields.RST_RCVD ?? '', name: fields.NAME ?? '', qth: fields.QTH ?? '', grid: fields.GRIDSQUARE ?? '', notes: fields.COMMENT ?? fields.NOTES ?? '', country: fields.COUNTRY });
+  }
+  return out;
+}
+/** The same contact, whichever way it was logged or imported: call, UTC minute, band and ADIF mode. */
+function qsoKey(q: Qso): string {
+  const mode = ADIF_MODES[q.mode.toUpperCase()]?.[0] ?? q.mode.toUpperCase();
+  return `${q.call.toUpperCase()}|${Math.floor(q.ts / 60_000)}|${bandOfHz(q.freq)}|${mode}`;
+}
+/** The imported contacts the logbook does not have yet, each with an id no other entry uses. */
+export function newQsos(have: Qso[], got: Qso[]): Qso[] {
+  const keys = new Set(have.map(qsoKey)), ids = new Set(have.map(q => q.id)), out: Qso[] = [];
+  for (const q of got) {
+    const k = qsoKey(q); if (keys.has(k)) continue;
+    keys.add(k);
+    let id = q.id; for (let i = 2; ids.has(id); i++) id = `${q.id}-${i}`;
+    ids.add(id); out.push(id === q.id ? q : { ...q, id });
   }
   return out;
 }
