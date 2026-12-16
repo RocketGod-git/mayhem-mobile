@@ -1182,55 +1182,41 @@ object SdrEngine {
             if (f in 0 until n) stDropped += n - f
             if (r < 0) { Diag.log("audio output lost (code $r), reopening it"); runCatching { t.release() }; track = null }
         }
-        // a mono block plays on the front left and right
-        var stereoOut = ShortArray(0)
-        fun emit(buf: ShortArray, n: Int) {
-            if (track == null) return
-            val ch = trackCh
-            if (stereoOut.size < ch * n) stereoOut = ShortArray(ch * n)
-            if (ch > 2) stereoOut.fill(0, 0, ch * n)
-            for (i in 0 until n) { val v = buf[i]; stereoOut[ch * i] = v; stereoOut[ch * i + 1] = v }
-            emitFrames(stereoOut, n)
-        }
-        // A network radio's audio is not on the phone's clock (see DriftResampler): it is stretched or squeezed to
-        // keep the output's queue level, so it neither drops nor underruns. A USB radio's goes out untouched.
-        // one per output channel, all steered alike so they stay in step
-        val drifts = Array(6) { DriftResampler(AUDIO_RATE) }; val drift = drifts[0]
-        val driftOuts = Array(6) { ShortArray(0) }; var driftOut = ShortArray(0); var driftTrack: AudioTrack? = null; var driftWas = false
-        fun driftSteer(t: AudioTrack, n: Int) {
-            if (t !== driftTrack || !driftWas || writtenTo !== t) { for (d in drifts) d.reset(); driftTrack = t; driftWas = true }
-            val queued = if (writtenTo === t) written - runCatching { t.playbackHeadPosition }.getOrDefault(written) else 0
-            for (d in drifts) d.steer(queued.coerceAtLeast(0), n)
-            if (driftOut.size < drift.maxOut(n)) { driftOut = ShortArray(drift.maxOut(n)); for (c in 0 until 6) driftOuts[c] = ShortArray(drift.maxOut(n)) }
-        }
-        // HD Radio: the analog with the selected program's digital audio mixed in, in stereo or upmixed to 5.1
+        val drift = DriftResampler(AUDIO_RATE)
+        var driftOut = ShortArray(0); var driftTrack: AudioTrack? = null
         var hdMix: HdAudio? = null
-        var hdA = FloatArray(0); val hdCh = Array(6) { ShortArray(0) }; var hdOut = ShortArray(0)
+        var hdA = FloatArray(0); var interleaved = ShortArray(0)
         fun pcm16(v: Float): Short = (v * 32768f).toInt().coerceIn(-32768, 32767).toShort()
-        fun emitHd(hm: HdAudio, buf: ShortArray, n: Int) {
-            if (hdA.size < n) { hdA = FloatArray(n); for (c in 0 until 6) hdCh[c] = ShortArray(n) }
-            for (i in 0 until n) hdA[i] = buf[i] / 32768f
-            val o = hm.output(hdA, n)
-            val ch = trackCh; val nc = minOf(ch, o.size); val g = appGainNow
-            for (c in 0 until nc) { val src = o[c]; val dst = hdCh[c]; for (i in 0 until n) dst[i] = pcm16(src[i] * g) }
-            val t = track
-            val srcs: Array<ShortArray>; var k = n
-            if (driftAudio && t != null) {
-                driftSteer(t, n)
-                for (c in 0 until nc) k = minOf(k, drifts[c].process(hdCh[c], n, driftOuts[c]))
-                srcs = driftOuts
-            } else { driftWas = false; srcs = hdCh }
-            if (hdOut.size < ch * k) hdOut = ShortArray(ch * k)
-            for (i in 0 until k) for (c in 0 until ch) hdOut[ch * i + c] = if (c < nc) srcs[c][i] else 0
-            emitFrames(hdOut, k)
-        }
-        fun emitAudio(buf: ShortArray, n: Int) {
-            val hm = hdMix
-            if (hm != null && n > 0) { emitHd(hm, buf, n); return }
-            val t = track
-            if (!driftAudio || t == null || n <= 0) { driftWas = false; emit(buf, n); return }
-            driftSteer(t, n)
-            emit(driftOut, drift.process(buf, n, driftOut))
+        fun emitAudio(buf: ShortArray, n: Int, paced: Boolean = false) {
+            if (n <= 0) return
+            val ch = trackCh
+            if (interleaved.size < ch * n) interleaved = ShortArray(ch * n)
+            val hm = if (paced) null else hdMix
+            if (hm != null) {
+                if (hdA.size < n) hdA = FloatArray(n)
+                for (i in 0 until n) hdA[i] = buf[i] / 32768f
+                val o = hm.output(hdA, n)
+                val g = appGainNow
+                for (i in 0 until n) for (c in 0 until ch)
+                    interleaved[ch * i + c] = if (c < o.size) pcm16(o[c][i] * g) else 0
+            } else {
+                // A mono block plays on the front left and right.
+                if (ch > 2) interleaved.fill(0, 0, ch * n)
+                for (i in 0 until n) { val v = buf[i]; interleaved[ch * i] = v; interleaved[ch * i + 1] = v }
+            }
+            val t = track ?: return
+            if (paced || !driftAudio) {
+                driftTrack = null
+                emitFrames(interleaved, n)
+                return
+            }
+            if (t !== driftTrack || writtenTo !== t) { drift.reset(); driftTrack = t }
+            val queued = if (writtenTo === t) written - runCatching { t.playbackHeadPosition }.getOrDefault(written) else 0
+            drift.steer(queued.coerceAtLeast(0), n)
+            val capacity = ch * drift.maxOut(n)
+            if (driftOut.size < capacity) driftOut = ShortArray(capacity)
+            // A low output queue stretches a block beyond its input frame count.
+            emitFrames(driftOut, drift.process(interleaved, n, driftOut, ch))
         }
         // The demodulator's own audio at a rate that is not 48 kHz (see AudioPlan) is converted to exactly 48 kHz here,
         // before it is clipped, gated and played; a network radio's drift is taken up after, by the drift resampler.
@@ -1612,7 +1598,7 @@ object SdrEngine {
                                 val a = if (v < 0) -v else v
                                 if (a > audioPeak) audioPeak = a
                             }
-                            if (p.pacedAudio) emit(procPcm, k) else emitAudio(procPcm, k)
+                            emitAudio(procPcm, k, p.pacedAudio)
                         }
                     }
                     pool.offer(item)
