@@ -14321,8 +14321,10 @@ async function drawRadioList(): Promise<void> {
     + `<div class="rp-dev ${live ? 'on' : ''}"><i></i><input id="rp-net-url" class="txin" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="wss://host:port/path" aria-label="Bridge address" value="${escAttr(net?.url ?? netUrl())}"${net ? ' disabled' : ''}>`
     + (net ? '<button class="chip" data-rpnetoff>DISCONNECT</button>' : '<button class="chip primary" data-rpnet>CONNECT</button>') + '</div>'
     + (netMsg ? `<small class="rp-netmsg${!net ? ' bad' : ''}">${esc(netMsg)}</small>` : '') + '</div>';
+  const was = q<HTMLInputElement>('#rp-net-url', box), typing = !!was && document.activeElement === was, caret = typing ? [was!.selectionStart, was!.selectionEnd] : null;
   box.innerHTML = `<div class="rp-devs"><div class="rp-devh"><b>RADIOS</b><small>${ds.length ? 'plugged in and allowed on this site · USE switches with no chooser' : 'none allowed on this site yet'}</small><button class="chip" data-rpadd>ADD A RADIO</button></div>${rows}</div>${netRow}`;
   const urlIn = q<HTMLInputElement>('#rp-net-url', box);
+  if (urlIn && typing) { urlIn.focus({ preventScroll: true }); try { urlIn.setSelectionRange(caret![0], caret![1]); } catch { /* a url field may refuse a range */ } }
   if (urlIn) {
     urlIn.oninput = () => setNetUrl(urlIn.value);
     urlIn.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); void connectNet(urlIn.value); } };
@@ -14330,6 +14332,7 @@ async function drawRadioList(): Promise<void> {
   box.onclick = async e => {
     const t = e.target as HTMLElement;
     const use = t.closest<HTMLElement>('[data-rpuse]'), fg = t.closest<HTMLElement>('[data-rpforget]');
+    if (!t.closest('button')) return;
     if (t.closest('[data-rpnet]')) { await connectNet(urlIn?.value ?? ''); return; }
     if (t.closest('[data-rpnetoff]')) { disconnectRadio(); return; }
     if (t.closest('[data-rpoff]')) disconnectRadio();
