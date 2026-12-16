@@ -53,17 +53,21 @@ private fun DrawScope.caption(tm: TextMeasurer, parts: List<String>, c: Color, p
         else { lines.add(cur); cur = p }
     }
     if (cur.isNotEmpty()) lines.add(cur)
-    val lh = 13 * dpr; val h = 4 * dpr + lines.size * lh
+    // a part wider than the view on its own wraps too, so each line takes the height it needs
+    val lh = 13 * dpr
+    val hs = lines.map { l -> maxOf(lh, tm.measure(l, style, constraints = Constraints(maxWidth = max(1, maxW.toInt()))).size.height.toFloat()) }
+    val h = 4 * dpr + hs.sum()
     drawRect(paper, Offset.Zero, Size(size.width, h))
-    lines.forEachIndexed { k, l -> label(tm, l, 6 * dpr, 4 * dpr + k * lh, c) }
+    var y = 4 * dpr
+    lines.forEachIndexed { k, l -> label(tm, l, 6 * dpr, y, c); y += hs[k] }
     return h
 }
 
-/** One line of small mono text at [x], [y], cut at the right edge rather than wrapped. */
+/** Small mono text at [x], [y], wrapped at the right edge rather than cut. */
 private fun DrawScope.label(tm: TextMeasurer, text: String, x: Float, y: Float, c: Color, center: Boolean = false) {
     val style = TextStyle(color = c, fontFamily = Mono, fontSize = (10 * density).toSp())
     val maxW = max(1, (size.width - (if (center) 0f else x)).toInt())
-    val r = tm.measure(text, style, overflow = TextOverflow.Ellipsis, softWrap = false, maxLines = 1, constraints = Constraints(maxWidth = maxW))
+    val r = tm.measure(text, style, constraints = Constraints(maxWidth = maxW))
     drawText(r, topLeft = Offset(if (center) x - r.size.width / 2f else x, y))
 }
 

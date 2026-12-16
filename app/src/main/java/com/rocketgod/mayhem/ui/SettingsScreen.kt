@@ -125,7 +125,7 @@ private fun NotableAlertsRow() {
                 val on = com.rocketgod.mayhem.core.AdsbJournal.isAlerted(c)
                 val col = Color(c.colorArgb)
                 val shape = RoundedCornerShape(6.dp)
-                Text(c.label, color = if (on) inkOn(col) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), maxLines = 1,
+                Text(c.label, color = if (on) inkOn(col) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), 
                     modifier = Modifier.clip(shape)
                         .background(if (on) col else Color.Transparent)
                         .border(1.dp, if (on) col else col.copy(alpha = 0.45f), shape)
@@ -202,7 +202,7 @@ fun SettingsScreen(accent: Color) {
     val lookKeys = "look skin theme colour color waterfall palette $UNITS_KEYS " + Skin.entries.joinToString(" ") { it.title }
     val stationKeys = "station callsign call grid license name dmr aprs ssid"
     val txKeys = "transmit tx enable license dummy load protected bands gnss gps aviation adsb cellular override"
-    val howApps = NavBar.all()
+    val howApps = NavBar.all().sortedBy { com.rocketgod.mayhem.core.appGroupOf(it) }   // the bar's default order (web BAR_DEFAULT)
     val logKeys = "log diagnostics share save problem"
     val aboutKeys = "about version license source credits made by rocketgod pirates data sources fcc ised acma ourairports"
 
@@ -221,7 +221,7 @@ fun SettingsScreen(accent: Color) {
         Box(modifier.then(if (phone) Modifier.heightIn(min = 44.dp) else Modifier)
             .pressable(look = if (Palette.glass) Modifier.glassCtl(shape) else Modifier.clip(shape).border(1.dp, accent.copy(alpha = 0.6f), shape)) { SettingsNav.jump = k }
             .padding(horizontal = d.dp(if (desk) 14f else 14f), vertical = d.dp(if (desk) 11f else 6f)), contentAlignment = Alignment.CenterStart) {
-            Text(l, color = if (Palette.glass) Glass.mutedHi else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = if (Palette.glass) 1.sp else 0.sp, maxLines = 1)
+            Text(l, color = if (Palette.glass) Glass.mutedHi else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = if (Palette.glass) 1.sp else 0.sp)
         }
     }
     @Composable
@@ -332,6 +332,7 @@ private fun RadioCard(accent: Color) {
     val muted by SdrEngine.muted.collectAsState()
     val up = radio != Radio.Kind.NONE && RadioStatus.connected
     val rtl = radio == Radio.Kind.RTLSDR
+    val pluto = radio == Radio.Kind.PLUTO
     val shape = RoundedCornerShape(if (Palette.glass) 16.dp else 12.dp)
     Column(
         Modifier.fillMaxWidth()
@@ -346,23 +347,23 @@ private fun RadioCard(accent: Color) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Box(Modifier.size(8.dp).background(if (up) Palette.ok else Palette.danger, CircleShape))
             Text(if (up) Radio.label.uppercase() else "NO RADIO", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f),
-                letterSpacing = if (Palette.glass) 2.sp else 1.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                letterSpacing = if (Palette.glass) 2.sp else 1.sp, modifier = Modifier.weight(1f))
             if (rtl && Radio.rtlTuner.isNotEmpty()) Badge(Radio.rtlTuner)
         }
         if (up) Row(Modifier.fillMaxWidth()) {
             Stat("TUNED", "%.3f".format((lo + offset) / 1e6), Modifier.weight(1f))
             Stat("RATE", "%.2f Msps".format(SdrEngine.currentRate() / 1e6), Modifier.weight(1f))
-            Stat("GAIN", if (agc) "AGC" else if (rtl) "$vga dB" else "$lna/$vga dB", Modifier.weight(1f))
+            Stat("GAIN", if (agc) "AGC" else if (rtl) "$vga dB" else if (pluto) "${com.rocketgod.mayhem.usb.PlutoSdr.clampGain(lna + vga)} dB" else "$lna/$vga dB", Modifier.weight(1f))
         }
         if (up) LevelBar(level, accent, Modifier.fillMaxWidth().height(d.dp(5f)))
         val badges = buildList {
             if (rtl && Radio.rtlHfReady) add("HF READY" to true)
             if (bias) add("BIAS-T ON" to true)
-            if (!rtl && up && amp) add("AMP +14" to true)
+            if (!rtl && !pluto && up && amp) add("AMP +14" to true)
             if (muted) add("MUTED" to true)
         }
         if (badges.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) { for ((b, hot) in badges) Badge(b, hot) }
-        if (RadioStatus.text.isNotBlank()) Text(RadioStatus.text, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 4)
+        if (RadioStatus.text.isNotBlank()) Text(RadioStatus.text, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
     }
 }
 
@@ -371,7 +372,7 @@ private fun Stat(label: String, value: String, modifier: Modifier) {
     val d = rememberDims()
     Column(modifier) {
         Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 2.sp)
-        Text(value, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
+        Text(value, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
     }
 }
 
@@ -379,7 +380,7 @@ private fun Stat(label: String, value: String, modifier: Modifier) {
 private fun Badge(text: String, hot: Boolean = false) {
     val d = rememberDims()
     val c = if (hot) Palette.accent2 else Palette.muted
-    Text(text, color = c, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1,
+    Text(text, color = c, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, 
         modifier = Modifier.border(1.dp, if (hot) c else Palette.line, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 3.dp))
 }
 
@@ -423,6 +424,7 @@ fun RadioPanel() {
     val over = Apps.playing()
     val caps = Radio.caps
     val rtl = radio == Radio.Kind.RTLSDR
+    val pluto = radio == Radio.Kind.PLUTO
     var askBias by remember { mutableStateOf(false) }
     if (askBias) BiasTeeDialog(red, caps?.biasVolts ?: 4.5, if (rtl) "RTL-SDR" else "HackRF",
         onConfirm = { NavBar.acceptBias(); SdrEngine.setBiasTee(true); askBias = false }, onCancel = { askBias = false })
@@ -437,18 +439,20 @@ fun RadioPanel() {
         Row(Modifier.fillMaxWidth().background(lerp(Palette.surface, red, 0.14f)).padding(horizontal = d.dp(8f), vertical = d.dp(8f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             Text("RADIO", color = red, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 3.sp)
             Text(if (over != null) "· ${over.title.uppercase()}" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), letterSpacing = 2.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                modifier = Modifier.weight(1f))
             SmallButton("DONE", red) { RadioUi.open = false }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(lerp(Palette.line, red, 0.45f)))
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(top = d.dp(10f), bottom = d.dp(16f))) {
-                if (caps == null) PanelCard("NO RADIO", "Plug in a HackRF, a PortaPack in HackRF mode, or an RTL-SDR, or connect to an RTL-SDR on your network below.", false)
+                if (caps == null) PanelCard("NO RADIO", "Plug in a HackRF, a PortaPack in HackRF mode, a PlutoSDR or an RTL-SDR, or connect to an RTL-SDR on your network below.", false)
                 else {
                     val sub = if (rtl && Radio.network) "rtl_tcp · ${RtlTcp.where()} · tuner ${RtlTcp.tuner.ifEmpty { "?" }}${if (RtlTcp.gainSteps > 0) " · ${RtlTcp.gainSteps} gain steps" else ""}"
                               else if (rtl) "${RtlSdr.label} · tuner ${RtlSdr.tuner.ifEmpty { "?" }}"
+                              else if (pluto) com.rocketgod.mayhem.usb.PlutoSdr.let { p -> p.hwModel.ifEmpty { p.label } + (if (p.firmware.isNotEmpty()) " · fw ${p.firmware}" else "") +
+                                  " · ${mhzText(p.limits.minHz.toInt())} to %.1f GHz".format(p.limits.maxHz / 1e9) }
                               else HackRfOne.boardLabel.ifEmpty { "HackRF" } + if (HackRfOne.firmware.isNotEmpty()) " · fw ${HackRfOne.firmware}" else ""
-                    PanelCard(if (rtl) "RTL-SDR" else "HACKRF", sub, !(rtl && Radio.network) || RtlTcp.phase.collectAsState().value == RtlTcp.Phase.STREAMING)
+                    PanelCard(if (rtl) "RTL-SDR" else if (pluto) "PLUTO" else "HACKRF", sub, !(rtl && Radio.network) || RtlTcp.phase.collectAsState().value == RtlTcp.Phase.STREAMING)
 
                     val gain = buildList {
                         add(SRow("agc") { SwitchRow("AGC", agc, "The app keeps the level right by stepping the gain${if (caps.stagedGain) " (VGA first, then LNA)" else ""}. Moving a gain by hand turns it off.") { SdrEngine.setAgc(it) } })
@@ -460,6 +464,16 @@ fun RadioPanel() {
                             SliderRow("Tuner gain", minOf(48, vga), 0, 48, SdrEngine.VGA_STEP, "dB · 0–${RtlSdr.MAX_GAIN_DB}", auto = agc || tunerAgc,
                                 autoText = if (tunerAgc) "TUNER AGC" else "AUTO") { SdrEngine.setRadioVga(it) }
                         })
+                        if (caps.oneGain) {
+                            // one gain across the chip's range, which depends on the band (read again at each retune)
+                            val p = com.rocketgod.mayhem.usb.PlutoSdr
+                            val (glo, ghi) = p.gainRangeDb
+                            add(SRow("gain rf hardwaregain") {
+                                SliderRow("Gain", p.clampGain(lna + vga), 0, ghi, 1, "dB · ${maxOf(0, glo)}–$ghi at this frequency", auto = agc || tunerAgc,
+                                    autoText = if (tunerAgc) "PLUTO AGC" else "AUTO") { SdrEngine.setOneGain(it) }
+                            })
+                            if (caps.hwAgc) add(SRow("pluto agc hardware") { SwitchRow("Pluto AGC", tunerAgc, "The AD936x's own slow-attack automatic gain, in place of the app's") { SdrEngine.setTunerAgc(it) } })
+                        }
                         if (caps.amp) add(SRow("amp") { SwitchRow("Amp", amp, "The +14 dB front-end amplifier. Strong local signals can overload it.") { if (it != amp) SdrEngine.toggleRadioAmp() } })
                         if (caps.tunerAgc) add(SRow("tuner agc") { SwitchRow("Tuner AGC", tunerAgc, "The R82xx tuner's own automatic gain, in place of the app's") { SdrEngine.setTunerAgc(it) } })
                         if (caps.rtlAgc) add(SRow("rtl agc") { SwitchRow("RTL AGC", rtlAgc, "The RTL2832U's digital AGC, which evens out the level after the converter") { SdrEngine.setRtlAgc(it) } })
@@ -589,7 +603,7 @@ private fun NetworkSection(accent: Color) {
                     }
                 }
                 if (status.isNotEmpty()) Text(status, color = when (phase) { RtlTcp.Phase.STREAMING -> Palette.ok; RtlTcp.Phase.RETRYING -> Palette.danger; else -> Palette.muted },
-                    fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 2)
+                    fontFamily = Mono, fontSize = d.sp(10.5f))
             }
         })
     }
@@ -635,7 +649,7 @@ private fun NetField(value: String, hint: String, modifier: Modifier, kb: androi
     val d = rememberDims()
     Box(modifier.clip(RoundedCornerShape(6.dp)).border(1.dp, Palette.line, RoundedCornerShape(6.dp)).alpha(if (enabled) 1f else 0.6f)
         .padding(horizontal = d.dp(10f), vertical = d.dp(8f)), contentAlignment = Alignment.CenterStart) {
-        if (value.isEmpty()) Text(hint, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f), maxLines = 1)
+        if (value.isEmpty()) Text(hint, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f))
         BasicTextField(value, onChange, enabled = enabled, singleLine = true, cursorBrush = SolidColor(accent),
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = kb, autoCorrectEnabled = false),
             textStyle = TextStyle(color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f)), modifier = Modifier.fillMaxWidth())
@@ -653,7 +667,7 @@ private fun PanelCard(title: String, sub: String, on: Boolean) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         Box(Modifier.size(8.dp).background(if (on) Palette.ok else Palette.danger, CircleShape))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 1.sp, maxLines = 1)
+            Text(title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 1.sp)
             Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(14f))
         }
     }
@@ -676,7 +690,7 @@ private fun PickRow(label: String, desc: String?, options: List<Pair<Int, String
     SRowLayout(label, desc) {
         Box {
             Text((options.firstOrNull { it.first == selected }?.second ?: "") + "  ▾", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold,
-                fontSize = d.sp(11f), maxLines = 1, softWrap = false,
+                fontSize = d.sp(11f), 
                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(6.dp)).clickable { open = true }
                     .padding(horizontal = d.dp(12f), vertical = d.dp(7f)))
             androidx.compose.material3.DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.background(Palette.surface)) {
@@ -725,7 +739,7 @@ private fun PpmMeasureRow(accent: Color) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             Box(Modifier.width(d.dp(104f)).clip(RoundedCornerShape(6.dp)).border(1.dp, Palette.line, RoundedCornerShape(6.dp)).padding(horizontal = d.dp(8f), vertical = d.dp(7f)),
                 contentAlignment = Alignment.CenterStart) {
-                if (PpmUi.known.isEmpty()) Text("MHz", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(13f), maxLines = 1)
+                if (PpmUi.known.isEmpty()) Text("MHz", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(13f))
                 BasicTextField(PpmUi.known, { v -> PpmUi.known = v.filter { it.isDigit() || it == '.' || it == ',' }.take(14) }, singleLine = true, cursorBrush = SolidColor(accent),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
                     textStyle = TextStyle(color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f)), modifier = Modifier.fillMaxWidth())
@@ -804,8 +818,7 @@ private fun SectionHead(key: String, title: String, sub: String?, tops: HashMap<
                 if (glass) Text(title.lowercase().replaceFirstChar { it.uppercase() }, color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(17f))
                 else Text(title, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 3.sp)
                 // the note beside a title wraps on a phone rather than being cut off
-                Text(if (sub != null) "  ·  $sub" else "", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(if (sub != null) "  ·  $sub" else "", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
                 val tint = if (glass) Glass.inkHi else Palette.accent
                 androidx.compose.foundation.Canvas(Modifier.size(d.dp(12f)).graphicsLayer { rotationZ = turn }) {
                     val w = size.width; val h = size.height; val sw = 2.dp.toPx()
@@ -890,7 +903,7 @@ private fun SwitchRow(label: String, on: Boolean, desc: String? = null, tint: Co
 @Composable
 private fun ValueRow(label: String, value: String, desc: String? = null) {
     val d = rememberDims()
-    SRowLayout(label, desc) { if (value.isNotEmpty()) Text(value, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f), maxLines = 1) }
+    SRowLayout(label, desc) { if (value.isNotEmpty()) Text(value, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f)) }
 }
 
 @Composable
@@ -908,7 +921,7 @@ private fun Seg(options: List<Pair<String, String>>, selected: String, onSelect:
             val on = v == selected
             Box(Modifier.background(if (on) tint else Color.Transparent).clickable { onSelect(v) }
                 .padding(horizontal = d.dp(11f), vertical = d.dp(7f)), contentAlignment = Alignment.Center) {
-                Text(l, color = if (on) inkOn(tint) else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+                Text(l, color = if (on) inkOn(tint) else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
             }
         }
     }
@@ -1001,8 +1014,8 @@ private fun BarChecklist(accent: Color, scroll: ScrollState, edges: FloatArray) 
                     }
                 }
                 Column(Modifier.weight(1f).clickable { NavBar.toggle(app) }) {
-                    Text(app.title.uppercase(), color = if (on) tint else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
-                    Text(app.blurb, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(app.title.uppercase(), color = if (on) tint else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
+                    Text(app.blurb, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                 }
                 Box(
                     Modifier.size(rowH).onGloballyPositioned { if (dragIndex < 0) handleTop = it.positionInWindow().y }
@@ -1127,7 +1140,7 @@ private fun LinkRow(label: String, value: String, url: String) {
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Medium, fontSize = d.sp(13f))
-            Text(value, color = Palette.accent, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(value, color = Palette.accent, fontFamily = Mono, fontSize = d.sp(10f))
         }
         Text("↗", color = Palette.muted, fontSize = d.sp(14f))
     }
@@ -1155,7 +1168,7 @@ private val HOW: Map<MayhemApp, List<String>> = mapOf(
     MayhemApp.ERT to listOf("Every utility meter in range, all at once. Each burst in the span is tuned to on its own and read by every meter decoder: Itron ERT (SCM, SCM+, and IDM with its interval history, tamper counters and outage flags; net-metering IDM too), Neptune R900 water meters (leak, backflow and no-use bands), Badger ORION and ORION endpoints, Master Meter Dialog3G, and European wireless M-Bus meters with their readings decoded (volume, energy, dates; encrypted ones are named, not read). Landis+Gyr Gridstream meters show their utility, uptime and position; the hopping smart-meter mesh networks get a live card per transmitter with its hop clock; IEEE 802.15.4g SUN-FSK nodes show their device and network IDs. Sensus FlexNet base stations (939.5–941.25 MHz, the 940.6 FlexNet preset) get a card each with their frames, headers and messages: each message slot's 21 data bits are read and checked, and its other 32 bits are check bits over the same data (each data word always comes with the same 32), shown as sent. Only Gridstream meters broadcast where they are, so only they go on the map.", "902–928 MHz (868.6 EU for M-Bus)", "A HackRF watches 19.2 MHz at once; an RTL-SDR 2 MHz, and the presets move it across the band."),
     MayhemApp.LORA to listOf("LoRa across the band at once: Meshtastic (decrypted on the default channels: names, positions, telemetry, text), MeshCore (adverts with names and positions, public channel messages) and LoRaWAN (device addresses, frame counters), plus any other LoRa as raw frames.", "433, 470–510, 863–870 and 902–928 MHz, by area", "Starts on the channels where you are (GPS, else the device region): MeshCore's community presets and the Meshtastic region. AREA, the band tiles and your own channel change it. A HackRF watches 20 MHz at once; an RTL-SDR one channel at a time."),
     MayhemApp.BTLE to listOf("Bluetooth Low Energy advertising: the beacons phones, trackers and wearables send.", "2.402 · 2.426 · 2.480 GHz", "Needs a HackRF: 2.4 GHz is above an RTL-SDR's range."),
-    MayhemApp.WLAN to listOf("Every Wi-Fi network and client heard at 2.4 GHz, and every Zigbee, Thread and Matter (802.15.4) network, receive only: names, makers, channels, security, standards, country, WPS model and serial, the networks phones probe for. Encrypted payloads are counted, never read.", "2.412–2.472 GHz · 2.480 GHz", "Needs a HackRF at 20 Msps. Only the frames centered on the tuned channel decode, so SWEEP visits every channel in turn."),
+    MayhemApp.WLAN to listOf("Every Wi-Fi network and client heard at 2.4 and 5 GHz, and every Zigbee, Thread and Matter (802.15.4) network, receive only: names, makers, channels, security, standards, country, WPS model and serial, the networks phones probe for. Encrypted payloads are counted, never read.", "2.412–2.472 GHz · 2.480 GHz · 5.180–5.825 GHz", "Needs a HackRF or Pluto at 20 Msps (5 GHz on a radio that reaches past 5 GHz). Only the frames centered on the tuned channel decode, so SWEEP visits every channel in turn."),
     MayhemApp.VDL2 to listOf("VDL Mode 2, the digital link that carries most airline ACARS now: their messages, plus the link frames between aircraft and ground stations by ICAO address. Every channel from 136.10 to 136.975 at once.", "136.975 common · 136.650–136.950 · 136.10", ""),
     MayhemApp.HFDL to listOf("HFDL, the HF data link aircraft use over oceans and remote land. Ground stations around the world each work several frequencies from 2.9 to 22 MHz, and the frequencies watched are picked for where you are and the hour, then for what the stations say in their squitters is in use. Every HFDL frequency inside the span is decoded at once, at all four rates, each frame checked.", "2.9–22 MHz · 16 ground stations · 300 to 1800 bps", "HF wants an antenna outdoors. A HackRF, or an RTL-SDR with direct sampling or an HF upconverter."),
     MayhemApp.ACARS to listOf("Text messages between aircraft and their airline: position reports, weather, maintenance.", "131.550 US · 131.525 / 131.725 EU · 131.450 JP", ""),
@@ -1169,6 +1182,8 @@ private val HOW: Map<MayhemApp, List<String>> = mapOf(
     MayhemApp.PROWL to listOf("Hunts across the bands for live voice and stops on it.", "the bands you choose", "Good for finding what is busy near you."),
     MayhemApp.SPECTRUM to listOf("A bench spectrum analyzer: RBW and VBW, four traces (live, max and min hold, average), four markers with delta and peak search, channel power, occupied bandwidth, ACPR, the noise floor and a persistence display. Spans wider than the radio are swept. ZERO SPAN stays on one frequency and shows its amplitude, frequency and phase over time, with a level trigger, cursors and pulse measurements.", "any span the radio reaches", "Set the gain in RADIO: Spectrum holds it, so the levels mean the same from one minute to the next. The dBm scale is approximate."),
     MayhemApp.LIVE_EYE to listOf("A live eye diagram of the tuned signal: the symbols folded onto each other as it plays, older traces fading, with its I×Q beside it. The modulation (OOK, ASK, FSK) and the symbol rate are read the way the Analyzer reads a burst, then a clock follows the edges and shows LOCKED, HOLDING between bursts, or SEARCHING with the reason. Either can be set by hand.", "any frequency the radio reaches", "Tap the signal on the waterfall: the eye opens wide when the clock is locked, and closes as noise or a wrong rate smears it."),
+    MayhemApp.DUPLEX to listOf("A scalar network analyzer on a radio that sends and receives at once, one tone stepped across the band and measured at every step. SWR (S11) reads an antenna through a return-loss bridge, for its resonance, SWR and 2:1 bandwidth. THRU (S21) measures a filter, cable or amplifier, for its insertion loss and -3 dB passband. SELF-TEST checks the analyzer with nothing on the air.", "70 MHz to 6 GHz, ham band presets from 2 m to 5 cm, needs a PlutoSDR", "Calibrate first, CAL OPEN with nothing on the bridge for SWR, CAL THRU with a plain cable for THRU, then connect the antenna or the device."),
+    MayhemApp.DOPPLER to listOf("A Doppler radar on a radio that sends and receives at once: the transmitter holds one tone and the receiver hears its echoes. Anything moving turns its echo's phase, the orb traces it and the waterfall shows its speed toward or away.", "915, 2450 or 5800 MHz, needs a PlutoSDR", "An antenna on each port. Keep clear for two seconds after START while it learns what is still, then wave a hand."),
     MayhemApp.LOOKING_GLASS to listOf("Sweeps a range far wider than one view to show what is active across it.", "any range the radio reaches", "A HackRF sweeps hundreds of MHz at a time."),
     MayhemApp.SEARCH to listOf("Steps through a range and lists the frequencies that come alive; tap one to listen.", "any range", ""),
     MayhemApp.CAPTURE to listOf("Records raw IQ to a file, with a .txt sidecar, to replay or study later in SDR#, GNU Radio or similar.", "any frequency · up to the radio's sample rate", "2 Msps of 8-bit IQ is about 4 MB a second."),
@@ -1178,7 +1193,7 @@ private val HOW: Map<MayhemApp, List<String>> = mapOf(
 
 /** The field notes: the things people ask about. */
 private val TIPS = listOf(
-    "Plugging in" to "The app opens by itself when a HackRF or an RTL-SDR is plugged in; allow the USB prompt once and tick 'always'.",
+    "Plugging in" to "The app opens by itself when a HackRF, an RTL-SDR or a PlutoSDR is plugged in; allow the USB prompt once and tick 'always'.",
     "Nothing happens" to "Check the phone's OTG switch — OnePlus, OPPO and realme turn it off after ten idle minutes — and that the cable carries data.",
     "RTL-SDR" to "Receive only, up to 1.766 GHz and 2.4 Msps. Below 24 MHz only on an RTL-SDR Blog V3 or V4L; transmit and Bluetooth need a HackRF.",
     "Power" to "A HackRF Pro can draw more than a phone's OTG port supplies — use a powered OTG hub if the log shows all-zero IQ.",
@@ -1199,8 +1214,8 @@ private fun HowRow(app: MayhemApp, open: Boolean, accent: Color, onToggle: () ->
     val (what, where, tip) = HOW[app] ?: listOf("", "", "")
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().clickable { onToggle() }.heightIn(min = d.dp(48f)).padding(horizontal = d.dp(14f)), verticalAlignment = Alignment.CenterVertically) {
-            Text(app.title.uppercase(), color = tint, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), modifier = Modifier.width(d.dp(110f)), maxLines = 1)
-            Text(app.blurb, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(app.title.uppercase(), color = tint, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), modifier = Modifier.width(d.dp(110f)))
+            Text(app.blurb, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             Text(if (open) "▴" else "▾", color = Palette.muted, fontSize = d.sp(12f), modifier = Modifier.padding(start = d.dp(6f)))
         }
         if (open) Column(Modifier.fillMaxWidth().padding(start = d.dp(14f), end = d.dp(14f), bottom = d.dp(12f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {

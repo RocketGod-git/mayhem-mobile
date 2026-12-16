@@ -50,13 +50,6 @@ const READ_SIZE = 65536;
 const MAX_DEPTH = 128;
 export function readDepth(rate: number, hidden = false): number { return (rate >= 5_000_000 ? 32 : rate >= 1_500_000 ? 16 : 8) * (hidden ? 4 : 1); }
 
-// hopHz, when given, is asked before each buffer is filled for the frequency that buffer goes out on
-export interface TxJob {
-  label: string; freqHz: number; rateHz: number; txVgaDb: number; amp: boolean;
-  fill: (buf: Int8Array) => number; onDone: (err: string | null) => void;
-  hopHz?: () => number;
-}
-
 /** Kept as a name of its own; structurally this is `RadioEvents`. */
 export type HackRfEvents = RadioEvents;
 
@@ -113,7 +106,7 @@ export class HackRf implements Radio {
 
   private epIn = 1; private epOut = 2;
   /** A queued transmission (see transmit()). The RX loop yields to it between buffers. */
-  private txJob: TxJob | null = null;
+  private txJob: { label: string; freqHz: number; rateHz: number; txVgaDb: number; amp: boolean; fill: (buf: Int8Array) => number; onDone: (err: string | null) => void } | null = null;
   private txCancel = false;
   txActive = false;
   private stopFlag = false;
@@ -193,11 +186,17 @@ export class HackRf implements Radio {
   releaseNow(): void { this.stopFlag = true; this.setTransceiverMode(MODE_OFF).catch(() => undefined); this.dev.close().catch(() => undefined); }
 
   /** Queue a transmission; the RX loop picks it up between buffers. Returns false if the radio is down or busy. */
-  transmit(job: TxJob): boolean {
+  transmit(job: { label: string; freqHz: number; rateHz: number; txVgaDb: number; amp: boolean; fill: (buf: Int8Array) => number; onDone: (err: string | null) => void }): boolean {
     if (!this.running || this.txJob || this.txActive) return false;
     this.txCancel = false; this.txJob = job; return true;
   }
   abortTx(): void { this.txCancel = true; }
+  /** Buffers filled so far in this transmission, and the hops asked for while each was being made. */
+  private txFilled = 0;
+  private txHops: { seq: number; hz: number }[] = [];
+  /** Move the transmitter mid-transmission (a hopper). Asked for while a buffer is being made, so it is applied when
+   *  the buffers before that one have gone out: the hop lands with its samples, within one buffer (8 ms at 2 Msps). */
+  retuneTx(hz: number): void { if (this.txActive) this.txHops.push({ seq: this.txFilled, hz }); }
 
   private async bringUpRx(): Promise<void> {
     this.appliedFreq = 0; this.applied = null;
@@ -225,7 +224,7 @@ export class HackRf implements Radio {
     this.ev.onStatus(`${this.board} · ${(want.freqHz / 1e6).toFixed(3)} MHz`);
   }
 
-  private async doTransmit(job: TxJob): Promise<void> {
+  private async doTransmit(job: { label: string; freqHz: number; rateHz: number; txVgaDb: number; amp: boolean; fill: (buf: Int8Array) => number; onDone: (err: string | null) => void }): Promise<void> {
     this.txActive = true;
     let err: string | null = null;
     try {
@@ -241,18 +240,19 @@ export class HackRf implements Radio {
       await this.setTransceiverMode(MODE_TRANSMIT);
       const buf = new Int8Array(32768);
       const N = 4; const inflight: Promise<USBOutTransferResult>[] = [];
-      const fillOne = (): Int8Array | null => { const n = job.fill(buf); if (n <= 0) return null; return buf.slice(0, n); };
-      let tunedHz = job.freqHz, ended = false;
+      this.txFilled = 0; this.txHops = [];
+      const fillOne = (): Int8Array | null => { const n = job.fill(buf); this.txFilled++; if (n <= 0) return null; return buf.slice(0, n); };
+      let ended = false;
       const topUp = async (): Promise<string | null> => {
         while (!ended && inflight.length < N && !this.stopFlag && !this.txCancel) {
-          const hop = job.hopHz?.();
-          if (hop !== undefined && hop !== tunedHz) {
+          const c = fillOne(); if (!c) { ended = true; break; }
+          if (this.txHops.length) {
+            const hz = this.txHops[this.txHops.length - 1].hz; this.txHops = [];
             // the queued buffers belong to the dwell before, so they go out first
             for (const r of await Promise.all(inflight.splice(0))) if (r.status !== 'ok') return `bulk OUT ${r.status}`;
             // one SET_FREQ: the Pro's +1 MHz cache-bust pair would transmit off the list, and a changed frequency never hits the cache
-            await this.setFreq(hackrfTuneHz(hop, this.ppm)); tunedHz = hop;
+            await this.setFreq(hackrfTuneHz(hz, this.ppm));
           }
-          const c = fillOne(); if (!c) { ended = true; break; }
           inflight.push(this.dev.transferOut(this.epOut, c));
         }
         return null;

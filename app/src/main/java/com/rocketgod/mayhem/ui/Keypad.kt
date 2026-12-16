@@ -104,9 +104,9 @@ fun KeypadDialog(label: String, text: String, hint: String, units: List<Pair<Str
                     // nothing typed yet: the caret, then the value now, dim
                     Box(Modifier.weight(1f))
                     Box(Modifier.padding(end = 6.dp).width(3.dp).height(d.dp(30f)).alpha(blink).background(KEYPAD_CARET))
-                    Text(hint, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1)
+                    Text(hint, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f))
                 } else {
-                    Text(text, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(30f), textAlign = TextAlign.End, maxLines = 1,
+                    Text(text, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(30f), textAlign = TextAlign.End, 
                         style = TextStyle(shadow = Shadow(accent.copy(alpha = 0.4f), blurRadius = 24f)), modifier = Modifier.weight(1f))
                     Box(Modifier.padding(start = 3.dp).width(3.dp).height(d.dp(30f)).alpha(blink).background(KEYPAD_CARET))
                 }
@@ -137,7 +137,7 @@ private fun KeypadKey(label: String, c: Color, modifier: Modifier, filled: Boole
     Box(modifier.height(d.dp(48f)).clip(shape).background(if (filled) c.copy(alpha = 0.18f) else Palette.paper).border(1.dp, if (filled) c else Palette.line, shape).clickable { onClick() },
         contentAlignment = Alignment.Center) {
         // every unit key one size, every digit another
-        Text(label, color = c, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (filled) 14f else 20f), maxLines = 1)
+        Text(label, color = c, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (filled) 14f else 20f))
     }
 }
 
@@ -184,8 +184,8 @@ fun KeypadField(label: String, value: String?, accent: Color, modifier: Modifier
     Row(modifier.clip(shape).border(1.dp, if (value != null) accent.copy(alpha = 0.6f) else Palette.line, shape).clickable { onClick() }
         .padding(horizontal = d.dp(10f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
-            Text(value ?: "any", color = if (value != null) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
+            Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
+            Text(value ?: "any", color = if (value != null) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
         }
         if (value != null && onClear != null)
             Text("✕", color = Palette.muted, fontSize = d.sp(14f), modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onClear() }.padding(horizontal = 4.dp))

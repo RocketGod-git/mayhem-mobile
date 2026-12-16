@@ -19,6 +19,7 @@ import com.rocketgod.mayhem.core.hamid.analogIdText
 import com.rocketgod.mayhem.core.hd.HdAudio
 import com.rocketgod.mayhem.core.hd.HdProcessor
 import com.rocketgod.mayhem.usb.HackRfOne
+import com.rocketgod.mayhem.usb.PlutoSdr
 import com.rocketgod.mayhem.usb.RtlSdr
 import com.rocketgod.mayhem.core.ham.ChannelDecimator
 import java.util.concurrent.ArrayBlockingQueue
@@ -56,6 +57,9 @@ object SdrEngine {
     const val RX_RATE = 1_920_000
     /** The spans a receiver zooms through: every rung divides down to 48 kHz exactly. */
     val RX_RATES = intArrayOf(1_920_000, 3_840_000, 7_680_000, 15_360_000, 19_200_000)
+    /** Spans past the ladder, for a radio whose chip samples that wide (a Pluto's AD936x). Above the radio's clean rate
+     *  they stream as bursts: whole contiguous slices, as many as the link and the phone keep up with (PlutoSdr). */
+    val WIDE_RATES = intArrayOf(30_720_000, 56_000_000)
     const val FREQ_MIN_HZ = 1_000_000L
     const val FREQ_MAX_HZ = 6_000_000_000L
 
@@ -95,18 +99,21 @@ object SdrEngine {
     fun setBiasTee(on: Boolean) { _biasTee.value = on; RtlSdr.targetBiasTee = on; HackRfOne.biasT = on }
 
     // ---- The rest of what the RADIO panel sets: each lands on the driver, which applies it between buffers ----
-    /** The R82xx tuner's own automatic gain. It and the app's AGC cannot both drive one knob, so each turns the other off. */
+    /**
+     * The radio's own automatic gain: the R82xx tuner's on an RTL-SDR, the AD936x's slow attack on a Pluto. It and the
+     * app's AGC cannot both drive one knob, so each turns the other off.
+     */
     private val _tunerAgc = MutableStateFlow(false)
     val tunerAgc: StateFlow<Boolean> = _tunerAgc.asStateFlow()
     fun setTunerAgc(on: Boolean) {
-        _tunerAgc.value = on; RtlSdr.tunerAgc = on
-        // Two automatic gains fighting over one knob would hunt, so the tuner's takes over from the app's.
-        if (on && _agc.value) { _agc.value = false; agcLast = 0; saveGains(); Diag.log("tuner AGC on, so the app's AGC is off") }
+        _tunerAgc.value = on; RtlSdr.tunerAgc = on; PlutoSdr.hwAgc = on
+        // Two automatic gains fighting over one knob would hunt, so the radio's takes over from the app's.
+        if (on && _agc.value) { _agc.value = false; agcLast = 0; saveGains(); Diag.log("${if (Radio.kind.value == Radio.Kind.PLUTO) "Pluto" else "tuner"} AGC on, so the app's AGC is off") }
     }
     private fun tunerAgcOff(why: String?) {
         if (!_tunerAgc.value) return
-        _tunerAgc.value = false; RtlSdr.tunerAgc = false
-        if (why != null) Diag.log(why)
+        _tunerAgc.value = false; RtlSdr.tunerAgc = false; PlutoSdr.hwAgc = false
+        if (why != null) Diag.log(if (Radio.kind.value == Radio.Kind.PLUTO) why.replace("tuner AGC", "Pluto's own AGC") else why)
     }
     /** The RTL2832U's digital AGC. */
     private val _rtlAgc = MutableStateFlow(false)
@@ -117,7 +124,7 @@ object SdrEngine {
     val ppm: StateFlow<Int> = _ppm.asStateFlow()
     /** The radio the correction is saved for (vendor:product:serial, or host:port for rtl_tcp); null with none. */
     @Volatile private var ppmKey: String? = null
-    private fun applyPpm(p: Int) { _ppm.value = p; RtlSdr.ppm = p; HackRfOne.ppm = p }
+    private fun applyPpm(p: Int) { _ppm.value = p; RtlSdr.ppm = p; HackRfOne.ppm = p; PlutoSdr.ppm = p }
     fun setPpm(v: Int) {
         val p = clampPpm(v.toDouble())
         val was = _ppm.value
@@ -291,14 +298,14 @@ object SdrEngine {
      * one needs), so what held still for two minutes is kept per board and per 10 MHz of band, and the next LoRa
      * session there starts from it instead of finding it again.
      */
-    private fun loraGainKey() = "lora_gain2_${if (isPro()) "pro" else if (Radio.kind.value == Radio.Kind.RTLSDR) "rtl" else "one"}_${_freqHz.value / 10_000_000}"
+    private fun loraGainKey() = "lora_gain2_${if (isPro()) "pro" else when (Radio.kind.value) { Radio.Kind.RTLSDR -> "rtl"; Radio.Kind.PLUTO -> "pluto"; else -> "one" }}_${_freqHz.value / 10_000_000}"
     fun loraRecall() {
         loraCoarse = true
         if (!_agc.value) return
         val g = savedLong(loraGainKey())
         if (g <= 0) return
         loraCoarse = false
-        _radioAmp.value = g / 1_000_000 == 1L || Radio.kind.value != Radio.Kind.RTLSDR; _radioLna.value = (g / 1000 % 1000).toInt().coerceIn(0, LNA_MAX); _radioVga.value = (g % 1000).toInt().coerceIn(0, vgaMax())
+        _radioAmp.value = g / 1_000_000 == 1L || hasAmp(); _radioLna.value = (g / 1000 % 1000).toInt().coerceIn(0, LNA_MAX); _radioVga.value = (g % 1000).toInt().coerceIn(0, vgaMax())
         loraPeaks.clear(); loraStillSince = 0
         Diag.log("LoRa gain: starting where it settled last time here (amp %s LNA %d VGA %d)".format(if (_radioAmp.value) "on" else "off", _radioLna.value, _radioVga.value))
         syncDriver()
@@ -322,7 +329,8 @@ object SdrEngine {
         val peakNow = lv.first; val clipShare = lv.second
         val l = _radioLna.value; val v = _radioVga.value; val a = _radioAmp.value
         val vMax = vgaMax(); val rtl = Radio.kind.value == Radio.Kind.RTLSDR
-        val hasLna = !rtl; val hasAmp = !rtl
+        // a Pluto's one gain is the LNA and VGA figures added, so the LNA steps climb it too; it has no amp
+        val hasLna = !rtl; val hasAmp = hasAmp()
         loraPeaks.add(now to peakNow); loraPeaks.removeAll { now - it.first > 60_000 }
         // The band's meters burst every second and some clip; a clip lasts only their burst and costs only them, while
         // stepping down for it left far nodes under the noise (it sat at LNA 0). So it backs off only for a clip while
@@ -407,6 +415,8 @@ object SdrEngine {
     private fun agcStep(sampled: Double, now: Long) {
         // held for as long as Transmit is open, not just while it sends: the receive level there means nothing
         if (!_agc.value || HackRfOne.txActive || Apps.playing() == MayhemApp.TRANSMIT || now - agcLast < 900) return
+        // Duplex and Radar hold the gain: a step under a sweep would move every point it measures
+        if (_heldGain.value != null) return
         // Spectrum holds the gain set in RADIO: a gain step under a measurement would move every level on the screen
         if (Apps.playing() == MayhemApp.SPECTRUM) return
         // A sweep's slices take turns being loud and quiet, and the once-a-second sample lands on whichever is
@@ -637,6 +647,9 @@ object SdrEngine {
     fun onIq(buf: ByteArray, len: Int) {
         bufTotal++
         val gap = synchronized(delivery) { delivery.push((len / 2).toLong(), DeliveryMeter.nowMs()) }
+        // Duplex and Radar read every block as it arrives, and hear of every gap before the block after it
+        if (gap != null) gapTap?.let { runCatching { it() } }
+        iqTap?.let { runCatching { it(buf, len) } }
         val dst = pool.poll()?.takeIf { it.size == len } ?: ByteArray(len)
         System.arraycopy(buf, 0, dst, 0, len)
         // at most about 0.2 s of samples waits, whatever the buffer size and rate: a deeper backlog (a phone's first
@@ -659,6 +672,34 @@ object SdrEngine {
     private fun dropped(b: ByteArray) {
         if (b.isEmpty()) { gapAt.remove(b); return }
         pool.offer(b); dropTotal++; dropGap = true
+    }
+
+    /**
+     * Every block straight from the radio's thread (unsigned eight-bit I/Q, offset by 128), and every gap the delivery
+     * meter finds, while set: Duplex's sweep and Radar's Doppler read the samples as they come (web main.ts duplexTap).
+     */
+    @Volatile var iqTap: ((ByteArray, Int) -> Unit)? = null
+    @Volatile var gapTap: (() -> Unit)? = null
+
+    /**
+     * The receive gain Duplex or Radar holds (20 dB for a sweep, 30 for the radar), the automatic gains off, so every
+     * point is measured at the same gain; null when nothing holds it. The gain pill says HELD meanwhile.
+     */
+    private val _heldGain = MutableStateFlow<Int?>(null)
+    val heldGain: StateFlow<Int?> = _heldGain.asStateFlow()
+    @Volatile private var heldHwAgc = false
+    /** Hold the Pluto's gain at [db] (its own AGC off and the app's paused); null gives it back as it was. */
+    fun holdGain(db: Int?) {
+        if (db != null) {
+            if (Radio.kind.value != Radio.Kind.PLUTO) return
+            if (_heldGain.value == null) heldHwAgc = PlutoSdr.hwAgc
+            PlutoSdr.hwAgc = false
+            _heldGain.value = db
+        } else if (_heldGain.value != null) {
+            _heldGain.value = null
+            PlutoSdr.hwAgc = heldHwAgc
+        }
+        syncDriver()
     }
 
     /** Samples delivered against wall time (DeliveryMeter), for every app: the drivers restart it with [streamStart]. */
@@ -699,17 +740,35 @@ object SdrEngine {
     // ---- App / UI control ------------------------------------------------------------------------------------
     /** Push the current state into the driver's live-control fields (read at bring-up and between buffers). */
     fun syncDriver() {
+        plutoWideCheck()
         HackRfOne.targetRateHz = _rateHz.value
         HackRfOne.ovrLnaDb = _radioLna.value
         HackRfOne.ovrVgaDb = _radioVga.value
         HackRfOne.ovrAmp = if (_radioAmp.value) 1 else 0
         HackRfOne.targetFreqHz = measureCenter ?: _freqHz.value
+        // A Pluto has one gain across its chip's range: the VGA figure and the LNA's on top of it (what the AGC climbs),
+        // held to what the chip allows at the frequency by the driver.
+        PlutoSdr.targetRateHz = _rateHz.value
+        PlutoSdr.targetFreqHz = plutoLoHold ?: measureCenter ?: _freqHz.value
+        PlutoSdr.targetGainDb = _heldGain.value ?: maxOf(0, _radioLna.value + _radioVga.value)
         // A dongle has one tuner gain where a HackRF has three stages; the VGA is that knob, which is also the one
         // the AGC moves first, so the automatic gain drives a dongle with no special case.
         RtlSdr.targetRateHz = if (wideScan) WIDE_SCAN_RTL else Radio.nearestRate(Radio.RTLSDR, _rateHz.value)
         RtlSdr.targetFreqHz = measureCenter ?: _freqHz.value
         RtlSdr.targetGainTenthDb = (_radioVga.value * 10).coerceIn(0, (RtlSdr.MAX_GAIN_DB * 10).toInt())
     }
+
+    /** Shown once ever: the first time a Pluto is set past its clean rate, the screen explains the wide view. */
+    private val _plutoWideNote = MutableStateFlow(false)
+    val plutoWideNote: StateFlow<Boolean> = _plutoWideNote.asStateFlow()
+    private fun plutoWideCheck() {
+        if (_plutoWideNote.value || Radio.kind.value != Radio.Kind.PLUTO || _rateHz.value <= Radio.limits.cleanRate) return
+        val p = prefs ?: return
+        if (p.getBoolean("pluto_wide_note", false)) return
+        p.edit().putBoolean("pluto_wide_note", true).apply()
+        _plutoWideNote.value = true
+    }
+    fun plutoWideNoteSeen() { _plutoWideNote.value = false }
 
     // ---- Frequency correction: MEASURE in the RADIO panel ----
     /** Where a measurement holds the radio, over the app's own tuning; null when none is under way. */
@@ -735,15 +794,15 @@ object SdrEngine {
         val got = java.util.concurrent.CompletableFuture<CarrierResult?>()
         meterDone = { r -> got.complete(r) }
         measureCenter = center
-        HackRfOne.targetFreqHz = center; RtlSdr.targetFreqHz = center
+        HackRfOne.targetFreqHz = center; RtlSdr.targetFreqHz = center; PlutoSdr.targetFreqHz = center
         meter = CarrierMeter(rate, plan.offset, plan.half, 2.5)
         val heard = runCatching { got.get(8, java.util.concurrent.TimeUnit.SECONDS) }
         val done = heard.isSuccess; val r = heard.getOrNull()
         meter = null; meterDone = null
-        val moved = _freqHz.value != prev || HackRfOne.targetFreqHz != center || RtlSdr.targetFreqHz != center
+        val moved = _freqHz.value != prev || HackRfOne.targetFreqHz != center || RtlSdr.targetFreqHz != center || PlutoSdr.targetFreqHz != center
         // the radio goes back to where the app has it
         measureCenter = null
-        HackRfOne.targetFreqHz = _freqHz.value; RtlSdr.targetFreqHz = _freqHz.value
+        HackRfOne.targetFreqHz = _freqHz.value; RtlSdr.targetFreqHz = _freqHz.value; PlutoSdr.targetFreqHz = _freqHz.value
         if (moved) return "The app moved the radio while measuring. Try again, or pause the app first."
         if (!done) return "Nothing came in from the radio. Is it receiving?"
         if (r == null || !r.offsetHz.isFinite() || r.snrDb < 15) return "No steady carrier heard at ${mhzTxt(knownHz)}. Pick a stronger one, or one that is always on."
@@ -757,6 +816,8 @@ object SdrEngine {
 
     /** The top of the VGA knob for the radio attached: a dongle's tuner stops at 48.8 dB. */
     fun vgaMax(): Int = if (Radio.kind.value == Radio.Kind.RTLSDR) 48 else VGA_MAX
+    /** Whether the radio attached has a HackRF's +14 dB front-end amp (an RTL-SDR and a Pluto do not). */
+    private fun hasAmp(): Boolean = Radio.kind.value != Radio.Kind.RTLSDR && Radio.kind.value != Radio.Kind.PLUTO
 
     /** A radio arrived or left: hold the rate and gain to what it can do, so the screen never shows what it is not doing. */
     fun onRadio(kind: Radio.Kind) {
@@ -871,7 +932,8 @@ object SdrEngine {
      * pick can see it is already on a good one; a band chip puts the dial at the band's middle.
      */
     fun viewBand(lo: Long, hi: Long, mode: Mode, cap: Int, keepDial: Boolean = false) {
-        val widest = RX_RATES.filter { it <= cap && Radio.canSample(Radio.limits, it) }
+        // a view opens no wider than the radio shows cleanly (a Pluto's USB 2.0 link carries about 6 Msps)
+        val widest = RX_RATES.filter { it <= minOf(cap, Radio.cleanWidest()) && Radio.canSample(Radio.limits, it) }
         val want = (hi - lo).toInt()
         val rate = widest.firstOrNull { it >= want } ?: widest.lastOrNull() ?: RX_RATE
         val ch = channelHz(); val mid = (lo + hi) / 2
@@ -890,7 +952,15 @@ object SdrEngine {
         _freqHz.value = f
         HackRfOne.targetFreqHz = f
         RtlSdr.targetFreqHz = f
+        PlutoSdr.targetFreqHz = plutoLoHold ?: f
     }
+
+    /**
+     * Where Duplex's sweep or Radar holds a Pluto's receive LO (each sweep step moves it with the transmitter's), over
+     * the app's own tuning, so nothing else moves it back mid-step; null when neither does. The waterfall keeps its
+     * own center meanwhile, as the web's does.
+     */
+    @Volatile var plutoLoHold: Long? = null
 
     /**
      * Slide the span: the radio's LO goes to [lo] while the channel keeps its frequency, so you can look further
@@ -912,8 +982,10 @@ object SdrEngine {
     fun stepSpan(dir: Int, cap: Int, dry: Boolean = false): Boolean {
         // an RTL-SDR zooms 1.92 → 2.4 MHz; 2.4 is where it opens for the start-up pick
         val rtl = Radio.kind.value == Radio.Kind.RTLSDR
+        // a layout that climbs to 19.2 goes further on a radio that samples wider; a phone keeps its cap
         val ladder = if (rtl) listOf(1_920_000, WIDE_SCAN_RTL)
-                     else RX_RATES.filter { it <= cap && Radio.canSample(Radio.limits, it) }
+                     else RX_RATES.filter { it <= cap && Radio.canSample(Radio.limits, it) } +
+                          (if (cap >= RX_RATES.last()) WIDE_RATES.filter { Radio.canSample(Radio.limits, it) } else emptyList())
         if (ladder.isEmpty()) return false
         val cur = ladder.indexOfFirst { it >= _rateHz.value }.let { if (it < 0) ladder.size - 1 else it }
         val next = (cur - dir).coerceIn(0, ladder.size - 1)
@@ -990,6 +1062,19 @@ object SdrEngine {
         if (_agc.value) Diag.log("gain set by hand, so the automatic gain is off — tap AGC to hand it back")
         tunerAgcOff("gain set by hand, so the tuner AGC is off")
         _agc.value = false; _radioVga.value = (db.coerceIn(0, vgaMax()) / VGA_STEP) * VGA_STEP; syncDriver(); saveGains()
+    }
+    /**
+     * A Pluto's one gain set by hand: the VGA figure up to 62, then the LNA's eights above it (what the AGC climbs), so
+     * the two added give [db] (rounded up to the next LNA step past 62).
+     */
+    fun setOneGain(db: Int) {
+        if (_agc.value) Diag.log("gain set by hand, so the automatic gain is off; tap AGC to hand it back")
+        tunerAgcOff("gain set by hand, so the tuner AGC is off")
+        val g = maxOf(0, db)
+        _agc.value = false
+        _radioLna.value = (((maxOf(0, g - VGA_MAX) + LNA_STEP - 1) / LNA_STEP) * LNA_STEP).coerceIn(0, LNA_MAX)
+        _radioVga.value = minOf(VGA_MAX, g)
+        syncDriver(); saveGains()
     }
     fun toggleRadioAmp() { _radioAmp.value = !_radioAmp.value; syncDriver(); saveGains() }
 

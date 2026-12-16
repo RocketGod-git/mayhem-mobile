@@ -58,7 +58,7 @@ fun TxScreen(defaultAccent: Color) {
     androidx.compose.runtime.LaunchedEffect(handoff) { if (handoff != null) tab = 10 }
 
     val radio by com.rocketgod.mayhem.core.Radio.kind.collectAsState()
-    val canTx = radio != com.rocketgod.mayhem.core.Radio.Kind.RTLSDR
+    val canTx = !com.rocketgod.mayhem.core.Radio.receiveOnly(radio)
     if (needsPrompt && canTx) SafetyPromptDialog(accent) { Tx.acknowledgeSafety() }
 
     ScrollColumn(Modifier.fillMaxSize()) {
@@ -247,7 +247,7 @@ internal enum class Kb { TEXT, CAPS, HEX, NUMBER, DECIMAL }
     }
     OutlinedTextField(value, onChange, modifier = modifier, singleLine = lines == 1, minLines = lines, maxLines = if (lines == 1) 1 else lines * 2,
         textStyle = LocalTextStyle.current.copy(fontFamily = Mono), keyboardOptions = keys,
-        label = { Text(label, fontFamily = Mono, maxLines = 1) },
+        label = { Text(label, fontFamily = Mono) },
         placeholder = if (placeholder != null) { { Text(placeholder, fontFamily = Mono, color = Palette.muted) } } else null,
         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Palette.ink, unfocusedTextColor = Palette.ink, focusedBorderColor = accent,
             unfocusedBorderColor = Palette.line, cursorColor = accent, focusedLabelColor = accent, unfocusedLabelColor = Palette.muted))
@@ -438,14 +438,15 @@ internal fun SafetyPromptDialog(accent: Color, onCancel: () -> Unit = { Apps.hom
         textContentColor = Palette.ink,
         title = { Text("Before you transmit", fontFamily = Mono, fontWeight = FontWeight.Bold) },
         text = {
+            val pluto = com.rocketgod.mayhem.core.Radio.kind.value == com.rocketgod.mayhem.core.Radio.Kind.PLUTO
             Column {
-                Text("Do you have an antenna, dummy load or matched load on the ANT port?", fontFamily = Mono, modifier = Modifier.padding(bottom = 6.dp))
-                Text("• Transmitting into an open port can damage the HackRF.", fontFamily = Mono, color = Palette.muted, fontSize = 12.sp)
-                Text("• Most bands need a license — know the rules where you are.", fontFamily = Mono, color = Palette.muted, fontSize = 12.sp)
-                Text("• Turn TX GAIN low first; the amp adds +14 dB.", fontFamily = Mono, color = Palette.muted, fontSize = 12.sp)
+                Text("Do you have an antenna, dummy load or matched load on the ${if (pluto) "TX" else "ANT"} port?", fontFamily = Mono, modifier = Modifier.padding(bottom = 6.dp))
+                Text(if (pluto) "• The PlutoSDR TX port puts out up to about +7 dBm." else "• Transmitting into an open port can damage the HackRF.", fontFamily = Mono, color = Palette.muted, fontSize = 12.sp)
+                Text("• Most bands need a license, know the rules where you are.", fontFamily = Mono, color = Palette.muted, fontSize = 12.sp)
+                Text(if (pluto) "• Start at a low TX power." else "• Turn TX GAIN low first, the amp adds +14 dB.", fontFamily = Mono, color = Palette.muted, fontSize = 12.sp)
             }
         },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = onAck) { Text("I HAVE ONE — CONTINUE", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold) } },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onAck) { Text("I HAVE ONE, CONTINUE", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold) } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onCancel) { Text("CANCEL", color = Palette.muted, fontFamily = Mono) } },
     )
 }
