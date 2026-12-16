@@ -5,11 +5,13 @@
   --ok: #3ddc84; --danger: #ff5b52;
   /* The app families (main.ts FAMILY): Layered Glass lights each family in its own color. */
   --fam-voice: #4c9dff; --fam-bcast: #b28cff; --fam-safety: #ff6b5e; --fam-air: #ffb547;
-  --fam-ham: #3ddc84; --fam-sea: #2fd4c8; --fam-iot: #ff7ac6; --fam-tool: #8fa3c7;
+  --fam-ham: #3ddc84; --fam-sea: #2fd4c8; --fam-iot: #ff7ac6; --fam-tool: #4c9dff;
+  --fam-space: #2fd4c8; --fam-duplex: #ffe14d; --fam-util: #8fa3c7;
   /* A family's color as the skin shows it. The flat skins keep the category colors they always had; .glass remaps. */
   --k-voice: var(--accent); --k-bcast: var(--accent); --k-safety: var(--accent); --k-air: var(--accent);
   --k-ham: var(--accent); --k-sea: var(--accent); --k-iot: var(--accent);
   --k-tool: var(--accent2); --k-util: var(--muted); --k-tx: var(--danger);
+  --k-space: var(--accent); --k-duplex: var(--accent2);
 }
 * { box-sizing: border-box; }
 /* The page itself never zooms: a pinch on the waterfall, a map or a trace is theirs, and a stray one anywhere else
@@ -203,6 +205,8 @@ button { font: inherit; }
 .chip.on, .chip.primary { background: var(--accent); color: #05080a; border-color: var(--accent); }
 .chip.rec { background: var(--danger); border-color: var(--danger); color: #fff; }
 .chip:disabled { opacity: 0.4; cursor: default; }
+/* 5 GHz Wi-Fi channels: a cooler tint so the band reads apart from the 2.4 GHz chips. */
+.wl-chs .chip.g5:not(.on):not(.here) { border-color: color-mix(in srgb, #4ea1ff 55%, transparent); color: color-mix(in srgb, #4ea1ff 80%, var(--ink)); }
 .link { background: none; border: 0; color: var(--muted); letter-spacing: 2px; font-size: 10px; cursor: pointer; padding: 4px 6px; }
 .row { display: flex; gap: 6px; }
 .row > .chip, .row > .stepper { flex: 1; min-width: 0; text-align: center; }
@@ -243,7 +247,7 @@ button { font: inherit; }
 .readout .unit { font-size: 12px; color: var(--muted); }
 .levelbar { height: 4px; background: var(--line); border-radius: var(--r); margin: 6px 24px; overflow: hidden; }
 .levelbar div { height: 100%; width: 0; background: var(--accent); transition: width 0.3s; }
-.health { text-align: center; color: var(--muted); font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }
+.health { text-align: center; color: var(--muted); font-size: 9px; white-space: normal; overflow-wrap: anywhere; margin-bottom: 6px; }
 
 .scope { display: flex; flex-direction: column; overflow: hidden; position: relative; }
 .scope .wf { width: 100%; flex: 1; min-height: 120px; image-rendering: pixelated; display: block; }
@@ -913,6 +917,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .seg > button:disabled { opacity: 0.35; cursor: default; }   /* a choice this radio cannot reach */
 .ctlrow { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .ctlrow > .seg { flex: 1; }
+/* Wi-Fi's tabs: full labels always (never "NETWORKS…"); they fill the row when they fit and scroll sideways when not */
+.ctlrow > .wl-tabhs { flex: 1; min-width: 0; }
+.wl-tabhs .seg { width: max-content; min-width: 100%; box-sizing: border-box; }
+.wl-tabhs .seg > button { flex: 1 0 auto; min-width: max-content; padding-left: 12px; padding-right: 12px; overflow: visible; text-overflow: clip; }
 .rl { flex: none; color: var(--muted); font-size: 9px; letter-spacing: 2px; }
 /* The per-app volume/mute card (Audio, HD Radio, Home), modeled on Dispatch's audio row. */
 .volcard > .chip { flex: none; min-width: 64px; }
@@ -929,9 +937,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); white-space: nowrap; }
 /* Tiles in one scrolling row (bands, presets, channels); the one you are on lit, with a glowing underline. */
 .tiles { display: flex; gap: 6px; }
-.tl { flex: none; width: 82px; position: relative; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 8px; cursor: pointer; color: var(--ink); overflow: hidden; }
+.tl { flex: none; width: auto; min-width: 82px; position: relative; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 8px; cursor: pointer; color: var(--ink); overflow: hidden; }
 .tl b { display: block; font-size: 14px; letter-spacing: 1px; white-space: nowrap; }
-.tl small { display: block; font-size: 9px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl small { display: block; font-size: 9px; color: var(--muted); white-space: normal; overflow-wrap: anywhere; }
 .tl.on { border-color: var(--accent); background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 24%, var(--surface)), var(--surface)); }
 .tl.on small { color: var(--accent); }
 .tl.on::after { content: ''; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; border-radius: var(--r); background: var(--accent); box-shadow: 0 0 8px var(--accent); }
@@ -1088,7 +1096,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .countrow .count { color: var(--accent); font-weight: 700; letter-spacing: 2px; }
 .countrow .link { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--muted); font-weight: 700; letter-spacing: 1.5px; padding: 7px 10px; }
 .countrow .link.on { color: var(--ink); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 24%, var(--surface)); }
-.tiles.wide .tl { width: 98px; }
+.tiles.wide .tl { min-width: 98px; }
 .note { color: var(--muted); font-size: 10px; line-height: 1.4; margin: 6px 2px 0; }
 .note.warn { color: var(--warn, #f5a524); font-size: 11px; }
 
@@ -1241,7 +1249,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .controls .countrow > span.row:not(.wrap) { background: none; border: 0; padding: 0; margin-top: 0; gap: 6px; }
 /* Satellites and their services as tiles, wide enough for their names. */
 .tiles.auto .tl { width: auto; min-width: 98px; max-width: 220px; }
-.tl b { overflow: hidden; text-overflow: ellipsis; }
+.tiles.auto .tl b { white-space: normal; overflow-wrap: anywhere; }
 .seg.sattabs { margin-bottom: 6px; }
 .act.grow { flex: 1; }
 .act.on { background: linear-gradient(180deg, var(--ok, #3fd07a), color-mix(in srgb, var(--ok, #3fd07a) 80%, transparent)); }
@@ -1285,7 +1293,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   /* No radio yet: the waterfall has nothing to draw, so it gives its room to the apps. */
   body.noradio .visual.launch-visual > .launch-scope { height: clamp(132px, 18svh, 170px); }
   body.noradio .launch-visual > .home-vol { display: none; }
-  .launch-line { flex: none; color: var(--muted); font-size: 9px; letter-spacing: 0.5px; margin: 4px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .launch-line { flex: none; color: var(--muted); font-size: 9px; letter-spacing: 0.5px; margin: 4px 2px; white-space: normal; overflow-wrap: anywhere; }
   /* the tiles are part of the page, which scrolls as one: no box of tiles scrolling on its own under the waterfall */
   .launch-side { flex: none; min-height: 0; display: flex; flex-direction: column; overflow: visible; scroll-snap-type: none; padding: 0 0 12px; max-height: none; }
   .launch-radio { flex: none; width: auto; margin-bottom: 4px; }
@@ -1300,7 +1308,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   .launch-grid .tile-title { font-size: 15px; }
   .launch-grid .tile-blurb { font-size: 9.5px; max-height: 2.6em; }
 }
-.launch-line { flex: none; color: var(--muted); font-size: 9px; letter-spacing: 0.5px; margin: 4px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.launch-line { flex: none; color: var(--muted); font-size: 9px; letter-spacing: 0.5px; margin: 4px 2px; white-space: normal; overflow-wrap: anywhere; }
 
 /* ---- pager MULTI: the hunter (the Android app's pager screen) ---- */
 .hstats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
@@ -1424,7 +1432,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .acbanner .acb-ico { font-size: 16px; color: var(--nc); filter: drop-shadow(0 0 6px var(--nc)); }
 .acbanner .acb-tag { font-size: 9px; font-weight: 800; letter-spacing: 1.5px; color: #0b1416; background: var(--nc); border-radius: var(--r); padding: 2px 6px; white-space: nowrap; }
 .acbanner .acb-call { font-size: 14px; font-weight: 800; letter-spacing: 1px; color: var(--ink); white-space: nowrap; }
-.acbanner .acb-why { font-size: 11px; color: var(--ink); opacity: 0.8; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acbanner .acb-why { font-size: 11px; color: var(--ink); opacity: 0.8; flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .acbanner .acb-x { margin-left: auto; flex: none; background: transparent; border: 0; color: var(--muted); font-size: 13px; cursor: pointer; padding: 2px 4px; }
 .acbanner .acb-x:hover { color: var(--ink); }
 /* per-category alert toggles in Settings (THIS APP) */
@@ -1487,7 +1495,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 
 /* ---- Meters: live device cards, a map of positions decoded off the air, a details overlay, full screen ---- */
 .mt-sum { font-size: 10px; font-weight: 700; letter-spacing: 1px; color: var(--accent); margin: 8px 2px 2px; display: flex; flex-direction: column; gap: 2px; }
-.mt-sum > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mt-sum > div { white-space: normal; overflow-wrap: anywhere; }
 .mt-sum .muted { color: var(--muted); font-weight: 400; }
 /* The cards (or the map, or the messages) and the details panel share one grid cell, the panel at its foot, so the
  * stage is always tall enough for every field the panel holds; only where the stage has a fixed height (full
@@ -1509,7 +1517,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .mt-id.big { font-size: 30px; }
 .mt-k { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
 .mt-k b { font-size: 9px; letter-spacing: 2px; color: var(--ink); }
-.mt-k small { font-size: 9px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mt-k small { font-size: 9px; color: var(--muted); white-space: normal; overflow-wrap: anywhere; }
 .mt-k small.pos { color: var(--accent); }
 .mt-k i { font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: 1px; color: var(--accent); }
 .mt-live { display: flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; letter-spacing: 1px; color: var(--muted); flex: none; }
@@ -1532,7 +1540,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .mt-spark .f { fill: var(--accent); fill-opacity: 0.18; }
 .mt-spark b { position: absolute; right: 2px; top: 0; font-size: 9px; color: var(--ink); }
 .mt-wait { height: 34px; font-size: 9px; color: var(--muted); display: flex; align-items: center; }
-.mt-hex { font-size: 9px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mt-hex { font-size: 9px; color: var(--muted); white-space: normal; overflow-wrap: anywhere; }
 .mt-clk b i { font-style: normal; font-size: 11px; font-weight: 700; color: var(--muted); margin-left: 3px; }
 .mt-bars { width: 100%; display: block; border-radius: var(--r); background: color-mix(in srgb, var(--paper) 55%, transparent); }
 .mt-bars rect { fill: var(--accent); fill-opacity: 0.75; }
@@ -1858,7 +1866,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .tr-print { width: 100%; height: 12px; display: block; }
 .tr-print rect { fill: var(--accent); }
 .tr-foot { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.tr-foot small { margin-left: auto; font-size: 9px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tr-foot small { margin-left: auto; font-size: 9px; color: var(--muted); min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: right; }
 .tr-hot { display: flex; align-items: center; gap: 10px; padding: 7px 10px; grid-column: 1 / -1; }
 .tr-hot b { font-size: 12px; letter-spacing: 2px; color: var(--accent); }
 .tr-hot > span { display: flex; flex-direction: column; flex: 1; min-width: 0; }
@@ -2212,7 +2220,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 /* ---- BLE device cards ---- */
 .ble-k { flex: none; font-size: 8px; font-weight: 700; letter-spacing: 1px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); border-radius: var(--r); padding: 3px 5px; max-width: 92px; text-align: center; line-height: 1.2; }
 .ble-k.trk { color: var(--accent2); border-color: color-mix(in srgb, var(--accent2) 60%, transparent); }
-.mt-card.ble .mt-k b { font-size: 12px; letter-spacing: .5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mt-card.ble .mt-k b { font-size: 12px; letter-spacing: .5px; white-space: normal; overflow-wrap: anywhere; }
 .mt-card.alert { border: 2px solid var(--danger); }
 .ble-warn { font-size: 10px; font-weight: 700; letter-spacing: 1px; color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); border-radius: var(--r); padding: 5px 8px; }
 .ble-warn.big { font-size: 11px; padding: 8px 10px; border: 1px solid var(--danger); }
@@ -2222,7 +2230,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .mt-card.notable.sel { border: 2px solid var(--accent); border-left: 4px solid var(--nc); }
 .dv-note { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 10px; font-weight: 700; letter-spacing: .5px; color: var(--nc); }
 .dv-note .acnote { margin-left: 0; flex: none; }
-.dv-note > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-note > span:last-child { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .acbanner .acb-ico .glyph { display: block; }
 .ble-raw { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; font-size: 9px; }
 .ble-raw > div { display: grid; grid-template-columns: 70px 40px 44px 110px minmax(0, 1fr); gap: 6px; color: var(--muted); }
@@ -2230,12 +2238,22 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 @media (max-width: 560px) { .ble-raw > div { grid-template-columns: 62px 36px 40px minmax(0, 1fr); } .ble-raw > div > span:nth-child(4) { display: none; } }
 
 /* ---- Wi-Fi: networks, clients and 802.15.4 cards ---- */
-.mt-card.wl .mt-k b { font-size: 12px; letter-spacing: .5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mt-card.wl .mt-k b { font-size: 12px; letter-spacing: .5px; white-space: normal; overflow-wrap: anywhere; }
 .wl-wps { font-size: 9px; font-weight: 700; letter-spacing: .5px; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Wi-Fi cards never cut a line with "…": a long name, maker or MAC wraps instead (the app's rule: show it all) */
+.mt-card.wl .mt-k b, .mt-card.wl .mt-k small, .mt-card.wl .wl-wps, .mt-card.wl .dv-note span { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .wl-chs .chip { min-width: 34px; justify-content: center; }
-.wl-sort { flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
-.wl-sort[hidden] { display: none; }
-.wl-sort .chip { font-size: 9px; padding: 3px 7px; }
+/* The channel, sort and filter rows scroll sideways like the app bar (an edge glows while there is more), every chip
+   at its full width, instead of squeezing into one row of truncated labels. SWEEP stays pinned beside the channels. */
+.wl-chrow { display: flex; gap: 6px; align-items: stretch; }
+.wl-chrow > .hs { flex: 1; min-width: 0; }
+.wl-chrow > .wl-sweep { flex: none; padding: 9px 14px; }
+.hs-in > .row.wl-chs, .hs-in > .row.wl-sort { flex-wrap: nowrap; width: max-content; }
+.hs-in > .row.wl-chs > .chip { flex: 0 0 auto; min-width: 42px; padding: 9px 12px; overflow: visible; }
+.wl-sorths { margin-bottom: 6px; }
+.wl-sorths[hidden] { display: none; }
+.wl-sort { gap: 4px; }
+.hs-in > .row.wl-sort > .chip { flex: 0 0 auto; font-size: 9px; padding: 5px 9px; overflow: visible; }
 /* Beside the waterfall (two columns) the Wi-Fi and Bluetooth columns are a stack: the channel, tab and sort rows keep
    their height, the cards or the log take what is left and scroll, and Wi-Fi's HEARD line stays at the bottom (the
    cards' 60vh cap cut the last ones off under the screen's edge) */
@@ -2442,7 +2460,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   background: color-mix(in srgb, var(--kind, var(--accent)) 7%, transparent); }
 .an-open { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; padding-top: 6px;
   border-top: 1px solid color-mix(in srgb, var(--kind, var(--accent)) 30%, var(--line)); font-size: 9px; letter-spacing: 1.2px; color: var(--muted); }
-.an-open span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.an-open span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .an-open b { flex: none; color: var(--kind, var(--accent)); font-size: 11px; letter-spacing: 1.5px; }
 /* the frames of one press, along the top of its full view: tap one to read it, or compare them all */
 .an-fstrip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: none; }
@@ -4224,7 +4242,8 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
   /* the families in their own colors (transmit shares public safety's red, Analyze and Tools share tools gray-blue) */
   --k-voice: var(--fam-voice); --k-bcast: var(--fam-bcast); --k-safety: var(--fam-safety); --k-air: var(--fam-air);
   --k-ham: var(--fam-ham); --k-sea: var(--fam-sea); --k-iot: var(--fam-iot);
-  --k-tool: var(--fam-tool); --k-util: var(--fam-tool); --k-tx: var(--fam-safety);
+  --k-tool: var(--fam-tool); --k-util: var(--fam-util); --k-tx: var(--fam-safety);
+  --k-space: var(--fam-space); --k-duplex: var(--fam-duplex);
 }
 
 /* ---- the ground: navy, with two soft color fields drifting a few percent over 40 s on their own GPU layer ---- */
@@ -4787,3 +4806,55 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
   .le-views canvas { height: max(200px, 30vh); }
   .le-iq canvas { height: min(80vw, 320px); }
 }
+
+/* Duplex (the network analyzer) is laid out like Live Eye: on a phone the waterfall keeps the Analyzer's height and
+ * the plot and controls follow; wider, readout and waterfall on the left, the plot and controls in the pane beside. */
+.view.duplex .visual, .view.doppler .visual { flex: none; }
+.view.duplex .visual > .scope, .view.duplex .visual > .scope.short, .view.doppler .visual > .scope, .view.doppler .visual > .scope.short { flex: none; height: clamp(160px, 26vh, 320px); min-height: 160px; }
+@media (min-width: 720px) {
+  .view.duplex, .view.doppler { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(360px, 1fr); gap: 12px; flex: 1; min-height: 0; align-items: stretch; }
+  .view.duplex .visual, .view.doppler .visual { flex: 1; min-height: 0; }
+  .view.duplex .visual > .scope, .view.duplex .visual > .scope.short, .view.doppler .visual > .scope, .view.doppler .visual > .scope.short { flex: 1; height: auto; min-height: 160px; }
+}
+.dx-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 8px; min-height: 22px; }
+.dx-head { font-size: 11px; font-weight: 700; letter-spacing: 1.2px; color: var(--muted); overflow-wrap: anywhere; }
+.dx-read { flex: 1 1 100%; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.dx-why { flex: 1 1 100%; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.ctlrow.dx-row { flex-wrap: wrap; gap: 6px 8px; }
+.ctlrow.dx-row > .seg { flex: 1 1 auto; }
+.dx-hz { width: 6.5em; flex: 0 1 6.5em; min-width: 5em; }
+/* MOTION: the orb and the micro-Doppler waterfall side by side, stacked on a narrow pane */
+.dx-radar { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 8px; }
+.dx-radar > div { border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
+.dx-radar canvas { display: block; width: 100%; height: clamp(200px, 32vh, 340px); }
+.dx-controls { container-type: inline-size; }
+@container (max-width: 460px) { .dx-radar { grid-template-columns: minmax(0, 1fr); } .dx-radar canvas { height: clamp(180px, 28vh, 280px); } }
+/* the radar's reading in fixed slots: the badge, the speed and the strength keep their widths, so nothing shifts */
+.dx-mo { flex: 1 1 100%; display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
+.dx-dir { flex: none; width: 9.5em; text-align: center; padding: 4px 0; border-radius: var(--r); font-size: 12px; font-weight: 700; letter-spacing: 1.5px; border: 1px solid var(--line); color: var(--muted); background: var(--surface); }
+.dx-dir.dx-toward { color: #05080a; background: var(--accent2); border-color: var(--accent2); }
+.dx-dir.dx-away { color: #05080a; background: var(--accent); border-color: var(--accent); }
+.dx-dir.dx-still { color: var(--ok); border-color: var(--ok); }
+.dx-spd { flex: none; width: 7.5em; text-align: right; font-size: 18px; font-weight: 700; color: var(--ink); }
+.dx-ovr { flex: none; width: 4.5em; text-align: right; font-size: 12px; color: var(--muted); }
+
+/* Duplex: the line saying what to connect for the mode, and the band presets (they wrap; nothing is cut) */
+.dx-how { font-size: 12px; line-height: 1.45; color: var(--ink); opacity: 0.85; margin: 2px 0 6px; overflow-wrap: anywhere; }
+.ctlrow.dx-bands { flex-wrap: wrap; gap: 6px; }
+.ctlrow.dx-bands > .chip { flex: 0 0 auto; }
+#dx-cv { touch-action: none; cursor: crosshair; }
+
+/* the analyzer's three status lines keep their heights, filled or not */
+.dx-status .dx-read { flex: 1 1 100%; min-height: 1.45em; }
+.dx-status .dx-why { min-height: 1.4em; }
+/* the Duplex and Radar panels scroll, and a scroller clips what spills past it: room on every side for the buttons'
+ * glow, taken out of the grid gap so the content stays exactly where it was */
+@media (min-width: 720px) {
+  .view.duplex .controls.dx-controls, .view.doppler .controls.dx-controls { padding: 8px 10px 16px 10px; margin: -8px -6px 0 -10px; }
+}
+
+/* Duplex's sweep plot in the waterfall's place */
+.dx-wfp { position: relative; padding: 0; overflow: hidden; display: flex; }
+.dx-wfp > canvas { display: block; width: 100%; height: 100%; min-height: 200px; flex: 1; }
+.view.duplex .visual > .dx-wfp { flex: 1; min-height: 200px; }
+@media (max-width: 719.98px) { .view.duplex .visual > .dx-wfp { flex: none; height: clamp(200px, 30vh, 320px); } }

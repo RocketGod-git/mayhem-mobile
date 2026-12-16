@@ -21,12 +21,16 @@ export function withNew(saved: string[], def: string[]): string[] {
  * The bar from its stored JSON. Unknown apps drop out, an app new since the save goes in after the one it follows
  * by default and starts ticked (as on a fresh install), and a fresh install has every app ticked in the default order.
  */
-export function loadBar(raw: string | null, def: string[]): BarState {
-  let o: { order?: unknown; checked?: unknown; known?: unknown; opensLast?: unknown; last?: unknown } = {};
+export function loadBar(raw: string | null, def: string[], groupOf?: (id: string) => number): BarState {
+  let o: { order?: unknown; checked?: unknown; known?: unknown; opensLast?: unknown; last?: unknown; grouped?: unknown } = {};
   try { if (raw) o = JSON.parse(raw) ?? {}; } catch { o = {}; }
   const list = (v: unknown) => Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && def.includes(x)))] : null;
   const saved = list(o.order);
-  const order = saved && saved.length ? withNew(saved, def) : def.slice();
+  let order = saved && saved.length ? withNew(saved, def) : def.slice();
+  // A bar saved before the apps were grouped by family is grouped once: a stable sort by family, so any order dragged
+  // within a family stays. Saved after, the order is the user's as dragged. The marker is the grouping's version: 2 since
+  // Cell moved to Devices & Networks, so a bar grouped by the first version is grouped once more.
+  if (saved && saved.length && groupOf && o.grouped !== BAR_GROUPING) order = order.map((id, i) => [id, i] as const).sort((a, b) => groupOf(a[0]) - groupOf(b[0]) || a[1] - b[1]).map(x => x[0]);
   const ch = list(o.checked);
   const known = Array.isArray(o.known) ? o.known.filter((x): x is string => typeof x === 'string') : null;
   const checked = new Set(ch ?? def);
@@ -35,7 +39,10 @@ export function loadBar(raw: string | null, def: string[]): BarState {
 }
 
 /** The JSON the bar is stored as; `known` is every app this build has, so the next build can tell which are new. */
-export const saveBar = (s: BarState, def: string[]) => JSON.stringify({ order: s.order, checked: s.order.filter(a => s.checked.has(a)), known: def, opensLast: s.opensLast, last: s.last });
+export const saveBar = (s: BarState, def: string[]) => JSON.stringify({ order: s.order, checked: s.order.filter(a => s.checked.has(a)), known: def, opensLast: s.opensLast, last: s.last, grouped: BAR_GROUPING });
+
+/** The version of the family grouping a saved bar was last sorted by. */
+export const BAR_GROUPING = 2;
 
 /** The ticked apps, in order: what the bar shows. */
 export const barList = (s: BarState) => s.order.filter(a => s.checked.has(a));
