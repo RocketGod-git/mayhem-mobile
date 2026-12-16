@@ -124,7 +124,7 @@ import { groupAlerts, type AlertGroup } from './dsp/cell/cbs.js';
 import { fieldGroups, reselectionLadder } from './dsp/cell/sysinfo.js';
 import { loadBar, saveBar, barList, toggleBar, moveBar, startApp, type BarState } from './bar-prefs.js';
 import { WF_PALETTES, isWfPalette, wfLut, type WfPalette } from './wf-palette.js';
-import { HOW, TIPS, NEEDS_HACKRF } from './how.js';
+import { HOW, TIPS, NEEDS_HACKRF, NEEDS_PLUTO } from './how.js';
 import { parseWarningArea, parseGeoTrigger, areaRelation, type WarningArea } from './dsp/cell/area.js';
 import { CELL_BANDS, findCarriers, newProfile, scanCandidates, stitch, cellRegion, setCellRegion, guessCellRegion, cellRegionAt, type CarrierGuess, type Profile, type CellRegion } from './dsp/cell/bands.js';
 import { EOT_CENTER as TR_EOT_CENTER, EOT_RATE as TR_EOT_RATE, EOT_NARROW as TR_EOT_NARROW, PTC_CENTER as TR_PTC_CENTER, PTC_RATE as TR_PTC_RATE, PTC_NARROW as TR_PTC_NARROW, PTC_KIND_LABEL, stationPeriod, stationVaries, symHex, type EotUnit, type HotHeard, type PtcStation } from './dsp/trains.js';
@@ -12356,10 +12356,10 @@ function howHtml(over: AppId | null): string {
     const apps = BAR_DEFAULT.filter(id => APPS.find(a => a.id === id)?.cat === cat && HOW[id]);
     if (!apps.length) return '';
     return `<div class="sset-sub how-cat" style="color:${tint(cat)}">${cat.toUpperCase()}</div><div class="how-list">${apps.map(id => {
-      const a = APPS.find(x => x.id === id)!, [what, where, tip] = HOW[id], needs = NEEDS_HACKRF.includes(id);
+      const a = APPS.find(x => x.id === id)!, [what, where, tip] = HOW[id], needs = NEEDS_HACKRF.includes(id) ? 'NEEDS A HACKRF' : NEEDS_PLUTO.includes(id) ? 'NEEDS A PLUTOSDR' : '';
       return `<details class="how-row" data-keys="${esc(`how it works help ${a.title} ${a.blurb} ${what} ${where} ${tip}`.toLowerCase())}" ${id === open ? 'open' : ''}>`
         + `<summary><b style="color:${tint(cat)}">${esc(a.title.toUpperCase())}</b><small>${esc(a.blurb)}</small></summary>`
-        + `<div class="how-body"><p>${esc(what)}</p><div class="how-badges">${where ? `<span class="rc-badge">${esc(where)}</span>` : ''}<span class="rc-badge${needs ? ' hot' : ''}">${needs ? 'NEEDS A HACKRF' : 'RTL-SDR OR HACKRF'}</span></div>`
+        + `<div class="how-body"><p>${esc(what)}</p><div class="how-badges">${where ? `<span class="rc-badge">${esc(where)}</span>` : ''}<span class="rc-badge${needs ? ' hot' : ''}">${needs || 'RTL-SDR OR HACKRF'}</span></div>`
         + `${tip ? `<p class="how-tip">${esc(tip)}</p>` : ''}<button class="chip" data-howopen="${id}">OPEN ${esc(a.title.toUpperCase())}</button></div></details>`;
     }).join('')}</div>`;
   }).join('');
