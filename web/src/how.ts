@@ -50,6 +50,7 @@ export const NEEDS_HACKRF = ['btle', 'wlan', 'transmit', 'troll'];
 export const TIPS: [string, string][] = [
   ['Browsers', 'Chrome or Edge on Android phones, Windows, macOS and Linux: the same web app runs everywhere. iPhone, iPad and Firefox have no WebUSB; on Android phones the app on Google Play is the recommended route.'],
   ['RTL-SDR', 'Receive only, up to 1.766 GHz and 2.4 Msps. Below 24 MHz only on an RTL-SDR Blog V3 or V4; transmit and Bluetooth need a HackRF.'],
+  ['Network RTL-SDR', 'An RTL-SDR shared with rtl_tcp on another computer works through a secure WebSocket bridge (tools/rtl-tcp-bridge in the source). Enter its wss:// address under NETWORK in RADIO.'],
   ['Power', 'A HackRF Pro can draw more than a phone\'s OTG port supplies: use a powered OTG hub if RX reads all zeros.'],
   ['Reading LOG', 'iqRMS ≈ 0.85 with dcI = dcQ ≈ 0.6 means all-zero buffers: cable, power, or a PortaPack not in HackRF mode.'],
   ['Faves', 'Tap ☆ beside the digits to keep a frequency; FAVES in the top bar brings it back in its own app, as it was heard.'],

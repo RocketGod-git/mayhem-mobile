@@ -1129,6 +1129,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .rp-dev b { display: block; font-size: 12px; color: var(--ink); overflow-wrap: anywhere; }
 .rp-dev small { font-size: 10px; color: var(--muted); }
 .rp-inuse { font-size: 9px; font-weight: 700; letter-spacing: 1.5px; color: var(--ok); }
+.rp-dev > .txin { flex: 1 1 200px; width: auto; min-width: 0; padding: 7px 9px; font-size: 12px; }
+.rp-netmsg { font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+.rp-netmsg.bad { color: var(--danger); }
 /* the radio card's live rows: name and tuner, TUNED / RATE / GAIN, and the state badges */
 .radiocard .rc-head { display: flex; align-items: center; gap: 8px; }
 .radiocard .rc-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--ink); }
