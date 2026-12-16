@@ -161,8 +161,8 @@ private fun <T> TwoLineList(items: List<T>, key: (T) -> String, selected: String
                 val on = key(it) == selected
                 Column(Modifier.fillMaxWidth().background(if (i % 2 == 1) Palette.panel.copy(alpha = 0.5f) else Color.Transparent, RoundedCornerShape(3.dp))
                     .clickable { onPick(it) }.padding(vertical = d.dp(5f), horizontal = d.dp(4f))) {
-                    Text(top(it), color = if (on) Palette.accent2 else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(bottom(it), color = if (on) Palette.accent2.copy(alpha = 0.85f) else Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(top(it), color = if (on) Palette.accent2 else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                    Text(bottom(it), color = if (on) Palette.accent2.copy(alpha = 0.85f) else Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f))
                 }
             }
         }
@@ -284,30 +284,30 @@ private fun AircraftList(planes: List<Aircraft>, selected: String?, home: Pair<D
                     }
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                            Text(call.ifEmpty { p.icao.uppercase() }, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-                            if (call.isNotEmpty()) Text(p.icao.uppercase(), color = sub, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+                            Text(call.ifEmpty { p.icao.uppercase() }, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                            if (call.isNotEmpty()) Text(p.icao.uppercase(), color = sub, fontFamily = Mono, fontSize = d.sp(10f))
                             p.squawk?.let { sq ->
                                 val why = squawkMeaning(sq)
                                 Text("SQ $sq" + if (why.isNotEmpty()) " $why" else "", color = if (why.isNotEmpty()) Palette.danger else sub, fontFamily = Mono,
-                                    fontWeight = if (why.isNotEmpty()) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(10f), maxLines = 1)
+                                    fontWeight = if (why.isNotEmpty()) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(10f))
                             }
                             hit?.let { NotableChip(it.cat) }
                         }
                         val id = listOfNotNull(info?.reg, info?.typeIcao).joinToString(" · ").ifEmpty { if (info != null && !info.done) "looking up…" else "" }
-                        if (id.isNotEmpty()) Text(id, color = sub, fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (id.isNotEmpty()) Text(id, color = sub, fontFamily = Mono, fontSize = d.sp(10.5f))
                         val op = info?.owner ?: listOfNotNull(info?.maker, info?.type).joinToString(" ")
-                        if (op.isNotEmpty()) Text(op, color = sub, fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (op.isNotEmpty()) Text(op, color = sub, fontFamily = Mono, fontSize = d.sp(10.5f))
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         val climb = p.vertRate?.let { if (it > 300) " ▲" else if (it < -300) " ▼" else "" } ?: ""
-                        Text((p.altBaro?.let { "%,d ft".format(it) } ?: "— ft") + climb, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
-                        Text(p.gs?.let { "$it kt" } ?: "— kt", color = sub, fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1)
+                        Text((p.altBaro?.let { "%,d ft".format(it) } ?: "— ft") + climb, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
+                        Text(p.gs?.let { "$it kt" } ?: "— kt", color = sub, fontFamily = Mono, fontSize = d.sp(10.5f))
                         val la = p.lat; val lo = p.lon
                         val far = if (la == null || lo == null) "no position" else home?.let { h ->
                             val (km, deg) = com.rocketgod.mayhem.core.ham.distanceBearing(h.first, h.second, la, lo)
                             "%.0f nmi · %d°".format(km * 0.539957, Math.round(deg).toInt())
                         } ?: ""
-                        if (far.isNotEmpty()) Text(far, color = sub, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+                        if (far.isNotEmpty()) Text(far, color = sub, fontFamily = Mono, fontSize = d.sp(10f))
                     }
                 }
             }
@@ -349,7 +349,7 @@ private fun AircraftCard(a: Aircraft, home: Pair<Double, Double>?, now: Long, on
             {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
                     NotableChip(h.cat)
-                    Text(h.reason, color = Color(h.cat.colorArgb), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(h.reason, color = Color(h.cat.colorArgb), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.weight(1f))
                 }
             }
         },
@@ -361,7 +361,7 @@ private fun AircraftCard(a: Aircraft, home: Pair<Double, Double>?, now: Long, on
 private fun NotableChip(cat: AircraftNotableCat) {
     val d = rememberDims()
     val col = Color(cat.colorArgb)
-    Text(cat.label, color = inkOn(col), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), maxLines = 1,
+    Text(cat.label, color = inkOn(col), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), 
         modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(col).padding(horizontal = d.dp(5f), vertical = d.dp(1f)))
 }
 
@@ -376,17 +376,19 @@ private fun NotableBanner(s: NotableSighting, onDismiss: () -> Unit, onOpen: () 
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         AppGlyph(MayhemApp.ADSB, col, Modifier.size(d.dp(18f)))
         NotableChip(s.hit.cat)
-        Text(s.call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f), maxLines = 1)
-        Text(s.hit.reason, color = Palette.ink.copy(alpha = 0.8f), fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(s.call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f))
+        Text(s.hit.reason, color = Palette.ink.copy(alpha = 0.8f), fontFamily = Mono, fontSize = d.sp(10.5f), modifier = Modifier.weight(1f))
         Text("✕", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f), modifier = Modifier.clickable { onDismiss() }.padding(d.dp(2f)))
     }
 }
 
 /** Notable aircraft ride at the top of the list, strongest category first; everything else by most-recently-heard. */
 private fun notableSorted(planes: List<Aircraft>): List<Aircraft> =
-    planes.sortedWith(
-        compareByDescending<Aircraft> { NotableAircraft.classify(it.icao, it.flight, it.squawk, AircraftInfo.get(it.icao)?.owner, AircraftInfo.get(it.icao)?.reg)?.cat?.priority ?: 0 }
-            .thenByDescending { it.seenAtMs })
+    // the decoder thread keeps updating these planes, so each key is read once before sorting (a key that changes mid-sort crashes TimSort)
+    planes.map { p -> val info = AircraftInfo.get(p.icao)
+        Triple(NotableAircraft.classify(p.icao, p.flight, p.squawk, info?.owner, info?.reg)?.cat?.priority ?: 0, p.seenAtMs, p) }
+        .sortedWith(compareByDescending<Triple<Int, Long, Aircraft>> { it.first }.thenByDescending { it.second })
+        .map { it.third }
 
 /** The journal view: filter chips (all / notable / each category, with counts) over the logged flights, newest first. */
 @Composable
@@ -421,15 +423,15 @@ private fun AircraftJournal(now: Long, modifier: Modifier, onPick: (String) -> U
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                                Text(j.call.ifEmpty { j.icao.uppercase() }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-                                if (j.call.isNotEmpty()) Text(j.icao.uppercase(), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                                Text(j.call.ifEmpty { j.icao.uppercase() }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                                if (j.call.isNotEmpty()) Text(j.icao.uppercase(), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                                 j.cat?.let { NotableChip(it) }
                             }
-                            Text(j.reason.ifEmpty { if (j.squawk.isNotEmpty()) "squawk ${j.squawk}" else "ordinary traffic" }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(j.reason.ifEmpty { if (j.squawk.isNotEmpty()) "squawk ${j.squawk}" else "ordinary traffic" }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(ageText(now - j.lastMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1)
-                            Text("first ${clockOf(j.firstMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                            Text(ageText(now - j.lastMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
+                            Text("first ${clockOf(j.firstMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                         }
                     }
                 }
@@ -445,8 +447,8 @@ private fun JournalFilterChip(label: String, count: Int, on: Boolean, col: Color
     val shape = RoundedCornerShape(6.dp)
     Row(Modifier.clip(shape).background(if (on) tint.copy(alpha = 0.16f) else Palette.surface).border(1.dp, if (on) tint else Palette.line, shape)
         .clickable { onClick() }.padding(horizontal = d.dp(7f), vertical = d.dp(4f)), horizontalArrangement = Arrangement.spacedBy(d.dp(3f))) {
-        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), maxLines = 1)
-        Text("$count", color = if (on) tint else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), maxLines = 1)
+        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f))
+        Text("$count", color = if (on) tint else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f))
     }
 }
 

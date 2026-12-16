@@ -3,6 +3,7 @@ package com.rocketgod.mayhem.core
 import android.content.Context
 import com.rocketgod.mayhem.Diag
 import com.rocketgod.mayhem.usb.HackRfOne
+import com.rocketgod.mayhem.usb.PlutoSdr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,7 +15,8 @@ import kotlin.math.sin
 
 /**
  * Transmit side (Mayhem siggen / morse / replay / OOK TX): a gate the user must switch on in Settings, TX gain
- * and amp state, one job at a time on the HackRF's bulk-OUT pipe. Generators produce signed-int8 IQ at [RATE] on a
+ * and amp state, one job at a time on the radio that sends: the HackRF's bulk-OUT pipe (half duplex, receive pauses)
+ * or a Pluto's transmit pipe (full duplex, receive carries on). Generators produce signed-int8 IQ at [RATE] on a
  * digital offset so the wanted signal never sits on the LO's DC leakage.
  */
 object Tx {
@@ -41,12 +43,19 @@ object Tx {
     /** The safety prompt is due again, as at the start of a session. */
     internal fun armSafety() { _needsPrompt.value = true }
 
-    /** Where a transmission goes: the HackRF's bulk-OUT pipe. The tests put a stand-in radio here. */
-    interface Pipe { val running: Boolean; fun transmit(job: HackRfOne.TxJob): Boolean; fun abort() }
+    /**
+     * Where a transmission goes: the radio that is running, a Pluto's transmit pipe or the HackRF's bulk-OUT pipe. A
+     * job is in HackRF terms (TX VGA and amp), which a Pluto maps onto its own attenuation. The tests put a stand-in
+     * radio here.
+     */
+    interface Pipe { val running: Boolean; fun transmit(job: HackRfOne.TxJob): Boolean; fun abort(); fun retune(hz: Long) {} }
     @Volatile internal var pipe: Pipe = object : Pipe {
-        override val running get() = HackRfOne.running
-        override fun transmit(job: HackRfOne.TxJob) = HackRfOne.transmit(job)
-        override fun abort() = HackRfOne.abortTx()
+        private fun pluto() = Radio.kind.value == Radio.Kind.PLUTO || (PlutoSdr.running && !HackRfOne.running)
+        override val running get() = if (pluto()) PlutoSdr.running else HackRfOne.running
+        override fun transmit(job: HackRfOne.TxJob) = if (pluto()) PlutoSdr.transmit(job) else HackRfOne.transmit(job)
+        // both are told: a stop is never lost to a radio switch in between
+        override fun abort() { HackRfOne.abortTx(); PlutoSdr.abortTx() }
+        override fun retune(hz: Long) = if (pluto()) PlutoSdr.retuneTx(hz) else HackRfOne.retuneTx(hz)
     }
 
     /**
@@ -69,13 +78,13 @@ object Tx {
     fun toggleAmp() { _amp.value = !_amp.value }
 
     /** Run a generator as one transmission; returns false if TX is disabled, the radio is down, or busy. */
-    fun start(label: String, freqHz: Long, rateHz: Int, offsetHz: Int, fill: (ByteArray) -> Int): Boolean {
+    fun start(label: String, freqHz: Long, rateHz: Int, offsetHz: Int, txVgaDb: Int = _gain.value, amp: Boolean = _amp.value, fill: (ByteArray) -> Int): Boolean {
         if (!_enabled.value) { _status.value = "transmit is switched off in Settings"; return false }
         if (_needsPrompt.value) { _status.value = "confirm the safety prompt first"; return false }
         if (!Radio.canTransmit) { _status.value = "${Radio.name} receives only, transmitting needs a HackRF"; return false }
-        if (!pipe.running) { _status.value = "no HackRF"; return false }
+        if (!pipe.running) { _status.value = "no radio that can transmit"; return false }
         if (_active.value) { _status.value = "already transmitting"; return false }
-        val job = HackRfOne.TxJob(label, freqHz - offsetHz, rateHz, _gain.value, _amp.value, fill) { err ->
+        val job = HackRfOne.TxJob(label, freqHz - offsetHz, rateHz, txVgaDb, amp, fill) { err ->
             _active.value = false
             _status.value = if (err == null) "done · $label" else "TX failed: $err"
             if (err != null) Diag.log("TX: $err")
@@ -85,6 +94,26 @@ object Tx {
         return true
     }
     fun stop() { pipe.abort() }
+
+    /**
+     * The network analyzer's tone (Duplex and Radar): a steady carrier [offsetHz] above the LO, at [rateHz] (the
+     * receive rate, so the two share the chip's clock sample for sample), at [txVgaDb], until [stop]. The LO is then
+     * moved by the sweep.
+     */
+    fun tone(freqHz: Long, offsetHz: Int, rateHz: Int, txVgaDb: Int): Boolean {
+        // a turning phasor rather than a cos and a sin a sample (2.5 million a second), set back on the circle each buffer
+        var cr = 1.0; var ci = 0.0
+        val sr = cos(2 * PI * offsetHz / rateHz); val si = sin(2 * PI * offsetHz / rateHz)
+        return start("sweep tone %.3f MHz".format(java.util.Locale.US, freqHz / 1e6), freqHz + offsetHz, rateHz, offsetHz, txVgaDb, false) { buf ->
+            val n = buf.size / 2
+            for (i in 0 until n) {
+                val t = cr * sr - ci * si; ci = cr * si + ci * sr; cr = t
+                buf[2 * i] = Math.round(AMP * cr).toInt().toByte(); buf[2 * i + 1] = Math.round(AMP * ci).toInt().toByte()
+            }
+            val m = kotlin.math.hypot(cr, ci); cr /= m; ci /= m
+            n * 2
+        }
+    }
 
     /**
      * Push-to-talk FM voice from the microphone: pre-emphasis and a limiter on the voice, an optional CTCSS tone
@@ -392,7 +421,7 @@ object Tx {
             if (hi >= freqs.size) return@start 0
             val n = buf.size / 2
             for (i in 0 until n) {
-                if (samplesLeft <= 0) { hi++; if (hi >= freqs.size) { for (k in i until n) { buf[2 * k] = 0; buf[2 * k + 1] = 0 }; return@start n * 2 }; samplesLeft = (dwellMs * RATE / 1000L); HackRfOne.targetFreqHz = freqs[hi] }
+                if (samplesLeft <= 0) { hi++; if (hi >= freqs.size) { for (k in i until n) { buf[2 * k] = 0; buf[2 * k + 1] = 0 }; return@start n * 2 }; samplesLeft = (dwellMs * RATE / 1000L); pipe.retune(freqs[hi]) }
                 samplesLeft--
                 ph += 2 * PI * 0 / RATE
                 buf[2 * i] = (AMP * cos(ph)).toInt().toByte(); buf[2 * i + 1] = (AMP * sin(ph)).toInt().toByte()

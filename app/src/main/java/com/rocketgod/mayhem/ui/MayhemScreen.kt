@@ -215,6 +215,8 @@ fun MayhemScreen(status: String, connected: Boolean) {
                                             MayhemApp.SEARCH -> SearchScreen(accent)
                                             MayhemApp.ANALYZER -> AnalyzerScreen(accent)
                                             MayhemApp.LIVE_EYE -> LiveEyeScreen(accent)
+                                            MayhemApp.DUPLEX -> DuplexScreen(accent)
+                                            MayhemApp.DOPPLER -> RadarScreen(accent)
                                             MayhemApp.SPECTRUM -> SpectrumScreen(accent)
                                             MayhemApp.CAPTURE -> CaptureScreen(accent)
                                             MayhemApp.TRANSMIT -> TxScreen(accent)
@@ -247,6 +249,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
         if (faves) FavesSheet(accent) { faves = false }
         if (LogUi.open) LogWindow(onClose = { LogUi.open = false })
         UpdateDialog()
+        PlutoWideDialog()
     }
 }
 
@@ -280,8 +283,7 @@ private fun RadioMissing(status: String, modifier: Modifier = Modifier) {
         Box(Modifier.size(7.dp).then(if (glass) Modifier.shadow(6.dp, CircleShape, ambientColor = Palette.danger, spotColor = Palette.danger) else Modifier).background(Palette.danger, CircleShape))
         Spacer(Modifier.width(d.dp(8f)))
         // a phone wraps the whole line rather than cutting it off
-        Text(status.ifBlank { "No radio · plug in a HackRF or an RTL-SDR over USB-OTG" }, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f),
-            maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(status.ifBlank { "No radio · plug in a HackRF, an RTL-SDR or a PlutoSDR over USB-OTG" }, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
     }
 }
 
@@ -391,29 +393,32 @@ private fun TopButton(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
     if (stacked) {
         // in the side rail: the icon over the name
         Column(
-            modifier.height(d.dp(54f))
+            // a minimum: a name that needs two lines makes the key taller rather than being cut
+            modifier.heightIn(min = d.dp(54f))
                 .pressable(scale = 0.96f, look = look) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(icon, contentDescription = null, tint = c, modifier = Modifier.size(d.dp(20f)))
             Spacer(Modifier.height(d.dp(4f)))
             Text(label, color = labelColor, fontFamily = Mono, fontWeight = FontWeight.Bold,
-                fontSize = d.sp(9f), letterSpacing = 0.5.sp, maxLines = 1, softWrap = false)
+                fontSize = d.sp(9f), letterSpacing = 0.5.sp)
         }
         return
     }
     Row(
-        modifier.height(d.dp(if (d.cls != ScreenClass.COMPACT) 27f else if (glass) 44f else 34f))
+        modifier.heightIn(min = d.dp(if (d.cls != ScreenClass.COMPACT) 27f else if (glass) 44f else 34f))
             .pressable(scale = 0.96f, look = look) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, contentDescription = if (iconOnly) label else null, tint = c, modifier = Modifier.size(d.dp(18f)))
         if (!iconOnly) Spacer(Modifier.width(d.dp(if (glass) 4f else 6f)))
-        // a name that does not fit its key (the half page of a book fold) steps its size down until it does, never cut
+        // a name that does not fit its key (the half page of a book fold) steps its size down a little; past that it
+        // wraps and the key grows, never cut
         var fit by remember(label) { mutableFloatStateOf(1f) }
+        val shrinking = fit > 0.75f
         if (!iconOnly) Text(label, color = if (warn) Palette.danger else if (on) labelTint ?: (if (glass) Glass.inkHi else Palette.ink) else if (glass) Glass.mutedHi else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
-            fontSize = d.sp(10f) * fit, letterSpacing = 1.sp * fit, maxLines = 1, softWrap = false,
-            onTextLayout = { r -> if (r.didOverflowWidth && fit > 0.6f) fit *= 0.9f })
+            fontSize = d.sp(10f) * fit, letterSpacing = 1.sp * fit, softWrap = !shrinking,
+            onTextLayout = { r -> if (shrinking && r.didOverflowWidth) fit *= 0.9f })
     }
 }
 
@@ -646,7 +651,7 @@ private fun StripSeg(app: MayhemApp, label: String, active: Boolean, tint: Color
             AppGlyph(app, if (active) onInk else tint, Modifier.size(18.dp))
             Spacer(Modifier.width(7.dp))
             Text(label, color = if (active) onInk else Palette.ink.copy(alpha = if (glass) 0.92f else 0.82f), fontFamily = Mono, fontWeight = FontWeight.Bold,
-                fontSize = if (glass) 13.sp else 14.sp, letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+                fontSize = if (glass) 13.sp else 14.sp, letterSpacing = 1.sp)
         }
     }
 }
@@ -683,7 +688,7 @@ private fun FavesSheet(accent: Color, onClose: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text("%.4f MHz".format(b.hz / 1e6), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
                             Text(listOfNotNull(b.name.takeIf { it.isNotBlank() && it != b.mode.name }, app?.title, b.mode.name).joinToString(" · "),
-                                color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f))
                         }
                         Box(Modifier.size(d.dp(44f)).clickable { com.rocketgod.mayhem.core.Bookmarks.remove(b) }, contentAlignment = Alignment.Center) {
                             Text("✕", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(14f))

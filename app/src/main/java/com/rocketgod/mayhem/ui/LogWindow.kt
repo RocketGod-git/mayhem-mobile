@@ -98,7 +98,7 @@ fun LogWindow(onClose: () -> Unit) {
                     ToggleBox("CLEAR", false, Palette.danger, Modifier.weight(1f)) { Diag.clear() }
                 }
                 Column(Modifier.fillMaxWidth().padding(top = d.dp(6f)).panel().padding(horizontal = d.dp(8f), vertical = d.dp(6f))) {
-                    for (h in Diag.header()) Text(h, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2)
+                    for (h in Diag.header()) Text(h, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(9f))
                 }
             }
             Box(Modifier.fillMaxSize().padding(top = d.dp(6f))) {

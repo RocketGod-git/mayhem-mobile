@@ -230,8 +230,8 @@ private fun AirportChip(ap: AtlasAirport?, open: Boolean, accent: Color, onClick
             else Modifier.clip(shape).background(if (open) accent.copy(alpha = 0.16f) else Palette.surface).border(1.dp, if (open) accent else Palette.line, shape)) { onClick() }
         .padding(horizontal = d.dp(9f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Text("AIRPORT", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp)
-        Text(ap?.icao ?: "SCAN BAND", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-        if (ap != null) Text(ap.name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthCap(d.dp(110f)))
+        Text(ap?.icao ?: "SCAN BAND", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+        if (ap != null) Text(ap.name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.widthCap(d.dp(110f)))
         Text(if (open) "⌃" else "⌄", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))
     }
 }
@@ -247,9 +247,9 @@ private fun AirportPicker(aps: List<AtlasAirport>, cur: String, accent: Color, n
         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).pressable(look = if (Palette.glass) tileLook(on, accent, shape)
                 else Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.12f) else Palette.panel).border(if (on) 2.dp else 1.dp, if (on) accent else Palette.line, shape)) { pick(id) }
             .padding(horizontal = d.dp(10f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(title, color = if (on) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
+            Text(title, color = if (on) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
             Text(name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
-            if (sub.isNotEmpty()) Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+            if (sub.isNotEmpty()) Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
@@ -275,8 +275,8 @@ private fun AirRowLine(r: AirRow, now: Double, muted: Boolean, soloed: Boolean, 
         verticalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                Text(r.name.ifEmpty { airMhz(r.hz) }, color = if (muted) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-                if (r.name.isNotEmpty()) Text(airMhz(r.hz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+                Text(r.name.ifEmpty { airMhz(r.hz) }, color = if (muted) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                if (r.name.isNotEmpty()) Text(airMhz(r.hz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                 if (playing) Text("♪", color = Palette.ok, fontFamily = Mono, fontSize = d.sp(11f))
                 if (soloed) Text("SOLO", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp)
             }
@@ -286,7 +286,7 @@ private fun AirRowLine(r: AirRow, now: Double, muted: Boolean, soloed: Boolean, 
                 Box(Modifier.fillMaxHeight().fillMaxWidth(lvl).background(Palette.ok))
             }
             val last = if (r.open) "ON AIR ${hpDur(r.openMs)}" else if (r.lastMs > 0) hpHeard(now, r.lastMs) else if (r.steady) "carrier, no voice" else "not heard yet"
-            Text(last, color = if (r.open) Palette.ok else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, modifier = Modifier.width(d.dp(84f)))
+            Text(last, color = if (r.open) Palette.ok else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.width(d.dp(84f)))
             ToggleBox(if (muted) "MUTED" else "MUTE", muted, accent) { Airband.mute(r.key) }
         }
         if (opened) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {

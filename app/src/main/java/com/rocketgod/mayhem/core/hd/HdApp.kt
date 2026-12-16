@@ -137,7 +137,7 @@ object HdApp {
     /** The spans AUTO's wide look may take here: as wide as Home shows the band on this radio and screen. */
     private fun lookRates(): List<Int> {
         val cap = if (android.content.res.Resources.getSystem().configuration.screenWidthDp >= 600) 19_200_000 else 7_680_000
-        return SdrEngine.RX_RATES.filter { it <= cap && com.rocketgod.mayhem.core.Radio.canSample(com.rocketgod.mayhem.core.Radio.limits, it) }
+        return SdrEngine.RX_RATES.filter { it <= minOf(cap, com.rocketgod.mayhem.core.Radio.cleanWidest()) && com.rocketgod.mayhem.core.Radio.canSample(com.rocketgod.mayhem.core.Radio.limits, it) }
     }
     /** AUTO from the bottom of the band: find the stations (wide looks, or windows on a narrow radio), then visit them. */
     private fun bandStart(now: Long) {
