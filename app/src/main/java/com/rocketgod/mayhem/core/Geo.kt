@@ -1,14 +1,12 @@
 package com.rocketgod.mayhem.core
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Looper
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.rocketgod.mayhem.Diag
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,28 +70,30 @@ object Geo {
         val first = _fix.value == null
         _fix.value = l.latitude to l.longitude
         saveLastPos(l.latitude to l.longitude)
-        com.rocketgod.mayhem.core.atlas.Atlas.update(l.latitude to l.longitude)
-        if (first) Diag.log("GPS reference %.3f,%.3f for single-frame CPR".format(l.latitude, l.longitude))
-        countryFor(l)
+        // the log reaches shared dumps and crash emails: no coordinates in it
+        if (first) Diag.log("GPS fix for single-frame CPR" + if (l.hasAccuracy()) " (±%.0f m)".format(l.accuracy) else "")
     }
 
+    // the geocoder is a network service: it is told only the nearest whole degree (about 110 km)
+    fun coarse(lat: Double, lon: Double): Pair<Double, Double> = Math.round(lat).toDouble() to Math.round(lon).toDouble()
+
     /**
-     * The country the position is in (the LoRa app's local presets follow it): looked up once, and again only after
-     * moving 50 km, so the geocoder is barely used. Off the main thread: the lookup blocks on the network.
+     * The country the position is in (the LoRa app's local presets follow it): looked up again only when the rounded
+     * position changes, so the geocoder is barely used. Off the main thread: the lookup blocks on the network.
      */
-    private var countryAt: Location? = null
+    private var countryAt: Pair<Double, Double>? = null
     private val geocoding = java.util.concurrent.atomic.AtomicBoolean(false)
-    private fun countryFor(l: Location) {
+    fun countryFor(pos: Pair<Double, Double>) {
         val ctx = app ?: return
-        val at = countryAt
-        if (at != null && at.distanceTo(l) < 50_000f) return
+        val c = coarse(pos.first, pos.second)
+        if (c == countryAt) return
         if (!android.location.Geocoder.isPresent() || !geocoding.compareAndSet(false, true)) return
-        countryAt = l
-        val lat = l.latitude; val lon = l.longitude
+        countryAt = c
         kotlin.concurrent.thread(isDaemon = true, name = "geo-country") {
             try {
+                val g = android.location.Geocoder(ctx, java.util.Locale.US)
                 @Suppress("DEPRECATION")
-                val cc = android.location.Geocoder(ctx, java.util.Locale.US).getFromLocation(lat, lon, 1)?.firstOrNull()?.countryCode
+                val cc = countryNear(pos, c) { lat, lon -> g.getFromLocation(lat, lon, 1)?.firstOrNull()?.countryCode }
                 if (!cc.isNullOrEmpty()) com.rocketgod.mayhem.core.lora.LoraLocal.gpsCountry = cc.uppercase(java.util.Locale.US)
             } catch (e: Exception) {
                 // no network or no geocoder backend: try again on the next fix
@@ -103,41 +103,29 @@ object Geo {
         }
     }
 
+    // a rounded point at sea asks all 8 whole-degree neighbours, in an order the fix never changes: the nearest with a country wins
+    fun countryNear(fix: Pair<Double, Double>, c: Pair<Double, Double>, lookup: (Double, Double) -> String?): String? {
+        lookup(c.first, c.second)?.takeIf { it.isNotEmpty() }?.let { return it }
+        val k = Math.cos(Math.toRadians(fix.first))
+        var best: String? = null; var bestD = Double.MAX_VALUE
+        for (dLat in -1..1) for (dLon in -1..1) {
+            if (dLat == 0 && dLon == 0) continue
+            val lat = c.first + dLat
+            if (lat < -90 || lat > 90) continue
+            val lon = c.second + dLon
+            val cc = lookup(lat, if (lon > 180) lon - 360 else if (lon < -180) lon + 360 else lon)?.takeIf { it.isNotEmpty() } ?: continue
+            val d = (lat - fix.first) * (lat - fix.first) + (lon - fix.second) * (lon - fix.second) * k * k
+            if (d < bestD) { bestD = d; best = cc }
+        }
+        return best
+    }
+
     fun granted(ctx: Context): Boolean =
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-    /** Ask for it from a screen that wants it (ADS-B, AIS, APRS); only when it is not already allowed. */
-    fun ask(ctx: Context) {
-        var c: Context? = ctx
-        while (c is android.content.ContextWrapper && c !is Activity) c = c.baseContext
-        if (c is Activity) request(c) else start(ctx)
-    }
-
-    fun precise(ctx: Context): Boolean =
-        ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    private var preciseAsked = false
-
-    /**
-     * Precise location, asked for when the app opens. Allowed only as approximate: asked again for precise once each time
-     * the app opens (Android itself stops showing it after two refusals). Never allowed: asked once on the first open of
-     * this version, then a no is remembered (Settings can still allow it). The result comes back through [start].
-     */
-    fun request(activity: Activity) {
-        val perms = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-        if (precise(activity)) { start(activity); return }
-        if (granted(activity)) {
-            start(activity)
-            if (preciseAsked) return
-            preciseAsked = true
-            ActivityCompat.requestPermissions(activity, perms, 7)
-            return
-        }
-        val p = activity.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (p.getBoolean("askedPrecise", false)) return
-        p.edit().putBoolean("askedPrecise", true).apply()
-        ActivityCompat.requestPermissions(activity, perms, 7)
-    }
+    // MainActivity holds the ActivityResult launcher: only LocationGate calls this, after a tap on the card's button
+    interface Asker { fun askLocation(perms: Array<String>) }
 
     /** Use the last known fix right away and keep listening at a low rate. Safe to call repeatedly. */
     fun start(ctx: Context) {
@@ -162,5 +150,12 @@ object Geo {
             Diag.log("location: ${e.message}")
         }
         if (_fix.value == null) Diag.log("no GPS fix yet — ADS-B positions need even+odd frame pairs until one arrives")
+    }
+
+    fun stop() {
+        if (!listening) return
+        listening = false
+        val lm = app?.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        runCatching { lm.removeUpdates(listener) }
     }
 }

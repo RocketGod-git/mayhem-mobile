@@ -39,10 +39,10 @@ export function airChipHtml(ap: Airport | null, open: boolean): string {
 }
 
 /** The picker: SCAN BAND, then the airports within reach, nearest first (none without a position or the atlas). */
-export function airPickerHtml(aps: Airport[], cur: string, dist: (km: number) => string, note: string, scanText = 'every channel from 118.000 to 136.975 MHz in the span'): string {
+export function airPickerHtml(aps: Airport[], cur: string, dist: (km: number) => string, note: string, scanText = 'every channel from 118.000 to 136.975 MHz in the span', askGeo = false): string {
   const scan = `<button class="ab-pk ${cur ? '' : 'on'}" data-abap=""><b>SCAN BAND</b><span>${esc(scanText)}</span></button>`;
   const list = aps.map(a => { const n = new Set(a.chans.map(c => c.hz)).size; return `<button class="ab-pk ${cur === a.ident ? 'on' : ''}" data-abap="${esc(a.ident)}"><b>${esc(a.ident)}</b><span>${esc(a.name)}</span><i>${esc(dist(a.km))} · ${n} ${n === 1 ? 'channel' : 'channels'}</i></button>`; }).join('');
-  return `<div class="ab-pick">${scan}${list}${note ? `<div class="ab-pnote">${esc(note)}</div>` : ''}</div>`;
+  return `<div class="ab-pick">${scan}${list}${note ? askGeo ? `<button type="button" class="ab-pnote ab-geo" data-geoask>${esc(note)}</button>` : `<div class="ab-pnote">${esc(note)}</div>` : ''}</div>`;
 }
 
 /** MIX or SOLO, and what is heard. */

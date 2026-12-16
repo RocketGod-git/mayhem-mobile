@@ -18,6 +18,7 @@ import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
@@ -25,7 +26,9 @@ import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.rocketgod.mayhem.core.Apps
 import com.rocketgod.mayhem.core.Geo
 import com.rocketgod.mayhem.core.MayhemApp
@@ -48,10 +51,14 @@ import kotlinx.coroutines.launch
  * or already-attached at launch via enumeration + a permission request), then runs [HackRfOne] on its own
  * thread. Everything after "IQ is flowing" is [com.rocketgod.mayhem.core.SdrEngine] + the Compose screen.
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), Geo.Asker {
     private val status = MutableStateFlow("no radio, plug in a HackRF, an RTL-SDR or a PlutoSDR via USB-OTG, or connect one on your network in RADIO")
     private val connected = MutableStateFlow(false)
     private var rxThread: Thread? = null
+    private val locationAsk = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        com.rocketgod.mayhem.core.LocationGate.answered(this); geoFollow()
+    }
+    override fun askLocation(perms: Array<String>) { locationAsk.launch(perms) }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -155,7 +162,7 @@ class MainActivity : ComponentActivity() {
         com.rocketgod.mayhem.core.Military.init(this)
         com.rocketgod.mayhem.core.atlas.Atlas.init(this)
         com.rocketgod.mayhem.core.Geo.init(this)
-        com.rocketgod.mayhem.core.atlas.Atlas.update(com.rocketgod.mayhem.core.Geo.fix.value ?: com.rocketgod.mayhem.core.Geo.lastKnownPos())
+        com.rocketgod.mayhem.core.LocationGate.init(this)
         com.rocketgod.mayhem.core.Gmrs.init(this)
         com.rocketgod.mayhem.core.ham.HamSpots.init(this)
         com.rocketgod.mayhem.core.analyzer.Analyzer.init(filesDir)
@@ -222,6 +229,22 @@ class MainActivity : ComponentActivity() {
                 connected.value = p == RtlTcp.Phase.STREAMING
             }
         }
+        // the atlas (agencies, airfields) and the country (Mesh's area) are looked up only for the apps that use them
+        lifecycleScope.launch {
+            combine(Apps.current, Geo.fix) { _, f -> f ?: Geo.lastKnownPos() }.collect { pos ->
+                when (Apps.playing()) {
+                    MayhemApp.FLEET, MayhemApp.AIRBAND, MayhemApp.MILITARY -> com.rocketgod.mayhem.core.atlas.Atlas.update(pos)
+                    MayhemApp.LORA -> pos?.let { Geo.countryFor(it) }
+                    else -> {}
+                }
+            }
+        }
+        // location listens only while the app on screen uses it
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try { Apps.current.collect { geoFollow() } } finally { Geo.stop() }
+            }
+        }
         // the RADIO panel's RADIOS: switch, disconnect, connect, and the permission request for another radio
         RadioChoice.onDisconnect = {
             RadioChoice.userOff = true
@@ -240,9 +263,10 @@ class MainActivity : ComponentActivity() {
         if (netOn && !RtlTcp.wanted) RtlTcp.connect()
         if (!handleIntent(intent)) autoConnect()
         debugExtras(intent)
-        Geo.request(this)
         AppUpdates.check(this)
     }
+
+    private fun geoFollow() { if (Apps.playing() in GEO_APPS) Geo.start(this) else Geo.stop() }
 
     /** The radio is running, so something is being heard (the launcher listens too): worth a floating window. Transmit is not. */
     private fun pipWanted(): Boolean = connected.value && Apps.playing() != MayhemApp.TRANSMIT
@@ -277,6 +301,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         hideStatusBar()
         if (!radioRunning() && !askingPermission) autoConnect(quiet = true)
+        com.rocketgod.mayhem.core.LocationGate.recheck()
     }
 
     /** Full screen: the status bar stays hidden, and a swipe down from the top shows it for a moment. The system brings
@@ -291,11 +316,6 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideStatusBar()
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 7) Geo.start(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -570,6 +590,10 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val ACTION_PIP_MUTE = "com.rocketgod.mayhem.PIP_MUTE"
         const val ACTION_PIP_SKIP = "com.rocketgod.mayhem.PIP_SKIP"
+        // the apps whose screens or decoders read Geo.fix
+        val GEO_APPS = setOf(MayhemApp.ADSB, MayhemApp.AIS, MayhemApp.APRS, MayhemApp.FLEET, MayhemApp.AIRBAND, MayhemApp.MILITARY,
+            MayhemApp.LORA, MayhemApp.SAT, MayhemApp.SONDES, MayhemApp.JS8, MayhemApp.HAM, MayhemApp.ACARS, MayhemApp.VDL2,
+            MayhemApp.HFDL, MayhemApp.UAT, MayhemApp.CELL, MayhemApp.HD, MayhemApp.ERT, MayhemApp.BTLE)
     }
 
     override fun onDestroy() {

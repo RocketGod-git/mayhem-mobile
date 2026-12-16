@@ -133,7 +133,7 @@ object SondeHub {
     fun init(filesDir: File) { dir = filesDir }
 
     /** Called every second or so while Sondes is open: fetches the launch sites once (retried after a minute on failure). */
-    fun poll(lat: Double, lon: Double, now: Long = System.currentTimeMillis()) {
+    fun poll(now: Long = System.currentTimeMillis()) {
         if (_net.value.sites.isEmpty() && now - sitesAt > 60_000) {
             sitesAt = now
             scope.launch {

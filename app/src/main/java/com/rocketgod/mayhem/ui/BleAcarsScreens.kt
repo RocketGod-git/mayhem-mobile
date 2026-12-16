@@ -249,7 +249,6 @@ fun BtleScreen(accent: Color) {
         }
     }
     // where you are, so a tracker still heard after you have moved is flagged too; only when location is already allowed
-    LaunchedEffect(Unit) { Geo.start(ctx) }
     LaunchedEffect(fix) { Apps.blePos = fix?.let { BlePos(it.first, it.second) } }
     // ages and live dots run on between packets; the cards redraw at most four times a second
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
@@ -504,7 +503,7 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
         }
     }
     // where you are (the map's home, and positions that cannot be this aircraft's), and the airport list
-    LaunchedEffect(Unit) { Geo.start(ctx); Airports.load(ctx) }
+    LaunchedEffect(Unit) { Airports.load(ctx) }
     val home = fix?.let { LatLon(it.first, it.second) }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }.value
     val stations = remember(tick, vdl, airportsLoaded) { if (vdl) Apps.vdl2Stations() else emptyList() }

@@ -193,7 +193,6 @@ fun CellScreen(accent: Color) {
     val fix by Geo.fix.collectAsState()
     val home = fix ?: Geo.lastKnownPos()
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
-    LaunchedEffect(Unit) { Geo.start(ctx) }
     // the band plan follows where you are, unless one was picked by hand
     LaunchedEffect(fix) { Apps.cellRegionFromFix() }
     // the scan runs while the screen is up

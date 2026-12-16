@@ -125,6 +125,7 @@ import { fieldGroups, reselectionLadder } from './dsp/cell/sysinfo.js';
 import { loadBar, saveBar, barList, toggleBar, moveBar, startApp, type BarState } from './bar-prefs.js';
 import { WF_PALETTES, isWfPalette, wfLut, type WfPalette } from './wf-palette.js';
 import { HOW, TIPS, NEEDS_HACKRF } from './how.js';
+import { GEO_BLOCKED_TEXT, GEO_WHY, geoFailText, geoRead, geoRoughText, geoStep, readNotNow, watchGeoPerm, writeNotNow, type GeoPerm } from './geo-ask.js';
 import { parseWarningArea, parseGeoTrigger, areaRelation, type WarningArea } from './dsp/cell/area.js';
 import { CELL_BANDS, findCarriers, newProfile, scanCandidates, stitch, cellRegion, setCellRegion, guessCellRegion, cellRegionAt, type CarrierGuess, type Profile, type CellRegion } from './dsp/cell/bands.js';
 import { EOT_CENTER as TR_EOT_CENTER, EOT_RATE as TR_EOT_RATE, EOT_NARROW as TR_EOT_NARROW, PTC_CENTER as TR_PTC_CENTER, PTC_RATE as TR_PTC_RATE, PTC_NARROW as TR_PTC_NARROW, PTC_KIND_LABEL, stationPeriod, stationVaries, symHex, type EotUnit, type HotHeard, type PtcStation } from './dsp/trains.js';
@@ -1293,11 +1294,61 @@ const mapEmptySub = (what: string) => `${what}. ${state.home ? 'Centered on you.
 /** When the last position came in: every app opening within GEO_FRESH_MS uses it instead of reading the location again. */
 let geoAt = 0;
 const GEO_FRESH_MS = 600_000;
+/** What the browser says about location for this site, kept current; 'unknown' until it answers or where it cannot. */
+let geoPerm: GeoPerm = 'unknown';
+const GEO_NOTNOW_KEY = 'mm.geo.notNow';
+/** The apps where "Not now" was picked: their card stays hidden until the map's locate button or a location button is tapped. */
+let geoNotNow = (() => { try { return readNotNow(localStorage.getItem(GEO_NOTNOW_KEY)); } catch { return new Set<string>(); } })();
+function geoSetNotNow(app: string, on: boolean): void {
+  const raw = writeNotNow(geoNotNow, app, on); geoNotNow = readNotNow(raw);
+  try { localStorage.setItem(GEO_NOTNOW_KEY, raw); } catch { /* storage blocked: kept for this session */ }
+}
+/** Why the last location request from a card failed, per app, shown on its card until a position comes in. */
+const geoErr = new Map<string, string>();
+/** A position the app already has: a fix, the last one kept, a grid square set by hand (Ham Map) or a region picked by hand (Cell). */
+function geoKnown(app: AppId): boolean {
+  if (state.home) return true;
+  if (app === 'aprs' && state.ham.station.grid) return true;
+  if (app === 'cell') { try { return !!localStorage.getItem(CELL_REGION_KEY); } catch { return false; } }
+  return false;
+}
+/** The open app's location card: shown, updated or removed to match what geoStep says. */
+function geoCard(app: AppId | null): void {
+  const why = app ? GEO_WHY[app] : undefined;
+  const step = app && why ? geoStep({ api: 'geolocation' in navigator, perm: geoPerm, known: geoKnown(app), notNow: geoNotNow.has(app) }) : 'none';
+  let card = q<HTMLElement>('#geo-ask');
+  if (!app || !why || (step !== 'ask' && step !== 'blocked')) { card?.remove(); return; }
+  const host = q('#view section.controls'); if (!host) return;
+  if (!card || card.parentElement !== host || card.dataset.app !== app) {
+    card?.remove();
+    host.insertAdjacentHTML('afterbegin', `<div id="geo-ask" class="notice geo-ask" role="group" aria-labelledby="geo-ask-h" data-app="${app}"><b id="geo-ask-h">LOCATION</b><p>${esc(why)}</p><p class="geo-err" role="alert" hidden></p><div class="geo-btns"><button type="button" class="chip primary" data-geogo>USE MY LOCATION</button><button type="button" class="chip" data-geonot>NOT NOW</button></div></div>`);
+    card = host.querySelector<HTMLElement>('#geo-ask')!;
+    card.querySelector<HTMLButtonElement>('[data-geogo]')!.onclick = () => requestGeo(true);
+    card.querySelector<HTMLButtonElement>('[data-geonot]')!.onclick = () => { geoSetNotNow(app, true); geoCard(app); };
+  }
+  const err = geoErr.get(app) ?? (step === 'blocked' ? GEO_BLOCKED_TEXT : ''), line = card.querySelector<HTMLElement>('.geo-err')!;
+  if (line.textContent !== err) line.textContent = err;
+  line.hidden = !err;
+}
+/** The way back after "Not now": the card again, or with location already allowed, a fresh reading. */
+function geoAskAgain(read: boolean): void {
+  const app = state.app; if (!app || !GEO_WHY[app] || (!read && geoKnown(app))) return;
+  if (geoNotNow.has(app)) geoSetNotNow(app, false);
+  if (read || geoPerm === 'granted') requestGeo(true);
+  geoCard(app);
+  q('#geo-ask')?.scrollIntoView({ block: 'nearest' });
+}
+void watchGeoPerm(navigator, p => { geoPerm = p; geoCard(state.app); }).then(p => {
+  geoPerm = p;
+  // an app opened before the browser answered reads now, as it would have on opening
+  if (p === 'granted' && state.app && GEO_WHY[state.app]) requestGeo();
+  geoCard(state.app);
+});
 function requestGeo(force = false): void {
-  if (!('geolocation' in navigator)) return;
   if (!force && state.home && Date.now() - geoAt < GEO_FRESH_MS) return;
+  const asker = state.app;
   // precise only: without high accuracy a desktop browser answers from the IP address, often a city 100 km or more away
-  navigator.geolocation.getCurrentPosition(p => { const acc = p.coords.accuracy; if (!(acc <= GEO_ROUGH_M)) { log(`location only approximate (about ${Math.round(acc / 1000)} km), not used: allow precise location for this site`); return; } geoAt = Date.now(); state.home = { lat: p.coords.latitude, lon: p.coords.longitude }; saveLastPos(state.home, acc); geo?.setHome(state.home); geo?.recenter(state.home.lat, state.home.lon); if (state.app === 'ais') refreshAis(); else if (state.app === 'aprs') refreshAprs(); else if (state.app === 'adsb') refreshAdsb(); else if (state.app === 'acars' || state.app === 'vdl2') refreshAcars(true); else if (state.app === 'hfdl') { hfdlReplan(true); refreshAcars(true); } else if (state.app === 'lora') { loraSendPlan(); tune(state.rate >= 10_000_000 ? LoraLocal.wideStart(state.rate) : LoraLocal.narrowStart()); render('lora'); } else if (state.app === 'cell') cellRegionFromFix(); if (state.app === 'fleet' || state.app === 'airband') void atlasEnsure(); worker?.postMessage({ type: 'geo', lat: p.coords.latitude, lon: p.coords.longitude }); log(`GPS reference ${p.coords.latitude.toFixed(3)},${p.coords.longitude.toFixed(3)} for single-frame CPR`); }, () => log('no GPS fix, ADS-B positions need even+odd frame pairs'), { enableHighAccuracy: true, maximumAge: force ? 0 : 60_000, timeout: 15_000 });
+  geoRead(navigator, geoPerm, force, p => { const acc = p.coords.accuracy; if (!(acc <= GEO_ROUGH_M)) { log(`location only approximate (about ${Math.round(acc / 1000)} km), not used: allow precise location for this site`); if (force && asker) { geoErr.set(asker, geoRoughText(Math.round(acc / 1000))); geoCard(state.app); } return; } geoAt = Date.now(); geoErr.clear(); state.home = { lat: p.coords.latitude, lon: p.coords.longitude }; saveLastPos(state.home, acc); geo?.setHome(state.home); geo?.recenter(state.home.lat, state.home.lon); if (state.app === 'ais') refreshAis(); else if (state.app === 'aprs') refreshAprs(); else if (state.app === 'adsb') refreshAdsb(); else if (state.app === 'acars' || state.app === 'vdl2') refreshAcars(true); else if (state.app === 'hfdl') { hfdlReplan(true); refreshAcars(true); } else if (state.app === 'lora') { loraSendPlan(); tune(state.rate >= 10_000_000 ? LoraLocal.wideStart(state.rate) : LoraLocal.narrowStart()); render('lora'); } else if (state.app === 'cell') cellRegionFromFix(); if (state.app === 'fleet' || state.app === 'airband') void atlasEnsure(); else if (state.app === 'military') milAtlasLoad(); worker?.postMessage({ type: 'geo', lat: p.coords.latitude, lon: p.coords.longitude }); log(`location fix acquired, ±${Math.round(acc)} m${state.app === 'adsb' ? ', reference for single-frame CPR' : ''}`); geoCard(state.app); }, e => { log(`no location fix (${e.message || `error ${e.code}`})${state.app === 'adsb' ? ', ADS-B positions need even+odd frame pairs' : ''}`); if (force && asker) { geoErr.set(asker, geoFailText(e.code)); geoCard(state.app); } }, { enableHighAccuracy: true, maximumAge: force ? 0 : 60_000, timeout: 15_000 });
 }
 
 
@@ -2286,6 +2337,7 @@ function render(app: AppId | null): void {
     case 'settings': renderSettings(view); break;
   }
   if (app) { const ab = view.querySelector('.note.about'); if (ab?.textContent) appAbout[app] = ab.textContent.trim(); }
+  geoCard(app);
   if (app && app !== 'settings') {
     const def = APPS.find(a => a.id === app)!;
     const title = CARD_TITLE[app];
@@ -4520,12 +4572,10 @@ function renderBle(view: HTMLElement): void {
   $('ble-cards').onclick = (e) => { const c = (e.target as HTMLElement).closest<HTMLElement>('[data-ble]'); if (c) { bleUi.sel = bleUi.sel === c.dataset.ble ? '' : c.dataset.ble!; refreshBle(true); } };
   $('ble-detail').onclick = (e) => { if ((e.target as HTMLElement).closest('[data-bdo="close"]')) { bleUi.sel = ''; refreshBle(true); } };
   // where you are, so a tracker still heard after you have moved is flagged too; only when location is already allowed
-  if (bleUi.watch < 0 && 'geolocation' in navigator && navigator.permissions) {
-    void navigator.permissions.query({ name: 'geolocation' as PermissionName }).then(p => {
-      // a reading every 2 minutes (a cached one when it is that fresh), not a watch that keeps the location on
-      const read = () => navigator.geolocation.getCurrentPosition(x => { bleUi.pos = { lat: x.coords.latitude, lon: x.coords.longitude }; }, () => undefined, { maximumAge: 120_000 });
-      if (p.state === 'granted' && bleUi.watch < 0) { read(); bleUi.watch = window.setInterval(read, 120_000); }
-    }).catch(() => undefined);
+  if (bleUi.watch < 0 && 'geolocation' in navigator) {
+    // a reading every 2 minutes (a cached one when it is that fresh), not a watch that keeps the location on
+    const read = () => geoRead(navigator, geoPerm, false, x => { bleUi.pos = { lat: x.coords.latitude, lon: x.coords.longitude }; }, () => undefined, { maximumAge: 120_000 });
+    if (geoPerm === 'granted') { read(); bleUi.watch = window.setInterval(read, 120_000); }
   }
   clearInterval(bleUi.timer);
   // ages and live dots run on between packets
@@ -6352,8 +6402,8 @@ function refreshAirband(force = false): void {
   set('ab-modebox', airModeHtml(airUi.solo, soloRow?.label ?? airLabel(Number(airUi.solo))));
   const pk = q<HTMLElement>('#ab-picker');
   if (pk) { pk.hidden = !airUi.pick; if (airUi.pick) set('ab-picker', uhf
-    ? airPickerHtml(airUi.uhfAps, airUi.uhfAp?.ident ?? '', km => U.fmtDist(km), !atlasPos() ? 'Turn on location to list the airfields near you' : !airUi.uhfAps.length ? 'No airfield within 150 km publishes UHF channels in OurAirports, SCAN BAND names GUARD and shows every other channel by its frequency' : '', 'every channel from 225.000 to 399.975 MHz, the span stepping through the band')
-    : airPickerHtml(airUi.aps, airUi.ap?.ident ?? '', km => U.fmtDist(km), !atlasPos() ? 'Turn on location to list the airports near you' : '')); }
+    ? airPickerHtml(airUi.uhfAps, airUi.uhfAp?.ident ?? '', km => U.fmtDist(km), !atlasPos() ? 'Turn on location to list the airfields near you' : !airUi.uhfAps.length ? 'No airfield within 150 km publishes UHF channels in OurAirports, SCAN BAND names GUARD and shows every other channel by its frequency' : '', 'every channel from 225.000 to 399.975 MHz, the span stepping through the band', !atlasPos())
+    : airPickerHtml(airUi.aps, airUi.ap?.ident ?? '', km => U.fmtDist(km), !atlasPos() ? 'Turn on location to list the airports near you' : '', undefined, !atlasPos())); }
   set('ab-head', airHeadHtml(s, scan, rows.length, uhf));
   { const el = q<HTMLElement>('#ab-scan'), sc = airUi.uhfScan, show = uhf && scan && !!sc;
     if (el) { el.hidden = !show; if (show && sc) { const half = milWindowStep(airUi.uhfRate) / 2, c = s && s.rate ? s.centerHz : airUi.uhfWins[sc.idx] ?? 0, t = Date.now(); set('ab-scan', milScanHtml(sc.idx, sc.n, sc.left(t), sc.paused, c - half, c + half - 25_000, sc.hold > t)); } } }
@@ -6505,6 +6555,10 @@ function milOpen(): void {
   requestGeo();
   milApply();
   if (milUi.audioOn) void ensureAudio();
+  milAtlasLoad();
+}
+/** The atlas around the position: the UHF channels of the airfields near you get their names. */
+function milAtlasLoad(): void {
   void atlasEnsure().then(() => { if (state.app === 'military') { milUi.uhfLabels = milLabels(milFields()); if (milUi.cur === 'uhf') milSend({ cmd: 'uhfLabels', chans: [...milUi.uhfLabels].map(([hz, label]) => ({ hz, label })) }); refreshMilitary(true); } });
 }
 /** A band chip: toggles in or out; at least one stays picked. */
@@ -6587,7 +6641,7 @@ function refreshMilitary(force = false): void {
   }
   if (uhfOk) {
     const rows = milRows(milUi.snapUhf, milLabel, MIL_LO, MIL_HI);
-    set('ml-uhfrows', airRowsHtml(rows, now, milUi.mute, '', milUi.snapUhf?.playing ?? [], '', `<div class="fl-dim">${esc(`nothing heard on UHF yet, the span steps through 225 to 400 MHz in ${milUi.uhfWins.length} ${milUi.uhfWins.length === 1 ? 'window' : 'windows'} on this radio, 243.000 is GUARD`)}</div>`));
+    set('ml-uhfrows', airRowsHtml(rows, now, milUi.mute, '', milUi.snapUhf?.playing ?? [], '', `<div class="fl-dim">${esc(`nothing heard on UHF yet, the span steps through 225 to 400 MHz in ${milUi.uhfWins.length} ${milUi.uhfWins.length === 1 ? 'window' : 'windows'} on this radio, 243.000 is GUARD`)}</div>${atlasPos() ? '' : '<button type="button" class="fl-agnone" data-geoask>Turn on location to name the airfields near you</button>'}`));
     set('ml-uhftx', milTxHtml(milUi.snapUhf as unknown as HfgcsSnap | null, 'uhf', milLabel, 'every UHF transmission heard is kept here with its time, frequency and length'));
   }
   const s = milUi.cur === 'uhf' ? milUi.snapUhf : milUi.snapHf, onAir = (s?.stats.onAir ?? 0) + (onHf ? milUi.snapAle?.readers.filter(r => r.locked).length ?? 0 : 0);
@@ -14585,6 +14639,8 @@ function init(): void {
   // the top bar fits its words again once the skin's font has loaded (it is wider than the fallback)
   document.fonts?.ready.then(() => requestAnimationFrame(fitTopnav)).catch(() => undefined);
   initFullscreen();
+  $('view').addEventListener('geo-nohome', () => geoAskAgain(false));
+  $('view').addEventListener('click', e => { if ((e.target as HTMLElement).closest('[data-geoask]')) geoAskAgain(true); });
   const supported = 'usb' in navigator;
   $<HTMLButtonElement>('connect').disabled = !supported;
   if (!supported) { setStatus('WebUSB not available in this browser', false); initUsbNote(); }

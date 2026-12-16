@@ -26,7 +26,7 @@
 <body>
 <main>
   <h1>Mayhem Mobile Privacy Policy</h1>
-  <p class="sub">Effective December 10, 2026</p>
+  <p class="sub">Effective December 15, 2026</p>
 
   <div class="panel">
     <strong>Mayhem Mobile has no accounts and collects nothing.</strong> There are no analytics, no
@@ -40,8 +40,9 @@
     <li><strong>USB</strong>, to talk to the SDR hardware you plug in. This is the whole point of the app.</li>
     <li><strong>Location</strong>, used on the device to center the map, as the reference position
       that aircraft position messages are decoded against, and to pick the agency and airport data
-      for your area (see below). Your exact location is never transmitted by the app and is not stored
-      anywhere outside it.</li>
+      for your area (see below). In the browser version, an app that uses it says why and asks only when
+      you tap Use my location. Your exact location is not stored anywhere outside the app, and the only
+      service it is sent to is SondeHub, by Weather Balloons in the browser version (see below).</li>
     <li><strong>Microphone</strong>, only while you hold push-to-talk to transmit your voice through a
       HackRF (HAM Radio and Satellites). The audio goes straight to the radio. It is never recorded,
       stored or sent anywhere else. Receive-only use never asks for it.</li>
@@ -65,17 +66,22 @@
       callsign you look up or log. Tapping QRZ opens qrz.com in your browser.</li>
     <li><strong>Satellite orbits</strong> from <a href="https://celestrak.org/">CelesTrak</a>. Passes are
       worked out on the phone; your location is not sent.</li>
-    <li><strong>Agency and airport data</strong> from this site, for Dispatch and Airband. The app
+    <li><strong>Agency and airport data</strong> from this site, for Dispatch, Airband and Military. The app
       downloads the public radio license and airport frequency data for the one-degree squares around
       you, which shows this site roughly which region you are in, the same way a map tile does. The data
       comes from public government registers and OurAirports, listed in the app under Settings, About.</li>
+    <li><strong>Weather balloon data</strong> from <a href="https://sondehub.org/">SondeHub</a>, in
+      Weather Balloons in the browser version: the list of launch sites, the balloons in the air near
+      you, and a balloon's flight and landing prediction by its serial number when you open it. The
+      request for balloons near you carries your position to 4 decimal places (about 10 m). It is sent
+      once after you turn on location there, and again after you move about 1 km.</li>
     <li><strong>Update checks</strong>: a copy installed from Google Play is updated by Play. A copy
       installed from an APK instead asks GitHub whether a newer build exists.</li>
   </ul>
   <p>
     Each request tells that service your IP address and what was asked for. None of them receive an
-    account, an identifier, your exact location or anything about you beyond the lookup itself. Chat,
-    below, is the one exception.
+    account, an identifier, your exact location or anything about you beyond the lookup itself. The
+    exceptions are SondeHub, which receives your position as described above, and Chat, below.
   </p>
 
   <h2>Chat</h2>

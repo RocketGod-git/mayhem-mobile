@@ -258,7 +258,6 @@ fun FleetScreen(accent: Color) {
     if (rangesOpen) RangesDialog(accent) { rangesOpen = false }
     if (forceOpen) ForceDialog(accent, force?.hz ?: live?.centerHz ?: scan.windows.getOrNull(scan.idx)?.hz ?: 0L) { forceOpen = false }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
-    LaunchedEffect(Unit) { Geo.start(ctx) }
     LaunchedEffect(fix) { Apps.fleetRef(fix) }
     // the band scan, AUTO, the lock and the follow run while the screen is up
     LaunchedEffect(Unit) { while (true) { delay(500); Apps.fleetTick(System.currentTimeMillis()); DispatchRec.tick(System.currentTimeMillis()) } }
@@ -1071,7 +1070,7 @@ private fun agencySec(x: SystemRow, s: FleetSnap, col: Color): CardSec? {
 private fun AgencyNoPos() {
     val d = rememberDims()
     val ctx = LocalContext.current
-    Text(AGENCY_NO_POS, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.fillMaxWidth().clickable { Geo.ask(ctx); Geo.start(ctx) }.padding(vertical = d.dp(4f)))
+    Text(AGENCY_NO_POS, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.fillMaxWidth().clickable { com.rocketgod.mayhem.core.LocationGate.reopen(MayhemApp.FLEET); com.rocketgod.mayhem.core.LocationGate.use(ctx, MayhemApp.FLEET) }.padding(vertical = d.dp(4f)))
 }
 
 /** A candidate as the AGENCY section lists it: kind, frequencies matched (or its frequency), distance, call sign and source. */
