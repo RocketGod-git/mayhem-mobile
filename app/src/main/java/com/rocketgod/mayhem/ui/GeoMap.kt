@@ -114,8 +114,9 @@ fun MapEmptyOverlay(title: String, sub: String, modifier: Modifier = Modifier) {
     }
 }
 
-private class ItemsOverlay(private val accentInt: Int, private val goldInt: Int, private val onPick: (String) -> Unit,
-                           private val onMapTap: ((Double, Double) -> Unit)? = null) : Overlay() {
+private class ItemsOverlay(private val accentInt: Int, private val goldInt: Int,
+                           private val onPickNow: androidx.compose.runtime.State<(String) -> Unit>,
+                           private val onMapTapNow: androidx.compose.runtime.State<((Double, Double) -> Unit)?>) : Overlay() {
     @Volatile var items: List<GeoItem> = emptyList()
     @Volatile var layers = GeoLayers()
     @Volatile var selected: String? = null
@@ -354,14 +355,14 @@ private class ItemsOverlay(private val accentInt: Int, private val goldInt: Int,
             if (dd < bestD) { bestD = dd; best = it.id }
         }
         val tapR = 26f * mv.resources.displayMetrics.density
-        if (best != null && bestD < tapR * tapR) { onPick(best); return true }
+        if (best != null && bestD < tapR * tapR) { onPickNow.value(best); return true }
         // a hazard area or line under the finger, else a tap on open map
         val gp = mv.projection.fromPixels(e.x.toInt(), e.y.toInt())
         val la = gp.latitude; val lo = gp.longitude
         for (sh in layers.shapes.asReversed()) {
-            if (!sh.line && inPoly(la, lo, sh.pts)) { onPick(sh.id); return true }
+            if (!sh.line && inPoly(la, lo, sh.pts)) { onPickNow.value(sh.id); return true }
         }
-        val tap = onMapTap ?: return false
+        val tap = onMapTapNow.value ?: return false
         tap(la, lo); return true
     }
 }
@@ -436,6 +437,8 @@ fun GeoMapView(
     var following by remember { mutableStateOf(autoFollow) }
     val dragEnd = androidx.compose.runtime.rememberUpdatedState(onDragEnd)
     val twoF = androidx.compose.runtime.rememberUpdatedState(twoFinger)
+    val pickNow = androidx.compose.runtime.rememberUpdatedState(onPick)
+    val mapTapNow = androidx.compose.runtime.rememberUpdatedState(onMapTap)
     // the first fix centers the map on your area once (it usually lands after the map opened on the world)
     var homed by remember { mutableStateOf(false) }
 
@@ -580,7 +583,7 @@ fun GeoMapView(
                         }
                         false
                     }
-                    val ov = ItemsOverlay(accentInt, goldInt, onPick, onMapTap).also { it.items = items; it.layers = layers; it.selected = selected; it.home = home; it.declutter = declutter }
+                    val ov = ItemsOverlay(accentInt, goldInt, pickNow, mapTapNow).also { it.items = items; it.layers = layers; it.selected = selected; it.home = home; it.declutter = declutter }
                     overlays.add(ov); overlayRef = ov
                     onResume()
                 }

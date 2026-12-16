@@ -2,6 +2,7 @@ package com.rocketgod.mayhem.core.hd
 
 import android.content.Context
 import com.rocketgod.mayhem.core.DialShift
+import com.rocketgod.mayhem.core.FileSave
 import com.rocketgod.mayhem.core.PacketLog
 import com.rocketgod.mayhem.core.Radio
 import com.rocketgod.mayhem.core.SdrEngine
@@ -300,7 +301,7 @@ object HdApp {
         kotlin.concurrent.thread(isDaemon = true, name = "hd-save") {
             while (System.currentTimeMillis() < saveAt) Thread.sleep(100)
             saveAt = 0
-            runCatching { val tmp = File(f.path + ".tmp"); tmp.writeText(toJson(true).toString()); tmp.renameTo(f) || run { f.writeText(tmp.readText()); tmp.delete() } }
+            FileSave.later(f) { toJson(true).toString() }
         }
     }
 

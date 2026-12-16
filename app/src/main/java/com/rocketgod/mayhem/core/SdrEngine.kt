@@ -633,6 +633,11 @@ object SdrEngine {
             streamStart(0, 0, 1)
             _spectrum.value = FloatArray(0)
             _rxHealth.value = ""
+            _levelDb.value = 0f
+            _signals.value = emptyList()
+            _rds.value = null; _hd.value = null
+            _voice.value = null; _nfmId.value = null
+            sqFloor = Float.NaN; sqOpen = true; _squelchOpen.value = true
         }
     }
 
@@ -1104,7 +1109,7 @@ object SdrEngine {
     private fun stopWorker() {
         val t = worker; worker = null
         t?.interrupt()
-        queue.clear(); pool.clear()
+        dropQueued(); pool.clear()
     }
 
     // ---- DSP worker ---------------------------------------------------------------------------------------
@@ -1136,7 +1141,6 @@ object SdrEngine {
         var chanDec: ChannelDecimator? = null; var chanKey = 0   // stage-1 for the narrow modes, rebuilt with the rate
         var audioComb: HfComb? = null   // the plain receiver's HF comb notch, made for its channel rate
         var mixBuf = FloatArray(0); var chanBuf = FloatArray(0)
-        val audioBuf = ShortArray(8192); var audioLen = 0
         val fmBuf = FloatArray(4096); var fmN = 0
         var lastSpec = 0L; var lastDiag = 0L
         var audioPeak = 0
@@ -1232,23 +1236,9 @@ object SdrEngine {
             driftSteer(t, n)
             emit(driftOut, drift.process(buf, n, driftOut))
         }
-        // The demodulator's own audio at a rate that is not 48 kHz (see AudioPlan) is converted to exactly 48 kHz here,
-        // before it is clipped, gated and played; a network radio's drift is taken up after, by the drift resampler.
-        var audioRs: AudioRateConverter? = null; var audioRsRate = 0.0
-        val rsIn = FloatArray(4096); var rsN = 0; var rsOut = FloatArray(0)
-        fun audioRsFlush(c: AudioRateConverter) {
-            if (rsOut.size < c.maxOut(rsN)) rsOut = FloatArray(c.maxOut(rsN))
-            val k = c.process(rsIn, rsN, rsOut); rsN = 0
-            for (i in 0 until k) {
-                val sampI = rsOut[i].coerceIn(-32000f, 32000f).toInt()
-                val am = if (sampI < 0) -sampI else sampI; if (am > audioPeak) audioPeak = am
-                if (voiceOn) voiceDet.push(sampI / 32768f)      // judged before the squelch gates it
-                // the per-app volume scales the audio here, after the squelch has read the raw level
-                val gated = if (sqOpen) (sampI * appGainNow).toInt().coerceIn(-32767, 32767) else 0
-                audioBuf[audioLen++] = gated.toShort()
-                if (audioLen >= audioBuf.size) { emitAudio(audioBuf, audioLen); audioLen = 0 }
-            }
-        }
+        // The demodulator's own audio at a rate that is not 48 kHz (see AudioPlan) is converted to exactly 48 kHz in
+        // DemodAudio, before it is clipped, gated and played; a network radio's drift is taken up after, by the drift resampler.
+        val demod = DemodAudio { b, n -> emitAudio(b, n) }
         try {
             val me = Thread.currentThread()
             while (worker === me) {
@@ -1281,7 +1271,7 @@ object SdrEngine {
                     if (m != prevMode) {
                         prevI = 0f; prevQ = 0f; deemph = 0f; amDc = 0f; wph = 0.0
                         lpI1 = 0f; lpI2 = 0f; lpQ1 = 0f; lpQ2 = 0f
-                        decAcc = 0f; decCnt = 0; s1I = 0f; s1Q = 0f; s1n = 0; audioLen = 0; chanDec = null; rsN = 0; audioRs = null
+                        decAcc = 0f; decCnt = 0; s1I = 0f; s1Q = 0f; s1n = 0; chanDec = null; demod.reset()
                         rdsN = 0; sameN = 0
                         if (m != Mode.WFM) { rdsDec.reset(); hdDet.reset(); _rds.value = null; _hd.value = null }
                         prevMode = m
@@ -1421,6 +1411,7 @@ object SdrEngine {
                             _levelDb.value = peak - median
                             loraLevel = ls?.takeLevel()
                             agcStep(rms, now)
+                            audioPeak = maxOf(audioPeak, demod.peak); demod.peak = 0
                             if (m != Mode.NONE) Diag.log("SDR audio: peak=%d/32000 %s".format(
                                 audioPeak, if (audioPeak > 2500) "— demod producing audio" else "— silent (no modulation / no signal)"))
                             audioPeak = 0
@@ -1458,9 +1449,11 @@ object SdrEngine {
                         val stage2 = plan.stage2
                         // the demodulator's audio is at rate / stage1 / stage2; a rate that is not 48 kHz times both
                         // (1.8 Msps gives 50 kHz for NFM) is converted to exactly 48 kHz, an exact one goes out untouched
-                        if (plan.exact) audioRs = null
-                        else if (audioRs == null || audioRsRate != plan.audioRate) { audioRs = AudioRateConverter(plan.audioRate); audioRsRate = plan.audioRate; rsN = 0 }
-                        val ars = audioRs
+                        demod.plan(plan.exact, plan.audioRate)
+                        demod.open = sqOpen
+                        // HD Radio scales after its digital mix (emitHd)
+                        demod.gain = if (hdMix != null) 1f else appGainNow
+                        demod.voice = if (voiceOn) voiceDet else null
                         val wantFm = p != null && p.wantsFm
                         val filtered = m == Mode.NFM || m == Mode.AM
                         if (filtered) {
@@ -1570,21 +1563,13 @@ object SdrEngine {
                                         Mode.USB, Mode.LSB -> v *= 150f
                                         else -> {}
                                     }
-                                    if (ars != null) { rsIn[rsN++] = v; if (rsN >= rsIn.size) audioRsFlush(ars) }
-                                    else {
-                                        val sampI = v.coerceIn(-32000f, 32000f).toInt()
-                                        val am = if (sampI < 0) -sampI else sampI; if (am > audioPeak) audioPeak = am
-                                        if (voiceOn) voiceDet.push(sampI / 32768f)      // judged before the squelch gates it
-                                        audioBuf[audioLen++] = if (sqOpen) sampI.toShort() else 0
-                                        if (audioLen >= audioBuf.size) { emitAudio(audioBuf, audioLen); audioLen = 0 }
-                                    }
+                                    demod.push(v)
                                 }
                             }
                         }
-                        if (ars != null && rsN > 0) audioRsFlush(ars)
                         if (voiceOn && now - lastVoice > 250L) { lastVoice = now; _voice.value = voiceDet.read() }
                         if (wantFm && fmN > 0) { runCatching { p!!.onFm(fmBuf, fmN, interRate) }; fmN = 0 }
-                        if (audioLen > 0) { emitAudio(audioBuf, audioLen); audioLen = 0 }
+                        demod.flush()
                         if (chN > 0) {
                             // Squelch: channel power vs a floor that follows dips quickly and rises only slowly, so a
                             // carrier that stays up doesn't get absorbed into the floor.

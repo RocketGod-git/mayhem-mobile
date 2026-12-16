@@ -410,10 +410,16 @@ private fun TopButton(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
         // a name that does not fit its key (the half page of a book fold) steps its size down a little; past that it
         // wraps and the key grows, never cut
         var fit by remember(label) { mutableFloatStateOf(1f) }
+        // the room it was fitted to: when that changes (unfold, rotation) the name starts again at full size
+        var fitRoom by remember(label) { mutableIntStateOf(-1) }
         val shrinking = fit > 0.75f
         if (!iconOnly) Text(label, color = if (warn) Palette.danger else if (on) labelTint ?: (if (glass) Glass.inkHi else Palette.ink) else if (glass) Glass.mutedHi else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
             fontSize = d.sp(10f) * fit, letterSpacing = 1.sp * fit, softWrap = !shrinking,
-            onTextLayout = { r -> if (shrinking && r.didOverflowWidth) fit *= 0.9f })
+            onTextLayout = { r ->
+                val room = r.layoutInput.constraints.maxWidth
+                if (room != fitRoom) { fitRoom = room; if (fit != 1f) { fit = 1f; return@Text } }
+                if (shrinking && r.didOverflowWidth) fit *= 0.9f
+            })
     }
 }
 

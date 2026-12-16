@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 /** One time a device was heard: when, what it said, and where. */
@@ -150,7 +151,7 @@ class R433Processor : IqProcessor {
     private val unknownSeen = HashMap<String, Long>()
     private val heard = LinkedHashMap<String, HeardDevice>()
     /** Z-Wave on the DSP thread; its networks on the worker. */
-    private val zw = ZWaveRx { f -> val c = zwCenter; worker.execute { reportZw(f, c) } }
+    private val zw = ZWaveRx { f -> val c = zwCenter; work { reportZw(f, c) } }
     private var zwCenter = 0L
     val zwNets = ZWaveNets()
     private val _devices = MutableStateFlow<List<HeardDevice>>(emptyList())
@@ -162,6 +163,17 @@ class R433Processor : IqProcessor {
 
     // Decoding runs beside the DSP thread; if it ever falls behind, the oldest work is dropped rather than queued forever.
     private val worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(64), { r -> Thread(r, "r433").apply { isDaemon = true } }, ThreadPoolExecutor.DiscardOldestPolicy())
+    // A CLEAR is a count, not a queued task, so dropping the oldest work cannot drop it: the first task queued after it wipes.
+    private val clears = AtomicInteger()
+    private var wiped = 0
+
+    private fun work(task: () -> Unit) {
+        val asked = clears.get()
+        worker.execute {
+            if (asked > wiped) { wiped = asked; wipe() }
+            task()
+        }
+    }
 
     /** A completed rtl_433 burst from the channel being read: copied (the buffer is reused) and decoded on the worker. */
     private val sink: BurstFn = { fsk, pulses ->
@@ -170,7 +182,7 @@ class R433Processor : IqProcessor {
         System.arraycopy(pulses.gap, 0, copy.gap, 0, pulses.numPulses + 1)
         copy.numPulses = pulses.numPulses
         val gen = slots[curSlot].gen; val hz = curHz
-        worker.execute { handle(fsk, copy, gen, hz) }
+        work { handle(fsk, copy, gen, hz) }
     }
 
     /** The narrow on-off path for weak sensors, and one detector per narrow channel. */
@@ -194,7 +206,7 @@ class R433Processor : IqProcessor {
             System.arraycopy(pulses.gap, 0, copy.gap, 0, pulses.numPulses + 1)
             copy.numPulses = pulses.numPulses
             val hz = narrowHz; val air = airMs
-            worker.execute { handleNarrow(copy, hz, air) }
+            work { handleNarrow(copy, hz, air) }
         }
     }
 
@@ -225,7 +237,9 @@ class R433Processor : IqProcessor {
     /** Every burst in the span is tuned to on its own, so the span watched is all of it. */
     fun span(): Int = rate
 
-    fun clear() { worker.execute { resetBluelineId(); resetSparsnasSensorId(); heard.clear(); lastPayload.clear(); unconfirmed.clear(); unknownSeen.clear(); zwNets.clear(); narrowFirst.clear(); narrowLast.clear(); dmrChans.clear(); dmrBursts.clear(); _devices.value = emptyList() } }
+    fun clear() { clears.incrementAndGet(); work {} }
+
+    private fun wipe() { resetBluelineId(); resetSparsnasSensorId(); heard.clear(); lastPayload.clear(); unconfirmed.clear(); unknownSeen.clear(); zwNets.clear(); narrowFirst.clear(); narrowLast.clear(); dmrChans.clear(); dmrBursts.clear(); _devices.value = emptyList() }
 
     /** Waits until the worker has decoded and reported everything sent to it so far (for the tests). */
     fun settle() { worker.submit {}.get() }
@@ -242,9 +256,13 @@ class R433Processor : IqProcessor {
         if (now - lastStats >= 1000) {
             lastStats = now
             val (noise, trigger) = slots[0].pd.levels()
-            val s = radio.stats
-            _report.value = R433Report(s.bursts, s.ook, s.fsk, s.decoded + keysDecoded + zw.frames, s.badChecksum, HashMap(s.near), heard.size, radio.devices.size, noise, trigger, span(),
-                channels.active(), channels.opened, zw.listening())
+            val zwFrames = zw.frames; val span = span(); val active = channels.active(); val opened = channels.opened; val zwOn = zw.listening()
+            // radio.stats and heard belong to the worker, so the report is built there
+            work {
+                val s = radio.stats
+                _report.value = R433Report(s.bursts, s.ook, s.fsk, s.decoded + keysDecoded + zwFrames, s.badChecksum, HashMap(s.near), heard.size, radio.devices.size, noise, trigger, span,
+                    active, opened, zwOn)
+            }
         }
     }
 
@@ -273,7 +291,7 @@ class R433Processor : IqProcessor {
         val burst = if (s.iqN >= 256) s.iq.copyOf(2 * s.iqN) else null
         val burstN = s.iqN; val fs = ch.rate
         s.iqN = 0
-        worker.execute {
+        work {
             // wireless M-Bus modes T and C: read by the meter reader, which can (see [meters])
             val tc = WMBUS_TC
             if (burst != null && tc != null) for (h in meters.channel(burst, burstN, fs)) {

@@ -256,9 +256,6 @@ private fun whenOf(a: AnBurst): String = if (a.b.src != null) offsetText(a.b.t) 
 /** The longest frame of a reading. */
 private fun bestOf(a: Analysis): Frame? = a.frames.filter { informative(it.bits) }.maxByOrNull { it.bits.length } ?: a.frames.maxByOrNull { it.bits.length }
 
-/** What a pick in the detail panel is waiting to save, for the document picker. */
-private class PendingSave(val bytes: ByteArray)
-
 /** What the screen keeps between bursts and visits: the view, the text format, and the list's toggles. */
 internal object UiState {
     var view by mutableStateOf(0)
@@ -339,13 +336,7 @@ fun AnalyzerScreen(accent: Color) {
     val openReq = AnFiles.openReq
     // taken once: left standing, it opened the burst again every time the Analyzer was opened, after it was closed
     LaunchedEffect(openReq) { if (openReq != 0) { comparing = false; openTx = 0; sel = openReq; AnFiles.openReq = 0 } }
-    var pending by remember { mutableStateOf<PendingSave?>(null) }
-    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val p = pending; pending = null
-        if (uri != null && p != null) runCatching { ctx.contentResolver.openOutputStream(uri)?.use { it.write(p.bytes) } }
-            .onFailure { Toast.makeText(ctx, "Could not save the file", Toast.LENGTH_LONG).show() }
-    }
-    val save: (String, ByteArray) -> Unit = { name, bytes -> pending = PendingSave(bytes); runCatching { saver.launch(name) } }
+    val save = rememberBytesSaver("application/octet-stream")
 
     val onPreview: (Float?) -> Unit = { f -> Tuning.previewHz = f?.let { spanHz(freq, SdrEngine.currentRate(), it) } }
     val onTune: (Float) -> Unit = { frac -> SdrEngine.tune(spanHz(freq, SdrEngine.currentRate(), frac)) }

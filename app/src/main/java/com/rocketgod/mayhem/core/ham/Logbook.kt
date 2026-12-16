@@ -1,6 +1,8 @@
 package com.rocketgod.mayhem.core.ham
 
 import android.content.Context
+import com.rocketgod.mayhem.Diag
+import com.rocketgod.mayhem.core.FileSave
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -11,6 +13,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 /** The HAM logbook: contacts kept on the phone, the form being filled in, and what is known about its callsign. */
 object Logbook {
@@ -33,8 +36,10 @@ object Logbook {
     private var file: File? = null
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun load(ctx: Context) {
-        val f = File(ctx.filesDir, "logbook.json"); file = f
+    fun load(ctx: Context) { if (file == null) load(File(ctx.filesDir, "logbook.json")) }
+
+    internal fun load(f: File) {
+        file = f; _entries.value = emptyList()
         if (!f.exists()) return
         runCatching {
             val a = JSONArray(f.readText())
@@ -44,6 +49,10 @@ object Logbook {
                     o.optString("rstS"), o.optString("rstR"), o.optString("name"), o.optString("qth"), o.optString("grid"),
                     o.optString("notes"), o.optString("country").ifEmpty { null })
             }
+        }.onFailure {
+            val bad = File(f.path + ".bad-" + System.currentTimeMillis())
+            Diag.log("logbook unreadable (${it.message}), kept as ${bad.name}")
+            if (!f.renameTo(bad)) file = null
         }
     }
 
@@ -53,7 +62,7 @@ object Logbook {
             .put("rstS", q.rstS).put("rstR", q.rstR).put("name", q.name).put("qth", q.qth).put("grid", q.grid).put("notes", q.notes)
             .put("country", q.country ?: ""))
         val f = file ?: return
-        io.launch { runCatching { f.writeText(a.toString()) } }
+        FileSave.later(f) { a.toString() }
     }
 
     fun setDraft(d: Draft) {
@@ -119,16 +128,20 @@ object Logbook {
 
     /** Merge an ADIF file's contacts; returns how many were new. */
     fun import(adif: String): Int {
-        val have = _entries.value.map { it.id }.toHashSet()
-        val got = fromAdif(adif).filter { it.id !in have }
+        val ids = _entries.value.map { it.id }.toHashSet()
+        val seen = _entries.value.map { dupKey(it) }.toHashSet()
+        val got = fromAdif(adif).filter { it.id !in ids && seen.add(dupKey(it)) }
         _entries.value = (_entries.value + got).sortedByDescending { it.ts }
         save()
         return got.size
     }
 
+    // ADIF keeps TIME_ON to the minute and maps the app's modes to ADIF modes, so an exported contact matches only on these.
+    private fun dupKey(q: Qso) = "${q.call.uppercase()}|${Math.floorDiv(q.ts, 60_000L)}|${bandOfHz(q.freq)}|${adifMode(q.mode)}"
+
     fun csv(): String = "call,utc,freq_mhz,band,mode,rst_sent,rst_rcvd,name,qth,grid,country,notes\n" + _entries.value.joinToString("\n") { x ->
         val utc = java.time.Instant.ofEpochMilli(x.ts).toString()
-        listOf(x.call, utc, "%.6f".format(x.freq / 1e6), bandOfHz(x.freq), x.mode, x.rstS, x.rstR, x.name, x.qth, x.grid, x.country ?: "", x.notes)
+        listOf(x.call, utc, "%.6f".format(Locale.ROOT, x.freq / 1e6), bandOfHz(x.freq), x.mode, x.rstS, x.rstR, x.name, x.qth, x.grid, x.country ?: "", x.notes)
             .joinToString(",") { "\"" + it.replace("\"", "\"\"") + "\"" }
     } + "\n"
 }

@@ -104,9 +104,7 @@ object RtlTcp {
         if (needsLocalNetwork()) { localNetworkRefused(); return }
         val old = thread
         if (wanted && old?.isAlive == true && link?.let { it.host == hh && it.port == p } == true) return
-        stopThread()
-        wanted = true
-        val my = ++gen
+        val my = synchronized(lock) { stopThread(); wanted = true; ++gen }
         _phase.value = Phase.CONNECTING; _status.value = "Connecting to ${where()}…"
         thread = Thread({
             runCatching { old?.join(3000) }
@@ -127,9 +125,11 @@ object RtlTcp {
     /** The app is closing: stop, but leave the choice remembered for next time. */
     fun shutdown() = stopThread()
 
+    // A thread's last word on wanted and gen is read and written under this, so it cannot undo a newer connect().
+    private val lock = Any()
+
     private fun stopThread() {
-        wanted = false
-        gen++
+        synchronized(lock) { wanted = false; gen++ }
         link?.close()
         thread?.interrupt()
     }
@@ -229,13 +229,17 @@ object RtlTcp {
             Diag.log("rtl_tcp error: ${t.message}")
         } finally {
             // a newer connection (another server picked) takes over from here; otherwise the radio is gone
-            if (my == gen || !wanted) {
+            val (last, errored) = synchronized(lock) {
+                val newest = my == gen; val w = wanted
+                if (newest) wanted = false
+                (newest || !w) to w
+            }
+            if (last) {
                 SdrEngine.setActive(false)
                 if (active) SdrEngine.onRadio(Radio.Kind.NONE)
                 active = false; appliedFreq = 0L
                 _phase.value = Phase.OFF
-                _status.value = if (wanted) "Stopped after an error" else "Disconnected"
-                wanted = false
+                _status.value = if (errored) "Stopped after an error" else "Disconnected"
             }
             Diag.log("rtl_tcp: RX loop stopped")
         }

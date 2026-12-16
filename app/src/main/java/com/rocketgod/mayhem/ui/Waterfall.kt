@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -603,14 +604,16 @@ fun WaterfallView(
     }
 
     // the span bar's window: the radio's whole range, or 24 spans around it re-centred only when the span nears its edge
-    if (onSlide != null && spanHz > 0 && centerHz > 0) {
-        if (wholeRange) {
-            val lim = Radio.limits
-            barLo = max(1_000_000L, lim.minHz); barHi = lim.maxHz
-        } else {
-            val w = 24L * spanHz
-            if (barHi - barLo != w || centerHz - spanHz / 2 < barLo || centerHz + spanHz / 2 > barHi) {
-                barLo = max(0L, centerHz - w / 2); barHi = barLo + w
+    SideEffect {
+        if (onSlide != null && spanHz > 0 && centerHz > 0) {
+            if (wholeRange) {
+                val lim = Radio.limits
+                barLo = max(1_000_000L, lim.minHz); barHi = lim.maxHz
+            } else {
+                val w = 24L * spanHz
+                if (barHi - barLo != w || centerHz - spanHz / 2 < barLo || centerHz + spanHz / 2 > barHi) {
+                    barLo = max(0L, centerHz - w / 2); barHi = barLo + w
+                }
             }
         }
     }
