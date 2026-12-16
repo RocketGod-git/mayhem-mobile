@@ -3926,7 +3926,8 @@ const duplexHost: DuplexHost = {
   tap: (f, gap) => { duplexTap = f; duplexGap = f ? gap ?? null : null; },
   holdGain: (db) => {
     const pl = radio?.kind === 'pluto' ? radio as PlutoSdr : null;
-    if (!pl) return;
+    // Antenna's sweep lets go after the radio is gone: forget the gain it held, or the next radio gets it back
+    if (!pl) { if (db === null) duplexGain = null; return; }
     if (db !== null) { duplexGain ??= { db: pl.targetGainDb, hwAgc: pl.hwAgc }; pl.hwAgc = false; pl.targetGainDb = db; }
     else if (duplexGain) { pl.targetGainDb = duplexGain.db; pl.hwAgc = duplexGain.hwAgc; duplexGain = null; }
     refreshGainUi(); refreshAgcChip();
@@ -13761,6 +13762,8 @@ async function connect(dev?: USBDevice): Promise<void> {
   } finally {
     connecting = false;
     btn.textContent = 'CONNECT';
+    // while radio is still set, so Radar gives its held gain back to it
+    duplexUi.close(); radarUi.close();
     setStatus(state.board ? `${state.board} disconnected` : 'disconnected', false);
     radio = null; radioDev = null;
     refreshLauncherLimits();
