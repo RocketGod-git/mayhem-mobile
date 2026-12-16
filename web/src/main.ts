@@ -3931,6 +3931,7 @@ const duplexHost: DuplexHost = {
   txBusy: () => tx.active,
   needsPrompt: () => tx.needsPrompt,
   toneRefusal: (hz) => tx.refusal([hz + TONE_OFFSET]),
+  allowProtected: () => tx.allowProtected,
   tap: (f, gap) => { duplexTap = f; duplexGap = f ? gap ?? null : null; },
   holdGain: (db) => {
     const pl = radio?.kind === 'pluto' ? radio as PlutoSdr : null;
