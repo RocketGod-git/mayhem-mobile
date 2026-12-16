@@ -376,17 +376,19 @@ function volumeAttrs(): string {
   // Ham can set up to 200%. Keep that value visible on the 150% sliders.
   return `type="range" min="0" max="${Math.max(150, percent)}" value="${percent}" aria-label="volume"`;
 }
-function volCardHtml(key: 'audio' | 'hd' | 'home', extra = ''): string {
+const volumeCards = ['audio', 'hd', 'home', 'pager', 'prowl'] as const;
+type VolumeCard = typeof volumeCards[number];
+function volCardHtml(key: VolumeCard, extra = ''): string {
   return `<div class="ctlrow volcard ${extra}"><button class="chip" data-volmute="${key}"></button><span class="rl">VOLUME</span>`
     + `<input data-volrange="${key}" ${volumeAttrs()}><span class="volv" data-volv="${key}"></span></div>`;
 }
-function updateVolCard(key: 'audio' | 'hd' | 'home'): void {
+function updateVolCard(key: VolumeCard): void {
   const a = output;
   const mute = q<HTMLButtonElement>(`[data-volmute="${key}"]`);
   if (mute) { mute.textContent = a.muted ? 'MUTED' : 'MUTE'; mute.classList.toggle('on', !a.muted); mute.classList.toggle('muted', a.muted); }
   const vv = q(`[data-volv="${key}"]`); if (vv) vv.textContent = `${Math.round(a.vol * 100)}%`;
 }
-function wireVolCard(root: ParentNode, key: 'audio' | 'hd' | 'home'): void {
+function wireVolCard(root: ParentNode, key: VolumeCard): void {
   const mute = root.querySelector<HTMLButtonElement>(`[data-volmute="${key}"]`);
   const range = root.querySelector<HTMLInputElement>(`[data-volrange="${key}"]`);
   if (mute) mute.onclick = toggleMute;
@@ -433,7 +435,7 @@ function logHeader(): string {
 function logText(): string { return logHeader() + '\n\n' + diag.join('\n'); }
 function toggleMute(): void {
   setVolume(output.vol, !output.muted);
-  for (const key of ['audio', 'hd', 'home'] as const) updateVolCard(key);
+  for (const key of volumeCards) updateVolCard(key);
   switch (state.app) {
     case 'hamplus': refreshHamPlus(true); break;
     case 'cb': refreshCb(true); break;
@@ -1544,6 +1546,7 @@ function renderProwl(view: HTMLElement): void {
   view.innerHTML = `
     <section class="visual">${readoutHtml()}<div id="scope" class="panel"></div></section>
     <section class="controls">
+      ${volCardHtml('prowl')}
       <div class="row"><button class="chip primary" id="prowl-go" style="flex:1"></button><button class="chip" id="prowl-skip">SKIP</button></div>
       <div class="caption">NOW</div><div class="panel dmrslot" id="prowl-status"></div>
       <div id="prowl-note" class="info"></div>
@@ -1558,6 +1561,7 @@ function renderProwl(view: HTMLElement): void {
   scope = attach(tunableScope('scope', 200));
   qa<HTMLButtonElement>('[data-prate]', view).forEach(b => b.onclick = () => { setRate(Number(b.dataset.prate)); worker?.postMessage({ type: 'config', specBins: wantBins(scope?.bins ?? 4096) }); qa('[data-prate]').forEach(x => x.classList.toggle('on', x === b)); });
   qa('[data-prate]').forEach(b => b.classList.toggle('on', Number((b as HTMLElement).dataset.prate) === state.rate));
+  wireVolCard(view, 'prowl');
   $('prowl-go').onclick = () => state.prowl.on ? prowlStop() : prowlStart();
   $('prowl-skip').onclick = () => {
     const now = performance.now();
@@ -4293,11 +4297,13 @@ function renderHunt(view: HTMLElement): void {
     <section class="visual">${readoutHtml()}<div id="scope" class="panel"></div></section>
     <section class="controls hunt">
       ${hsHtml('<div id="hchans" class="tiles"></div>')}
+      ${volCardHtml('pager')}
       <div class="ctlrow hfeedhead">${segHtml([`<button data-hk="0">ALL</button>`, `<button data-hk="1">TEXT</button>`, `<button data-hk="2" class="red">CALL-OUTS</button>`])}<button id="hfullb" class="ib" title="full screen" aria-label="full screen">${hunt.full ? EXIT_SVG : FULL_SVG}</button><button id="hclear" class="ib" title="clear" aria-label="clear">${CLEAR_SVG}</button></div>
       ${hsHtml('<div id="htogs" class="pills"></div>')}
       <div id="hfeed" class="hfeed"></div>
     </section>`;
   q('.face')?.insertAdjacentHTML('beforeend', `<div class="hstats"><div><b id="hs-p">0</b><small>PAGES</small></div><div><b id="hs-c">0</b><small>CAPCODES</small></div><div class="red"><b id="hs-a">0</b><small>CALL-OUTS</small></div><div><b id="hs-ch">0 / 0</b><small>CHANNELS</small></div></div><div class="hspark"><div id="hspark"></div><div class="hspark-l"><span>−30 MIN</span><span>PAGES / MIN</span><span>NOW</span></div></div>`);
+  wireVolCard(view, 'pager');
   scope = attach(tunableScope('scope', 70, 60)); huntChannel();
   qa<HTMLButtonElement>('[data-hk]', view).forEach(b => b.onclick = () => { hunt.kind = Number(b.dataset.hk); refreshHunt(); });
   $('hfullb').onclick = () => { hunt.full = !hunt.full; render('pager'); };
@@ -4405,7 +4411,7 @@ setInterval(() => { if (state.app === 'pager' && state.pagerMulti) refreshHunt()
 function renderPacket(view: HTMLElement, app: AppId): void {
   let controls = '';
   switch (app) {
-    case 'pager': controls = `<div class="row">${(['flex', 'pocsag', 'both'] as const).map(w => `<button class="chip" data-pager="${w}">${w === 'both' ? 'FLEX + POCSAG' : w.toUpperCase()}</button>`).join('')}</div>` + presetHtml('CHANNEL · MHz', [['929.6125', 929_612_500], ['929.6625', 929_662_500], ['931.9375', 931_937_500], ['466.175', 466_175_000]]) + stepHtml([1e5, 12_500, 2_500]); break;
+    case 'pager': controls = `${volCardHtml('pager')}<div class="row">${(['flex', 'pocsag', 'both'] as const).map(w => `<button class="chip" data-pager="${w}">${w === 'both' ? 'FLEX + POCSAG' : w.toUpperCase()}</button>`).join('')}</div>` + presetHtml('CHANNEL · MHz', [['929.6125', 929_612_500], ['929.6625', 929_662_500], ['931.9375', 931_937_500], ['466.175', 466_175_000]]) + stepHtml([1e5, 12_500, 2_500]); break;
     case 'acars': controls = presetHtml('CHANNEL · MHz', [['131.550 US', 131_550_000], ['131.525 EU', 131_525_000], ['131.725 EU2', 131_725_000], ['131.450 JP', 131_450_000], ['130.025', 130_025_000]]) + `<div class="note">Registration, flight, label and text from each message, CRC checked.</div>`; break;
     case 'btle': controls = `<div class="row">${[37, 38, 39].map(ch => `<button class="chip" data-btle="${ch}">CH ${ch} · ${btleChannelFreq(ch) / 1e6}</button>`).join('')}</div>`; break;
   }
@@ -4415,6 +4421,7 @@ function renderPacket(view: HTMLElement, app: AppId): void {
   view.innerHTML = `
     <section class="visual">${readoutHtml()}<div id="scope" class="panel short"></div></section>
     <section class="controls">${controls}${logHtml(app, why ? 'out of range for this radio' : 'listening…')}</section>`;
+  if (app === 'pager') wireVolCard(view, 'pager');
   scope = attach(app === 'btle' ? new Scope($('scope'), 0, { rows: 80, spectrumHeight: 70 }) : tunableScope('scope', 80, 70));
   qa<HTMLButtonElement>('[data-pager]', view).forEach(b => { b.classList.toggle('on', b.dataset.pager === state.pager); b.onclick = () => { state.pager = b.dataset.pager as typeof state.pager; worker?.postMessage({ type: 'pager', which: state.pager }); qa('[data-pager]').forEach(x => x.classList.toggle('on', x === b)); }; });
   qa<HTMLButtonElement>('[data-btle]', view).forEach(b => b.onclick = () => { state.btleCh = Number(b.dataset.btle); worker?.postMessage({ type: 'btleChannel', ch: state.btleCh }); tune(btleChannelFreq(state.btleCh)); refreshBtle(); });
