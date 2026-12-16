@@ -18,6 +18,8 @@ object NavBar {
     private const val KEY_BIAS_OK = "bias_ok"
     private const val KEY_KNOWN = "nav_known"
     private const val KEY_REORDERED = "nav_order_0958"
+    /** The saved bar has been grouped by family (once, the first launch with the ten families). */
+    private const val KEY_GROUPED = "nav_family_grouped"
     /** Apps added after the bar first saved its choices (a bar saved before this list existed knew all but these). */
     private val ADDED = listOf(MayhemApp.LORA)
     /**
@@ -60,8 +62,8 @@ object NavBar {
 
     private var ctx: Context? = null
 
-    /** A fresh install's bar matches the home screen: Receive, Analyze, Transmit, Tools, each in app order. */
-    private fun defaultOrder() = listOf("Receive", "Analyze", "Transmit", "Tools").flatMap { c -> all().filter { it.category == c } }
+    /** A fresh install's bar matches the home screen: the families in the launcher's order, each in app order. */
+    private fun defaultOrder() = AppFamily.entries.flatMap { f -> all().filter { it.family == f } }
 
     /**
      * The saved order with each app it lacks placed right after its nearest predecessor in the default order (first
@@ -107,7 +109,14 @@ object NavBar {
         }
         // an app added in an update, not yet in the saved order, goes in after the app it follows by default (LoRa
         // after Meters, with the other receivers), not at the end
-        _order.value = if (saved.isNullOrEmpty()) defaultOrder() else withNew(saved, defaultOrder())
+        var order = if (saved.isNullOrEmpty()) defaultOrder() else withNew(saved, defaultOrder())
+        // A bar saved before the apps were grouped by family is grouped once: a stable sort by family, so any order
+        // dragged within a family stays. Saved after, the order is the user's as dragged (web bar-prefs.ts loadBar).
+        if (!p.getBoolean(KEY_GROUPED, false)) {
+            if (!saved.isNullOrEmpty()) order = order.sortedBy { appGroupOf(it) }
+            p.edit().putBoolean(KEY_GROUPED, true).apply()
+        }
+        _order.value = order
         p.getString(KEY_CHECKED, null)?.let { s ->
             val ch = s.split(",").mapNotNull { n -> known.firstOrNull { it.name == n.trim() } }.toMutableSet()
             // an app new since the bar was saved starts ticked, as it would on a fresh install

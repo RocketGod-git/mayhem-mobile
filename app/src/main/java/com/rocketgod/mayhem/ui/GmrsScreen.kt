@@ -301,9 +301,9 @@ private fun GmrsHead(s: GmrsSnap?, band: GmrsBand, accent: Color) {
     val inSpan = s?.chans?.count { it.inSpan } ?: 0
     Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
-            Text(if (band == GmrsBand.MURS) "MURS" else "GMRS", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+            Text(if (band == GmrsBand.MURS) "MURS" else "GMRS", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
             Text("${if (band == GmrsBand.MURS) "151.820–154.600 MHz" else "462.550–467.725 MHz"}${if (s != null && s.rate > 0 && inSpan < all) " · $inSpan of $all channels in the span" else " · all $all channels"}",
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             val onAir = s?.stats?.onAir ?: 0
@@ -313,13 +313,13 @@ private fun GmrsHead(s: GmrsSnap?, band: GmrsBand, accent: Color) {
             for ((n, l) in listOf("${tiles.size}" to "HEARD", "$onAir" to "ON AIR", "${s?.calls?.size ?: 0}" to "CALLS", "$rpt" to "REPEATERS", "$steady" to "CARRIERS", "$mins" to "MIN KEPT")) {
                 val air = l == "ON AIR" && onAir > 0 && radioUp()
                 Column(Modifier.weight(1f).panel(if (air) Palette.ok else Palette.line).padding(horizontal = d.dp(3f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (l == "MIN KEPT") n else orDash(n), color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1, softWrap = false)
-                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 0.5.sp, maxLines = 1, softWrap = false)
+                    Text(if (l == "MIN KEPT") n else orDash(n), color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f))
+                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 0.5.sp)
                 }
             }
         }
         if (s != null) Text("demodulating ${orDash("${s.stats.probes}")} now · this device keeps up with ${s.stats.cap} at once${if (s.stats.costMs > 0) " (%.0f ms a channel a second)".format(java.util.Locale.US, s.stats.costMs) else ""} · time machine ${s.stats.clipMB} of ${s.stats.capMB} MB",
-            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 2)
+            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
     }
 }
 
@@ -341,7 +341,7 @@ private fun GmrsBoard(s: GmrsSnap?, band: GmrsBand, now: Long, hold: String, sel
         }
         val off = chans.count { !it.inSpan }
         if (off > 0) Text("$off channel${if (off == 1) " is" else "s are"} outside what this radio hears at once · a HackRF hears the whole band",
-            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 3, modifier = Modifier.padding(horizontal = d.dp(2f)))
+            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.padding(horizontal = d.dp(2f)))
     }
 }
 
@@ -363,12 +363,12 @@ private fun GmrsCell(modifier: Modifier, c: GmrsChanState, playing: Boolean, fol
     Column(modifier.alpha(if (!c.inSpan) 0.4f else if (c.steady) 0.75f else 1f).clip(shape).background(bg).border(if (selected) 2.dp else 1.dp, border, shape)
         .clickable { onTap() }.padding(horizontal = d.dp(4f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(2f))) {
-            Text(c.id.removePrefix("M"), color = if (c.open) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f), maxLines = 1, softWrap = false)
+            Text(c.id.removePrefix("M"), color = if (c.open) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f))
             if (playing) Text("♪", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(10f))
         }
-        Text(hpMhz(c.hz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), maxLines = 1, softWrap = false)
-        Text(status.ifEmpty { " " }, color = sc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(7.5f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (mark != null) Text(mark.first, color = mark.second, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(6.5f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+        Text(hpMhz(c.hz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f))
+        Text(status.ifEmpty { " " }, color = sc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(7.5f), letterSpacing = 0.5.sp)
+        if (mark != null) Text(mark.first, color = mark.second, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(6.5f), letterSpacing = 1.sp)
     }
 }
 
@@ -408,16 +408,16 @@ private fun GmrsTileBox(modifier: Modifier, t: HpTile, c: GmrsChanState?, playin
         .border(1.dp, border, shape).drawBehind { drawRect(edge, size = Size(3.dp.toPx(), size.height)) }.clickable { acts.follow(t.key) }) {
         Column(Modifier.fillMaxWidth().padding(start = d.dp(11f), end = d.dp(8f), top = d.dp(7f), bottom = d.dp(7f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f)), modifier = Modifier.padding(end = d.dp(20f))) {
-                Text(gmrsChanTitle(t.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f), maxLines = 1, softWrap = false)
+                Text(gmrsChanTitle(t.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f))
                 if (playing) Text("♪", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(12f))
             }
-            Text(gmrsSub(t.hz), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(gmrsSub(t.hz), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp)
             val tone = hpTone(t.tone, t.dcs)
-            if (tone.isNotEmpty()) Text(tone, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (tone.isNotEmpty()) Text(tone, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f))
             if (t.live) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                Text("ON AIR ${hpDur(t.openMs)}", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), maxLines = 1, softWrap = false)
+                Text("ON AIR ${hpDur(t.openMs)}", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
                 HpBar((t.snrDb.toFloat() / 40f).coerceIn(0.05f, 1f), Palette.ok, Modifier.weight(1f).height(d.dp(5f)))
-            } else Text(hpTileLine(t, now.toDouble()), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else Text(hpTileLine(t, now.toDouble()), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             HpSpark(t.spark, if (t.live) Palette.ok else accent, Modifier.fillMaxWidth().height(d.dp(14f)))
             val badges = buildList {
                 if (c?.id == "20") add("TRAVEL" to Palette.accent2)
@@ -457,8 +457,8 @@ private fun GmrsCard(c: GmrsChanState, s: GmrsSnap, now: Long, prefs: HpPrefs, a
     val title = gmrsChanTitle(c.hz)
     Column(modifier.padding(vertical = d.dp(4f)).clip(shape).background(Palette.surface).border(1.dp, accent.copy(alpha = 0.7f), shape).padding(d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(20f), maxLines = 1, softWrap = false)
-            Text(gmrsSub(c.hz), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(20f))
+            Text(gmrsSub(c.hz), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.weight(1f))
             ToggleBox("CLOSE", false, accent) { onClose() }
         }
         val kv = buildList {
@@ -476,7 +476,7 @@ private fun GmrsCard(c: GmrsChanState, s: GmrsSnap, now: Long, prefs: HpPrefs, a
             }
         }
         for ((k, v) in kv) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(k, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp, modifier = Modifier.width(d.dp(86f)), maxLines = 1)
+            Text(k, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp, modifier = Modifier.width(d.dp(86f)))
             Text(v, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
@@ -495,8 +495,8 @@ private fun GmrsCard(c: GmrsChanState, s: GmrsSnap, now: Long, prefs: HpPrefs, a
                     val sc = hpColor(st.color); val sh = RoundedCornerShape(d.dp(8f))
                     Row(Modifier.clip(sh).background(sc.copy(alpha = 0.14f)).border(1.dp, sc.copy(alpha = 0.6f), sh).clickable { acts.rename(st.key, st.label.takeIf { it != st.letter } ?: "") }
                         .padding(horizontal = d.dp(8f), vertical = d.dp(4f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        Text(st.label, color = sc, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f), maxLines = 1, softWrap = false)
-                        Text("${st.txs} tx · %+d Hz".format(java.util.Locale.US, st.offsetHz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
+                        Text(st.label, color = sc, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f))
+                        Text("${st.txs} tx · %+d Hz".format(java.util.Locale.US, st.offsetHz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                     }
                 }
             }
@@ -512,11 +512,11 @@ private fun LazyListScope.gmrsCallItems(s: GmrsSnap?, now: Long): Int {
     items(calls, key = { "calls:${it.call}" }) { c ->
         val d = rememberDims()
         Row(Modifier.fillMaxWidth().padding(horizontal = d.dp(4f), vertical = d.dp(1f)), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-            Text(hpClock(c.lastMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, softWrap = false)
-            Text(c.call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, softWrap = false)
-            Text(if (c.gmrs) "GMRS" else "AMATEUR", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, softWrap = false)
+            Text(hpClock(c.lastMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+            Text(c.call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+            Text(if (c.gmrs) "GMRS" else "AMATEUR", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
             Text("${gmrsChanTitle(c.hz)} · heard ${c.count} time${if (c.count == 1) "" else "s"} · ${hpHeard(now.toDouble(), c.lastMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f),
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                modifier = Modifier.weight(1f))
         }
     }
     return calls.size
@@ -530,11 +530,11 @@ private fun LazyListScope.gmrsLogItems(s: GmrsSnap?, now: Long) {
         val d = rememberDims()
         val calls = idCalls(r.cw).map { it.call }
         Row(Modifier.fillMaxWidth().padding(horizontal = d.dp(4f), vertical = d.dp(1f)), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-            Text(hpClock(r.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, softWrap = false)
-            Text(gmrsChanTitle(r.heardHz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, softWrap = false)
-            Text(if (r.live) "LIVE" else hpDur(r.endMs - r.startMs), color = if (r.live) Palette.ok else Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, softWrap = false)
+            Text(hpClock(r.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+            Text(gmrsChanTitle(r.heardHz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+            Text(if (r.live) "LIVE" else hpDur(r.endMs - r.startMs), color = if (r.live) Palette.ok else Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
             Text(listOf(r.ident?.let { hpIdentLine(it) } ?: r.stationLabel, gmrsMeta(r, s), if (calls.isNotEmpty()) "CW ID ${calls.joinToString(" ")}" else "", if (!r.recorded) "NO AUDIO KEPT" else "").filter { it.isNotEmpty() }.joinToString(" · "),
-                color = if (r.color >= 0) hpColor(r.color) else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                color = if (r.color >= 0) hpColor(r.color) else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
         }
     }
 }

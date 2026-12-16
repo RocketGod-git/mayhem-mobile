@@ -225,14 +225,14 @@ private fun ChannelLamps(band: TrainsProcessor.Band, activity: Map<String, Long>
                 Lamp("$name $mhz", if (!radioUp()) Palette.muted else if (live) accent else if (on) Palette.ok.copy(alpha = 0.7f) else Palette.muted)
             }
             // HOT and EOT are 5 MHz apart: a radio narrower than that (an RTL-SDR) hears the rear units and DPU only
-            if ("HOT" !in hears) Text("HOT needs a radio 6 MHz wide", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+            if ("HOT" !in hears) Text("HOT needs a radio 6 MHz wide", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         } else {
             // each sub-band lit where the span reaches it
             for ((name, a, b) in listOf(Triple("WAYSIDE", 217.0, 220.0), Triple("BASE", 220.0, 221.0), Triple("LOCO", 221.0, 222.0))) {
                 val cover = (minOf(b, spanHi) - maxOf(a, spanLo)).coerceAtLeast(0.0) / (b - a)
                 Lamp(if (cover >= 0.99) name else if (cover > 0) "$name PART" else "$name —", if (cover > 0 && radioUp()) Palette.ok.copy(alpha = 0.7f) else Palette.muted)
             }
-            Text("HEARS %.2f–%.2f MHz".format(maxOf(spanLo, 216.0), minOf(spanHi, 222.5)), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+            Text("HEARS %.2f–%.2f MHz".format(maxOf(spanLo, 216.0), minOf(spanHi, 222.5)), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
     }
 }
@@ -270,8 +270,7 @@ private fun TrainBanner(units: List<EotUnit>, stations: List<PtcStation>, hots: 
                 !radioUp() -> "NO RADIO"
                 else -> "LISTENING FOR TRAINS"
             }
-            Text(head, color = if (train) c else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), letterSpacing = 1.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
+            Text(head, color = if (train) c else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), letterSpacing = 1.sp)
             val bits = ArrayList<String>()
             recent.firstOrNull()?.let { bits += "rear unit ${it.unit} · ${Units.fmtPsig(it.last.psig.toDouble())}" }
             if (loco.isNotEmpty()) bits += "${loco.size} locomotive${if (loco.size > 1) "s" else ""} on PTC"
@@ -283,7 +282,7 @@ private fun TrainBanner(units: List<EotUnit>, stations: List<PtcStation>, hots: 
                 val base = stations.count { it.kind == PtcStation.Kind.BASE }; val way = stations.count { it.kind == PtcStation.Kind.WAYSIDE }
                 bits += if (stations.isNotEmpty()) "$base base · $way wayside station${if (way == 1) "" else "s"} heard" else "end-of-train units and the PTC network"
             }
-            Text(bits.joinToString(" · "), color = Palette.ink.copy(alpha = 0.85f), fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(bits.joinToString(" · "), color = Palette.ink.copy(alpha = 0.85f), fontFamily = Mono, fontSize = d.sp(10f))
         }
     }
 }
@@ -333,7 +332,7 @@ private fun EotCard(u: EotUnit, accent: Color, now: Long, selected: Boolean = fa
                 Text("${u.unit}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(24f))
                 Text(if (u.channel == "DPU") "DISTRIBUTED POWER" else "END OF TRAIN", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold,
                     fontSize = d.sp(9f), letterSpacing = 2.sp)
-                Text("${u.frames} report${if (u.frames == 1) "" else "s"} · first ${trainAgo(now - u.firstMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                Text("${u.frames} report${if (u.frames == 1) "" else "s"} · first ${trainAgo(now - u.firstMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             PsiGauge(p.psig, if (brakeState(u)?.second == Palette.danger) Palette.danger else accent, Modifier.size(d.dp(84f), d.dp(60f)))
         }
@@ -351,7 +350,7 @@ private fun EotCard(u: EotUnit, accent: Color, now: Long, selected: Boolean = fa
             Text(if (live) "LIVE · ${trainAgo(age)}" else trainAgo(age), color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
                 fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f))
             Text("battery ${p.batteryCond.lowercase()} · turbine ${if (p.turbine) "on" else "off"}${u.snr.lastOrNull()?.let { " · +$it dB" } ?: ""}",
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
     }
 }
@@ -359,7 +358,7 @@ private fun EotCard(u: EotUnit, accent: Color, now: Long, selected: Boolean = fa
 @Composable
 private fun TrainPill(text: String, c: Color) {
     val d = rememberDims()
-    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1,
+    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, c.copy(alpha = 0.7f), RoundedCornerShape(50))
             .background(c.copy(alpha = 0.10f)).padding(horizontal = d.dp(7f), vertical = d.dp(2f)))
 }
@@ -456,7 +455,7 @@ private fun PtcCard(s: PtcStation, accent: Color, now: Long, selected: Boolean =
             Box(Modifier.size(d.dp(8f)).background(if (live) Palette.ok else Palette.muted, CircleShape))
             Text(if (live) "LIVE · ${trainAgo(age)}" else trainAgo(age), color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
                 fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f))
-            Text("π/4-DQPSK 16 kbps${s.snr.lastOrNull()?.let { " · +$it dB" } ?: ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+            Text("π/4-DQPSK 16 kbps${s.snr.lastOrNull()?.let { " · +$it dB" } ?: ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
     }
 }
@@ -496,9 +495,9 @@ private fun HotRow(h: HotHeard, accent: Color, now: Long) {
         horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
         Text("HOT", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 2.sp)
         Column(Modifier.weight(1f)) {
-            Text("command %08X".format(h.frame.data) + (h.unit?.let { " → unit $it" } ?: ""), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+            Text("command %08X".format(h.frame.data) + (h.unit?.let { " → unit $it" } ?: ""), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
             Text("sync %06X · ${h.frame.agree} of 3 copies agree${if (h.frame.parityOk) "" else " · parity?"} · +${h.snrDb} dB".format(h.frame.sync24),
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         Text(trainAgo(now - h.ms), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
     }
@@ -625,7 +624,7 @@ private fun NextBurst(s: PtcStation, c: Color, now: Long, listening: Boolean) {
             drawRoundRect(if (late) Palette.danger.copy(alpha = 0.7f) else c, size = Size(size.width * frac, size.height), cornerRadius = CornerRadius(size.height / 2))
         }
         Text(if (late) "OVERDUE %.0f s".format(el - per) else "NEXT IN %.1f s".format(per - el), color = if (late) Palette.danger else Palette.ink,
-            fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+            fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
     }
 }
 
@@ -707,8 +706,7 @@ internal fun FieldDetail(fields: List<Pair<String, String>>, title: String, kind
         verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             Text(title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-            Text(kind, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 2.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(kind, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { onClose() }
         }
         SelectionContainer {

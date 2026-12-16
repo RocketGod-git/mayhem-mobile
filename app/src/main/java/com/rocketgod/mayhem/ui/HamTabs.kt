@@ -348,7 +348,7 @@ internal fun HamTransmit(accent: Color) {
     var note by remember { mutableStateOf("") }
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> note = if (ok) "microphone ready — hold the button" else "no microphone permission" }
     val radio by com.rocketgod.mayhem.core.Radio.kind.collectAsState()
-    val canTx = radio != com.rocketgod.mayhem.core.Radio.Kind.RTLSDR
+    val canTx = !com.rocketgod.mayhem.core.Radio.receiveOnly(radio)
     if (needsPrompt && canTx) SafetyPromptDialog(accent) { Tx.acknowledgeSafety() }
     val rin = repeaterInput(s.channel)
     HamLayout(accent, meter = true) {

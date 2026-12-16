@@ -2,7 +2,13 @@
 import { openKeypad, FREQ_UNITS, freqAuto } from './keypad.js';
 import { BB_FILTER_BW, HackRf, HACKRF_FILTERS, isHackRf, isMayhemSerial, MAYHEM_SERIAL_FILTER } from './hackrf.js';
 import { RTL_MAX_GAIN_DB, RTLSDR_FILTERS, RTLSDR_READY, RtlSdr, isRtlSdr } from './rtlsdr.js';
-import { appHidden, txAppsHidden } from './app-visibility.js';
+import { PlutoSdr, PLUTO_FILTERS, isPluto } from './pluto.js';
+/** Every radio the chooser offers: HackRF (and a PortaPack in Mayhem mode), RTL-SDR, and Pluto. */
+const radioFilters = (): USBDeviceFilter[] => [...HACKRF_FILTERS, MAYHEM_SERIAL_FILTER, ...(RTLSDR_READY ? RTLSDR_FILTERS : []), ...PLUTO_FILTERS];
+/** A radio with one RF gain rather than a HackRF's LNA, VGA and amp: a dongle, or a Pluto's AD936x. */
+const oneGain = () => radio?.kind === 'rtlsdr' || radio?.kind === 'pluto';
+const plutoRadio = (): PlutoSdr | null => (radio && radio.kind === 'pluto' ? radio as PlutoSdr : null);
+import { appHidden, duplexAppsHidden, txAppsHidden } from './app-visibility.js';
 import { APP_NEEDS, RATE_CHOICES, blockedBecause, canSample, canTune, cleanWidest, nearestRate, whyNot, type Radio } from './radio.js';
 import type { Gap } from './delivery.js';
 import type { DmrStatus } from './dsp/ham/dmr.js';
@@ -15,7 +21,7 @@ import { glyph } from './glyphs.js';
 import { Scope, WF_ICON, centredLabels, rangeLabels, rowToSpec, setWaterfallLut } from './scope.js';
 import { btleChannelFreq } from './dsp/btle.js';
 import type { WlanSnap } from './dsp/wlan/model.js';
-import { WLAN_STOPS, WLAN_DWELL_MS, loadOui, netCard, netDetail, clientCard, clientDetail, panCard, panDetail, WL_SORTS, WL_FILTERS, wlArrange, wlForget, netNotable, cliNotable } from './wlan-ui.js';
+import { WLAN_STOPS, wlanStopsFor, WLAN_DWELL_MS, loadOui, netCard, netDetail, clientCard, clientDetail, panCard, panDetail, WL_SORTS, WL_FILTERS, wlArrange, wlForget, netNotable, cliNotable, type WlAny } from './wlan-ui.js';
 import type { WlSort, WlList } from './wlan-ui.js';
 import { BleTracker, KIND_LABEL, parseAdv, type BleDevice } from './ble.js';
 import { loadDevId, DEV_CAT, DEV_CAT_ORDER, type DevCat, type DevHit } from './devid.js';
@@ -36,6 +42,8 @@ import { r433Measure, r433Value } from './devices-fmt.js';
 import * as U from './units.js';
 import { AnalyzerUi } from './analyzer-ui.js';
 import { LiveEyeUi } from './liveeye-ui.js';
+import { DuplexUi, type Host as DuplexHost } from './duplex-ui.js';
+import { SWEEP_RATE, TONE_OFFSET } from './duplex.js';
 import { EYE_RATE } from './dsp/liveeye/engine.js';
 import { SpectrumUi } from './spectrum-ui.js';
 import { FirmwareUi } from './firmware-ui.js';
@@ -135,7 +143,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'liveeye' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -173,6 +181,8 @@ const APPS: AppDef[] = [
   { id: 'spectrum', title: 'Spectrum', blurb: 'analyzer, zero span', cat: 'Analyze' },
   { id: 'analyzer', title: 'Analyzer', blurb: 'bursts to bits', cat: 'Analyze' },
   { id: 'liveeye', title: 'Live Eye', blurb: 'live eye diagram · I×Q', cat: 'Analyze' },
+  { id: 'duplex', title: 'Antenna', blurb: 'SWR · filters · cables', cat: 'Analyze' },
+  { id: 'doppler', title: 'Radar', blurb: 'motion · micro-Doppler', cat: 'Analyze' },
   { id: 'lookingglass', title: 'Looking Glass', blurb: 'wideband sweep', cat: 'Analyze' },
   { id: 'search', title: 'Search', blurb: 'find active channels', cat: 'Analyze' },
   { id: 'capture', title: 'Capture', blurb: 'record raw IQ', cat: 'Tools' },
@@ -187,19 +197,27 @@ const APPS: AppDef[] = [
  * and satellites, devices, tools; transmit wears public safety's red). The flat skins map them back to the category
  * colors they always had (styles.css, --k-*).
  */
-type Family = 'voice' | 'bcast' | 'safety' | 'air' | 'ham' | 'sea' | 'iot' | 'tool' | 'util' | 'tx';
+type Family = 'bcast' | 'air' | 'safety' | 'ham' | 'iot' | 'space' | 'tool' | 'duplex' | 'tx' | 'util';
 const FAMILY: Record<AppId, Family> = {
-  audio: 'voice', cb: 'voice', gmrs: 'voice', prowl: 'voice',
-  hd: 'bcast', atsc: 'bcast', cell: 'bcast',
+  audio: 'bcast', hd: 'bcast', atsc: 'bcast', prowl: 'bcast',
+  adsb: 'air', airband: 'air', uat: 'air', acars: 'air', vdl2: 'air', hfdl: 'air', ais: 'air',
   fleet: 'safety', pager: 'safety', trains: 'safety', military: 'safety',
-  adsb: 'air', airband: 'air', uat: 'air', acars: 'air', vdl2: 'air', hfdl: 'air',
-  ham: 'ham', hamplus: 'ham', aprs: 'ham', js8: 'ham', lora: 'ham',
-  ais: 'sea', sat: 'sea', satcom: 'sea', sondes: 'sea',
-  devices: 'iot', ert: 'iot', btle: 'iot', wlan: 'iot',
+  ham: 'ham', hamplus: 'ham', aprs: 'ham', js8: 'ham', cb: 'ham', gmrs: 'ham',
+  devices: 'iot', ert: 'iot', btle: 'iot', wlan: 'iot', cell: 'iot', lora: 'iot',
+  sat: 'space', satcom: 'space', sondes: 'space',
   spectrum: 'tool', analyzer: 'tool', liveeye: 'tool', lookingglass: 'tool', search: 'tool',
-  capture: 'util', firmware: 'util', settings: 'util',
+  duplex: 'duplex', doppler: 'duplex',
   transmit: 'tx', troll: 'tx',
+  capture: 'util', firmware: 'util', settings: 'util',
 };
+/** The families in the order the launcher groups them and the bar first lists them, each under its name. */
+const FAMILY_GROUPS: { fam: Family; title: string }[] = [
+  { fam: 'bcast', title: 'Radio & TV' }, { fam: 'air', title: 'Air & Sea' }, { fam: 'safety', title: 'Public Safety' },
+  { fam: 'ham', title: 'Ham & Two-Way' }, { fam: 'iot', title: 'Devices & Networks' }, { fam: 'space', title: 'Space' },
+  { fam: 'tool', title: 'Analyzers' }, { fam: 'duplex', title: 'Full Duplex' }, { fam: 'tx', title: 'Transmit' },
+  { fam: 'util', title: 'Tools' },
+];
+const groupOf = (id: string): number => FAMILY_GROUPS.findIndex(g => g.fam === FAMILY[id as AppId]);
 /** The app's family color as a CSS value (follows the skin). */
 const famColor = (id: AppId): string => `var(--k-${FAMILY[id]})`;
 /** Apps folded into another app's tile and bar key: VDL2 and HFDL are the second and third bands of Flight Messages. */
@@ -296,9 +314,11 @@ let radioDev: USBDevice | null = null;
 let radioOpened: USBDevice | null = null;
 /** True from the start of connect() until its radio stops, so two bring-ups never race for one device. */
 let connecting = false;
-// Transmit is a HackRF capability and there is no polite way to fake it: a dongle receives only. Handing the
-// transmitter nothing when an RTL-SDR is connected is what makes every send path refuse cleanly.
-const tx = new Tx(() => (radio && radio.kind === 'hackrf' ? radio as HackRf : null));
+// Transmit needs a radio that can send: a HackRF (receive pauses while it does) or a Pluto (receive carries on). A
+// dongle receives only, and handing the transmitter nothing then is what makes every send path refuse cleanly.
+const tx = new Tx(() => (radio && (radio.kind === 'hackrf' || radio.kind === 'pluto') ? radio as HackRf | PlutoSdr : null));
+// bench hooks (the test shell drives transmit through these): the radio running now and the transmit side
+(window as unknown as { mmBench: unknown }).mmBench = { radio: () => radio, tx: () => tx, open: (id: string | null) => open(id as AppId | null) };
 let worker: Worker | null = null;
 let audioCtx: AudioContext | null = null;
 let audioPort: MessagePort | null = null;
@@ -650,6 +670,7 @@ function setRate(r: number): void {
   }
   state.rate = r;
   if (radio) radio.targetRateHz = r;
+  if (radio?.kind === 'pluto' && r > (radio.limits.cleanRate ?? Infinity)) showPlutoBurstNote();
   worker?.postMessage({ type: 'config', rate: r });
   refreshReadout();
   qa('[data-rate]').forEach(b => b.classList.toggle('on', Number(b.dataset.rate) === r));
@@ -699,12 +720,12 @@ function setGains(lna: number, vga: number, amp: boolean): void {
  * control at all.
  */
 function refreshGainUi(): void {
-  const rtl = radio?.kind === 'rtlsdr';
-  for (const l of qa('#lna')) { const st = l.closest('.stepper') as HTMLElement | null; if (st) st.hidden = rtl; }
-  for (const amp of qa('#amp')) amp.hidden = rtl;
+  const rtl = radio?.kind === 'rtlsdr', one = oneGain(), pl = plutoRadio();
+  for (const l of qa('#lna')) { const st = l.closest('.stepper') as HTMLElement | null; if (st) st.hidden = one; }
+  for (const amp of qa('#amp')) amp.hidden = one;
   // Bias tee is an RTL-SDR Blog feature; it takes the slot the (hidden) amp button leaves on a dongle.
   for (const biast of qa('#biast')) { biast.hidden = !rtl; biast.classList.toggle('on', state.biast); biast.textContent = state.biast ? 'BIAS-T ON' : 'BIAS-T'; }
-  for (const cap of qa('#gain-cap')) cap.textContent = rtl ? 'GAIN · AGC / TUNER · 0–48.8 dB' : 'GAIN';
+  for (const cap of qa('#gain-cap')) cap.textContent = rtl ? 'GAIN · AGC / TUNER · 0–48.8 dB' : pl ? `GAIN · AGC · ${Math.max(0, pl.gainRangeDb[0])}–${pl.gainRangeDb[1]} dB` : 'GAIN';
 }
 
 function refreshAgcChip(): void {
@@ -713,13 +734,16 @@ function refreshAgcChip(): void {
   for (const b of qa('.fgain')) if (b.innerHTML !== g) b.innerHTML = g;
   for (const b of qa('#agc')) { b.textContent = 'AGC'; b.classList.toggle('on', state.agc); b.title = state.agc ? 'The automatic gain sets the gain' : 'The gain is yours; tap to hand it to the AGC'; }
   for (const l of qa('#lna')) { l.textContent = `LNA ${state.lna}${state.agc ? ' AUTO' : ''}`; l.classList.toggle('auto', state.agc); }
-  for (const v of qa('#vga')) { v.textContent = `${radio?.kind === 'rtlsdr' ? 'GAIN' : 'VGA'} ${state.vga}${state.agc ? ' AUTO' : ''}`; v.classList.toggle('auto', state.agc); }
+  const pl = plutoRadio();
+  for (const v of qa('#vga')) { v.textContent = `${oneGain() ? 'GAIN' : 'VGA'} ${pl ? pl.gainDb : state.vga}${state.agc || pl?.hwAgc ? ' AUTO' : ''}`; v.classList.toggle('auto', state.agc || !!pl?.hwAgc); }
 }
 function setAgc(on: boolean): void {
   state.agc = on;
   // The app's AGC and the tuner's own cannot both drive one knob: handing it to the app takes it from the tuner.
   const rtl = on && radio && radio.kind === 'rtlsdr' ? radio as RtlSdr : null;
   if (rtl) rtl.tunerAgc = false;
+  const pl = on ? plutoRadio() : null;
+  if (pl) pl.hwAgc = false;
   refreshAgcChip(); if (on) agcLast = 0;
 }
 /** The AGC and AMP chips are the user speaking, so what they leave behind is remembered too. */
@@ -729,6 +753,8 @@ const manualGains = (lna: number, vga: number, amp: boolean) => {
   if (state.agc) log('gain set by hand, so the automatic gain is off — tap AGC to hand it back');
   const rtl = radio && radio.kind === 'rtlsdr' ? radio as RtlSdr : null;
   if (rtl?.tunerAgc) { rtl.tunerAgc = false; log('gain set by hand, so the tuner AGC is off'); }
+  const pl = plutoRadio();
+  if (pl?.hwAgc) { pl.hwAgc = false; log('gain set by hand, so the Pluto\'s own AGC is off'); }
   setAgc(false); setGains(lna, vga, amp); saveGains();
 };
 let agcLast = 0, agcSaidMax = 0;
@@ -770,7 +796,7 @@ function agcStep(rms: number): void {
   }
   if (state.app === 'pager') {
     pagerLevels.push([now, rms]); pagerLevels = pagerLevels.filter(([t]) => now - t < PAGER_HOLD_MS);
-    const was = `LNA ${state.lna} / ${radio.kind === 'rtlsdr' ? 'GAIN' : 'VGA'} ${state.vga}`;
+    const was = `LNA ${state.lna} / ${oneGain() ? 'GAIN' : 'VGA'} ${state.vga}`;
     if (rms > hi) {
       pagerDown = now;
       if (state.vga > 0) setGains(state.lna, state.vga - (rms > hi * 2 ? 8 : 2), state.amp);
@@ -780,7 +806,7 @@ function agcStep(rms: number): void {
       else if (state.lna < 40) setGains(state.lna + 8, state.vga, state.amp);
       pagerLevels = [];
     }
-    const now2 = `LNA ${state.lna} / ${radio.kind === 'rtlsdr' ? 'GAIN' : 'VGA'} ${state.vga}`;
+    const now2 = `LNA ${state.lna} / ${oneGain() ? 'GAIN' : 'VGA'} ${state.vga}`;
     if (now2 !== was) log(`AGC: ${was} → ${now2} (level ${rms.toFixed(1)} counts)`);
     return;
   }
@@ -825,7 +851,7 @@ const loraGain = {
 /** Where the gain settles depends on the antenna and the place (a big antenna beside a node clips at a gain a small one
  *  needs), so what held still for two minutes is kept per board and per 10 MHz of band, and the next LoRa session
  *  there starts from it instead of finding it again. */
-const loraGainKey = () => `mm.lora.gain.${radio?.kind === 'rtlsdr' ? 'rtl' : isPro() ? 'pro' : 'one'}.${Math.trunc(state.freq / 10_000_000)}`;
+const loraGainKey = () => `mm.lora.gain.${radio?.kind === 'rtlsdr' ? 'rtl' : radio?.kind === 'pluto' ? 'pluto' : isPro() ? 'pro' : 'one'}.${Math.trunc(state.freq / 10_000_000)}`;
 function loraRecall(): void {
   Object.assign(loraGain, { level: null, rms: [], peaks: [], clipAt: -Infinity, hold: 0, probeAt: -Infinity, stillSince: 0, overSince: 0, coarse: true });
   if (!state.agc || !radio) return;
@@ -834,7 +860,7 @@ function loraRecall(): void {
   if (!(g > 0)) return;
   loraGain.coarse = false;
   const lna = Math.trunc(g / 1000) % 1000, vga = g % 1000;
-  setGains(lna, vga, radio.kind === 'rtlsdr' ? state.amp : true);
+  setGains(lna, vga, oneGain() ? state.amp : true);
   log(`LoRa gain: starting where it settled last time here (amp ${state.amp ? 'on' : 'off'} LNA ${state.lna} VGA ${state.vga})`);
 }
 /**
@@ -849,7 +875,7 @@ function loraAgc(rms: number, now: number, lo: number, hi: number): void {
   const lv = loraGain.level, g = loraGain;
   if (!lv || !radio) return;
   const l = state.lna, v = state.vga, a = state.amp;
-  const rtl = radio.kind === 'rtlsdr', hasLna = !rtl, hasAmp = !rtl, vMax = 62, LNA_MAX = 40, LNA_STEP = 8;
+  const hasLna = !oneGain() || radio.kind === 'pluto', hasAmp = !oneGain(), vMax = 62, LNA_MAX = 40, LNA_STEP = 8;
   let nl = l, nv = v, na = a;
   g.peaks.push([now, lv.peak]); g.peaks = g.peaks.filter(([t]) => now - t <= 60_000);
   // The band's meters burst every second and some clip; a clip lasts only their burst and costs only them, while
@@ -1159,6 +1185,10 @@ function open(app: AppId | null): void {
   if (state.scanning && app !== 'audio') setScanning(false);
   if (state.prowl.on && app !== 'prowl') prowlStop();       // the hunt owns the receiver; anything else takes it back
   const prev = state.app;
+  if (prev === 'duplex' && app !== 'duplex') duplexUi.close();   // the sweep's tone ends with the app
+  if (prev === 'doppler' && app !== 'doppler') radarUi.close();       // and the radar's
+  // and whatever else: a Duplex or Radar tone is never left on behind another app
+  if (duplexTone && app !== 'duplex' && app !== 'doppler') { duplexTone = false; tx.stop(); }
   // the dial follows you between the general-purpose apps; the ones tuned to a fixed purpose keep their frequency
   const dial = state.dial || state.radioFreq;
   // HAM keeps its own last frequency. It takes the shared dial only when you arrive FROM THE LAUNCHER, where a
@@ -1191,6 +1221,8 @@ function open(app: AppId | null): void {
       configure(state.radioMode, f, RX_RATE, 24, 24, false, 'none');
       // the dial Audio opens on (a favorite, the shared dial, another app's hand-off) is heard clear of the spike
       dialPlace();
+      // and the view opens as wide as the radio shows cleanly, from the start, not only once a station hunt begins
+      if (radio) { if (audioPick) pick.viewed = true; audioViewBand(audioPick); }
       break;
     }
     case 'hd': hdOpen(); break;
@@ -1242,6 +1274,10 @@ function open(app: AppId | null): void {
     case 'analyzer': configure('NONE', takeHandoff() ?? R433_BANDS[0][1], 2e6, 32, 40, true, 'analyzer'); break;
     // the same bands and gains as the Analyzer, the channel heard off the radio's spike as Audio hears a dial
     case 'liveeye': configure('NONE', takeHandoff() ?? R433_BANDS[0][1], 2e6, 32, 40, true, 'liveeye'); dialPlace(); break;
+    // the network analyzer: the waterfall at the sweep's rate, on the band it sweeps
+    case 'duplex': configure('NONE', duplexUi.startHz, SWEEP_RATE, 24, 24, false, 'none'); break;
+    // the Doppler radar: the waterfall at its rate, on the band it transmits on
+    case 'doppler': configure('NONE', radarUi.radarMhz * 1e6, SWEEP_RATE, 24, 24, false, 'none'); break;
     // the processor starts once the screen is up and has worked out its span (SpectrumUi.restart → spectrumStart)
     case 'spectrum': render(app); return;
     case 'lookingglass': render(app); startSweep(88e6, 108e6); return;
@@ -1914,6 +1950,8 @@ function gainSummary(): string {
   const rtl = rtlRadio();
   const who = rtl?.tunerAgc ? 'TUNER AGC' : state.agc ? 'AGC' : 'MANUAL';
   if (rtl) return `${who} · GAIN ${rtlGainDb()} dB${state.biast ? ' · BIAS-T' : ''}`;
+  const pl = plutoRadio();
+  if (pl) return pl.hwAgc ? 'PLUTO AGC' : `${duplexGain ? 'HELD' : who} · GAIN ${pl.gainDb} dB`;
   return `${who} · LNA ${state.lna} VGA ${state.vga}${state.amp ? ' · AMP' : ''}`;
 }
 /** The same in a phone header's width: "AGC 46 dB", "MAN 24/50 +A" (+A: the HackRF's amp is on). */
@@ -1921,6 +1959,8 @@ function gainShort(): string {
   const rtl = rtlRadio();
   const who = rtl?.tunerAgc || state.agc ? 'AGC' : 'MAN';
   if (rtl) return `${who} ${rtlGainDb()} dB`;
+  const pl = plutoRadio();
+  if (pl) return pl.hwAgc ? 'AGC hw' : `${duplexGain ? 'HELD' : who} ${pl.gainDb} dB`;
   return `${who} ${state.lna}/${state.vga}${state.amp ? ' +A' : ''}`;
 }
 const gainChipInner = () => `<span class="gl">${gainSummary()}</span><span class="gs">${gainShort()}</span>`;
@@ -1983,7 +2023,7 @@ const EMPTY: Record<string, [string, string, string[]]> = {
   vdl2: ['vdl2', 'Waiting for VDL2 messages', ['Every VDL2 channel from 136.10 to 136.975 MHz is decoded at once; 136.975 is the common one', 'Aircraft talk to ground stations every few minutes, more near an airport; an antenna that sees the sky hears them 200 miles out']],
   hfdl: ['hfdl', 'Waiting for HFDL messages', ['Every HFDL frequency inside the span is decoded at once, picked for where you are and the time of day', 'Each ground station sends a squitter about every 32 s on every frequency it uses, and aircraft answer from thousands of kilometers away', 'HF wants an antenna outdoors, a long wire or a loop, away from the house wiring']],
   acars: ['acars', 'Waiting for ACARS messages', ['Aircraft send them every few minutes; 131.550 is the busiest US channel', 'Near an airport, or with an antenna that sees the sky, you hear aircraft up to 200 miles out']],
-  wlan: ['wlan', 'Nothing heard yet', ['SWEEP visits Wi-Fi channels 1 to 13 and 2480 MHz, less than half a second each: routers beacon ten times a second', 'Only frames centered on the tuned channel decode, so each network shows up on its own channel', 'Zigbee and Thread nodes talk less often than routers: leave it running']],
+  wlan: ['wlan', 'Nothing heard yet', ['SWEEP visits the 2.4 GHz channels and 2480 MHz, plus the 5 GHz channels on a radio that reaches past 5 GHz, under half a second each; routers beacon ten times a second', 'Only frames centered on the tuned channel decode, so each network shows up on its own channel', 'Zigbee and Thread nodes talk less often than routers, leave it running']],
   btle: ['btle', 'Waiting for BLE advertisements', ['Phones, earbuds and watches advertise several times a second: start on CH 37', 'BLE is low power: hold the radio within a few meters of a device']],
   lora: ['lora', 'No nodes yet', ['Meshtastic nodes beacon about every 15 minutes: leave it running', 'AREA picks where you are; a HackRF hears 10 MHz of its channels at once, and steps down by itself if the radio drops samples']],
   sondes: ['sondes', 'No weather balloons yet', ['Weather services launch around 00:00 and 12:00 UTC; a sonde climbs for about 90 minutes and is heard 200+ miles out', 'Every type is decoded on its own: leave it running and they show up']],
@@ -2163,7 +2203,7 @@ function launchAutoPick(): void {
  * the band the dial is in. A radio that sees most of it in one span (a HackRF) shows it all, zoomed out; a narrow
  * one (an RTL-SDR) stays on the dial as wide as it goes. A span set by hand is left alone.
  */
-function audioViewBand(): void {
+function audioViewBand(look = true): void {
   if (!radio || spanByHand) return;
   const b = LAUNCH_BANDS.find(x => state.freq >= x.lo && state.freq <= x.hi);
   if (!b) return;
@@ -2171,7 +2211,7 @@ function audioViewBand(): void {
   if (widest * 2 < b.hi - b.lo) {
     setRate(widest); scope?.clear(); refreshChannel();
     // the view at the dial first, then across the rest of the band a view at a time
-    if (b.mode === 'WFM') { pick.hops = bandHops(b.lo, b.hi, state.rate); pick.middles = hopMiddles(pick.hops); pick.dialHz = state.freq; pick.bandLo = b.lo; pick.bandHi = b.hi; }
+    if (look && b.mode === 'WFM') { pick.hops = bandHops(b.lo, b.hi, state.rate); pick.middles = hopMiddles(pick.hops); pick.dialHz = state.freq; pick.bandLo = b.lo; pick.bandHi = b.hi; }
     return;
   }
   const cap = RX_RATES[Math.min(maxRateIdx(), RX_RATES.length - 1)];
@@ -2200,8 +2240,9 @@ function render(app: AppId | null): void {
   const header = $('title');
   header.innerHTML = app ? `‹ ${APPS.find(a => a.id === app)!.title.toUpperCase()}` : `MAYHEM<span>MOBILE</span>`;
   $('sub').textContent = app ? APPS.find(a => a.id === app)!.blurb
-    : !radio ? 'HackRF or RTL-SDR · no device'
+    : !radio ? 'HackRF, RTL-SDR or Pluto · no device'
     : radio.kind === 'rtlsdr' ? radio.label
+    : radio.kind === 'pluto' ? `${radio.label}${state.firmware ? ' · ' + state.firmware : ''}`
     : `HackRF · ${state.board || 'HackRF'}${state.firmware ? ' · ' + state.firmware : ''}`;
   scope = null; sweepScope = null;
   // Audio, Looking Glass and Capture have short controls: on a wide screen they sit beside the card, over a
@@ -2246,6 +2287,8 @@ function render(app: AppId | null): void {
     case 'devices': renderR433(view); break;
     case 'analyzer': renderAnalyzer(view); break;
     case 'liveeye': renderLiveEye(view); break;
+    case 'duplex': renderDuplex(view); break;
+    case 'doppler': renderRadar(view); break;
     case 'spectrum': renderSpectrum(view); break;
     case 'lookingglass': case 'search': renderSweep(view, app); break;
     case 'capture': renderCapture(view); break;
@@ -2279,10 +2322,10 @@ function renderLauncher(view: HTMLElement): void {
     <section class="visual launch-visual">${readoutHtml()}<div id="launch-scope" class="launch-scope"></div><div id="launch-line" class="launch-line"></div>
     ${volCardHtml('home', 'home-vol')}
     <div class="launch-radio"><div class="caption">BANDS</div>${hsHtml(`<div class="row wrap bandrow">${bandChipsHtml()}</div>`, 'bandhs')}<div class="launch-gain"></div></div></section>
-    <section class="controls launch-side"><div class="grid launch-grid">${(['Receive', 'Analyze', 'Transmit', 'Tools'] as const).map(c => {
-      const apps = APPS.filter(a => a.cat === c && !MERGED_INTO[a.id]); if (!apps.length) return '';
-      // each group's name over its tiles: a grid two to a row on a phone, one sideways row when wide (as on iPad)
-      return `<div class="lgrp"><div class="gcat" style="--gc:${tint(c)}"><span>${c}</span><small>${apps.length} ${apps.length === 1 ? 'app' : 'apps'}</small></div><div class="lgrp-in">` + apps.map(a => `<button class="tile" data-app="${a.id}" style="--tint:${famColor(a.id)}"><span class="wm">${glyph(a.id, 'currentColor', 84)}</span><div class="tile-top"><span class="badge">${glyph(a.id, 'currentColor', 26)}</span><span class="cat">${a.cat.toUpperCase()}</span></div><div class="tile-title${a.title.length > 12 ? ' long' : ''}">${a.title}</div><div class="tile-blurb" data-blurb="${a.blurb}">${a.blurb}</div></button>`).join('') + '</div></div>';
+    <section class="controls launch-side"><div class="grid launch-grid">${FAMILY_GROUPS.map(({ fam, title: c }) => {
+      const apps = APPS.filter(a => FAMILY[a.id] === fam && !MERGED_INTO[a.id]); if (!apps.length) return '';
+      // each family's name over its tiles, in its color: a grid two to a row on a phone, one sideways row when wide
+      return `<div class="lgrp"><div class="gcat" style="--gc:var(--k-${fam})"><span>${c}</span><small>${apps.length} ${apps.length === 1 ? 'app' : 'apps'}</small></div><div class="lgrp-in">` + apps.map(a => `<button class="tile" data-app="${a.id}" style="--tint:${famColor(a.id)}"><span class="wm">${glyph(a.id, 'currentColor', 84)}</span><div class="tile-top"><span class="badge">${glyph(a.id, 'currentColor', 26)}</span><span class="cat">${a.cat.toUpperCase()}</span></div><div class="tile-title${a.title.length > 12 ? ' long' : ''}">${a.title}</div><div class="tile-blurb" data-blurb="${a.blurb}">${a.blurb}</div></button>`).join('') + '</div></div>';
     }).join('')}</div>
     <div class="foot"><span id="version">${versionText}</span> · <a id="release-link" href="${releaseUrl}">release</a> · <a href="https://github.com/RocketGod-git/mayhem-mobile">source</a> · GPL-3.0 · a port of <a href="https://github.com/portapack-mayhem/mayhem-firmware">PortaPack Mayhem</a><br>made by <a href="https://rocketgod.dev">RocketGod</a> · The Pirates' Plunder · <a href="https://discord.gg/thepirates">discord.gg/thepirates</a></div></section>`;
   scope = attach(tunableScope('launch-scope', 70, 90));
@@ -2331,14 +2374,18 @@ function refreshLauncherLimits(): void {
     if (blocked !== !!q('.note.radioblock')) render(app);
   }
 }
-/** What the bar was last built for: whether the transmit apps were hidden. */
-let barTxHidden = false;
-/** Follow the radio: rebuild the bar when the transmit apps come or go, and leave one of them for Home if it is now hidden. */
+/** What the bar was last built for: whether the transmit apps and the duplex apps were hidden. */
+let barHidden = 'false/false';
+/** Follow the radio: rebuild the bar when the transmit or duplex apps come or go, and leave one of them for Home if
+ *  it is now hidden. */
 function applyRadioApps(): void {
-  const hide = txAppsHidden(radio?.kind);
-  if (hide !== barTxHidden) { barTxHidden = hide; buildBar(); }
+  const hide = `${txAppsHidden(radio?.kind)}/${duplexAppsHidden(radio?.kind)}`;
+  if (hide !== barHidden) { barHidden = hide; buildBar(); }
   // the transmit safety question goes with the app that asked it
   if (hiddenApp(state.app)) { q('#tx-safety')?.remove(); open(null); }
+  // the radar starts as soon as there is a radio that can run it
+  if (state.app === 'doppler') radarUi.resume();
+  if (state.app === 'duplex') duplexUi.resume();
 }
 
 /** Tell the worker how many spectrum bins this scope can show (it sizes the FFT to match). */
@@ -2576,6 +2623,12 @@ const HAM_RATE = 1_920_000, HAM_GUARD = 120_000, HAM_LO_OFFSET = 250_000;
 /** Span ladders for zooming out past 1×: HAM rates keep the 48 k audio chain exact, receiver rates are round. 20 Msps is all a HackRF can see. */
 const HAM_RATES = [1_920_000, 3_840_000, 7_680_000, 15_360_000, 19_200_000];
 const RX_RATES = [1_920_000, 3_840_000, 7_680_000, 15_360_000, 19_200_000];
+/** Spans past the ladder, for a radio whose chip samples that wide (a Pluto's AD936x). Above the radio's clean rate
+ *  they stream as bursts: whole contiguous slices, as many as the link and the page keep up with (see pluto.ts). */
+const WIDE_RATES = [30_720_000, 56_000_000];
+/** Audio's span ladder: a phone stops at 3.84 Msps; a desktop climbs to 19.2, and further on a radio that samples wider. */
+const spanLadder = (): number[] => maxRateIdx() === 1 ? RX_RATES.slice(0, 2)
+  : [...RX_RATES, ...WIDE_RATES.filter(r => !!radio && canSample(radio.limits, r))];
 let hamRateIdx = 0;
 /** Phones stop at 3.84 Msps (the JS front end and the USB link would not keep up); desktops may go all the way. */
 const maxRateIdx = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 1 : HAM_RATES.length - 1;
@@ -2592,12 +2645,13 @@ function spanStep(dir: -1 | 1, dry = false): boolean {
   }
   if (state.app === 'audio') {
     // the rung at or above the span now (an RTL-SDR's 2.4 Msps sits between two)
-    const at = RX_RATES.findIndex(r => r >= state.rate), cur = at < 0 ? RX_RATES.length - 1 : at;
-    const i = Math.min(maxRateIdx(), Math.max(0, cur - dir));
-    if (i === cur && RX_RATES[i] === state.rate) return false;
+    const L = spanLadder();
+    const at = L.findIndex(r => r >= state.rate), cur = at < 0 ? L.length - 1 : at;
+    const i = Math.min(L.length - 1, Math.max(0, cur - dir));
+    if (i === cur && L[i] === state.rate) return false;
     if (dry) return true;
     spanByHand = true;
-    setRate(RX_RATES[i]); scope?.clear(); refreshChannel();
+    setRate(L[i]); scope?.clear(); refreshChannel();
     return true;
   }
   return false;
@@ -3850,6 +3904,56 @@ const liveEyeUi = new LiveEyeUi({
   post: (msg) => ensureWorker().postMessage(msg),
   showing: () => state.app === 'liveeye',
 });
+/** Duplex: its screen lives in duplex-ui.ts; this is the radio and the transmitter around it. */
+let duplexTap: ((b: Int8Array) => void) | null = null;
+let duplexGap: (() => void) | null = null;
+/** The history waterfall's palette, made again only when the palette or the skin changes. */
+let duplexLut: Uint8ClampedArray | null = null, duplexLutKey = '';
+/** A Duplex or Radar tone is on: it never outlives its screen (see open()). */
+let duplexTone = false;
+let duplexGain: { db: number; hwAgc: boolean } | null = null;
+const duplexHost: DuplexHost = {
+  radio: () => (radio?.kind === 'pluto' && radio.limits.fullDuplex ? radio as PlutoSdr : null),
+  toneOn: (hz, vga) => {
+    if (tx.needsPrompt) { showTxSafetyPrompt(); return false; }
+    const on = tx.tone(hz, TONE_OFFSET, SWEEP_RATE, vga);
+    if (on) duplexTone = true;
+    return on;
+  },
+  toneOff: () => { duplexTone = false; tx.stop(); },
+  txBusy: () => tx.active,
+  needsPrompt: () => tx.needsPrompt,
+  tap: (f, gap) => { duplexTap = f; duplexGap = f ? gap ?? null : null; },
+  holdGain: (db) => {
+    const pl = radio?.kind === 'pluto' ? radio as PlutoSdr : null;
+    if (!pl) return;
+    if (db !== null) { duplexGain ??= { db: pl.targetGainDb, hwAgc: pl.hwAgc }; pl.hwAgc = false; pl.targetGainDb = db; }
+    else if (duplexGain) { pl.targetGainDb = duplexGain.db; pl.hwAgc = duplexGain.hwAgc; duplexGain = null; }
+    refreshGainUi(); refreshAgcChip();
+  },
+  log,
+  showing: () => state.app === 'duplex' || state.app === 'doppler',
+  stepped: () => { if (state.app === 'duplex') setFreqDisplay(duplexUi.stepHz || state.freq); },
+  palette: () => { const s = currentSkin(); const k = `${wfPalette}|${s.paper}|${s.accent}|${s.accent2}`; if (k !== duplexLutKey) { duplexLutKey = k; duplexLut = wfLut(wfPalette, s.paper, s.accent, s.accent2); } return duplexLut!; },
+};
+const duplexUi = new DuplexUi(duplexHost, 'duplex');
+/** Radar: the Doppler radar, the same screen on its own (duplex-ui.ts, app 'radar'). */
+const radarUi = new DuplexUi(duplexHost, 'radar');
+function renderRadar(view: HTMLElement): void {
+  view.innerHTML = `
+    <section class="${visCls('doppler')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
+    <section class="controls dx-controls">${radarUi.html()}</section>`;
+  scope = attach(tunableScope('scope', 80, 70));
+  radarUi.mount(view);
+}
+function renderDuplex(view: HTMLElement): void {
+  view.innerHTML = `
+    <section class="${visCls('duplex')}">${readoutHtml()}<div class="panel short dx-wfp"><canvas id="dx-cv"></canvas></div></section>
+    <section class="controls dx-controls">${duplexUi.html()}</section>`;
+  // no receiver waterfall here: the radio hops to every step of the sweep, so the sweep's plot takes its place
+  scope = null;
+  duplexUi.mount(view);
+}
 function renderLiveEye(view: HTMLElement): void {
   view.innerHTML = `
     <section class="${visCls('liveeye')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
@@ -4483,19 +4587,26 @@ function refreshBle(force = false): void {
   else if (all.length) setLamp(`${all.length} DEVICE${all.length === 1 ? '' : 'S'}`, 'ok');
 }
 
-// ---- Wi-Fi: every network, client and 802.15.4 network heard at 2.4 GHz, receive only ------------------------------
-type WlanView = 'nets' | 'clients' | 'zb' | 'log';
-const wlanUi = { snap: null as (WlanSnap & { centerHz: number }) | null, view: 'nets' as WlanView, sel: '', sort: 'new' as WlSort, filter: { nets: 'all', clients: 'all', zb: 'all' } as Record<WlList, string>, sweep: true, stop: 0, timer: 0, sweepTimer: 0, drawn: 0, pending: 0 };
+// ---- Wi-Fi: every network, client and 802.15.4 network heard at 2.4 and 5 GHz, receive only ------------------------
+type WlanView = 'all' | 'nets' | 'clients' | 'zb' | 'log';
+const wlanUi = { snap: null as (WlanSnap & { centerHz: number }) | null, view: 'all' as WlanView, sel: '', sort: 'new' as WlSort, filter: { all: 'all', nets: 'all', clients: 'all', zb: 'all' } as Record<WlList, string>, sweep: true, stop: 0, timer: 0, sweepTimer: 0, drawn: 0, pending: 0, stops: WLAN_STOPS as { label: string; hz: number }[] };
 const WLAN_RATE = 20e6;
+/** The channels this sweep offers: whatever the connected radio can tune to (2.4 GHz on any, plus 5 GHz on a
+ *  radio that reaches past 5 GHz, such as a HackRF or a Pluto). Recomputed on open and on each render. */
+function wlanStops(): void {
+  wlanUi.stops = wlanStopsFor(radio?.limits.maxHz ?? Infinity);
+  if (wlanUi.stop >= wlanUi.stops.length) wlanUi.stop = 0;
+}
 function wlanOpen(): void {
   void loadOui().then(() => refreshWlan(true));
   void loadDevId().then(() => refreshWlan(true));
-  configure('NONE', WLAN_STOPS[wlanUi.stop].hz, WLAN_RATE, 32, 32, false, 'wlan');
+  wlanStops();
+  configure('NONE', wlanUi.stops[wlanUi.stop].hz, WLAN_RATE, 32, 32, false, 'wlan');
   wlanSetSweep(wlanUi.sweep);
 }
 /** 802.15.4 is read only while the ZIGBEE tab is open: it costs about a third of a core on its own. */
 const wlanParts = () => worker?.postMessage({ type: 'wlan', cmd: 'parts', wifi: true, zb: wlanUi.view === 'zb' });
-function wlanGo(i: number): void { wlanUi.stop = (i + WLAN_STOPS.length) % WLAN_STOPS.length; tune(WLAN_STOPS[wlanUi.stop].hz); refreshWlanChips(); }
+function wlanGo(i: number): void { wlanUi.stop = (i + wlanUi.stops.length) % wlanUi.stops.length; tune(wlanUi.stops[wlanUi.stop].hz); refreshWlanChips(); }
 function wlanSetSweep(on: boolean): void {
   wlanUi.sweep = on;
   clearInterval(wlanUi.sweepTimer);
@@ -4508,20 +4619,29 @@ function refreshWlanChips(): void {
     b.classList.toggle('on', sweep ? wlanUi.sweep : here && !wlanUi.sweep);
     b.classList.toggle('here', here && wlanUi.sweep);
   });
+  // the channel row scrolls sideways: keep the channel it is on in view, so a sweep can be followed by eye
+  const cur = q<HTMLElement>(`[data-wlch="${wlanUi.stop}"]`), sc = cur?.closest<HTMLElement>('.hs-in');
+  if (cur && sc) {
+    const r = cur.getBoundingClientRect(), v = sc.getBoundingClientRect(), pad = 28;
+    const d = r.left < v.left + pad ? r.left - v.left - pad : r.right > v.right - pad ? r.right - v.right + pad : 0;
+    if (d) sc.scrollBy({ left: d, behavior: 'smooth' });
+  }
 }
 function renderWlan(view: HTMLElement): void {
+  wlanStops();
   const why = radio ? blockedBecause(APP_NEEDS.wlan, radio.limits) : '';
+  const has5 = wlanUi.stops.some(s => s.hz > 3e9);
   view.innerHTML = `
     <section class="${visCls('wlan')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
     <section class="controls">${why ? `<div class="note warn radioblock">${esc(radio!.label)} cannot receive this: ${esc(why)}. Nothing will decode here. A HackRF covers 1 MHz to 6 GHz at 20 Msps.</div>` : ''}
-      <div class="row wl-chs">${WLAN_STOPS.map((st, i) => `<button class="chip" data-wlch="${i}" title="${(st.hz / 1e6).toFixed(0)} MHz">${st.label}</button>`).join('')}<button class="chip" data-wlch="sweep" title="step through every stop, ${WLAN_DWELL_MS / 1000} s on each">SWEEP</button></div>
-      <div class="ctlrow">${segHtml((['nets', 'clients', 'zb', 'log'] as WlanView[]).map(v => `<button data-wlview="${v}">${v}</button>`))}${pauseClearHtml('wlan')}</div>
+      <div class="wl-chrow">${hsHtml(`<div class="row wl-chs">${wlanUi.stops.map((st, i) => `<button class="chip${st.hz > 3e9 ? ' g5' : ''}" data-wlch="${i}" title="${(st.hz / 1e6).toFixed(0)} MHz">${st.label}</button>`).join('')}</div>`)}<button class="chip wl-sweep" data-wlch="sweep" title="step through every channel, ${WLAN_DWELL_MS / 1000} s on each">SWEEP</button></div>
+      <div class="ctlrow">${hsHtml(segHtml((['all', 'nets', 'clients', 'zb', 'log'] as WlanView[]).map(v => `<button data-wlview="${v}">${v}</button>`)), 'wl-tabhs')}${pauseClearHtml('wlan')}</div>
       <div id="dev-banner" class="acbanner" hidden></div>
-      <div id="wl-sort" class="row wl-sort"></div>
+      ${hsHtml('<div id="wl-sort" class="row wl-sort"></div>', 'wl-sorths')}
       <div id="wl-stage" class="mt-stage"><div id="wl-cards" class="mt-cards"></div><div id="wl-detail" class="mt-detail" hidden></div></div>
       <div id="wl-log" class="wl-log" hidden></div>
       <div id="wl-stats" class="health"></div>
-      <div class="note about">Wi-Fi at 2.4 GHz and 802.15.4 (Zigbee, Thread, Matter) from one HackRF at 20 Msps, receive only. A channel is 20 MHz wide, so only the frames centered on the tuned channel decode: SWEEP steps through channels 1 to 13 and a stop at 2480 MHz for 802.15.4 channels 25 and 26; tap a channel to stay on it. Read here: 802.11b (1 and 2 Mbps) and 802.11g (6 to 54 Mbps) frames, which carry every beacon and probe; 802.11n frames are counted. Every 802.15.4 channel inside the 20 MHz is read at once, while the ZIGBEE tab is open. Networks show their name, maker, channel, security, standard, rates, country, vendor elements, and the WPS manufacturer, model and serial when the router sends them. Clients show the networks they probe for; a randomized MAC is marked, and one phone can show up under several. Encrypted payloads are counted and named, never read. Notable devices (surveillance and ALPR cameras, body cams, drones, attack tools, emergency services routers and more) are flagged by their registered MAC block or their network name, and ride at the top in their category's color.</div>
+      <div class="note about">Wi-Fi at 2.4 GHz${has5 ? ' and 5 GHz' : ''} and 802.15.4 (Zigbee, Thread, Matter) from a HackRF or Pluto at 20 Msps, receive only. A channel is 20 MHz wide, so only the frames centered on the tuned channel decode. SWEEP steps through 2.4 GHz channels 1 to 13 and a stop at 2480 MHz for 802.15.4 channels 25 and 26${has5 ? ', then the 5 GHz UNII channels 36 to 165' : ' (a radio that reaches past 5 GHz, such as a HackRF or a Pluto, adds the 5 GHz channels)'}; tap a channel to stay on it. Read here, 802.11a and 802.11g OFDM frames (6 to 54 Mbps) and 802.11b DSSS frames (1 and 2 Mbps), which carry every beacon and probe; 802.11n frames are counted. Every 802.15.4 channel inside the 20 MHz is read at once, while the ZIGBEE tab is open. Networks show their name, maker, channel, security, standard, rates, country, vendor elements, and the WPS manufacturer, model and serial when the router sends them. Clients show the networks they probe for; a randomized MAC is marked, and one phone can show up under several. Encrypted payloads are counted and named, never read. Notable devices (surveillance and ALPR cameras, body cams, drones, attack tools, emergency services routers and more) are flagged by their registered MAC block or their network name, and ride at the top in their category's color.</div>
     </section>`;
   scope = attach(new Scope($('scope'), 0, { rows: 80, spectrumHeight: 70 }));
   qa<HTMLButtonElement>('[data-wlch]', view).forEach(b => b.onclick = () => { if (b.dataset.wlch === 'sweep') { wlanSetSweep(!wlanUi.sweep); return; } wlanSetSweep(false); wlanGo(Number(b.dataset.wlch)); });
@@ -4531,7 +4651,8 @@ function renderWlan(view: HTMLElement): void {
     const c = (e.target as HTMLElement).closest<HTMLElement>('[data-wl]');
     if (!c) return;
     const k = c.dataset.wl!;
-    if (k.startsWith('cli:') && wlanUi.view !== 'clients') wlanUi.view = 'clients';
+    // a client tapped in NETWORKS opens on its own tab; in ALL it opens where it is
+    if (k.startsWith('cli:') && wlanUi.view !== 'clients' && wlanUi.view !== 'all') wlanUi.view = 'clients';
     wlanUi.sel = wlanUi.sel === k ? '' : k;
     refreshWlan(true);
   };
@@ -4553,14 +4674,16 @@ function refreshWlan(force = false): void {
   if (!force && now - wlanUi.drawn < 400) { clearTimeout(wlanUi.pending); wlanUi.pending = window.setTimeout(() => refreshWlan(true), 450); return; }
   wlanUi.drawn = now;
   const s = wlanUi.snap;
-  const n: Record<WlanView, number> = { nets: s?.nets.length ?? 0, clients: s?.clients.length ?? 0, zb: s?.pans.length ?? 0, log: s?.log.length ?? 0 };
-  const label: Record<WlanView, string> = { nets: 'NETWORKS', clients: 'CLIENTS', zb: 'ZIGBEE', log: 'LOG' };
+  const n: Record<WlanView, number> = { all: (s?.nets.length ?? 0) + (s?.clients.length ?? 0) + (s?.pans.length ?? 0), nets: s?.nets.length ?? 0, clients: s?.clients.length ?? 0, zb: s?.pans.length ?? 0, log: s?.log.length ?? 0 };
+  const label: Record<WlanView, string> = { all: 'ALL', nets: 'NETWORKS', clients: 'CLIENTS', zb: 'ZIGBEE', log: 'LOG' };
   qa<HTMLButtonElement>('[data-wlview]').forEach(b => { const v = b.dataset.wlview as WlanView; b.classList.toggle('on', v === wlanUi.view); b.textContent = `${label[v]} ${n[v]}`; });
+  // the counts change the tabs' widths: let the row's edge glow catch up
+  q('.wl-tabhs .hs-in')?.dispatchEvent(new Event('scroll'));
   const stage = q('#wl-stage'), cards = q('#wl-cards'), det = q('#wl-detail'), logEl = q('#wl-log'), stats = q('#wl-stats');
   if (!stage || !cards || !det || !logEl || !stats) return;
   stage.hidden = wlanUi.view === 'log'; logEl.hidden = wlanUi.view !== 'log';
-  const sortEl = q('#wl-sort');
-  if (sortEl) sortEl.hidden = wlanUi.view === 'log';
+  const sortEl = q('#wl-sort'), sortHs = sortEl?.closest<HTMLElement>('.hs');
+  if (sortHs) sortHs.hidden = wlanUi.view === 'log';
   if (s) {
     const st = s.stats;
     const zbWhere = st.zbWorker > 0 ? ' on its own core' : st.zbWorker < 0 ? ' inline (its worker did not start)' : '';
@@ -4578,12 +4701,19 @@ function refreshWlan(force = false): void {
     const top = cards.scrollTop;
     const v = wlanUi.view, f = wlanUi.filter[v];
     let html = '', counts: Record<string, number> = {};
-    if (s && v === 'nets') { const a = wlArrange(v, s.nets, wlanUi.sort, f, now); counts = a.counts; html = a.shown.map(x => netCard(x, now, wlanUi.sel === `net:${x.bssid}`)).join(''); }
+    if (s && v === 'all') {
+      const items: WlAny[] = [...s.nets.map(n => ({ k: 'net' as const, n })), ...s.clients.map(c => ({ k: 'cli' as const, c })), ...s.pans.map(p => ({ k: 'pan' as const, p }))];
+      const a = wlArrange('all', items, wlanUi.sort, f, now); counts = a.counts;
+      html = a.shown.map(x => x.k === 'net' ? netCard(x.n, now, wlanUi.sel === `net:${x.n.bssid}`) : x.k === 'cli' ? clientCard(x.c, s, now, wlanUi.sel === `cli:${x.c.mac}`) : panCard(x.p, now, wlanUi.sel === `pan:${x.p.key}`)).join('');
+    }
+    else if (s && v === 'nets') { const a = wlArrange(v, s.nets, wlanUi.sort, f, now); counts = a.counts; html = a.shown.map(x => netCard(x, now, wlanUi.sel === `net:${x.bssid}`)).join(''); }
     else if (s && v === 'clients') { const a = wlArrange(v, s.clients, wlanUi.sort, f, now); counts = a.counts; html = a.shown.map(x => clientCard(x, s, now, wlanUi.sel === `cli:${x.mac}`)).join(''); }
     else if (s) { const a = wlArrange(v, s.pans, wlanUi.sort, f, now); counts = a.counts; html = a.shown.map(x => panCard(x, now, wlanUi.sel === `pan:${x.key}`)).join(''); }
     if (sortEl) sortEl.innerHTML = WL_SORTS.map(([k, l]) => `<button class="chip${wlanUi.sort === k ? ' on' : ''}" data-wlsort="${k}">${l}</button>`).join('')
       + '<span class="wl-sep"></span>'
       + WL_FILTERS[v].map(([k, l]) => `<button class="chip${f === k ? ' on' : ''}" data-wlfilter="${k}">${l} ${counts[k] ?? 0}</button>`).join('');
+    // new chips can change how far the row scrolls: let its edge glow catch up
+    sortEl?.parentElement?.dispatchEvent(new Event('scroll'));
     cards.innerHTML = html || (s && (s.nets.length || s.clients.length || s.pans.length) && f !== 'all' ? '<div class="note">Nothing here under this filter.</div>' : emptyState('wlan'));
     cards.scrollTop = top;
   }
@@ -11877,6 +12007,10 @@ function renderTroll(view: HTMLElement): void {
         <div class="row tight"><input id="tr-wx-temp" class="txin" value="45" inputmode="decimal"><span class="unit">°C</span><input id="tr-wx-hum" class="txin" value="50" inputmode="numeric"><span class="unit">%RH</span><button class="chip primary" id="tr-wx">SEND</button></div>
       </div>
 
+      <!-- BLE SPAM card hidden for now, phone/HackRF BLE can't pop iPhones reliably; code kept in tx-ble.ts -->
+
+      <div class="trolldivide"></div>
+
       <div class="trollcard cart">
         <div class="trollhead"><span class="ico">🛒</span><b>SHOPPING CART</b><small>real wheel sounds · phone speaker · no radio</small></div>
         <div class="cartbrands">
@@ -11926,6 +12060,9 @@ function renderTroll(view: HTMLElement): void {
   $('tr-wx').onclick = () => { tune(433_920_000); const t = parseFloat(($('tr-wx-temp') as HTMLInputElement).value); const h = ($('tr-wx-hum') as HTMLInputElement).value.trim(); tx.weatherSpoof(isNaN(t) ? 20 : t, h === '' ? undefined : parseInt(h, 10), 433_920_000); };
   qa<HTMLButtonElement>('[data-tune]', view).forEach(b => b.onclick = () => tx.jingle(b.dataset.tune!, state.freq));
   $('tr-morsesend').onclick = () => tx.morse(($('tr-morse') as HTMLInputElement).value, 20, state.freq, true);
+
+  // ---- BLE spam handlers hidden for now (card removed above); tx.bleSpam kept in tx.ts / tx-ble.ts ----
+
   $('tr-gk-lock').onclick = () => cartSound('gatekeeper', 'lock');
   $('tr-gk-unlock').onclick = () => cartSound('gatekeeper', 'unlock');
   $('tr-rc-lock').onclick = () => cartSound('rocateq', 'lock');
@@ -11950,6 +12087,16 @@ function applyBiasTee(on: boolean): void {
   else if (radio?.kind === 'hackrf') (radio as HackRf).biasT = on;
   refreshGainUi(); syncRadioPanel();
 }
+/** Once, the first time a Pluto is taken past its clean span: what the wide view is and why the audio breaks up. */
+function showPlutoBurstNote(): void {
+  try { if (localStorage.getItem('mm.pluto.burstNote')) return; localStorage.setItem('mm.pluto.burstNote', '1'); } catch { /* private window: show it */ }
+  if (q('#pluto-burst')) return;
+  const el = document.createElement('div');
+  el.id = 'pluto-burst'; el.className = 'modal';
+  el.innerHTML = `<div class="modal-card"><h3>Wide view on the Pluto</h3><p>The Pluto's USB 2.0 link carries about 6 MHz of samples at a time. Past that, the view shows short full-width snapshots, many a second, so you see the whole span at once.</p><p>Audio needs every sample, so it breaks up here. Step back to 6 MHz to listen.</p><div class="modal-actions"><button id="pluto-burst-ok" class="chip primary">GOT IT</button></div></div>`;
+  document.body.appendChild(el);
+  $('pluto-burst-ok').onclick = () => el.remove();
+}
 function showBiasWarn(): void {
   if (q('#bias-warn')) return;
   const el = document.createElement('div');
@@ -11964,10 +12111,12 @@ function showTxSafetyPrompt(): void {
   if (q('#tx-safety')) return;
   const el = document.createElement('div');
   el.id = 'tx-safety'; el.className = 'modal';
-  el.innerHTML = `<div class="modal-card"><h3>Before you transmit</h3><p>Do you have an antenna, dummy load or matched load on the ANT port?</p><ul><li>Transmitting into an open port can damage the HackRF.</li><li>Most bands need a license — know the rules where you are.</li><li>Turn TX GAIN low first; the amp adds +14 dB.</li></ul><div class="modal-actions"><button id="tx-cancel" class="chip">CANCEL</button><button id="tx-ack" class="chip primary">I HAVE ONE — CONTINUE</button></div></div>`;
+  el.innerHTML = `<div class="modal-card"><h3>Before you transmit</h3>${radio?.kind === 'pluto'
+    ? '<p>Do you have an antenna, dummy load or matched load on the TX port?</p><ul><li>The PlutoSDR TX port puts out up to about +7 dBm.</li><li>Most bands need a license, know the rules where you are.</li><li>Start at a low TX power.</li></ul>'
+    : '<p>Do you have an antenna, dummy load or matched load on the ANT port?</p><ul><li>Transmitting into an open port can damage the HackRF.</li><li>Most bands need a license, know the rules where you are.</li><li>Turn TX GAIN low first, the amp adds +14 dB.</li></ul>'}<div class="modal-actions"><button id="tx-cancel" class="chip">CANCEL</button><button id="tx-ack" class="chip primary">I HAVE ONE, CONTINUE</button></div></div>`;
   document.body.appendChild(el);
   const close = () => el.remove();
-  $('tx-ack').onclick = () => { tx.acknowledgeSafety(); close(); };
+  $('tx-ack').onclick = () => { tx.acknowledgeSafety(); close(); radarUi.resume(); duplexUi.resume(); };
   $('tx-cancel').onclick = () => { close(); open(null); };
 }
 
@@ -12283,7 +12432,7 @@ function howHtml(over: AppId | null): string {
 
 function renderSettings(view: HTMLElement): void {
   const over = settingsOver;
-  const radioLine = radio ? (radio.kind === 'rtlsdr' ? radio.label : `HackRF · ${state.board || 'HackRF'}${state.firmware ? ' · fw ' + state.firmware : ''}`) : 'No radio attached';
+  const radioLine = radio ? (radio.kind === 'rtlsdr' ? radio.label : radio.kind === 'pluto' ? `${radio.label}${state.firmware ? ' · fw ' + state.firmware : ''}` : `HackRF · ${state.board || 'HackRF'}${state.firmware ? ' · fw ' + state.firmware : ''}`) : 'No radio attached';
   const appRows = thisAppRows(over);
   const jumps: [string, string][] = [...(appRows ? [['app', over ? appName(over) : 'APP'] as [string, string]] : []), ['radio', 'RADIO'], ['bar', 'BAR'], ['look', 'LOOK'], ['station', 'STATION'], ['tx', 'TRANSMIT'], ['how', 'HOW IT WORKS'], ['log', 'LOG'], ['about', 'ABOUT']];
   view.innerHTML = `
@@ -12313,7 +12462,7 @@ function renderSettings(view: HTMLElement): void {
       ${srow('Transmit', 'The transmit apps. Most bands need a license: use a dummy load or an antenna rated for the frequency.', swHtml('tx-toggle', tx.enabled), 'tx enable')}
     </section>
     <section class="sset" id="sec-how"><div class="sset-h">HOW IT WORKS</div>${howHtml(over)}</section>
-    <section class="sset" id="sec-fw" data-keys="firmware update mayhem stable nightly netrf flash backup restore dfu recovery brick"><div class="sset-h">FIRMWARE</div>${srow('Firmware', 'Update Mayhem, install NetRF, back up and restore the flash, or recover a HackRF that will not start', '<button id="set-fw" class="tog">OPEN</button>')}</section>
+    <section class="sset" id="sec-fw" data-keys="firmware update mayhem stable nightly netrf iphone flash backup restore dfu recovery brick"><div class="sset-h">FIRMWARE</div>${srow('Firmware', 'Update Mayhem, add iPhone support, back up and restore the flash, or recover a HackRF that will not start', '<button id="set-fw" class="tog">OPEN</button>')}</section>
     <section class="sset" id="sec-log"><div class="sset-h">LOG</div>${srow('Log', 'Everything the radio and the decoders reported, to read, save or share', '<button id="set-log" class="tog">OPEN</button>')}</section>
     <section class="sset" id="sec-about"><div class="sset-h">ABOUT</div>
     <div class="panel about">
@@ -12520,7 +12669,7 @@ function wireCommon(view: HTMLElement): void {
 }
 
 function refreshReadout(): void {
-  setFreqDisplay(state.app === 'fleet' ? fleetShownHz() : state.freq);
+  setFreqDisplay(state.app === 'fleet' ? fleetShownHz() : state.app === 'duplex' && duplexUi.stepHz ? duplexUi.stepHz : state.freq);
   if (state.app === 'audio') { setFace(state.mode, audioTitle()); drawNfmId(); }
   scope?.setLabels(centredLabels(spanCenter(), state.rate));
   refreshSpanBar();
@@ -12530,7 +12679,7 @@ function refreshReadout(): void {
   highlightBands();
   refreshFav();
   const h = q('#health'); if (h && lastHealth) h.textContent = lastHealth;
-  const ll = q('#launch-line'); if (ll) ll.textContent = lastHealth ? `${(state.freq / 1e6).toFixed(3)} MHz${state.mode === 'NONE' ? '' : ` ${state.mode}`} · ${lastHealth}` : 'no IQ yet, connect a HackRF or an RTL-SDR';
+  const ll = q('#launch-line'); if (ll) ll.textContent = lastHealth ? `${(state.freq / 1e6).toFixed(3)} MHz${state.mode === 'NONE' ? '' : ` ${state.mode}`} · ${lastHealth}` : 'no IQ yet, connect a HackRF, an RTL-SDR or a PlutoSDR';
   if (!meterOwned()) setMeter(state.connected ? lastLevel / 40 : 0, state.connected ? `SIGNAL +${Math.max(0, Math.round(lastLevel))} dB` : 'SIGNAL —');
 }
 /** Apps that drive the card's meter themselves (Audio's channel over the noise, HAM's S-meter, sweeps' progress). */
@@ -13548,8 +13697,8 @@ async function connect(dev?: USBDevice): Promise<void> {
   try {
     // A device this origin was already granted skips the chooser (and works without a click gesture).
     const d = dev ?? await preferredRadio()
-      ?? await navigator.usb.requestDevice({ filters: [...HACKRF_FILTERS, MAYHEM_SERIAL_FILTER, ...(RTLSDR_READY ? RTLSDR_FILTERS : [])] });
-    lastTried = d; if (isHackRf(d) || isRtlSdr(d)) radioSetPref(d);
+      ?? await navigator.usb.requestDevice({ filters: radioFilters() });
+    lastTried = d; if (isHackRf(d) || isRtlSdr(d) || isPluto(d)) radioSetPref(d);
     if (isMayhemSerial(d)) {
       log('That is a PortaPack in Mayhem serial mode.');
       setStatus('PortaPack in Mayhem mode, switching…', false);
@@ -13559,9 +13708,9 @@ async function connect(dev?: USBDevice): Promise<void> {
     await ensureAudio();
     const w = ensureWorker();
     const events = {
-      onIq: (buf: Int8Array) => w.postMessage({ type: 'iq', buf: buf.buffer }, [buf.buffer]),
+      onIq: (buf: Int8Array) => { duplexTap?.(buf); w.postMessage({ type: 'iq', buf: buf.buffer }, [buf.buffer]); },
       // after the buffers around it, so the worker can place it
-      onGap: (g: Gap) => w.postMessage({ type: 'gap', ...g }),
+      onGap: (g: Gap) => { duplexGap?.(); w.postMessage({ type: 'gap', ...g }); },
       onLog: log,
     };
     if (isRtlSdr(d)) {
@@ -13573,6 +13722,7 @@ async function connect(dev?: USBDevice): Promise<void> {
       }
       await connectRtl(d, events); return;
     }
+    if (isPluto(d)) { await connectPluto(d, events); return; }
     const r = new HackRf(d, {
       ...events,
       onStatus: s => {
@@ -13652,6 +13802,40 @@ async function connectRtl(d: USBDevice, events: { onIq: (b: Int8Array) => void; 
   await r.run();
 }
 
+/**
+ * Bring up a Pluto.
+ *
+ * Its envelope (tuning range, sample rates, gain range) is only known once bring-up has asked the chip, so the
+ * launcher is redrawn when the first status line arrives with the board named; every rate an app asks for is
+ * accepted as it is, because the driver decimates below what the chip samples at.
+ */
+async function connectPluto(d: USBDevice, events: { onIq: (b: Int8Array) => void; onGap: (g: Gap) => void; onLog: (l: string) => void }): Promise<void> {
+  const btn = $<HTMLButtonElement>('connect');
+  const r = new PlutoSdr(d, {
+    ...events,
+    onStatus: s => {
+      ackTune(s);
+      const newBoard = state.board !== r.label;
+      state.board = r.label; state.firmware = r.firmware; setStatus(s, true);
+      if (!state.app) $('sub').textContent = `${r.label}${r.firmware ? ' · ' + r.firmware : ''}`;
+      if (newBoard) { refreshLauncherLimits(); applyLauncherView(); syncRadioPanel(); if (state.app === 'lora') loraRecall(); }
+    },
+  });
+  r.targetFreqHz = spanCenter();
+  r.targetRateHz = nearestRate(r.limits, state.rate);
+  r.setGain(state.lna, state.vga, state.amp);
+  r.ppm = savedPpm(d, false);
+  state.biast = false;
+  radio = r; radioDev = d;
+  refreshLauncherLimits();
+  applyLauncherView();
+  await r.open();
+  radioOpened = d;
+  btn.textContent = 'DISCONNECT'; syncRadioPanel();
+  hideHint();
+  await r.run();
+}
+
 /** The radio the last CONNECT went for, so a failure names the right one. */
 let lastTried: USBDevice | undefined;
 /** Platform-specific help when WebUSB can't see or claim the HackRF. */
@@ -13670,16 +13854,17 @@ function showHint(err: Error): void {
   const busy = /claim|access denied|busy|in use|failed to open/i.test(err.message) || err.name === 'NetworkError' || err.name === 'SecurityError';
   let text = '';
   if (notListed) {
-    text = 'The chooser showed no HackRF or RTL-SDR. Check the USB cable carries data, then: ';
-    if (os === 'windows') text += 'on Windows the radio must be bound to the WinUSB driver — run Zadig, pick "HackRF One" (or for an RTL-SDR the "Bulk-In, Interface (Interface 0)" entry), choose WinUSB, Replace Driver (a libusbK or libusb-win32 binding hides it from the browser).';
+    text = 'The chooser showed no HackRF, RTL-SDR or Pluto. Check the USB cable carries data, then: ';
+    if (os === 'windows') text += 'on Windows the radio must be bound to the WinUSB driver. Run Zadig, Options, List All Devices, pick "HackRF One" (for an RTL-SDR the "Bulk-In, Interface (Interface 0)" entry, for a Pluto its "IIO (Interface 5)" entry, leaving its other interfaces alone), choose WinUSB, Replace Driver (a libusbK or libusb-win32 binding hides it from the browser).';
     else if (os === 'linux') text += 'on Linux add the udev rule the hackrf package ships (53-hackrf.rules) or run the browser as a user in the plugdev group, then replug.';
     else if (os === 'mac') text += 'on macOS nothing needs installing — try another cable or port, and make sure a PortaPack is in HackRF mode, not Mayhem serial mode.';
     else if (os === 'android') text += 'on Android use a data-capable OTG cable or a powered OTG hub; a PortaPack must be in HackRF mode.';
     else text += 'make sure a PortaPack is in HackRF mode.';
   } else if (busy) {
-    const name = lastTried && isRtlSdr(lastTried) ? 'RTL-SDR' : 'HackRF';
+    const name = lastTried && isRtlSdr(lastTried) ? 'RTL-SDR' : lastTried && isPluto(lastTried) ? 'Pluto' : 'HackRF';
+    const tool = name === 'HackRF' ? 'hackrf_transfer' : name === 'Pluto' ? 'iio_readdev, IIO Oscilloscope' : 'rtl_tcp';
     if (os === 'android') text = `Could not open the ${name}: another app has it. When Android asks "Choose an app for the USB device", tap Cancel, or close the app that took it (Mayhem, Wardrive Go, an RTL-SDR driver). Then unplug the radio, plug it back in and tap CONNECT.`;
-    else text = `Could not claim the ${name} (${err.message}). Another program probably has it open — close SDR++, SDRangel, GQRX, ${name === 'HackRF' ? 'hackrf_transfer' : 'rtl_tcp'} or a second browser tab, then reconnect.`;
+    else text = `Could not claim the ${name} (${err.message}). Another program probably has it open. Close SDR++, SDRangel, GQRX, ${tool} or a second browser tab, then reconnect.`;
     if (os === 'windows') text += ' On Windows also confirm the WinUSB driver binding (Zadig).';
   } else return;
   box.textContent = text;
@@ -13880,10 +14065,10 @@ let versionText = 'dev build', releaseUrl = 'https://github.com/RocketGod-git/ma
 
 // ---- the phone shell: the Android app's bars ---------------------------------------------------------------------
 /** Every app the bar can hold, in the native apps' default order: by what they do (receive, analyze, transmit, tools). */
-const BAR_DEFAULT: AppId[] = (['Receive', 'Analyze', 'Transmit', 'Tools'] as const).flatMap(c => APPS.filter(a => a.cat === c && a.id !== 'settings' && a.id !== 'firmware' && !MERGED_INTO[a.id]).map(a => a.id));
+const BAR_DEFAULT: AppId[] = FAMILY_GROUPS.flatMap(g => APPS.filter(a => FAMILY[a.id] === g.fam && a.id !== 'settings' && a.id !== 'firmware' && !MERGED_INTO[a.id]).map(a => a.id));
 const BAR_KEY = 'mm.bar';
 /** Settings, BAR: the order dragged, the apps ticked, and where Mayhem opens. */
-const barPrefs: BarState = (() => { try { return loadBar(localStorage.getItem(BAR_KEY), BAR_DEFAULT); } catch { return loadBar(null, BAR_DEFAULT); } })();
+const barPrefs: BarState = (() => { try { return loadBar(localStorage.getItem(BAR_KEY), BAR_DEFAULT, groupOf); } catch { return loadBar(null, BAR_DEFAULT); } })();
 function saveBarPrefs(): void { try { localStorage.setItem(BAR_KEY, saveBar(barPrefs, BAR_DEFAULT)); } catch { /* storage blocked */ } }
 /** The ticked apps in the user's order, less any this radio hides. */
 const barApps = (): AppId[] => (barList(barPrefs) as AppId[]).filter(id => !hiddenApp(id));
@@ -13947,6 +14132,7 @@ const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
   hamplus: ['REPEATERS', 'EVERY CHANNEL · EVERY TALKER'], cb: ['CB RADIO', 'ALL 40 CHANNELS'], airband: ['AIRBAND', 'EVERY TOWER CHANNEL'], military: ['MILITARY', 'HFGCS · ALE · UHF AIR'], gmrs: ['GMRS', 'ALL 30 CHANNELS · MURS'], pager: ['PAGER', 'PAGER MESSAGES'], hd: ['HD RADIO', 'STATION DATA · ART · TRAFFIC'], vdl2: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], hfdl: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], acars: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], trains: ['TRAINS', 'END OF TRAIN · TRAIN CONTROL'], fleet: ['DISPATCH', 'TRUNKED DISPATCH · CALLS'], cell: ['CELL', 'CELL TOWERS · ALERTS'], atsc: ['TV', 'DIGITAL TV'],
   ert: ['METERS', 'UTILITY METERS'], lora: ['MESH', 'MESH RADIO TEXT'], sondes: ['BALLOONS', 'WEATHER BALLOONS'], btle: ['BLUETOOTH', 'BLUETOOTH DEVICES'], wlan: ['WI-FI', 'NETWORKS · CLIENTS · ZIGBEE'], adsb: ['AIRCRAFT', 'AIRCRAFT OVERHEAD'], ais: ['SHIPS', 'SHIPS NEARBY'], aprs: ['HAM MAP', 'STATIONS ON THE MAP'], uat: ['FLIGHT UAT', 'FLIGHT WEATHER · SMALL PLANES'],
   devices: ['DEVICES', 'KEYS · REMOTES · SENSORS'], spectrum: ['SPECTRUM', 'ANALYZER · ZERO SPAN'], analyzer: ['ANALYZER', 'CAPTURE · DEMOD · COMPARE'], liveeye: ['LIVE EYE', 'EYE DIAGRAM · I×Q'], capture: ['CAPTURE', 'RAW IQ TO FILE'], prowl: ['PROWL', 'HUNTING FOR VOICE'], lookingglass: ['GLASS', 'WIDEBAND SWEEP'],
+  duplex: ['ANTENNA', 'SWR · FILTERS · CABLES'], doppler: ['RADAR', 'MOTION · MICRO-DOPPLER'],
   search: ['SEARCH', 'ACTIVE FREQUENCIES'], transmit: ['TX', 'IDLE'], troll: ['TROLL', 'IDLE'],
 };
 /**
@@ -13961,7 +14147,7 @@ const APP_TECH: Partial<Record<AppId, string>> = {
   ais: 'AIS · 161.975 / 162.025 MHZ', satcom: 'INMARSAT · STD-C EGC · AERO · L-BAND', cell: 'LTE · SIB · WEA · ETWS', devices: 'OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ',
   js8: 'JS8 · 8-FSK · HF USB', ham: 'SSB · CW · FM · FT8 · SSTV',
   hamplus: 'FM · DMR · D-STAR · FUSION · P25 · NXDN · M17', cb: 'CB · 26.965–27.405 MHZ · AM · FM · SSB', airband: 'AM · 118–137 MHZ · 225–400 MHZ · 25 KHZ · 8.33 KHZ', military: 'HFGCS USB · ALE 2G 8-FSK · UHF AM 225–400 MHZ', gmrs: 'GMRS · FRS · MURS · NFM · CTCSS · DCS', aprs: 'APRS · AX.25 · 144.390 MHZ',
-  ert: 'ERT · R900 · ORION · M-BUS · GRIDSTREAM', btle: 'BLE · ADVERTISING · 2.4 GHZ', wlan: '802.11B/G · 802.15.4 · 2.4 GHZ', sat: 'SGP4 · DOPPLER · APT · LRPT · AX.25',
+  ert: 'ERT · R900 · ORION · M-BUS · GRIDSTREAM', btle: 'BLE · ADVERTISING · 2.4 GHZ', wlan: '802.11A/G/N · 802.15.4 · 2.4 + 5 GHZ', sat: 'SGP4 · DOPPLER · APT · LRPT · AX.25',
   sondes: 'RS41 · DFM · M10 · 400–406 MHZ', atsc: 'ATSC 1.0 · 8VSB · PSIP', prowl: 'NFM · VOICE ACTIVITY HUNT',
   spectrum: 'FFT ANALYZER · ZERO SPAN', analyzer: 'OOK · FSK · BURST DEMOD', liveeye: 'OOK · ASK · FSK · CLOCK RECOVERY', lookingglass: 'WIDEBAND FFT SWEEP',
   search: 'SQUELCH SCAN · ACTIVITY SEARCH', capture: 'RAW IQ · SIGNED 8-BIT .C8', transmit: 'OOK · CW · POCSAG · APRS · RTTY · ADS-B',
@@ -14066,9 +14252,10 @@ const RADIO_PREF_KEY = 'mm.radio.pref';
 const radioKey = (d: USBDevice) => `${d.vendorId.toString(16)}:${d.productId.toString(16)}:${d.serialNumber ?? ''}`;
 function radioPrefKey(): string { try { return localStorage.getItem(RADIO_PREF_KEY) ?? ''; } catch { return ''; } }
 function radioSetPref(d: USBDevice): void { try { localStorage.setItem(RADIO_PREF_KEY, radioKey(d)); } catch { /* blocked */ } }
-const isRadioDev = (d: USBDevice) => isHackRf(d) || isMayhemSerial(d) || (RTLSDR_READY && isRtlSdr(d));
+const isRadioDev = (d: USBDevice) => isHackRf(d) || isMayhemSerial(d) || (RTLSDR_READY && isRtlSdr(d)) || isPluto(d);
 function radioDevName(d: USBDevice): string {
   if (isMayhemSerial(d)) return 'PortaPack (Mayhem mode)';
+  if (isPluto(d)) return 'PlutoSDR';
   if (isRtlSdr(d)) return d.productName && !/^RTL/i.test(d.productName) ? `RTL-SDR · ${d.productName}` : 'RTL-SDR';
   return d.productName || 'HackRF';
 }
@@ -14081,7 +14268,7 @@ async function grantedRadios(): Promise<USBDevice[]> {
 /** The radio to open on its own: the last one used if it is plugged in, otherwise the first HackRF, then RTL-SDR. */
 async function preferredRadio(): Promise<USBDevice | undefined> {
   const ds = await grantedRadios();
-  return ds.find(d => radioKey(d) === radioPrefKey()) ?? ds.find(isHackRf) ?? ds.find(isMayhemSerial) ?? ds.find(d => RTLSDR_READY && isRtlSdr(d));
+  return ds.find(d => radioKey(d) === radioPrefKey()) ?? ds.find(isHackRf) ?? ds.find(isMayhemSerial) ?? ds.find(isPluto) ?? ds.find(d => RTLSDR_READY && isRtlSdr(d));
 }
 /** Stop the radio and wait for it to let go of the USB device. */
 async function radioRelease(): Promise<void> {
@@ -14129,7 +14316,7 @@ async function drawRadioList(): Promise<void> {
       try { await (d as USBDevice & { forget?: () => Promise<void> }).forget?.(); } catch { /* older browser: it stays allowed */ }
     } else if (t.closest('[data-rpadd]')) {
       try {
-        const d = await navigator.usb.requestDevice({ filters: [...HACKRF_FILTERS, MAYHEM_SERIAL_FILTER, ...(RTLSDR_READY ? RTLSDR_FILTERS : [])] });
+        const d = await navigator.usb.requestDevice({ filters: radioFilters() });
         await useRadio(d);
       } catch { /* chooser closed */ }
     }
@@ -14169,8 +14356,10 @@ function drawRadioPanel(): void {
     void drawRadioList();
     return;
   }
-  const c = radio.caps, rtl = rtlRadio(), hrf = hackRadio();
-  const sub = rtl ? `${rtl.label} · tuner ${rtl.tuner || '?'}` : `${state.board || 'HackRF'}${state.firmware ? ` · fw ${state.firmware}` : ''}`;
+  const c = radio.caps, rtl = rtlRadio(), hrf = hackRadio(), pl = plutoRadio();
+  const sub = rtl ? `${rtl.label} · tuner ${rtl.tuner || '?'}`
+    : pl ? `${pl.hwModel || pl.label}${pl.firmware ? ` · fw ${pl.firmware}` : ''} · ${mhzTxt(pl.limits.minHz)} to ${(pl.limits.maxHz / 1e9).toFixed(1)} GHz`
+    : `${state.board || 'HackRF'}${state.firmware ? ` · fw ${state.firmware}` : ''}`;
   const range = (id: string, min: number, max: number, step: number, v: number) => `<input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${v}">`;
   const val = (id: string, text: string) => `<span id="${id}">${text}</span>`;
   let gain = srow('AGC', `The app keeps the level right by stepping the gain${c.stagedGain ? ' (VGA first, then LNA)' : ''}. Moving a gain by hand turns it off.`, swHtml('rp-agc', state.agc), 'automatic gain');
@@ -14182,6 +14371,11 @@ function drawRadioPanel(): void {
   if (c.amp) gain += srow('Amp', 'The +14 dB front-end amplifier. Strong local signals can overload it.', swHtml('rp-amp', state.amp), 'amplifier preamp');
   if (c.tunerAgc && rtl) gain += srow('Tuner AGC', 'The R82xx tuner\'s own automatic gain, in place of the app\'s', swHtml('rp-tagc', rtl.tunerAgc), 'hardware agc');
   if (c.rtlAgc && rtl) gain += srow('RTL AGC', 'The RTL2832U\'s digital AGC, which evens out the level after the converter', swHtml('rp-ragc', rtl.rtlAgc), 'digital agc');
+  if (c.oneGain && pl) {
+    const [, hi] = pl.gainRangeDb;
+    gain += srow('Gain', val('rp-pg-v', plutoGainText()), range('rp-pg', 0, hi, 1, pl.gainDb), 'rf gain hardwaregain');
+    if (c.hwAgc) gain += srow('Pluto AGC', 'The AD936x\'s own slow-attack automatic gain, in place of the app\'s', swHtml('rp-pagc', pl.hwAgc), 'hardware agc');
+  }
   let front = '';
   if (c.biasT) front += srow(rtl ? 'Bias tee' : 'Antenna power', `${c.biasVolts} V DC out the antenna port, for an inline LNA. Off at every connect.`, swHtml('rp-bias', state.biast), 'bias-t bias tee dc lna');
   if (c.bbFilters.length && hrf) {
@@ -14199,13 +14393,19 @@ function drawRadioPanel(): void {
   if (c.directSampling && rtl) samp += srow('Direct sampling', 'HF below 24 MHz read straight off the ADC (Q branch). Off, the dongle stops at 24 MHz.', swHtml('rp-ds', rtl.directSamplingAllowed), 'hf direct');
   const missing = rtl ? 'No offset tuning: R82xx tuners have no offset mode (librtlsdr refuses it for them too).' : '';
   view.innerHTML = `<section class="controls settings-page">
-    <div class="radiocard on"><div><b>${radio.kind === 'rtlsdr' ? 'RTL-SDR' : 'HACKRF'}</b><small>${esc(sub)}</small></div><button id="rp-off" class="act">DISCONNECT</button></div><div id="rp-radios"></div>
+    <div class="radiocard on"><div><b>${radio.kind === 'rtlsdr' ? 'RTL-SDR' : radio.kind === 'pluto' ? 'PLUTO' : 'HACKRF'}</b><small>${esc(sub)}</small></div><button id="rp-off" class="act">DISCONNECT</button></div><div id="rp-radios"></div>
     ${secHtml('rgain', 'GAIN', gain)}${secHtml('rfront', 'FRONT END', front)}${secHtml('rsamp', 'SAMPLING', samp)}
     ${missing ? `<div class="rp-note">${missing}</div>` : ''}</section>`;
   q<HTMLElement>('#rp-off', view)!.onclick = () => disconnectRadio();
   void drawRadioList();
   bindRadioPanel(view);
   view.scrollTop = top;
+}
+/** The Pluto's gain line: its own AGC, or the figure running, inside the range the chip allows at this frequency. */
+function plutoGainText(): string {
+  const pl = plutoRadio(); if (!pl) return '';
+  const [lo, hi] = pl.gainRangeDb;
+  return `${pl.hwAgc ? 'Pluto AGC' : `${pl.gainDb} dB`} · ${Math.max(0, lo)}–${hi} at this frequency`;
 }
 function tunerGainText(): string {
   return `${rtlRadio()?.tunerAgc ? 'tuner AGC' : `${rtlGainDb()} dB`} · 0–${RTL_MAX_GAIN_DB}`;
@@ -14241,6 +14441,15 @@ function bindRadioPanel(view: HTMLElement): void {
     syncRadioPanel();
   });
   click('rp-ragc', () => { const r = rtlRadio(); if (r) { r.rtlAgc = !r.rtlAgc; syncRadioPanel(); } });
+  // one gain across the chip's range: the VGA figure up to 62, then the LNA's eights above it (what the AGC climbs)
+  slide('rp-pg', v => manualGains(Math.ceil(Math.max(0, v - 62) / 8) * 8, Math.min(62, v), state.amp));
+  click('rp-pagc', () => {
+    const p = plutoRadio(); if (!p) return;
+    p.hwAgc = !p.hwAgc;
+    // two automatic gains on one knob would hunt, so the chip's takes over from the app's
+    if (p.hwAgc && state.agc) { setAgc(false); saveGains(); log('Pluto AGC on, so the app\'s AGC is off'); }
+    syncRadioPanel(); refreshAgcChip();
+  });
   click('rp-bias', () => { toggleBiasTee(); syncRadioPanel(); });
   const bb = el<HTMLSelectElement>('rp-bb');
   if (bb) bb.onchange = () => { const h = hackRadio(); if (h) { h.bbFilterHz = Number(bb.value); syncRadioPanel(); } };
@@ -14323,6 +14532,8 @@ function syncRadioPanel(): void {
   put('rp-vga', state.vga); txt('rp-vga-v', `${state.vga} dB · 0–62 in 2s`);
   put('rp-tg', Math.min(48, state.vga)); txt('rp-tg-v', tunerGainText());
   if (rtl) { sw('rp-tagc', rtl.tunerAgc); sw('rp-ragc', rtl.rtlAgc); sw('rp-ds', rtl.directSamplingAllowed); }
+  const pl = plutoRadio();
+  if (pl) { sw('rp-pagc', pl.hwAgc); put('rp-pg', pl.gainDb); txt('rp-pg-v', plutoGainText()); }
   if (hrf) txt('rp-bb-v', bbDesc(hrf));
   const rate = q<HTMLSelectElement>('#rp-rate', view);
   if (rate && document.activeElement !== rate && rate.value !== String(state.rate)) drawRadioPanel();

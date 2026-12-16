@@ -21,6 +21,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -330,7 +331,7 @@ fun HamPlusScreen(accent: Color) {
 internal fun HpSecHead(text: String) {
     val d = rememberDims()
     // the section's name stays in caps (HFGCS, ALE, UHF are names, not words), brighter under Layered Glass
-    Text(text, color = Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 2.sp, maxLines = 2,
+    Text(text, color = Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 2.sp, 
         modifier = Modifier.padding(top = d.dp(10f), start = d.dp(2f), bottom = d.dp(2f)))
 }
 
@@ -358,10 +359,10 @@ internal fun HpSeg(labels: List<String>, selected: Int, accent: Color, modifier:
             if (i == 0 && autoLabel.isNotEmpty()) {
                 // AUTO, SCAN ON and RESUME share one place as wide as the longest, so the row never moves
                 Box(box, contentAlignment = Alignment.Center) {
-                    for (l in HP_AUTO_LABELS) Text(l, color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+                    for (l in HP_AUTO_LABELS) Text(l, color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, 
                         modifier = Modifier.alpha(if (l == autoLabel) 1f else 0f))
                 }
-            } else Text(label, color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false, modifier = box)
+            } else Text(label, color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, modifier = box)
         }
     }
 }
@@ -382,12 +383,11 @@ private fun HpHead(s: HpSnap?, now: Long, accent: Color) {
     val tiles = s?.tiles.orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
-            Text(bandName, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
-            if (s != null && s.rate > 0) Text("%.3f–%.3f MHz".format(java.util.Locale.US, s.spanLo / 1e6, s.spanHi / 1e6), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
+            Text(bandName, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
+            if (s != null && s.rate > 0) Text("%.3f–%.3f MHz".format(java.util.Locale.US, s.spanLo / 1e6, s.spanHi / 1e6), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         // the scan's line has a line of its own, one line high whatever it says, so nothing under it moves as it changes
-        Text(orDash(HamPlus.scanText(now)), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
+        Text(orDash(HamPlus.scanText(now)), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             val nets = tiles.count { it.net != null }
             val onAir = s?.stats?.onAir ?: 0
@@ -395,13 +395,13 @@ private fun HpHead(s: HpSnap?, now: Long, accent: Color) {
             for ((n, l) in listOf("${tiles.size}" to "CHANNELS", "$onAir" to "ON AIR", "${s?.stats?.stations ?: 0}" to "STATIONS", "${s?.convs?.size ?: 0}" to "CONVOS", "$nets" to "NETS", "$mins" to "MIN KEPT")) {
                 val air = l == "ON AIR" && onAir > 0 && radioUp()
                 Column(Modifier.weight(1f).panel(if (air) Palette.ok else Palette.line).padding(horizontal = d.dp(3f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (l == "MIN KEPT") n else orDash(n), color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1, softWrap = false)
-                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 0.5.sp, maxLines = 1, softWrap = false)
+                    Text(if (l == "MIN KEPT") n else orDash(n), color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f))
+                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 0.5.sp)
                 }
             }
         }
         if (s != null) Text("demodulating ${orDash("${s.stats.probes}")} now · this device keeps up with ${s.stats.cap} at once${if (s.stats.costMs > 0) " (%.0f ms a channel a second)".format(java.util.Locale.US, s.stats.costMs) else ""} · time machine ${s.stats.clipMB} of ${s.stats.capMB} MB${hpSteadyText(s.stats.steady, s.stats.own)}",
-            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), minLines = 2)
     }
 }
 
@@ -415,12 +415,12 @@ internal fun HpListenRow(hold: String, mode: HpParams.Mode, accent: Color, acts:
         Row(Modifier.weight(1f).clip(shape).background(if (on) accent.copy(alpha = 0.14f) else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)
             .padding(horizontal = d.dp(10f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text(if (on) "FOLLOWING" else "HEARING", color = if (on) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), letterSpacing = 1.5.sp)
-            Text(if (on) acts.nm.chan(hold.toLongOrNull() ?: 0) else "ALL", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1, softWrap = false)
+            Text(if (on) acts.nm.chan(hold.toLongOrNull() ?: 0) else "ALL", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
             // one line, cut short on a narrow phone, and a chip no taller than the line: the row keeps one height
             // whether a channel is followed or not, so nothing under it moves
             Text(if (on) "only this channel is heard" else if (mode == HpParams.Mode.MIX) "every channel at once" else "the newest to key up",
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (on) Text("ALL", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+            if (on) Text("ALL", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, 
                 modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, Palette.line, RoundedCornerShape(50)).clickable { acts.host.follow("") }.padding(horizontal = d.dp(9f), vertical = d.dp(1f)))
         }
         HpSeg(listOf("MIX", "NEWEST"), if (mode == HpParams.Mode.MIX) 0 else 1, accent, Modifier) { acts.host.setMode(if (it == 0) HpParams.Mode.MIX else HpParams.Mode.NEWEST) }
@@ -436,7 +436,7 @@ internal fun HpAudioRow(on: Boolean, gain: Double, accent: Color, acts: HpActs) 
         RowLabel("VOLUME")
         Slider(value = dragging ?: (gain * 100).toFloat(), onValueChange = { dragging = it; acts.host.setAudio(on, it / 100.0) }, onValueChangeFinished = { dragging = null },
             valueRange = 0f..150f, colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = Palette.line), modifier = Modifier.weight(1f))
-        Text("${(dragging ?: (gain * 100).toFloat()).toInt()}%", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+        Text("${(dragging ?: (gain * 100).toFloat()).toInt()}%", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         IconBox(ClearIcon, "Clear") { acts.host.clear() }
     }
 }
@@ -459,62 +459,61 @@ internal fun HpLiveBar(s: HpSnap?, now: Long, audioOn: Boolean, hold: String, ac
     val col = if (rp?.active == true || note.isNotEmpty() || (fl != null && rp?.active != true)) Palette.accent2 else if (r != null) hpColor(r.color).takeIf { r.color >= 0 } ?: Palette.ok else Palette.line
     val shape = RoundedCornerShape(d.dp(12f))
     val lit = rp?.active == true || r != null || note.isNotEmpty() || fl != null
-    // one fixed height either way, so a call starting or ending moves nothing; a phone's is taller, so its lines wrap
-    // instead of being cut off
+    // one height either way, so a call starting or ending moves nothing; a phone's is taller, so its lines wrap. It is a
+    // minimum: a line longer still makes the bar grow rather than being cut off
     val tall = !d.wide
-    Column(Modifier.fillMaxWidth().height(d.dp(if (tall) 84f else 52f))
+    Column(Modifier.fillMaxWidth().heightIn(min = d.dp(if (tall) 84f else 52f))
         .then(if (Palette.glass) Modifier.raised(RoundedCornerShape(d.dp(16f)), edge = if (lit) col else null, glow = lit)
             .background(Brush.horizontalGradient(listOf(col.copy(alpha = if (lit) 0.22f else 0f), Color.Transparent)))
         else Modifier.clip(shape).background(Brush.horizontalGradient(listOf(col.copy(alpha = if (lit) 0.24f else 0.05f), Palette.surface)))
             .border(1.dp, col.copy(alpha = if (lit) 0.9f else 0.6f), shape)).padding(horizontal = d.dp(if (Palette.glass) 12f else 10f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f), Alignment.CenterVertically)) {
-        val lines = if (tall) 2 else 1
         val blink = (now / 500) % 2 == 0L
         if (note.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                Text("REPLAY", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1)
-                Text(note, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text("REPLAY", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp)
+                Text(note, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), modifier = Modifier.weight(1f))
             }
-            Text("a transmission can be replayed as soon as it ends", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = lines, overflow = TextOverflow.Ellipsis)
+            Text("a transmission can be replayed as soon as it ends", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             return@Column
         }
         if (rp != null && rp.active) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 Box(Modifier.size(d.dp(8f)).alpha(if (blink) 1f else 0.35f).background(Palette.accent2, CircleShape))
-                Text("REPLAYING", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1)
-                Text(rp.label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text("REPLAYING", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp)
+                Text(rp.label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), modifier = Modifier.weight(1f))
                 ToggleBox("STOP", true, accent) { acts.host.stopReplay() }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 HpBar((rp.pos / max(0.1, rp.total)).toFloat(), Palette.accent2, Modifier.weight(1f).height(d.dp(5f)))
-                Text("${hpDur(rp.pos * 1000)} / ${hpDur(rp.total * 1000)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                Text("${hpDur(rp.pos * 1000)} / ${hpDur(rp.total * 1000)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             return@Column
         }
         if (fl != null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                Text("WIDEBAND", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1)
-                Text(fl.first, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text("WIDEBAND", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp)
+                Text(fl.first, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), modifier = Modifier.weight(1f))
             }
-            Text(fl.second, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = lines, overflow = TextOverflow.Ellipsis)
+            Text(fl.second, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             return@Column
         }
         if (r == null) {
             Text(if (radioUp()) "LISTENING" else "NO RADIO", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp)
             Text(if (!radioUp()) NO_RADIO_HINT else if (!audioOn) "audio is off · every channel is still recorded" else if (hold.isNotEmpty()) "waiting for ${nm.waiting(hold)} to key up" else "nothing on the air · every channel is heard the moment it keys up",
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = lines, overflow = TextOverflow.Ellipsis)
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             return@Column
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Box(Modifier.size(d.dp(8f)).alpha(if (blink) 1f else 0.35f).background(Palette.ok, CircleShape))
-            Text("NOW PLAYING", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1)
-            Text(nm.chan(r.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1, softWrap = false)
+            Text("NOW PLAYING", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp)
+            Text(nm.chan(r.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f))
             Text(listOfNotNull(tile?.let { nm.name(it) }, r.stationLabel.takeIf { it.isNotEmpty() }?.let { "$it talking" }, if (heard.size > 1) "+${heard.size - 1} more" else null).joinToString(" · "),
-                color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Text(hpDur(now - r.startMs), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
+                color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+            Text(hpDur(now - r.startMs), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text(listOf(r.ident?.let { hpIdentLine(it, HamPlus.resolve(it, r.hz)) } ?: "", nm.meta(r), if (r.direct) "HEARD DIRECT, NEARBY" else "", tile?.offset?.takeIf { tile.kind == "REPEATER" }?.let { "REPEATER $it" } ?: "").filter { it.isNotEmpty() }.joinToString(" · "),
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
             HpBar(((r.peakDb.toFloat()) / 40f).coerceIn(0f, 1f), Palette.ok, Modifier.width(d.dp(70f)).height(d.dp(6f)))
         }
     }
@@ -561,8 +560,8 @@ internal fun HpAllTile(modifier: Modifier, on: Boolean, s: HpSnap?, accent: Colo
         .drawBehind { drawRect(if (on) accent else Palette.muted, size = Size(3.dp.toPx(), size.height)) }.clickable { onTap() }
         .padding(start = d.dp(11f), end = d.dp(9f), top = d.dp(7f), bottom = d.dp(7f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
         Text("ALL", color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f))
-        Text("EVERY CHANNEL", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, maxLines = 1)
-        Text(if (on) "hearing all ${s?.tiles?.size ?: 0}" else "tap to hear them all", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2)
+        Text("EVERY CHANNEL", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp)
+        Text(if (on) "hearing all ${s?.tiles?.size ?: 0}" else "tap to hear them all", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
     }
 }
 
@@ -584,23 +583,23 @@ private fun HpTileBox(modifier: Modifier, t: HpTile, playing: Boolean, now: Long
         .border(1.dp, border, shape).drawBehind { drawRect(edge, size = Size(3.dp.toPx(), size.height)) }.clickable { acts.follow(t.key) }) {
         Column(Modifier.fillMaxWidth().padding(start = d.dp(11f), end = d.dp(8f), top = d.dp(7f), bottom = d.dp(7f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f)), modifier = Modifier.padding(end = d.dp(20f))) {
-                Text(hpMhz(t.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f), maxLines = 1, softWrap = false)
+                Text(hpMhz(t.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f))
                 if (playing) Text("♪", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(12f))
             }
-            Text(hpName(t), color = if (t.callsign.isNotEmpty()) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(hpName(t), color = if (t.callsign.isNotEmpty()) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp)
             val line = listOf(hpModeText(t), hpTone(t.tone, t.dcs), if (t.kind == "REPEATER" || t.use == "output") t.offset else "").filter { it.isNotEmpty() }.joinToString(" · ")
-            if (line.isNotEmpty()) Text(line, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (line.isNotEmpty()) Text(line, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f))
             // who is talking now (or talked last) as the signal names them
             val lid = t.liveIdent ?: t.talkers.firstOrNull()?.ident
             if (lid != null && identWho(lid).isNotEmpty()) {
                 val lr = HamPlus.resolve(lid, t.hz)
                 Text(listOf(hpIdentWho(lid, lr), hpIdentTarget(lid, lr)).filter { it.isNotEmpty() }.joinToString(" · "), color = if (t.live && t.liveIdent != null) Palette.ok else accent,
-                    fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
             }
             if (t.live) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                Text("ON AIR ${hpDur(t.openMs)}", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), maxLines = 1, softWrap = false)
+                Text("ON AIR ${hpDur(t.openMs)}", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
                 HpBar((t.snrDb.toFloat() / 40f).coerceIn(0.05f, 1f), Palette.ok, Modifier.weight(1f).height(d.dp(5f)))
-            } else Text(hpTileLine(t, now.toDouble()), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else Text(hpTileLine(t, now.toDouble()), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             HpSpark(t.spark, if (t.live) Palette.ok else accent, Modifier.fillMaxWidth().height(d.dp(14f)))
             val badges = buildList {
                 t.net?.let { add("NET · ${it.control}" to accent) }
@@ -621,7 +620,7 @@ private fun HpTileBox(modifier: Modifier, t: HpTile, playing: Boolean, now: Long
 @Composable
 internal fun HpPill(text: String, c: Color) {
     val d = rememberDims()
-    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(7.5f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(7.5f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, c.copy(alpha = 0.6f), RoundedCornerShape(50)).padding(horizontal = d.dp(6f), vertical = d.dp(1.5f)))
 }
 
@@ -728,13 +727,13 @@ private fun HpTimelineBody(s: HpSnap?, now: Long, accent: Color, acts: HpActs, m
         Row(Modifier.fillMaxWidth().then(if (fixedH) Modifier.height(laneH * max(1, lanes.size)) else Modifier.weight(1f))) {
             Column(Modifier.width(labelW)) {
                 if (lanes.isEmpty()) Column(Modifier.height(laneH), verticalArrangement = Arrangement.Center) {
-                    Text("QUIET", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
+                    Text("QUIET", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
                 }
                 for (h in lanes) {
                     val t = tiles.firstOrNull { it.hz == h }
                     Column(Modifier.height(laneH).clickable { acts.follow(h.toString()) }, verticalArrangement = Arrangement.Center) {
-                        Text(nm.chan(h), color = if (rows.any { it.live && it.hz == h }) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, softWrap = false)
-                        if (t != null) Text(nm.name(t), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(nm.chan(h), color = if (rows.any { it.live && it.hz == h }) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+                        if (t != null) Text(nm.name(t), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f))
                     }
                 }
             }
@@ -776,11 +775,10 @@ private fun HpTimelineBody(s: HpSnap?, now: Long, accent: Color, acts: HpActs, m
                 if (lanes.isEmpty()) {
                     val (head, sub) = hpQuietText(all, s?.tiles.orEmpty(), now.toDouble(), nm)
                     if (fill) Column(Modifier.fillMaxSize().padding(horizontal = d.dp(8f)), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(head.uppercase(), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        Text(head.uppercase(), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                        Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
-                    else Text(sub, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = d.dp(6f)))
+                    else Text(sub, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = d.dp(6f)))
                 }
             }
         }
@@ -813,9 +811,9 @@ internal fun HpConvCard(convId: Int, s: HpSnap, now: Long, accent: Color, acts: 
     Column(Modifier.fillMaxWidth().clip(shape).background(Palette.surface).border(1.dp, if (c.live) Palette.ok.copy(alpha = 0.7f) else Palette.line, shape).padding(d.dp(8f)).animateContentSize(),
         verticalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(nm.chan(c.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(14f), maxLines = 1, softWrap = false)
+            Text(nm.chan(c.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(14f))
             Text(listOfNotNull(t?.let { nm.name(it) }, if (c.live) "ON THE AIR" else hpHeard(now.toDouble(), c.endMs)).joinToString(" · "), color = if (c.live) Palette.ok else Palette.muted,
-                fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
             if (c.net) HpPill("NET", accent)
             val ids = rows.filter { it.recorded && !it.live }.map { it.id }
             if (ids.isNotEmpty()) ToggleBox("▶ ${hpDur(c.talkMs)}", false, accent) { acts.replay(ids, "${nm.chan(c.hz)} conversation from ${hpClock(c.startMs)}", "conv") }
@@ -843,15 +841,15 @@ internal fun HpBubble(r: HpTxRow, side: Int, repeater: Boolean, now: Long, accen
                 val rr = r.ident?.let { HamPlus.resolve(it, r.hz) }
                 val named = if (r.ident != null && rr?.station?.callsign?.isNotEmpty() == true && r.stationLabel == identWho(r.ident)) hpIdentWho(r.ident, rr) else ""
                 val who = named.ifEmpty { r.stationLabel.ifEmpty { if (repeater) "VIA REPEATER" else "UNKNOWN" } }
-                Text(who, color = c, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f), maxLines = 1, softWrap = false,
+                Text(who, color = c, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f), 
                     modifier = if (r.station.isNotEmpty()) Modifier.clickable { acts.rename(r.station, r.stationLabel.takeIf { it.length > 1 } ?: "") } else Modifier)
-                Text(if (r.live) "TALKING ${hpDur(now - r.startMs)}" else hpDur(r.endMs - r.startMs), color = if (r.live) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
+                Text(if (r.live) "TALKING ${hpDur(now - r.startMs)}" else hpDur(r.endMs - r.startMs), color = if (r.live) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
                 if (r.recorded && !r.live) Text("▶", color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f))
             }
             val idl = r.ident?.let { id -> val rr = HamPlus.resolve(id, r.hz); val w = hpIdentWho(id, rr); hpIdentLine(id, rr).split(" · ").filter { it != w }.joinToString(" · ") } ?: ""
             val meta = listOf(hpClock(r.startMs), idl, acts.nm.meta(r), if (r.offsetHz.isFinite()) "%+d Hz".format(java.util.Locale.US, r.offsetHz.roundToInt()) else "",
                 if (r.direct) "NEARBY" else "", cwCallsign(r.cw).let { if (it.isNotEmpty()) "CW ID $it" else "" }, if (!r.recorded) "NO AUDIO KEPT" else "").filter { it.isNotEmpty() }
-            Text(meta.joinToString(" · "), color = Palette.ink.copy(alpha = 0.72f), fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 2)
+            Text(meta.joinToString(" · "), color = Palette.ink.copy(alpha = 0.72f), fontFamily = Mono, fontSize = d.sp(8.5f))
         }
     }
 }
@@ -880,7 +878,7 @@ internal fun HpHeatmap(s: HpSnap?, now: Long, modifier: Modifier, rows: List<Pai
         for ((id, name) in bands) {
             val slots = heat.bands.first { it.id == id }.slots
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(name, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), modifier = Modifier.width(d.dp(52f)), maxLines = 1)
+                Text(name, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), modifier = Modifier.width(d.dp(52f)))
                 Canvas(Modifier.weight(1f).height(d.dp(16f))) {
                     val w = size.width / HEAT_SLOTS
                     for (i in 0 until HEAT_SLOTS) {
@@ -910,11 +908,11 @@ internal fun LazyListScope.hpLogItems(s: HpSnap?, now: Long, nm: HpNamer) {
 private fun HpLogLine(r: HpTxRow, now: Long, nm: HpNamer) {
     val d = rememberDims()
     Row(Modifier.fillMaxWidth().padding(horizontal = d.dp(4f), vertical = d.dp(1f)), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-        Text(hpClock(r.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, softWrap = false)
-        Text(nm.chan(r.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, softWrap = false)
-        Text(if (r.live) "LIVE" else hpDur(r.endMs - r.startMs), color = if (r.live) Palette.ok else Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, softWrap = false)
+        Text(hpClock(r.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+        Text(nm.chan(r.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+        Text(if (r.live) "LIVE" else hpDur(r.endMs - r.startMs), color = if (r.live) Palette.ok else Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
         Text(listOf(r.ident?.let { hpIdentLine(it, HamPlus.resolve(it, r.hz)) } ?: r.stationLabel, nm.meta(r), if (r.offsetHz.isFinite()) "%+d Hz".format(java.util.Locale.US, r.offsetHz.roundToInt()) else "", if (!r.recorded) "NO AUDIO KEPT" else "").filter { it.isNotEmpty() }.joinToString(" · "),
-            color = if (r.color >= 0) hpColor(r.color) else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            color = if (r.color >= 0) hpColor(r.color) else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
     }
 }
 
@@ -926,8 +924,8 @@ private fun HpTileCard(t: HpTile, s: HpSnap, now: Long, muted: Boolean, prio: Bo
     val shape = RoundedCornerShape(d.dp(12f))
     Column(modifier.padding(vertical = d.dp(4f)).clip(shape).background(Palette.surface).border(1.dp, accent.copy(alpha = 0.7f), shape).padding(d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(hpMhz(t.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(20f), maxLines = 1, softWrap = false)
-            Text(hpName(t), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(hpMhz(t.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(20f))
+            Text(hpName(t), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.weight(1f))
             ToggleBox("CLOSE", false, accent) { onClose() }
         }
         val kv = listOfNotNull(
@@ -945,7 +943,7 @@ private fun HpTileCard(t: HpTile, s: HpSnap, now: Long, muted: Boolean, prio: Bo
             if (t.unrecorded > 0) "NOT RECORDED" to "${t.unrecorded} transmissions were heard but their audio was not kept, because every demodulator this device runs at once was busy with other channels; a narrower SPAN leaves fewer channels to share them" else null,
         )
         for ((k, v) in kv) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(k, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp, modifier = Modifier.width(d.dp(86f)), maxLines = 1)
+            Text(k, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp, modifier = Modifier.width(d.dp(86f)))
             Text(v, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
@@ -964,8 +962,8 @@ private fun HpTileCard(t: HpTile, s: HpSnap, now: Long, muted: Boolean, prio: Bo
                     val plain = x.who == identWho(x.ident)
                     Row(Modifier.clip(sh).background(c.copy(alpha = 0.14f)).border(1.dp, c.copy(alpha = 0.6f), sh).clickable { acts.rename(x.key, if (plain) "" else x.who) }
                         .padding(horizontal = d.dp(8f), vertical = d.dp(4f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        Text(if (plain) hpIdentWho(x.ident, rr) else x.who, color = c, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f), maxLines = 1, softWrap = false)
-                        Text(listOf(rr?.station?.name.orEmpty(), hpIdentTarget(x.ident, rr), "${x.txs} tx").filter { it.isNotEmpty() }.joinToString(" · "), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
+                        Text(if (plain) hpIdentWho(x.ident, rr) else x.who, color = c, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f))
+                        Text(listOf(rr?.station?.name.orEmpty(), hpIdentTarget(x.ident, rr), "${x.txs} tx").filter { it.isNotEmpty() }.joinToString(" · "), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                     }
                 }
             }
@@ -977,8 +975,8 @@ private fun HpTileCard(t: HpTile, s: HpSnap, now: Long, muted: Boolean, prio: Bo
                     val c = hpColor(st.color); val sh = RoundedCornerShape(d.dp(8f))
                     Row(Modifier.clip(sh).background(c.copy(alpha = 0.14f)).border(1.dp, c.copy(alpha = 0.6f), sh).clickable { acts.rename(st.key, st.label.takeIf { it != st.letter && it != st.callsign } ?: "") }
                         .padding(horizontal = d.dp(8f), vertical = d.dp(4f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        Text(st.label, color = c, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f), maxLines = 1, softWrap = false)
-                        Text("${st.txs} tx · %+d Hz".format(java.util.Locale.US, st.offsetHz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
+                        Text(st.label, color = c, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f))
+                        Text("${st.txs} tx · %+d Hz".format(java.util.Locale.US, st.offsetHz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                     }
                 }
             }

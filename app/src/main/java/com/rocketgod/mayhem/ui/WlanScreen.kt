@@ -3,6 +3,7 @@ package com.rocketgod.mayhem.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,6 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -64,7 +68,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-// ---- Wi-Fi: every network, client and 802.15.4 network heard at 2.4 GHz, receive only (web: wlan-ui.ts) ----------
+// ---- Wi-Fi: every network, client and 802.15.4 network heard at 2.4 and 5 GHz, receive only (web: wlan-ui.ts) ----
 
 private const val WL_LIVE_MS = 8_000L
 
@@ -94,7 +98,9 @@ private fun mhz(hz: Double) = "${(hz / 1e6).roundToInt()} MHz"
 
 // ---- sort and filter: the cards hold still unless asked to move (web: wlArrange in wlan-ui.ts) ----------------------
 private val WL_SORTS = listOf("NEWEST", "A-Z", "SIGNAL", "BUSIEST")
+/** One list's filters each: ALL (networks, clients and 802.15.4 networks mixed), NETWORKS, CLIENTS, ZIGBEE. */
 private val WL_FILTERS = listOf(
+    listOf("all" to "ALL", "notable" to "NOTABLE"),
     listOf("all" to "ALL", "notable" to "NOTABLE", "named" to "NAMED", "hidden" to "HIDDEN", "open" to "OPEN", "wps" to "WPS"),
     listOf("all" to "ALL", "notable" to "NOTABLE", "on" to "CONNECTED", "probe" to "PROBING", "rand" to "RANDOM MAC"),
     listOf("all" to "ALL", "zigbee" to "ZIGBEE", "thread" to "THREAD", "other" to "OTHER"),
@@ -110,6 +116,8 @@ private fun netRow(n: WifiNet) = Wlan.notableOf(n).let { h -> WlRow("net:${n.bss
 private fun cliRow(c: WifiClient) = Wlan.notableOf(c).let { h -> WlRow("cli:${c.mac}", (if (c.random) "\uffff${c.mac}" else "${Wlan.vendorOf(c.mac).ifEmpty { "\ufffe" }} ${c.mac}").lowercase(Locale.US),
     c.first, c.snr, c.frames.values.sum(), listOf(if (c.bssid.isNotEmpty()) "on" else "", if (c.probes.isNotEmpty()) "probe" else "", if (c.random) "rand" else "",
         if (h != null) "notable" else ""), h?.cat?.priority ?: 0) }
+/** A card in ALL keeps its own sort keys; only NOTABLE filters there, so the other tags are dropped. */
+private fun anyRow(r: WlRow) = WlRow(r.key, r.name, r.first, r.snr, r.busy, r.tags.filter { it == "notable" }, r.rank)
 private fun panRow(p: ZbPan) = WlRow("pan:${p.key}", if (p.pan >= 0) hex4(p.pan) else "\uffff${p.key}", p.first, p.snr, p.frames, listOf(stackTag(p).lowercase(Locale.US)))
 private val byNew = Comparator<WlRow> { a, b -> b.first.compareTo(a.first).takeIf { it != 0 } ?: a.key.compareTo(b.key) }
 private fun sigOf(r: WlRow) = if (r.snr.isFinite()) r.snr else -1e9
@@ -135,7 +143,112 @@ private fun wlArrange(rows: List<WlRow>, sort: Int, filter: String, held: WlHeld
     return out.map { it.key } to counts
 }
 
-private const val WL_NOTE = "Wi-Fi at 2.4 GHz and 802.15.4 (Zigbee, Thread, Matter) from one HackRF at 20 Msps, receive only. A channel is 20 MHz wide, so only the frames centered on the tuned channel decode: SWEEP steps through channels 1 to 13 and a stop at 2480 MHz for 802.15.4 channels 25 and 26; tap a channel to stay on it. Read here: 802.11b (1 and 2 Mbps) and 802.11g (6 to 54 Mbps) frames, which carry every beacon and probe; 802.11n frames are counted. Every 802.15.4 channel inside the 20 MHz is read at once, while the ZIGBEE tab is open. Networks show their name, maker, channel, security, standard, rates, country, vendor elements, and the WPS manufacturer, model and serial when the router sends them. Clients show the networks they probe for; a randomized MAC is marked, and one phone can show up under several. Encrypted payloads are counted and named, never read."
+/** The note under the cards; [has5]: this radio reaches the 5 GHz channels. */
+private fun wlNote(has5: Boolean) = "Wi-Fi at 2.4 GHz${if (has5) " and 5 GHz" else ""} and 802.15.4 (Zigbee, Thread, Matter) from a HackRF or Pluto at 20 Msps, receive only. A channel is 20 MHz wide, so only the frames centered on the tuned channel decode. SWEEP steps through 2.4 GHz channels 1 to 13 and a stop at 2480 MHz for 802.15.4 channels 25 and 26${if (has5) ", then the 5 GHz UNII channels 36 to 165" else " (a radio that reaches past 5 GHz, such as a HackRF or a Pluto, adds the 5 GHz channels)"}; tap a channel to stay on it. Read here, 802.11a and 802.11g OFDM frames (6 to 54 Mbps) and 802.11b DSSS frames (1 and 2 Mbps), which carry every beacon and probe; 802.11n frames are counted. Every 802.15.4 channel inside the 20 MHz is read at once, while the ZIGBEE tab is open. Networks show their name, maker, channel, security, standard, rates, country, vendor elements, and the WPS manufacturer, model and serial when the router sends them. Clients show the networks they probe for; a randomized MAC is marked, and one phone can show up under several. Encrypted payloads are counted and named, never read."
+
+/** The 5 GHz chips' own tint, so the band reads apart from the 2.4 GHz chips. */
+private val WL_5G = Color(0xFF4EA1FF)
+
+/**
+ * The channel row: every stop this radio reaches, scrolling sideways like the app bar (an edge glows while there is
+ * more), each chip at its full width, with SWEEP pinned at the right outside the scroller. The channel it is on is
+ * kept in view, so a sweep can be followed by eye.
+ */
+@Composable
+private fun WlChannelRow(stops: List<Wlan.Stop>, stop: Int, sweep: Boolean, accent: Color, onPick: (Int) -> Unit, onSweep: () -> Unit) {
+    val d = rememberDims()
+    val scroll = rememberScrollState()
+    val spots = remember { HashMap<Int, Pair<Int, Int>>() }
+    var viewW by remember { mutableIntStateOf(0) }
+    LaunchedEffect(stop, stops.size, viewW) {
+        val (x, w) = spots[stop] ?: return@LaunchedEffect
+        if (viewW <= 0) return@LaunchedEffect
+        val pad = (viewW / 6)
+        val to = when {
+            x < scroll.value + pad -> x - pad
+            x + w > scroll.value + viewW - pad -> x + w - viewW + pad
+            else -> return@LaunchedEffect
+        }
+        scroll.animateScrollTo(to.coerceIn(0, scroll.maxValue))
+    }
+    val shape = RoundedCornerShape(d.dp(if (Palette.glass) 14f else 12f))
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        Box(Modifier.weight(1f).onSizeChanged { viewW = it.width }) {
+            Row(Modifier.fillMaxWidth().scrollGlow(scroll, horizontal = true).horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                stops.forEachIndexed { i, sp ->
+                    val here = i == stop
+                    val on = here && !sweep
+                    val tint = if (Wlan.is5(sp)) WL_5G else null
+                    val edge = when { on -> accent; here -> accent.copy(alpha = 0.6f); tint != null -> tint.copy(alpha = 0.55f); else -> Palette.line }
+                    Column(Modifier.onGloballyPositioned { spots[i] = it.positionInParent().x.roundToInt() to it.size.width }
+                        .widthIn(min = d.dp(48f)).clip(shape)
+                        .background(if (on) Brush.verticalGradient(listOf(accent.copy(alpha = 0.24f), Palette.surface)) else Brush.verticalGradient(listOf(Palette.surface, Palette.surface)))
+                        .border(if (here) 1.5.dp else 1.dp, edge, shape)
+                        .clickable { onPick(i) }.padding(horizontal = d.dp(12f), vertical = d.dp(6f)),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(sp.label, color = if (here) Palette.ink else tint ?: Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f),
+                            letterSpacing = 1.sp)
+                        Text(mhz(sp.hz.toDouble()), color = if (here) accent else tint?.copy(alpha = 0.8f) ?: Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+                    }
+                }
+            }
+        }
+        Column(Modifier.fillMaxHeight().clip(shape)
+            .background(if (sweep) Brush.verticalGradient(listOf(accent.copy(alpha = 0.24f), Palette.surface)) else Brush.verticalGradient(listOf(Palette.surface, Palette.surface)))
+            .border(1.dp, if (sweep) accent else Palette.line, shape)
+            .clickable { onSweep() }.padding(horizontal = d.dp(14f), vertical = d.dp(6f)),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text("SWEEP", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 1.sp)
+            Text("${Wlan.DWELL_MS / 1000.0} s each", color = if (sweep) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+        }
+    }
+}
+
+/**
+ * The list tabs, every label whole: they share the row when they fit, and the bar scrolls sideways (an edge glows
+ * while there is more) when they do not, never cutting a label.
+ */
+@Composable
+private fun WlTabs(labels: List<String>, selected: Int, accent: Color, modifier: Modifier, onPick: (Int) -> Unit) {
+    val d = rememberDims()
+    val scroll = rememberScrollState()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var viewW by remember { mutableIntStateOf(0) }
+    val gap = d.dp(3f)
+    val outer = RoundedCornerShape(d.dp(12f)); val inner = RoundedCornerShape(d.dp(9f))
+    // each tab at least an equal share of the bar, so they fill it when they fit
+    val share = with(density) { ((viewW - 6.dp.toPx() - gap.toPx() * (labels.size - 1)) / labels.size).coerceAtLeast(0f).toDp() }
+    Box(modifier.clip(outer).background(Palette.surface, outer).border(1.dp, Palette.line, outer).onSizeChanged { viewW = it.width }) {
+        Row(Modifier.fillMaxHeight().scrollGlow(scroll, horizontal = true).horizontalScroll(scroll).padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(gap)) {
+            labels.forEachIndexed { i, l ->
+                val on = i == selected
+                Box(Modifier.widthIn(min = share).fillMaxHeight().clip(inner).background(if (on) accent else Color.Transparent, inner)
+                    .clickable { onPick(i) }.padding(horizontal = d.dp(10f), vertical = d.dp(8f)), contentAlignment = Alignment.Center) {
+                    Text(l, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f),
+                        letterSpacing = 1.5.sp)
+                }
+            }
+        }
+    }
+}
+
+/** A row of choices that scrolls sideways (an edge glows while there is more), every label at its full width. */
+@Composable
+private fun WlChips(labels: List<String>, selected: Int, accent: Color, onPick: (Int) -> Unit) {
+    val d = rememberDims()
+    val scroll = rememberScrollState()
+    val shape = RoundedCornerShape(d.dp(20f))
+    Row(Modifier.fillMaxWidth().scrollGlow(scroll, horizontal = true).horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+        labels.forEachIndexed { i, l ->
+            val on = i == selected
+            Text(l, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp,
+                
+                modifier = Modifier.clip(shape).background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)
+                    .clickable { onPick(i) }.padding(horizontal = d.dp(11f), vertical = d.dp(7f)))
+        }
+    }
+}
 
 /**
  * The Wi-Fi screen: channel tiles 1 to 13 and 2480 plus SWEEP, then NETWORKS / CLIENTS / ZIGBEE / LOG. A card per
@@ -149,14 +262,21 @@ fun WlanScreen(accent: Color) {
     val stop by Wlan.stop.collectAsState()
     val sweep by Wlan.sweep.collectAsState()
     val ouiReady by Wlan.ouiReady.collectAsState()
+    // the channels follow the radio: 2.4 GHz on any, plus 5 GHz on one that reaches past 5 GHz
+    val radioKind by com.rocketgod.mayhem.core.Radio.kind.collectAsState()
+    @Suppress("UNUSED_VARIABLE") val radioStatus = RadioStatus.text   // a Pluto's range is known once bring-up has named it
+    val stops = Wlan.stops()
+    val has5 = stops.any { Wlan.is5(it) }
+    LaunchedEffect(radioKind, stops.size) { if (stop >= stops.size) Wlan.go(0) }
     var view by rememberSaveable { mutableIntStateOf(0) }
     var sel by rememberSaveable { mutableStateOf("") }
     var held by remember { mutableStateOf<WlanSnap?>(null) }
     var sort by rememberSaveable { mutableIntStateOf(0) }
+    // the tabs: ALL (the default), NETWORKS, CLIENTS, ZIGBEE, LOG
     // 802.15.4 is read only while the ZIGBEE tab is open: it costs about a third of a core on its own
-    LaunchedEffect(view) { Wlan.census.zbOn = view == 2 }
-    var filters by rememberSaveable { mutableStateOf(listOf("all", "all", "all")) }
-    val holds = remember { List(3) { WlHeld() } }
+    LaunchedEffect(view) { Wlan.census.zbOn = view == 3 }
+    var filters by rememberSaveable { mutableStateOf(listOf("all", "all", "all", "all")) }
+    val holds = remember { List(4) { WlHeld() } }
     var heldLog by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(sweep) {
         while (sweep) {
@@ -170,8 +290,8 @@ fun WlanScreen(accent: Color) {
     val devReady by DeviceId.ready.collectAsState()
     LaunchedEffect(ouiReady, devReady) {}
     val st = snap.stats
-    val counts = listOf(s.nets.size, s.clients.size, s.pans.size, logSnap.total)
-    val labels = listOf("NETWORKS", "CLIENTS", "ZIGBEE", "LOG").mapIndexed { i, l -> "$l ${counts[i]}" }
+    val counts = listOf(s.nets.size + s.clients.size + s.pans.size, s.nets.size, s.clients.size, s.pans.size, logSnap.total)
+    val labels = listOf("ALL", "NETWORKS", "CLIENTS", "ZIGBEE", "LOG").mapIndexed { i, l -> "$l ${counts[i]}" }
     // a notable network or client is announced once per session (banner and chime), when its category's alert is on
     LaunchedEffect(snap) {
         for (n in snap.nets) Wlan.notableOf(n)?.let { com.rocketgod.mayhem.core.DevIdAlerts.announce("wlan", "net:${n.bssid}", it.readable, it) }
@@ -187,66 +307,65 @@ fun WlanScreen(accent: Color) {
             else ListenLamp()
         },
         controls = {
-            TileRow(Wlan.STOPS.mapIndexed { i, sp -> Tile(sp.label, mhz(sp.hz.toDouble()), i == stop && !sweep, dim = false) } +
-                Tile("SWEEP", "${Wlan.DWELL_MS / 1000.0} s each", sweep), accent, width = 64.dp) { i ->
-                if (i == Wlan.STOPS.size) Wlan.setSweep(!sweep) else { Wlan.setSweep(false); Wlan.go(i) }
-            }
+            WlChannelRow(stops, stop, sweep, accent, onPick = { i -> Wlan.setSweep(false); Wlan.go(i) }, onSweep = { Wlan.setSweep(!sweep) })
             val zbWhere = when { st.zbWorker > 0 -> " on its own core"; st.zbWorker < 0 -> " inline (its thread did not start)"; else -> "" }
             Text("HEARD ${st.wifiFrames} Wi-Fi frames (${st.wifiBad} damaged, ${st.ht} 802.11n, ${st.cck} CCK) · ${st.zbFrames} 802.15.4 · CPU ${st.cpuMs} ms a second for Wi-Fi, ${st.zbCpuMs} for 802.15.4$zbWhere" +
                 (if (st.skipped > 0) " · ${st.skipped} bursts skipped" else "") + (if (st.zbDropped > 0) " · ${st.zbDropped} 802.15.4 buffers dropped" else ""),
                 color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.padding(top = d.dp(6f)))
         },
         body = {
-            DevBannerHost("wlan", MayhemApp.WLAN) { k -> view = if (k.startsWith("cli:")) 1 else 0; sel = k }
+            // a banner opens its card where it is shown: ALL keeps it, another list goes to the card's own
+            DevBannerHost("wlan", MayhemApp.WLAN) { k -> val own = if (k.startsWith("cli:")) 2 else 1; if (view != 0 && view != own) view = own; sel = k }
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
                 verticalAlignment = Alignment.CenterVertically) {
-                SegBar(labels, view, accent, Modifier.weight(1f).fillMaxHeight()) { view = it; sel = "" }
+                WlTabs(labels, view, accent, Modifier.weight(1f).fillMaxHeight()) { view = it; sel = "" }
                 ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent, Modifier.fillMaxHeight()) {
                     if (held == null) { held = snap; heldLog = logSnap.lines } else { held = null; heldLog = null }
                 }
                 IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Wlan.clear(); sel = ""; holds.forEach { it.sort = -1 }; if (held != null) { held = WlanSnap(); heldLog = emptyList() } }
             }
-            if (view == 3) {
+            if (view == 4) {
                 LogList(heldLog ?: logSnap.lines, Modifier.fillMaxWidth().weight(1f), total = if (heldLog == null) logSnap.total else null, accent = accent, emptyKey = "wlan")
             } else Box(Modifier.fillMaxWidth().weight(1f)) {
-                val rows = when (view) { 0 -> s.nets.map(::netRow); 1 -> s.clients.map(::cliRow); else -> s.pans.map(::panRow) }
+                val rows = when (view) {
+                    0 -> s.nets.map { anyRow(netRow(it)) } + s.clients.map { anyRow(cliRow(it)) } + s.pans.map { anyRow(panRow(it)) }
+                    1 -> s.nets.map(::netRow); 2 -> s.clients.map(::cliRow); else -> s.pans.map(::panRow)
+                }
                 val (keys, counts) = wlArrange(rows, sort, filters[view], holds[view], now)
                 if (rows.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
                     val stageH = maxHeight
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         EmptyState("wlan", Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
-                        AppNote(WL_NOTE)
+                        AppNote(wlNote(has5))
                     }
                 } else Column(Modifier.fillMaxSize()) {
-                  BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = d.dp(6f))) {
+                  // the sort and filter rows scroll sideways like the channel row, every label whole
+                  Column(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                     val fs = WL_FILTERS[view]
-                    val sortBar = @Composable { m: Modifier -> SegBar(WL_SORTS, sort, accent, m) { sort = it } }
-                    val filterBar = @Composable { m: Modifier ->
-                        SegBar(fs.map { (k, l) -> "$l ${counts[k] ?: 0}" }, fs.indexOfFirst { it.first == filters[view] }.coerceAtLeast(0), accent, m) { i ->
-                            filters = filters.toMutableList().also { it[view] = fs[i].first }
-                        }
+                    WlChips(WL_SORTS, sort, accent) { sort = it }
+                    WlChips(fs.map { (k, l) -> "$l ${counts[k] ?: 0}" }, fs.indexOfFirst { it.first == filters[view] }.coerceAtLeast(0), accent) { i ->
+                        filters = filters.toMutableList().also { it[view] = fs[i].first }
                     }
-                    if (maxWidth > 640.dp) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) { sortBar(Modifier.weight(4f)); filterBar(Modifier.weight(5f)) }
-                    else Column(verticalArrangement = Arrangement.spacedBy(d.dp(6f))) { sortBar(Modifier); filterBar(Modifier) }
                   }
                   if (keys.isEmpty()) Text("Nothing here under this filter.", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(d.dp(8f)))
                   else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                     items(keys, key = { it }) { k ->
                         val pick = { sel = if (sel == k) "" else k }
-                        when (view) {
-                            0 -> s.nets.firstOrNull { "net:${it.bssid}" == k }?.let { NetCard(it, accent, now, sel == k, pick) }
-                            1 -> s.clients.firstOrNull { "cli:${it.mac}" == k }?.let { ClientCard(it, s, accent, now, sel == k, pick) }
+                        // a card by its key's kind, so ALL draws all three in one list
+                        when (k.substringBefore(':')) {
+                            "net" -> s.nets.firstOrNull { "net:${it.bssid}" == k }?.let { NetCard(it, accent, now, sel == k, pick) }
+                            "cli" -> s.clients.firstOrNull { "cli:${it.mac}" == k }?.let { ClientCard(it, s, accent, now, sel == k, pick) }
                             else -> s.pans.firstOrNull { "pan:${it.key}" == k }?.let { PanCard(it, accent, now, sel == k, pick) }
                         }
                     }
-                    item(key = "note", span = { GridItemSpan(maxLineSpan) }) { AppNote(WL_NOTE) }
+                    item(key = "note", span = { GridItemSpan(maxLineSpan) }) { AppNote(wlNote(has5)) }
                   }
                 }
                 val kind = sel.substringBefore(':'); val key = sel.substringAfter(':')
                 val m = Modifier.align(Alignment.BottomCenter).padding(d.dp(6f))
                 when (kind) {
-                    "net" -> s.nets.firstOrNull { it.bssid == key }?.let { NetDetail(it, s, accent, now, m, { sel = "" }) { c -> view = 1; sel = "cli:$c" } }
+                    "net" -> s.nets.firstOrNull { it.bssid == key }?.let { NetDetail(it, s, accent, now, m, { sel = "" }) { c -> if (view != 0) view = 2; sel = "cli:$c" } }
                     "cli" -> s.clients.firstOrNull { it.mac == key }?.let { ClientDetail(it, s, accent, now, m) { sel = "" } }
                     "pan" -> s.pans.firstOrNull { it.key == key }?.let { PanDetail(it, s, accent, now, m) { sel = "" } }
                 }
@@ -272,25 +391,26 @@ private fun WlCard(accent: Color, selected: Boolean, live: Boolean, tag: String,
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             val tc = if (hot) Palette.accent2 else accent
             Text(tag, color = tc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, lineHeight = d.sp(10f),
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = d.dp(92f)).border(1.dp, tc.copy(alpha = 0.5f), RoundedCornerShape(6.dp)).padding(horizontal = d.dp(5f), vertical = d.dp(3f)))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // names and lines wrap onto more lines rather than being cut
+                Text(title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 0.5.sp)
+                Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
                 Box(Modifier.size(d.dp(9f)).background(if (live) Palette.ok else Palette.muted, CircleShape))
-                Text(if (live) "LIVE" else age, color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+                Text(if (live) "LIVE" else age, color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
             }
         }
         if (hit != null) DevNoteLine(hit)
-        if (extra != null) Text(extra, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (extra != null) Text(extra, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 0.5.sp)
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text(big, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-            Text("SIGNAL", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
-            Text(right, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, modifier = Modifier.padding(bottom = d.dp(3f)))
+            Text("SIGNAL", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
+            Text(right, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                modifier = Modifier.weight(2f, fill = false).padding(bottom = d.dp(3f)))
         }
-        Text(foot, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(foot, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
     }
 }
 
@@ -334,8 +454,8 @@ private fun WlPanel(title: String, kind: String, accent: Color, modifier: Modifi
         .border(1.5.dp, accent.copy(alpha = 0.8f), shape).scrollGlow(scroll).verticalScroll(scroll).padding(d.dp(11f)),
         verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            Text(kind, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 2.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), modifier = Modifier.weight(1f, fill = false))
+            Text(kind, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { onClose() }
         }
         content()
@@ -354,7 +474,7 @@ private fun WlRow(cells: List<String>, onClick: (() -> Unit)? = null) {
     val d = rememberDims()
     Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable { onClick() } else Modifier), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         cells.forEachIndexed { i, c ->
-            Text(c, color = if (i == 0) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Text(c, color = if (i == 0) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f),
                 modifier = Modifier.weight(if (i == 0) 1.4f else 1f))
         }
     }

@@ -53,16 +53,16 @@ fun PipView(app: MayhemApp?, accent: Color) {
     Column(Modifier.fillMaxSize().background(Palette.paper).padding(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text((app?.title ?: "MAYHEM").uppercase(), color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = 10.sp, letterSpacing = 1.sp,
-                modifier = Modifier.weight(1f), maxLines = 1)
+                modifier = Modifier.weight(1f))
             if (muted) Text("MUTED", color = Palette.danger, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 9.sp)
         }
         Row(verticalAlignment = Alignment.Bottom) {
-            Text("%.4f".format(hz / 1e6), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = 20.sp, maxLines = 1)
+            Text("%.4f".format(hz / 1e6), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = 20.sp)
             val m = when (app) { MayhemApp.HAM -> ham.mode.name; MayhemApp.JS8 -> "USB"; else -> if (mode == SdrEngine.Mode.NONE) "" else mode.name }
-            Text(" MHz $m", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, modifier = Modifier.padding(bottom = 3.dp), maxLines = 1)
+            Text(" MHz $m", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, modifier = Modifier.padding(bottom = 3.dp))
         }
         WaterfallView(spec, SdrEngine.SPEC_BINS, accent, Modifier.fillMaxWidth().weight(1f).padding(vertical = 2.dp), rows = 40, traceFrac = 0.4f)
-        Text(orDash(pipLine(app)), color = Palette.accent2, fontFamily = Mono, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(orDash(pipLine(app)), color = Palette.accent2, fontFamily = Mono, fontSize = 9.sp)
     }
 }
 

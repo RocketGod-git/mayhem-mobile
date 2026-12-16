@@ -89,7 +89,7 @@ private fun SweepFace(accent: Color, tag: String, s: SweepProcessor?, progress: 
         digits = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(if (s == null) "—" else "%.1f–%.1f".format(s.startHz / 1e6, s.endHz / 1e6), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black,
-                    fontSize = d.sp(40f), maxLines = 1, softWrap = false,
+                    fontSize = d.sp(40f), 
                     style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(accent.copy(alpha = 0.6f), blurRadius = 24f)))
                 Text("MHz", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp)
             }

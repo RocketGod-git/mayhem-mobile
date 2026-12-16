@@ -243,8 +243,8 @@ private fun J8Head(s: Js8.State, now: Long, accent: Color) {
                 val on = f == s.dial; val shape = RoundedCornerShape(d.dp(9f))
                 Column(Modifier.clip(shape).background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)
                     .clickable { Js8.tune(f) }.padding(horizontal = d.dp(10f), vertical = d.dp(5f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(l, color = if (on) inkOn(accent) else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-                    Text("%.3f".format(java.util.Locale.US, f / 1e6), color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                    Text(l, color = if (on) inkOn(accent) else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                    Text("%.3f".format(java.util.Locale.US, f / 1e6), color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                 }
             }
         }
@@ -256,9 +256,9 @@ private fun J8Head(s: Js8.State, now: Long, accent: Color) {
                 val p = m.period * 1000L; val left = ceil((p - now % p) / 1000.0).toInt()
                 val on = s.speeds[m.id] != false
                 Text("${m.label} ${orDash("$left s")}", color = if (m.id == s.txSpeed) accent else if (on) Palette.ink else Palette.muted, fontFamily = Mono,
-                    fontWeight = if (m.id == s.txSpeed) FontWeight.Bold else FontWeight.Medium, fontSize = d.sp(10f), maxLines = 1)
+                    fontWeight = if (m.id == s.txSpeed) FontWeight.Bold else FontWeight.Medium, fontSize = d.sp(10f))
             }
-            Text("${Js8.utc(now)} UTC", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+            Text("${Js8.utc(now)} UTC", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
     }
 }
@@ -300,8 +300,8 @@ private fun J8Rooms(s: Js8.State, rooms: List<Js8.Room>, now: Long, accent: Colo
                 .clickable { Js8.openRoom(r.key) }.padding(horizontal = d.dp(10f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 Column(Modifier.weight(1f, fill = false)) {
-                    Text(Js8.roomTitle(r.key), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (r.n > 0) "${r.n} · ${Js8.ago(r.last, now)}" else "no messages yet", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                    Text(Js8.roomTitle(r.key), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                    Text(if (r.n > 0) "${r.n} · ${Js8.ago(r.last, now)}" else "no messages yet", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                 }
                 if (r.unread > 0) J8Count(r.unread, accent)
             }
@@ -312,7 +312,7 @@ private fun J8Rooms(s: Js8.State, rooms: List<Js8.Room>, now: Long, accent: Colo
 @Composable
 private fun J8Count(n: Int, accent: Color) {
     val d = rememberDims()
-    Text(if (n > 999) "999+" else "$n", color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1,
+    Text(if (n > 999) "999+" else "$n", color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), 
         modifier = Modifier.clip(RoundedCornerShape(50)).background(accent).padding(horizontal = d.dp(6f), vertical = d.dp(1f)))
 }
 
@@ -333,10 +333,10 @@ private fun J8Bubble(e: Js8.Entry, now: Long, open: Boolean, accent: Color, onTa
         Column(Modifier.fillMaxWidth(0.92f).clip(shape).background(if (e.mine) lerp(Palette.surface, accent, 0.14f) else Palette.surface).border(1.dp, edge, shape)
             .clickable(onClick = onTap).padding(horizontal = d.dp(10f), vertical = d.dp(7f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                Text(who, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 0.5.sp, maxLines = 1)
-                if (tag != null) Text(tag, color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1,
+                Text(who, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 0.5.sp)
+                if (tag != null) Text(tag, color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 1.sp, 
                     modifier = Modifier.border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(4.dp)).padding(horizontal = d.dp(5f), vertical = d.dp(1f)))
-                Text(meta, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(meta, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             }
             Text(androidx.compose.ui.text.buildAnnotatedString {
                 append(body)
@@ -417,9 +417,9 @@ private fun J8Compose(s: Js8.State, accent: Color, acts: J8Acts) {
             ToggleBox("CQ", false, accent, Modifier.weight(1f)) { acts.send("cq", "", "", 0) }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
-            Text(budget, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f), maxLines = 2)
+            Text(budget, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             ToggleBox("−", false, accent) { Js8.nudgeTx(-50) }
-            Text("TX ${s.txHz.roundToInt()} Hz", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+            Text("TX ${s.txHz.roundToInt()} Hz", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
             ToggleBox("+", false, accent) { Js8.nudgeTx(50) }
         }
         if (s.status.isNotEmpty()) Text(s.status, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(10f))
@@ -433,8 +433,7 @@ private fun J8Menu(options: List<Pair<String, String>>, picked: String, accent: 
     var open by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(6.dp)
     Box(modifier) {
-        Text("${options.firstOrNull { it.first == picked }?.second ?: picked}  ▾", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().clip(shape).border(1.dp, accent.copy(alpha = 0.7f), shape).clickable { open = true }
+        Text("${options.firstOrNull { it.first == picked }?.second ?: picked}  ▾", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.fillMaxWidth().clip(shape).border(1.dp, accent.copy(alpha = 0.7f), shape).clickable { open = true }
                 .padding(horizontal = d.dp(12f), vertical = d.dp(8f)))
         DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.background(Palette.surface)) {
             for ((k, l) in options) DropdownMenuItem(text = {
@@ -459,8 +458,8 @@ private fun J8Group(s: Js8.State, g: String, n: Int, accent: Color) {
     Row(Modifier.fillMaxWidth().panel(if (fol) accent.copy(alpha = 0.6f) else Palette.line).padding(horizontal = d.dp(10f), vertical = d.dp(6f)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Column(Modifier.weight(1f).clickable { Js8.openRoom(g) }) {
-            Text(g, color = if (fol) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-            Text("$n message${if (n == 1) "" else "s"}${if (builtIn) " · built in" else ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+            Text(g, color = if (fol) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+            Text("$n message${if (n == 1) "" else "s"}${if (builtIn) " · built in" else ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         ToggleBox(if (fol) "FOLLOWING" else "FOLLOW", fol, accent) { Js8.toggleFollow(g) }
         if (!builtIn) IconBox(ClearIcon, "Remove $g") { Js8.removeGroup(g) }
@@ -498,13 +497,12 @@ private fun J8Station(st: Js8.Station, now: Long, open: Boolean, accent: Color, 
     Column(Modifier.fillMaxWidth().panel(if (open) accent else Palette.line).then(if (live) Modifier.drawBehind { drawRect(accent, size = Size(3.dp.toPx(), size.height)) } else Modifier)
         .clickable { acts.pick(st.call) }.padding(horizontal = d.dp(10f), vertical = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-            Text(st.call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-            Text("${Js8.fmtSnr(st.snr)} dB", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
-            Text(Js8.ago(st.lastMs, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
-            Text("${st.hz.roundToInt()} Hz", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
-            Text(st.grid, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
-            Text(if (w != null) "${Units.fmtDist(w.first)} ${Js8.compass(w.second)}" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1,
-                modifier = Modifier.weight(1f), overflow = TextOverflow.Ellipsis)
+            Text(st.call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+            Text("${Js8.fmtSnr(st.snr)} dB", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
+            Text(Js8.ago(st.lastMs, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+            Text("${st.hz.roundToInt()} Hz", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+            Text(st.grid, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
+            Text(if (w != null) "${Units.fmtDist(w.first)} ${Js8.compass(w.second)}" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
         }
         if (open) {
             J8Kv(buildList {
@@ -564,7 +562,7 @@ private fun LazyListScope.logItems(s: Js8.State, accent: Color, sec: String): In
         Row(Modifier.fillMaxWidth().background(if (i % 2 == 1) Palette.surface else Color.Transparent).padding(horizontal = d.dp(6f), vertical = d.dp(3f)),
             horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("%s %s %3s %4.1f %4d".format(java.util.Locale.US, Js8.utc(a.ms), a.mode.short, Js8.fmtSnr(a.snr), a.dt, a.hz.roundToInt()),
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
             Text(a.text, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
         }
     }
@@ -660,7 +658,7 @@ private fun J8Seg(labels: List<String>, selected: Int, accent: Color, modifier: 
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         labels.forEachIndexed { i, label ->
             val on = i == selected
-            Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+            Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, 
                 modifier = Modifier.clip(shape).background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape).clickable { onPick(i) }
                     .padding(horizontal = d.dp(10f), vertical = d.dp(7f)))
         }

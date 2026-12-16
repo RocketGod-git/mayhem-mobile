@@ -518,10 +518,10 @@ private fun StatusLines(s: com.rocketgod.mayhem.core.analyzer.AnalyzerStats?, ce
     val top = if (s != null) fmt("WATCHING %.2f–%.2f MHz", (center - s.span / 2) / 1e6, (center + s.span / 2) / 1e6) +
         (if (s.channels > 0) " · TUNED TO ${s.channels} BURST${if (s.channels == 1) "" else "S"} NOW" else "") + (if (capturing) "" else " · CAPTURE OFF")
         else if (capturing) "listening…" else "CAPTURE OFF"
-    Text(top, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(top, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
     Text("$nTx transmission${if (nTx == 1) "" else "s"} (${bursts.size} frame${if (bursts.size == 1) "" else "s"}) · $matched matched a Devices decoder" + (if (filtered > 0) " · $filtered filtered out" else "") + (if (hidden > 0) " · $hidden on hidden channels" else "") +
         (if (s != null) " · ${s.followed} bursts followed" else "") +
-        (if (note.isNotEmpty()) " · $note" else ""), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        (if (note.isNotEmpty()) " · $note" else ""), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
 }
 
 // ---- the capture filter and the protocols -------------------------------------------------------------------------
@@ -632,9 +632,9 @@ private fun ProtocolList(protocols: List<Protocol>, accent: Color) {
             Column(verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                     Column(Modifier.weight(1f)) {
-                        Text(p.name, color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(p.name, color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
                         Text("${p.mod} · ${p.coding} · ${fmt("%.0f", p.symUs)} µs · sync ${bitsToHex(p.sync)} · ${p.fields.size} fields" + (p.check?.let { " · ${it.name.substringBefore(" (")}" } ?: ""),
-                            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                     }
                     ToggleBox("RENAME", renaming == p.name, accent, Modifier.fillMaxHeight()) { renaming = if (renaming == p.name) null else p.name; newName = p.name }
                     ToggleBox("DELETE", false, Palette.danger, Modifier.fillMaxHeight()) { Analyzer.deleteProtocol(p.name) }
@@ -708,19 +708,19 @@ private fun TxCard(t: Transmission, ms: List<AnBurst>, meta: Map<Int, BurstMeta>
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             WaveGlyph(c)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(if (x.center != 0L) mhzOf(t.freqs.first()) else whereOf(x), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+                Text(if (x.center != 0L) mhzOf(t.freqs.first()) else whereOf(x), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
                 Text(name ?: x.b.src ?: "transmission ${t.id}", color = if (name != null) Palette.ink else Palette.muted, fontFamily = Mono,
-                    fontWeight = if (name != null) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontWeight = if (name != null) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(9f))
             }
             Text(whenOf(x), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
             CardStar(star) { val on = !star; for (mm in ms) Analyzer.setMeta(mm.b.id) { it.copy(star = on) } }
         }
         Column(verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-            Text(big, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(big, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f))
+            Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
         }
         EnvThumb(x, c)
-        if (best.isNotEmpty()) Text(bitsToHex(best), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (best.isNotEmpty()) Text(bitsToHex(best), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f))
         if (proto != null) Pill("PROTOCOL: ${proto.protocol.name}", Palette.accent2)
         if (t.label.isNotEmpty()) Pill(t.label, Palette.ok)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -743,10 +743,10 @@ private fun TransmissionView(t: Transmission, ms: List<AnBurst>, meta: Map<Int, 
             Column(Modifier.weight(1f)) {
                 Text("TRANSMISSION", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 2.sp)
                 Text(if (t.label.isNotEmpty()) shortLabel(t.label) else "${x.auto.mod} · ${x.auto.coding.name.uppercase()}", color = c, fontFamily = Mono,
-                    fontWeight = FontWeight.Bold, fontSize = d.sp(16f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
                 Text("${ms.size} frames on ${t.freqs.size} channel${if (t.freqs.size == 1) "" else "s"} · ${channelsText(t, x)}", color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
                 Text((if (x.b.src != null) "${x.b.src} · ${whenOf(x)}" else whenOf(x)) + fmt(" · %.0f ms in all", (t.end - t.t) * 1000),
-                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             ToggleBox("✕", false, c, Modifier.fillMaxHeight()) { onClose() }
         }
@@ -765,8 +765,8 @@ private fun TransmissionView(t: Transmission, ms: List<AnBurst>, meta: Map<Int, 
                         if (mm?.star == true) Text("★", color = Palette.accent2, fontSize = d.sp(12f))
                         Text(whenOf(m), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                     }
-                    if (m.best.isNotEmpty()) Text(bitsToHex(m.best), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    else Text(m.auto.why, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                    if (m.best.isNotEmpty()) Text(bitsToHex(m.best), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f))
+                    else Text(m.auto.why, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                 }
             }
         }
@@ -802,19 +802,19 @@ private fun BurstCard(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, selec
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             WaveGlyph(c)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(whereOf(x), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+                Text(whereOf(x), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
                 Text(m.name.ifEmpty { x.b.src ?: "burst ${x.b.id}" }, color = if (m.name.isNotEmpty()) Palette.ink else Palette.muted, fontFamily = Mono,
-                    fontWeight = if (m.name.isNotEmpty()) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontWeight = if (m.name.isNotEmpty()) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(9f))
             }
             Text(whenOf(x), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
             CardStar(m.star) { Analyzer.setMeta(x.b.id) { it.copy(star = !it.star) } }
         }
         Column(verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-            Text(big, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(big, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f))
+            Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
         }
         EnvThumb(x, c)
-        if (x.best.isNotEmpty()) Text(bitsToHex(x.best), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (x.best.isNotEmpty()) Text(bitsToHex(x.best), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f))
         if (proto != null) Pill("PROTOCOL: ${proto.protocol.name}", Palette.accent2)
         for (mm in x.b.matches.take(2)) Pill(mm, Palette.ok)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -866,11 +866,11 @@ private fun OpenFoot(c: Color, lead: String, hideHz: Double? = null, onHide: (Do
     val d = rememberDims()
     Box(Modifier.fillMaxWidth().height(1.dp).background(c.copy(alpha = 0.3f)))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-        if (hideHz != null) Text("HIDE ${channelText(hideHz)}", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), letterSpacing = 1.sp, maxLines = 1,
+        if (hideHz != null) Text("HIDE ${channelText(hideHz)}", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), letterSpacing = 1.sp, 
             modifier = Modifier.clip(RoundedCornerShape(d.dp(8f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(8f))).clickable { onHide(hideHz) }
                 .padding(horizontal = d.dp(8f), vertical = d.dp(5f)))
         Text("${lead}WAVEFORM · BITS · DEMOD · COMPARE", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            modifier = Modifier.weight(1f))
         Text("OPEN ›", color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10.5f), letterSpacing = 1.5.sp)
     }
 }
@@ -944,9 +944,9 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
         // header: where, when, how long and strong, the name and star, and what to do with it
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             Column(Modifier.weight(1f)) {
-                Text(whereOf(x) + if (m.name.isNotEmpty()) " · ${m.name}" else "", color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(whereOf(x) + if (m.name.isNotEmpty()) " · ${m.name}" else "", color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
                 Text((if (b.src != null) "${b.src} · ${whenOf(x)}" else whenOf(x)) + fmt(" · %.1f ms · %.0f dB SNR", b.ms, b.snr),
-                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             if (onBack != null) ToggleBox("BACK", false, c, Modifier.fillMaxHeight()) { onBack() }
             ToggleBox(if (m.star) "★" else "☆", m.star, Palette.accent2, Modifier.fillMaxHeight()) { Analyzer.setMeta(b.id) { it.copy(star = !it.star) } }
@@ -1014,7 +1014,7 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
                     1 -> "MEASURE: tap to place cursor A, then B; tap or drag again to move the nearer one"
                     2 -> "PAN: drag to move along; pinch to zoom; two fingers pan in any mode"
                     else -> "SELECT: drag across the trace to select; tap to light a bit; tap the sliced row for the lengths at an edge"
-                }, color = if (r != null) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2)
+                }, color = if (r != null) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             WrapRow(gap = d.dp(6f)) {
                 SegBar(listOf("TIME", "SAMPLES"), if (UiState.samplesAxis) 1 else 0, c, Modifier.width(d.dp(190f))) { UiState.samplesAxis = it == 1 }
                 ToggleBox("DURATIONS", UiState.durations, c, Modifier.fillMaxHeight()) { UiState.durations = !UiState.durations }
@@ -1051,7 +1051,7 @@ private fun BurstDetail(x: AnBurst, m: BurstMeta, protocols: List<Protocol>, c: 
             }
             CtlRow("SYMBOL") {
                 ToggleBox("−", false, c, Modifier.fillMaxHeight()) { setOver { it.copy(symUs = a.symUs / 1.05) } }
-                Text(fmt("%.1f µs", a.symUs), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.width(d.dp(76f)), maxLines = 1)
+                Text(fmt("%.1f µs", a.symUs), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.width(d.dp(76f)))
                 ToggleBox("+", false, c, Modifier.fillMaxHeight()) { setOver { it.copy(symUs = a.symUs * 1.05) } }
                 Spacer(Modifier.weight(1f))
                 ToggleBox("AUTO", o.symUs == null, c, Modifier.fillMaxHeight()) { setOver { it.copy(symUs = null) } }
@@ -1212,7 +1212,7 @@ private fun PulsePanel(t: PulseTable, c: Color) {
     @Composable fun row(cells: List<String>, color: Color, bold: Boolean = false) {
         Row(Modifier.fillMaxWidth()) {
             val w = listOf(34f, 42f, 50f, 50f, 50f, 42f, 46f, 40f)
-            cells.forEachIndexed { i, v -> Text(v, color = color, fontFamily = Mono, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, fontSize = s, maxLines = 1, modifier = Modifier.width(d.dp(w.getOrElse(i) { 44f }))) }
+            cells.forEachIndexed { i, v -> Text(v, color = color, fontFamily = Mono, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, fontSize = s, modifier = Modifier.width(d.dp(w.getOrElse(i) { 44f }))) }
         }
     }
     Column(Modifier.horizontalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
@@ -1227,7 +1227,7 @@ private fun PulsePanel(t: PulseTable, c: Color) {
     Text("EVERY PULSE (${t.pulses.size})", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
     Column(Modifier.fillMaxWidth().heightIn(max = d.dp(160f)).verticalScroll(rememberScrollState())) {
         for (p in t.pulses.take(2000)) Text(fmt("F%-3d #%-4d %-4s %8.1f µs  %s%d", p.frame + 1, p.index, if (p.hi) "mark" else "gap", p.us, if (p.hi) "M" else "G", p.cls + 1),
-            color = if (p.hi) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1)
+            color = if (p.hi) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
     }
 }
 
@@ -1237,7 +1237,7 @@ private fun FramesPanel(segs: List<FrameSeg>) {
     if (segs.isEmpty()) { Text("no frames", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f)); return }
     val h0 = segs[0].hex
     Column(Modifier.horizontalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
-        Text(fmt("%-4s %9s %8s %8s %9s %5s  %s", "", "START ms", "LEN ms", "GAP ms", "EVERY ms", "BITS", "HEX (differences from F1 lit)"), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), softWrap = false)
+        Text(fmt("%-4s %9s %8s %8s %9s %5s  %s", "", "START ms", "LEN ms", "GAP ms", "EVERY ms", "BITS", "HEX (differences from F1 lit)"), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         for (s in segs) {
             val line = buildAnnotatedString {
                 append(fmt("%-4s %9.3f %8.3f %8.3f %9.3f %5d  ", "F${s.index + 1}", s.startMs, s.endMs - s.startMs, s.gapMs, s.intervalMs, s.bits))
@@ -1246,7 +1246,7 @@ private fun FramesPanel(segs: List<FrameSeg>) {
                     if (diff) withStyle(SpanStyle(color = Palette.accent2, fontWeight = FontWeight.Bold)) { append(s.hex[k]) } else append(s.hex[k])
                 }
             }
-            Text(line, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), softWrap = false, maxLines = 1)
+            Text(line, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f))
         }
     }
 }
@@ -1326,7 +1326,7 @@ private fun ProtocolFields(a: Analysis, protocols: List<Protocol>) {
     Column(Modifier.fillMaxWidth().panel(Palette.accent2.copy(alpha = 0.6f)).padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
         Text("PROTOCOL: ${p.name}", color = Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
         for (fl in p.fields) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(fl.name, color = kindColor(fl.kind), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(130f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(fl.name, color = kindColor(fl.kind), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(130f)))
             Text(fieldValue(f.bits, hit.start, fl), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
         }
         p.check?.let { ck ->
@@ -1474,7 +1474,7 @@ private fun ComparePanel(sel: AnBurst, group: List<AnBurst>, protocols: List<Pro
             Column(Modifier.weight(1f)) {
                 Text("COMPARE", color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f))
                 Text((title ?: "${rows.size} frame${if (rows.size == 1) "" else "s"} like burst ${sel.b.id}") + " · ${sel.auto.mod} · ${sel.auto.coding} · ${fmt("%.0f", sel.auto.symUs)} µs",
-                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2)
+                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             ToggleBox("BACK", false, c, Modifier.fillMaxHeight()) { onBack() }
             ToggleBox("✕", false, c, Modifier.fillMaxHeight()) { onClose() }
@@ -1570,7 +1570,7 @@ private fun SaveProtocol(sel: AnBurst, al: BitAlignment, fields: List<Field>, ch
         ToggleBox("SAVE AS PROTOCOL", asking, Palette.accent2, Modifier.fillMaxHeight(), dim = fields.isEmpty() || sync.length < 8) { if (fields.isNotEmpty() && sync.length >= 8) asking = !asking }
         Text(if (sync.length < 8) "mark a sync field of 8 bits or more: a protocol is recognized by its sync word" else if (fields.isEmpty()) "name some fields first (SUGGEST, or drag over the field bar)"
             else if (known != null) "this burst is \"$known\" already: saving under that name replaces it" else "",
-            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f), maxLines = 2)
+            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
     }
     if (asking) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         TxField(name, Palette.accent2, "PROTOCOL NAME", Modifier.weight(1f)) { name = it.take(40) }
@@ -1605,7 +1605,7 @@ private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Co
         for (s in al.segments) {
             val w = s.to - s.from
             Box(Modifier.weight(w.toFloat()).fillMaxHeight().background(if (s.fixed) Palette.line else c.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
-                if (w > total / 12) Text("$w", color = if (s.fixed) Palette.ink else inkOn(c), fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 1, softWrap = false)
+                if (w > total / 12) Text("$w", color = if (s.fixed) Palette.ink else inkOn(c), fontFamily = Mono, fontSize = d.sp(8.5f))
             }
         }
     }
@@ -1648,7 +1648,7 @@ private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Co
                 val x = rows[r.index]
                 val me = x.b.id == selId
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-                    Text("${x.b.id}", color = if (me) c else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = bitSize, modifier = Modifier.width(d.dp(30f)), maxLines = 1)
+                    Text("${x.b.id}", color = if (me) c else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = bitSize, modifier = Modifier.width(d.dp(30f)))
                     Text(if (me) "  " else "IN", color = Palette.ok, fontFamily = Mono, fontSize = bitSize,
                         modifier = Modifier.width(d.dp(20f)).then(if (me) Modifier else Modifier.clickable { leftOut[x.b.id] = true }))
                 }
@@ -1688,7 +1688,7 @@ private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Co
                         drawRect(Color.White, Offset(sc.first * charW, 0f), Size((sc.second - sc.first) * charW, h), style = Stroke(1.5f))
                     }
                 }
-                Text(ruler, color = Palette.accent2, fontFamily = Mono, fontSize = bitSize, maxLines = 1, softWrap = false)
+                Text(ruler, color = Palette.accent2, fontFamily = Mono, fontSize = bitSize)
             }
             for (r in al.rows) {
                 val line = buildAnnotatedString {
@@ -1701,7 +1701,7 @@ private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Co
                             background = if (inSel) Color.White.copy(alpha = 0.18f) else Color.Unspecified)) { append(r.bits[j]) }
                     }
                 }
-                Text(line, fontFamily = Mono, fontSize = bitSize, maxLines = 1, softWrap = false)
+                Text(line, fontFamily = Mono, fontSize = bitSize)
             }
         }
     }
@@ -1731,7 +1731,7 @@ private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Co
         val me = al.rows.firstOrNull { rows[it.index].b.id == selId }
         Column(verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
             for (f in fields) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                Text(f.name, color = kindColor(f.kind), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(130f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(f.name, color = kindColor(f.kind), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(130f)))
                 Text("${f.kind.key} · ${f.from}..${f.to}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.width(d.dp(110f)))
                 if (me != null) Text(fieldValue(me.bits, start - me.shift, f), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
             }
@@ -1773,7 +1773,7 @@ private fun WhitenRows(x: AnBurst, a: Analysis, o: Overrides, edited: String?, c
         fun step(k: Int) { if (!on) return; val cur = o.whitenFrom ?: whitenStart(edited ?: bestFrame(a.frames)); setOver { it.copy(whitenFrom = max(0, cur + k)) } }
         ToggleBox("−", false, c, Modifier.fillMaxHeight(), dim = !on) { step(-1) }
         Text(if (o.whitenFrom != null) "from bit ${o.whitenFrom}" else "after the sync", color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
-            fontSize = d.sp(11f), maxLines = 1, modifier = Modifier.weight(1f))
+            fontSize = d.sp(11f), modifier = Modifier.weight(1f))
         ToggleBox("+", false, c, Modifier.fillMaxHeight(), dim = !on) { step(1) }
         ToggleBox("AUTO", o.whitenFrom == null, c, Modifier.fillMaxHeight(), dim = !on) { if (on) setOver { it.copy(whitenFrom = null) } }
     }
@@ -2040,8 +2040,8 @@ private fun DiffDialog(protocols: List<Protocol>, bursts: List<AnBurst>, accent:
                             @Composable fun side(x: SessionBurst?, marks: List<Int>, mod: Modifier) {
                                 Column(mod) {
                                     if (x == null) { Text("-", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f)); return@Column }
-                                    Text("#${x.id}${if (x.name.isNotEmpty()) " ${x.name}" else ""}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
-                                    Text("${x.mod} · ${x.coding} · ${fmt("%.0f", x.symUs)} µs", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                                    Text("#${x.id}${if (x.name.isNotEmpty()) " ${x.name}" else ""}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+                                    Text("${x.mod} · ${x.coding} · ${fmt("%.0f", x.symUs)} µs", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                                     val set = marks.toSet(); val h = bitsToHex(x.bits)
                                     Text(buildAnnotatedString { h.forEachIndexed { i, ch -> if (i in set) withStyle(SpanStyle(color = lit, fontWeight = FontWeight.Bold)) { append(ch) } else append(ch) } },
                                         color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))

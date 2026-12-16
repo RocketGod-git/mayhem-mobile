@@ -230,7 +230,7 @@ private fun RateRow(symRate: Double, accent: Color) {
             var fieldW by remember { mutableIntStateOf(0) }
             Box(Modifier.fillMaxWidth().onSizeChanged { fieldW = it.width }, contentAlignment = Alignment.CenterStart) {
                 val fits = fieldW == 0 || tm.measure(RATE_HINT, hint, maxLines = 1, softWrap = false).size.width <= fieldW
-                if (text.isEmpty()) Text(if (fits) RATE_HINT else RATE_HINT_SHORT, color = Palette.muted, style = hint, maxLines = 1, softWrap = false)
+                if (text.isEmpty()) Text(if (fits) RATE_HINT else RATE_HINT_SHORT, color = Palette.muted, style = hint)
             }
             BasicTextField(text, { v -> text = v.filter { it.isDigit() || it == '.' || it == ',' }.take(12) }, singleLine = true, cursorBrush = SolidColor(accent),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done, autoCorrectEnabled = false),
@@ -266,7 +266,7 @@ private fun StatusLine(s: EyeSnap?, frozen: Boolean) {
 private fun EyePill(text: String, ink: Color, edge: Color, fill: Color) {
     val d = rememberDims()
     val shape = RoundedCornerShape(d.dp(8f))
-    Text(text, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.5.sp, maxLines = 1, softWrap = false,
+    Text(text, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.5.sp, 
         modifier = Modifier.clip(shape).background(fill).border(1.dp, edge, shape).padding(horizontal = d.dp(9f), vertical = d.dp(3f)))
 }
 

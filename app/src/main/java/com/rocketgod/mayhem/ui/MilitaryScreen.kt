@@ -262,9 +262,9 @@ private fun ChanLine(label: String, open: Boolean, lastMs: Double, muted: Boolea
     val d = rememberDims(); val shape = RoundedCornerShape(d.dp(if (Palette.glass) 14f else 8f))
     Row(Modifier.fillMaxWidth().then(milRow(open, shape))
         .padding(horizontal = d.dp(9f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-        Text(label, color = if (muted) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 2, modifier = Modifier.weight(1f))
+        Text(label, color = if (muted) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), modifier = Modifier.weight(1f))
         if (playing) Text("♪", color = Palette.ok, fontFamily = Mono, fontSize = d.sp(11f))
-        Text(if (open) "ON AIR" else hpHeard(now, lastMs), color = if (open) Palette.ok else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+        Text(if (open) "ON AIR" else hpHeard(now, lastMs), color = if (open) Palette.ok else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         ToggleBox(if (muted) "MUTED" else "MUTE", muted, accent) { onMute() }
     }
 }
@@ -277,7 +277,7 @@ private fun TxLine(r: HpTxRow, eng: String, accent: Color) {
     Row(Modifier.fillMaxWidth().then(milRow(r.live, shape, wash = false))
         .padding(horizontal = d.dp(9f), vertical = d.dp(5f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         Text(hpClock(r.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
-        Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 2, modifier = Modifier.weight(1f))
+        Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.weight(1f))
         Text(if (r.live) "ON AIR" else hpDur(r.endMs - r.startMs), color = if (r.live) Palette.ok else Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         if (r.recorded && !r.live) Chip("PLAY", false, accent) { if (!Military.replay(eng, r.id, name)) MIL_HOST.note("That audio is no longer kept") }
         else if (!r.live) Text("NO AUDIO KEPT", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))

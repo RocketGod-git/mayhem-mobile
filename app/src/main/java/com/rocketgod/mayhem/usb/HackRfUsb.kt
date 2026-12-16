@@ -27,13 +27,18 @@ object HackRfUsb {
 
     fun isMayhemSerial(d: UsbDevice): Boolean = d.vendorId == VID && d.productId == PID_MAYHEM_SERIAL
 
-    /** Either radio the app drives: a HackRF, or an RTL-SDR dongle (receive only). */
-    fun isRadio(d: UsbDevice): Boolean = isHackRf(d) || RtlSdr.isRtlSdr(d)
+    /** A radio the app drives: a HackRF, an RTL-SDR dongle or a Pluto (both receive only here). */
+    fun isRadio(d: UsbDevice): Boolean = isHackRf(d) || RtlSdr.isRtlSdr(d) || PlutoSdr.isPluto(d)
 
     fun manager(ctx: Context): UsbManager = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
 
-    /** The attached radio, a HackRF first if both are plugged in, or null. */
-    fun find(ctx: Context): UsbDevice? = manager(ctx).deviceList.values.let { all -> all.firstOrNull { isHackRf(it) } ?: all.firstOrNull { RtlSdr.isRtlSdr(it) } }
+    /** The attached radio, a HackRF first, then a Pluto, then an RTL-SDR, or null. */
+    fun find(ctx: Context): UsbDevice? = manager(ctx).deviceList.values.let { all ->
+        all.firstOrNull { isHackRf(it) } ?: all.firstOrNull { PlutoSdr.isPluto(it) } ?: all.firstOrNull { RtlSdr.isRtlSdr(it) }
+    }
+
+    /** The radio's short name, for status lines. */
+    fun kindName(d: UsbDevice): String = when { RtlSdr.isRtlSdr(d) -> "RTL-SDR"; PlutoSdr.isPluto(d) -> "Pluto"; else -> "HackRF" }
 
     fun hasPermission(ctx: Context, d: UsbDevice): Boolean = manager(ctx).hasPermission(d)
 
@@ -136,6 +141,7 @@ object HackRfUsb {
             val tag = when {
                 isHackRf(d) -> "HackRF ✔"
                 RtlSdr.isRtlSdr(d) -> "RTL-SDR ✔ (receive only)"
+                PlutoSdr.isPluto(d) -> "PlutoSDR ✔ (full duplex)"
                 d.vendorId == VID && d.productId == PID_MAYHEM_SERIAL -> "PortaPack/Mayhem SERIAL mode, switch it to HackRF mode"
                 else -> "ignored"
             }

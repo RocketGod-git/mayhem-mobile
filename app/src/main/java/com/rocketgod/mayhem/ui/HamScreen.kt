@@ -157,7 +157,7 @@ internal fun HamTabs(accent: Color) {
     val tab by Ham.tab.collectAsState()
     val radio by com.rocketgod.mayhem.core.Radio.kind.collectAsState()
     val tabs = Ham.Tab.entries
-    val noTx = radio == com.rocketgod.mayhem.core.Radio.Kind.RTLSDR
+    val noTx = com.rocketgod.mayhem.core.Radio.receiveOnly(radio)
     // short names so all five sit on one bar; TRANSMIT is faded on a radio that can't
     SegBar(tabs.map { when (it) { Ham.Tab.RX -> "RX"; Ham.Tab.MONITOR -> "MONITOR"; Ham.Tab.DIGI -> "DIGITAL"; Ham.Tab.TX -> "TX"; Ham.Tab.LOG -> "LOG" } },
         tabs.indexOf(tab), accent, tints = tabs.map { if (it == Ham.Tab.TX && noTx) Palette.muted.copy(alpha = 0.45f) else null }) { Ham.setTab(tabs[it]) }

@@ -231,7 +231,7 @@ fun AtscScreen(accent: Color) {
                 val bands = listOf("AUTO" to "AUTO", "VHF" to "VHF 2–13", "UHF" to "UHF 14–36")
                 AtSeg(bands.map { it.second }, bands.indexOfFirst { it.first == scan.band }, accent, Modifier.weight(1f)) { AtscApp.setBand(bands[it].first) }
                 ToggleBox("◀", false, accent) { AtscApp.step(-1) }
-                Text("CH ${s?.ch?.takeIf { it > 0 } ?: AtscApp.scanCh()}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
+                Text("CH ${s?.ch?.takeIf { it > 0 } ?: AtscApp.scanCh()}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
                 ToggleBox("▶", false, accent) { AtscApp.step(1) }
             }
         }, body = {
@@ -268,10 +268,10 @@ private fun AtHead(s: AtscSnap?, scan: AtscApp.Scan, stills: Map<String, AtscSti
         Text(cap, color = tc, fontFamily = Mono, fontSize = d.sp(9.5f), lineHeight = d.sp(13f),
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(d.dp(8f))).border(1.dp, tc.copy(alpha = 0.45f), RoundedCornerShape(d.dp(8f))).padding(horizontal = d.dp(8f), vertical = d.dp(5f)))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text("CH $ch · ${atMhz(centerOf(ch))} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 2.sp, maxLines = 1)
-            Text(orDash(info), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text("CH $ch · ${atMhz(centerOf(ch))} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 2.sp)
+            Text(orDash(info), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(1f))
             val pc = if (reading) Palette.ok else Palette.muted
-            Text(orDash(status), color = pc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp, maxLines = 1,
+            Text(orDash(status), color = pc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp, 
                 modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, pc.copy(alpha = if (reading) 1f else 0.4f), RoundedCornerShape(50)).padding(horizontal = d.dp(8f), vertical = d.dp(3f)))
         }
         val subs = s?.stations?.sumOf { it.subs.size } ?: 0
@@ -282,8 +282,8 @@ private fun AtHead(s: AtscSnap?, scan: AtscApp.Scan, stills: Map<String, AtscSti
             for ((n, l) in listOf("${s?.stations?.size ?: 0}" to "STATIONS", "$subs" to "CHANNELS", "$onAir" to "ON NOW", "$pics" to "PICTURES", dec to "DECODED")) {
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(d.dp(10f))).background(Palette.surface).border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(d.dp(10f))).padding(vertical = d.dp(5f)),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (l == "DECODED") orDash(n) else n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), maxLines = 1)
-                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp, maxLines = 1)
+                    Text(if (l == "DECODED") orDash(n) else n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
+                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp)
                 }
             }
         }
@@ -323,11 +323,11 @@ private fun AtNowNext(st: StationRow, x: SubRow) {
     if (e == null && n == null) { Text(if (x.events > 0) "nothing on now in the guide" else "no guide yet", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f)); return }
     if (e != null) {
         val pct = ((now - e.startMs).toFloat() / (e.seconds * 1000f)).coerceIn(0f, 1f)
-        Text(e.title.ifEmpty { "untitled" }, color = Palette.ink, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${atTime(e.startMs)}–${atTime(e.startMs + e.seconds * 1000L)}${if (e.rating.isNotEmpty()) " · ${e.rating}" else ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 1)
+        Text(e.title.ifEmpty { "untitled" }, color = Palette.ink, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+        Text("${atTime(e.startMs)}–${atTime(e.startMs + e.seconds * 1000L)}${if (e.rating.isNotEmpty()) " · ${e.rating}" else ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
         Box(Modifier.fillMaxWidth().height(d.dp(3f)).clip(RoundedCornerShape(2.dp)).background(Palette.line)) { Box(Modifier.fillMaxWidth(pct).height(d.dp(3f)).background(Palette.accent)) }
     }
-    if (n != null) Text("NEXT ${atTime(n.startMs)} ${n.title.ifEmpty { "untitled" }}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (n != null) Text("NEXT ${atTime(n.startMs)} ${n.title.ifEmpty { "untitled" }}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
 }
 
 /** One station: its RF channel and name, and a tile for every subchannel. */
@@ -345,9 +345,9 @@ private fun AtStation(st: StationRow, s: AtscSnap, stills: Map<String, AtscStill
                 Text("RF", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 1.sp)
             }
             Column(Modifier.weight(1f)) {
-                Text(name.ifEmpty { if (st.tsid >= 0) "TSID ${tsidText(st.tsid)}" else "PILOT ONLY" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(name.ifEmpty { if (st.tsid >= 0) "TSID ${tsidText(st.tsid)}" else "PILOT ONLY" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
                 Text("${atMhz(st.centerHz)} MHz${if (st.tsid >= 0) " · TSID ${tsidText(st.tsid)}" else ""} · pilot +${atF(st.pilotDb, 0)} dB${if (st.snrDb.isFinite()) " · SNR ${atF(st.snrDb, 1)} dB" else ""} · ${st.subs.size} channel${if (st.subs.size == 1) "" else "s"}",
-                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 2)
+                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
             }
             val lc = if (live) Palette.ok else Palette.muted
             Text(if (live) "● LIVE" else atAgo(now - st.lastMs).uppercase(Locale.US), color = lc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp,
@@ -366,14 +366,14 @@ private fun AtStation(st: StationRow, s: AtscSnap, stills: Map<String, AtscStill
                     .border(if (on) 2.dp else 1.dp, if (on) accent else Palette.line, RoundedCornerShape(d.dp(10f))).clickable { pick(x.key) }.padding(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
                     AtStill(x, stills[x.key], live, now)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(5f)), itemVerticalAlignment = Alignment.CenterVertically) {
-                        Text(x.name.ifEmpty { "program ${x.program}" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+                        Text(x.name.ifEmpty { "program ${x.program}" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
                         if (x.access) AtPill("PAY", Palette.accent2)
                         if (x.hidden) AtPill("HIDDEN", Palette.muted)
                     }
                     AtNowNext(st, x)
                     val audio = x.streams.filter { it.type == 0x81 || it.type == 0x87 }.joinToString("") { " · ${it.lang.ifEmpty { "audio" }}" }
                     Text(x.video.ifEmpty { x.streams.joinToString(" · ") { it.typeName } } + audio + if (x.streams.any { it.captions.isNotEmpty() }) " · CC" else "",
-                        color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f))
                 }
             }
             repeat(cols - row.size) { Box(Modifier.weight(1f)) }
@@ -393,8 +393,8 @@ private fun AtTile(v: String, l: String, tone: Color?, modifier: Modifier) {
     val d = rememberDims()
     Column(modifier.clip(RoundedCornerShape(d.dp(10f))).background(Palette.surface).border(1.dp, (tone ?: Palette.line).copy(alpha = if (tone != null) 0.7f else 1f), RoundedCornerShape(d.dp(10f))).padding(vertical = d.dp(5f), horizontal = d.dp(4f)),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(v, color = tone ?: Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(15f), maxLines = 1)
-        Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 0.8.sp, maxLines = 2, lineHeight = d.sp(9f))
+        Text(v, color = tone ?: Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(15f))
+        Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 0.8.sp, lineHeight = d.sp(9f))
     }
 }
 
@@ -533,7 +533,7 @@ private fun AtTable(head: List<String>, rows: List<List<String>>, bars: List<Flo
                 row.forEachIndexed { i, t ->
                     Box(Modifier.width(d.dp(atColW(i, head.size))).padding(d.dp(3f))) {
                         if (i == barCol && bars != null) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(bars[r].coerceIn(0f, 1f)).height(d.dp(2f)).background(accent.copy(alpha = 0.6f)))
-                        Text(t, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2)
+                        Text(t, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f))
                     }
                 }
             }
@@ -565,15 +565,15 @@ private fun AtGuide(s: AtscSnap?, guide: Map<String, List<EventRec>>, wide: Bool
                 val evs = (guide[x.key] ?: listOfNotNull(x.now, x.next)).filter { it.startMs + it.seconds * 1000L > t0 && it.startMs < t0 + span }
                 Box(Modifier.width(d.dp(lab + wPx)).height(d.dp(38f)).clickable { pick(x.key) }) {
                     Column(Modifier.width(d.dp(lab)).padding(d.dp(3f))) {
-                        Text(atVc(x), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
-                        Text(x.name, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), maxLines = 1)
+                        Text(atVc(x), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+                        Text(x.name, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f))
                     }
                     for (e in evs) {
                         val a = max(0f, xs(e.startMs)); val b = min(wPx, xs(e.startMs + e.seconds * 1000L)); val on = e.startMs <= now && e.startMs + e.seconds * 1000L > now
                         Column(Modifier.offset(x = d.dp(lab + a)).width(d.dp(max(2f, b - a - 2))).height(d.dp(36f)).clip(RoundedCornerShape(d.dp(5f)))
                             .background(if (on) accent.copy(alpha = 0.25f) else Palette.surface).border(1.dp, if (on) accent else Palette.line, RoundedCornerShape(d.dp(5f))).padding(horizontal = d.dp(4f), vertical = d.dp(2f))) {
-                            Text(e.title.ifEmpty { "untitled" }, color = Palette.ink, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(atTime(e.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), maxLines = 1)
+                            Text(e.title.ifEmpty { "untitled" }, color = Palette.ink, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
+                            Text(atTime(e.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f))
                         }
                     }
                     Box(Modifier.offset(x = d.dp(lab + xs(now))).width(2.dp).height(d.dp(38f)).background(Palette.danger))
@@ -592,8 +592,8 @@ private fun AtDetailPanel(st: StationRow, x: SubRow, det: AtscDetail?, pic: Atsc
     val shape = RoundedCornerShape(d.dp(14f))
     Column(modifier.fillMaxWidth().height(d.dp(if (d.wide) 300f else 420f)).clip(shape).background(Palette.panel).border(1.dp, accent.copy(alpha = 0.6f), shape)) {
         Row(Modifier.fillMaxWidth().padding(d.dp(8f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text("${atVc(x)} ${x.name}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f), maxLines = 1)
-            Text(x.longName.ifEmpty { "RF ${st.ch} · program ${x.program}" }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text("${atVc(x)} ${x.name}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f))
+            Text(x.longName.ifEmpty { "RF ${st.ch} · program ${x.program}" }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
             ToggleBox(if (scan.band == "HOLD" && scan.stayCh == st.ch) "HOLDING" else "HOLD HERE", scan.band == "HOLD" && scan.stayCh == st.ch, accent) { onHold() }
             ToggleBox("✕", false, accent) { onClose() }
         }
@@ -657,7 +657,7 @@ private fun AtSeg(labels: List<String>, selected: Int, accent: Color, modifier: 
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         labels.forEachIndexed { i, label ->
             val on = i == selected
-            Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+            Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, 
                 modifier = Modifier.clip(shape).background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape).clickable { onPick(i) }
                     .padding(horizontal = d.dp(10f), vertical = d.dp(7f)))
         }

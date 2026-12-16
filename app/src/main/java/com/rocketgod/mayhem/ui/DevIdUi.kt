@@ -45,7 +45,7 @@ import kotlinx.coroutines.delay
 fun DevChip(cat: DevCat) {
     val d = rememberDims()
     val col = Color(cat.colorArgb)
-    Text(cat.label, color = inkOn(col), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), maxLines = 1,
+    Text(cat.label, color = inkOn(col), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), 
         modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(col).padding(horizontal = d.dp(5f), vertical = d.dp(1f)))
 }
 
@@ -65,8 +65,8 @@ fun DevNoteLine(hit: DevHit) {
     val d = rememberDims()
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         DevChip(hit.cat)
-        Text("${hit.readable} · ${hit.reason}", color = Color(hit.cat.colorArgb), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f),
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // the reason wraps onto as many lines as it needs, never cut
+        Text("${hit.readable} · ${hit.reason}", color = Color(hit.cat.colorArgb), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f))
     }
 }
 
@@ -99,9 +99,10 @@ fun DevBannerHost(app: String, glyph: MayhemApp, onOpen: (String) -> Unit) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         AppGlyph(glyph, col, Modifier.size(d.dp(18f)))
         DevChip(s.hit.cat)
-        Text(s.title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Text(s.title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f),
             modifier = Modifier.weight(1f, fill = false))
-        Text(s.hit.reason, color = Palette.ink.copy(alpha = 0.8f), fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        // the name and the reason wrap rather than being cut
+        Text(s.hit.reason, color = Palette.ink.copy(alpha = 0.8f), fontFamily = Mono, fontSize = d.sp(10.5f), modifier = Modifier.weight(1f))
         Text("✕", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f), modifier = Modifier.clickable { banner = null }.padding(d.dp(2f)))
     }
 }
@@ -123,7 +124,7 @@ fun DevAlertsRow() {
                 val on = DevIdAlerts.isAlerted(c)
                 val col = Color(c.colorArgb)
                 val shape = RoundedCornerShape(6.dp)
-                Text(c.label, color = if (on) inkOn(col) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), maxLines = 1,
+                Text(c.label, color = if (on) inkOn(col) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), 
                     modifier = Modifier.clip(shape)
                         .background(if (on) col else Color.Transparent)
                         .border(1.dp, if (on) col else col.copy(alpha = 0.45f), shape)
