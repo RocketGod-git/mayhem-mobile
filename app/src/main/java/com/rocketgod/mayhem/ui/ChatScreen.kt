@@ -286,8 +286,7 @@ private fun ChatBar(me: String?, onlineCount: Int = 0, onMe: () -> Unit = {}) {
         if (me != null) {
             Text("as", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp)
             Spacer(Modifier.width(8.dp))
-            Text(me, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(14.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(14.dp))
+            Text(me, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(14.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(14.dp))
                     .clickable { onMe() }.padding(horizontal = 10.dp, vertical = 7.dp))
         } else Box(Modifier.size(44.dp).clickable { ChatUi.open = false }, contentAlignment = Alignment.Center) { Text("✕", color = Palette.muted, fontSize = 18.sp) }
     }
@@ -429,7 +428,7 @@ private fun ColumnScope.Room(me: String, myName: String) {
     Column(Modifier.fillMaxWidth().background(Palette.surface).padding(horizontal = 14.dp, vertical = 10.dp)) {
         val ctxLine = editing?.let { "Editing message" } ?: replyTo?.let { "Replying to ${it.name}" }
         if (ctxLine != null && !amMuted) Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(ctxLine, color = Palette.accent, fontFamily = Mono, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(ctxLine, color = Palette.accent, fontFamily = Mono, fontSize = 12.sp, modifier = Modifier.weight(1f))
             Text("✕", color = Palette.muted, fontSize = 15.sp, modifier = Modifier.clickable { if (editing != null) draft = ""; editing = null; replyTo = null }.padding(horizontal = 8.dp))
         }
         if (amMuted) Text("You are muted", color = Palette.muted, fontFamily = Mono, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
@@ -490,8 +489,8 @@ private fun ColumnScope.Room(me: String, myName: String) {
         }
         ActionSheet(onDismiss = close) {
             Column {
-                Text(m.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(ChatLogic.snippet(m, 80), color = Palette.muted, fontFamily = Mono, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(m.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(ChatLogic.snippet(m, 80), color = Palette.muted, fontFamily = Mono, fontSize = 12.sp)
             }
             if (!amMuted) {
                 Text("REACT", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp, modifier = Modifier.padding(top = 4.dp))
@@ -595,15 +594,14 @@ private fun MessageRow(
             if (m.re != null) Row(Modifier.clickable { onQuote() }) {
                 Box(Modifier.width(2.dp).height(16.dp).background(Palette.line))
                 Spacer(Modifier.width(8.dp))
-                Text("↳ ${replied?.name ?: "someone"}: ${ChatLogic.snippet(replied, 40)}", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("↳ ${replied?.name ?: "someone"}: ${ChatLogic.snippet(replied, 40)}", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(m.name, color = if (owner) Palette.danger else if (mod) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    modifier = Modifier.weight(1f, fill = false))
                 if (owner) RoleBadge("OWNER", Palette.danger)
                 if (mod) RoleBadge("MOD", Palette.ok)
-                Text(timeLabel(m.ts), color = Palette.muted, fontFamily = Mono, fontSize = 11.sp, maxLines = 1)
+                Text(timeLabel(m.ts), color = Palette.muted, fontFamily = Mono, fontSize = 11.sp)
             }
             if (m.deleted) Text("message deleted", color = Palette.muted, fontFamily = Mono, fontStyle = FontStyle.Italic, fontSize = 13.sp)
             else {

@@ -1,10 +1,12 @@
 /** Transmit side (Mayhem siggen / morse / replay / OOK TX). A gate the user turns on in Settings; one job at a
  *  time on the HackRF's bulk-OUT pipe. Generators write signed-int8 IQ on a digital offset off the LO's DC leak. */
-import type { HackRf } from './hackrf.js';
+import type { TxRadio } from './radio.js';
 import * as Enc from './tx-encoders.js';
 import * as Apps from './tx-apps.js';
 import * as Weather from './dsp/tx-weather.js';
 import { rampAt } from './dsp/js8/synth.js';
+import * as Ble from './tx-ble.js';
+export type { BleTarget } from './tx-ble.js';
 
 const RATE = 2_000_000, OFFSET = 100_000, AMP = 100;
 
@@ -25,20 +27,20 @@ export class Tx {
   needsPrompt = true;
   onStatus: (s: string) => void = () => {};
 
-  constructor(private radioGetter: () => HackRf | null) {
+  constructor(private radioGetter: () => TxRadio | null) {
     try { const v = localStorage.getItem('mayhem.tx'); if (v !== null) this.enabled = v === '1'; } catch { /* ignore */ }
   }
   setEnabled(on: boolean): void { this.enabled = on; try { localStorage.setItem('mayhem.tx', on ? '1' : '0'); } catch { /* ignore */ } if (!on) this.stop(); }
   acknowledgeSafety(): void { this.needsPrompt = false; }
 
-  private begin(label: string, freqHz: number, rateHz: number, offsetHz: number, fill: (buf: Int8Array) => number): boolean {
+  private begin(label: string, freqHz: number, rateHz: number, offsetHz: number, fill: (buf: Int8Array) => number, txVgaDb = this.gain, amp = this.amp): boolean {
     if (!this.enabled) { this.onStatus('transmit is switched off in Settings'); return false; }
     if (this.needsPrompt) { this.onStatus('confirm the safety prompt first'); return false; }
     const radio = this.radioGetter();
-    if (!radio || !radio.running) { this.onStatus('no HackRF'); return false; }
+    if (!radio || !radio.running) { this.onStatus('no radio that can transmit'); return false; }
     if (this.active) { this.onStatus('already transmitting'); return false; }
     const ok = radio.transmit({
-      label, freqHz: freqHz - offsetHz, rateHz, txVgaDb: this.gain, amp: this.amp, fill,
+      label, freqHz: freqHz - offsetHz, rateHz, txVgaDb, amp, fill,
       onDone: (err) => { this.active = false; this.onStatus(err ? `TX failed: ${err}` : `done · ${label}`); },
     });
     if (!ok) { this.onStatus('radio busy'); return false; }
@@ -68,6 +70,25 @@ export class Tx {
       }
       return n * 2;
     });
+  }
+
+  /**
+   * The network analyzer's tone: a steady carrier [offsetHz] above the LO, at [rateHz] (the receive rate, so the two
+   * share the chip's clock sample for sample), at [txVgaDb], until stop(). The LO is then moved by the sweep.
+   */
+  tone(freqHz: number, offsetHz: number, rateHz: number, txVgaDb: number): boolean {
+    // a turning phasor rather than a cos and a sin a sample (2.5 million a second), set back on the circle each buffer
+    let cr = 1, ci = 0;
+    const sr = Math.cos(2 * Math.PI * offsetHz / rateHz), si = Math.sin(2 * Math.PI * offsetHz / rateHz);
+    return this.begin(`sweep tone ${(freqHz / 1e6).toFixed(3)} MHz`, freqHz + offsetHz, rateHz, offsetHz, (buf) => {
+      const n = buf.length >> 1;
+      for (let i = 0; i < n; i++) {
+        const t = cr * sr - ci * si; ci = cr * si + ci * sr; cr = t;
+        buf[2 * i] = Math.round(AMP * cr); buf[2 * i + 1] = Math.round(AMP * ci);
+      }
+      const m = Math.hypot(cr, ci); cr /= m; ci /= m;
+      return n * 2;
+    }, txVgaDb, false);
   }
 
   sigGen(freqHz: number, mode: SigMode, toneHz = 1000, seconds = 0): boolean {
@@ -386,13 +407,59 @@ export class Tx {
           hi++;
           if (hi >= freqs.length) { for (let k = i; k < n; k++) { buf[2 * k] = 0; buf[2 * k + 1] = 0; } return n * 2; }
           samplesLeft = Math.floor(dwellMs * RATE / 1000);
-          if (radio) radio.targetFreqHz = freqs[hi];
+          radio?.retuneTx?.(freqs[hi]);
         }
         samplesLeft--;
         buf[2 * i] = AMP; buf[2 * i + 1] = 0;
       }
       return n * 2;
     });
+  }
+
+  // ---- BLE spam via HackRF at 2.4 GHz ----------------------------------------------------------------
+
+  bleCount = 0;
+  bleLast = '';
+  onBleUpdate: (() => void) | null = null;
+
+  bleSpam(target: Ble.BleTarget): boolean {
+    this.bleCount = 0;
+    this.bleLast = '';
+    let packetIQ: Int8Array | null = null;
+    let pos = 0;
+    let gapLeft = 0;
+    const GAP_INTER = 2000;  // 500 us between packets
+
+    return this.begin('BLE spam', Ble.BLE_CH[0].hz, Ble.BLE_RATE, 0, (buf) => {
+      const n = buf.length;
+      let w = 0;
+      while (w < n) {
+        if (gapLeft > 0) {
+          const fill = Math.min(n - w, gapLeft * 2);
+          for (let i = 0; i < fill; i++) buf[w + i] = 0;
+          w += fill;
+          gapLeft -= fill >>> 1;
+          continue;
+        }
+        if (!packetIQ || pos >= packetIQ.length) {
+          if (packetIQ) { gapLeft = GAP_INTER; packetIQ = null; continue; }
+          // Hammer one advertising channel (37) so the HackRF never has to retune mid-stream.
+          const pkt = Ble.blePacketIQ(target, Ble.BLE_CH[0].idx);
+          packetIQ = pkt.iq;
+          pos = 0;
+          this.bleCount++;
+          this.bleLast = pkt.name;
+          this.onBleUpdate?.();
+          continue;
+        }
+        const left = packetIQ.length - pos;
+        const take = Math.min(n - w, left);
+        buf.set(packetIQ.subarray(pos, pos + take), w);
+        w += take;
+        pos += take;
+      }
+      return n;
+    }, 47, true);
   }
 
   /** ADS-B DF17 short broadcast at 1090 MHz — illegal to rebroadcast in most places. */

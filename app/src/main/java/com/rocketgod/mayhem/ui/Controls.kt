@@ -91,11 +91,13 @@ fun Chip(label: String, selected: Boolean, accent: Color, modifier: Modifier = M
             .pressable(look = Modifier.control(accent, selected)) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }.padding(vertical = d.dp(9f), horizontal = d.dp(6f)),
         contentAlignment = Alignment.Center
     ) {
-        // A label never wraps (FRS/GMRS used to break at the slash); one that does not fit steps its size down until it does.
+        // A label that does not fit steps its size down a little first (FRS/GMRS used to break at the slash); past that
+        // it wraps and the chip grows, never cut.
         var fit by remember(label) { mutableFloatStateOf(1f) }
+        val shrinking = fit > 0.75f
         Text(label, color = if (selected) (if (Palette.glass) Glass.litInk else inkOn(accent)) else Palette.ink, fontFamily = Mono, fontSize = d.sp(12f) * fit,
-            fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
-            onTextLayout = { r -> if (r.didOverflowWidth && fit > 0.6f) fit *= 0.9f })
+            fontWeight = FontWeight.Bold, softWrap = !shrinking,
+            onTextLayout = { r -> if (shrinking && r.didOverflowWidth) fit *= 0.9f })
     }
 }
 
@@ -107,6 +109,32 @@ fun ReceiveOnlyNote(accent: Color) {
         Text("${com.rocketgod.mayhem.core.Radio.name.uppercase()} RECEIVES ONLY", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 2.sp)
         Text("Transmitting needs a HackRF. Everything that listens works on this radio.", color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(top = d.dp(6f)))
     }
+}
+
+/**
+ * Once ever, the first time a Pluto is set past its clean rate: what the wide view is and why audio breaks up there.
+ * Audio is not muted; the note only says why.
+ */
+@Composable
+internal fun PlutoWideDialog() {
+    val show by com.rocketgod.mayhem.core.SdrEngine.plutoWideNote.collectAsState()
+    if (!show) return
+    val done = { com.rocketgod.mayhem.core.SdrEngine.plutoWideNoteSeen() }
+    AlertDialog(
+        onDismissRequest = done,
+        containerColor = Palette.surface,
+        titleContentColor = Palette.accent,
+        textContentColor = Palette.ink,
+        title = { Text("Wide view on the Pluto", fontFamily = Mono, fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text("The Pluto's USB 2.0 link carries about 6 MHz of samples at a time. Past that, the view shows short full-width snapshots, many a second, so you see the whole span at once.",
+                    fontFamily = Mono, modifier = Modifier.padding(bottom = 8.dp))
+                Text("Audio needs every sample, so it breaks up here. Step back to 6 MHz to listen.", fontFamily = Mono)
+            }
+        },
+        confirmButton = { TextButton(onClick = done) { Text("GOT IT", color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold) } },
+    )
 }
 
 /** First-enable warning for a bias tee (RTL-SDR 4.5 V, HackRF antenna power 3.3 V): DC on the antenna port can damage the wrong gear. */
@@ -387,7 +415,7 @@ fun NewestPill(f: FollowNewest, grid: LazyGridState, fresh: Int, accent: Color, 
     val away by remember(grid) { derivedStateOf { grid.firstVisibleItemIndex > 0 } }
     if (f.follow || !away) return
     Text(if (fresh > 0) "↑ $fresh NEW" else "↑ NEWEST", color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Bold,
-        fontSize = d.sp(11f), maxLines = 1,
+        fontSize = d.sp(11f), 
         modifier = modifier.padding(top = d.dp(6f)).clip(RoundedCornerShape(50)).background(accent)
             .clickable { f.follow = true; scope.launch { grid.animateScrollToItem(0) } }
             .padding(horizontal = d.dp(12f), vertical = d.dp(4f)))
@@ -401,7 +429,7 @@ fun NewestPill(f: FollowNewest, list: LazyListState, fresh: Int, accent: Color, 
     val away by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     if (f.follow || !away) return
     Text(if (fresh > 0) "↑ $fresh NEW" else "↑ NEWEST", color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Bold,
-        fontSize = d.sp(11f), maxLines = 1,
+        fontSize = d.sp(11f), 
         modifier = modifier.padding(top = d.dp(6f)).clip(RoundedCornerShape(50)).background(accent)
             .clickable { f.follow = true; scope.launch { list.animateScrollToItem(0) } }
             .padding(horizontal = d.dp(12f), vertical = d.dp(4f)))
@@ -421,7 +449,7 @@ fun FullscreenPanel(title: String, accent: Color, onClose: () -> Unit, actions: 
             Row(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                 Text(title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 2.sp,
-                    maxLines = 1, modifier = Modifier.weight(1f))
+                    modifier = Modifier.weight(1f))
                 actions()
                 IconChip(FullscreenExitIcon, "Exit full screen", accent) { onClose() }
             }
@@ -585,9 +613,9 @@ fun SectionChips(labels: List<String>, counts: List<Int>, active: Int, accent: C
                     else Modifier.then(if (on) Modifier.shadow(d.dp(8f), shape, ambientColor = accent, spotColor = accent) else Modifier).clip(shape)
                         .background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)) { onPick(i) }
                 .padding(horizontal = d.dp(12f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                Text(label, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+                Text(label, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
                 val n = counts.getOrElse(i) { 0 }
-                if (n > 0) Text(if (n > 999) "999+" else "$n", color = if (on) accent else Palette.paper, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1,
+                if (n > 0) Text(if (n > 999) "999+" else "$n", color = if (on) accent else Palette.paper, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), 
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) ink else Glass.muted).padding(horizontal = d.dp(5f), vertical = d.dp(1f)))
             }
         }
