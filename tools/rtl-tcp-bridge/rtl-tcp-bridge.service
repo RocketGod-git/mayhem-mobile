@@ -1,0 +1,37 @@
+# Example systemd unit for the rtl_tcp WebSocket bridge.
+#
+# Copy rtl_tcp_bridge.py to /opt/rtl-tcp-bridge/, the certificate and key to
+# /etc/rtl-tcp-bridge/, then:
+#   sudo cp rtl-tcp-bridge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now rtl-tcp-bridge
+#
+# Behind a TLS reverse proxy such as Caddy, remove --cert, --key and the
+# LoadCredential lines, and keep --listen on 127.0.0.1.
+
+[Unit]
+Description=rtl_tcp WebSocket bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+LoadCredential=cert.pem:/etc/rtl-tcp-bridge/cert.pem
+LoadCredential=key.pem:/etc/rtl-tcp-bridge/key.pem
+ExecStart=/usr/bin/python3 /opt/rtl-tcp-bridge/rtl_tcp_bridge.py \
+    --listen 0.0.0.0:8443 \
+    --upstream 127.0.0.1:1234 \
+    --cert %d/cert.pem \
+    --key %d/key.pem \
+    --allow-origin https://example.github.io
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
