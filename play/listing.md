@@ -17,8 +17,9 @@ The listing lives in `en-US/` and goes to Play with the **Play Listing** workflo
 Play rejects a title or short description that leans on "best", "#1", "free", prices, calls to
 action or emoji, so keep those out.
 
-Screenshots and the feature graphic are real captures of the app on a phone with a radio
-attached. Nothing in them is drawn or mocked. An emulator has no radio, so its receiver screens are empty.
+The phone screenshots and the feature graphic are real captures of the app on a phone with a radio attached.
+The tablet screenshots are emulator captures (android-ux-shots.yml) fed by the debug build's demo signal: synthetic
+stations plus a real ADS-B recording. An emulator has no radio, so without the demo its receiver screens are empty.
 
 ## Links and metadata
 
