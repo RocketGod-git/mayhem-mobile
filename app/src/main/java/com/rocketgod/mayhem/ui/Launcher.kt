@@ -55,10 +55,17 @@ import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.NavBar
 import com.rocketgod.mayhem.core.Radio
 import com.rocketgod.mayhem.core.SdrEngine
+import com.rocketgod.mayhem.core.family
 
-/** An app's color: its family's under Layered Glass (Glass.kt), its category's on the flat skins. */
+/** An app's color: its family's under Layered Glass (Glass.kt); on the flat skins the receivers wear the accent, the
+ *  analyzers and the full-duplex pair the second accent, transmit the danger red and the tools muted (web --k-*). */
 fun tintFor(app: MayhemApp): Color = if (Palette.glass) familyOf(app).color
-    else when (app.category) { "Receive" -> Palette.accent; "Analyze" -> Palette.accent2; "Transmit" -> Palette.danger; else -> Palette.muted }
+    else when (app.family) {
+        com.rocketgod.mayhem.core.AppFamily.TOOL, com.rocketgod.mayhem.core.AppFamily.DUPLEX -> Palette.accent2
+        com.rocketgod.mayhem.core.AppFamily.TX -> Palette.danger
+        com.rocketgod.mayhem.core.AppFamily.UTIL -> Palette.muted
+        else -> Palette.accent
+    }
 
 /** A group's name over its tiles: letter-spaced caps in the category color on the flat skins, a "Receive" style
  *  heading with a quiet count on the right under Layered Glass. */
@@ -67,7 +74,7 @@ private fun GroupHeading(cat: String, apps: List<MayhemApp>, d: Dims, modifier: 
     if (Palette.glass) Row(modifier.fillMaxWidth().padding(top = d.dp(14f), bottom = d.dp(2f), start = d.dp(4f), end = d.dp(4f)), verticalAlignment = Alignment.Bottom) {
         Text(cat, color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), modifier = Modifier.weight(1f))
         Text("${apps.size} ${if (apps.size == 1) "app" else "apps"}", color = Glass.mutedHi, fontFamily = Mono, fontWeight = FontWeight.Medium, fontSize = d.sp(11f),
-            maxLines = 1, softWrap = false, modifier = Modifier.padding(bottom = d.dp(4f)))
+            modifier = Modifier.padding(bottom = d.dp(4f)))
     } else Text(cat.uppercase(), color = tintFor(apps.first()), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 3.sp,
         modifier = modifier.padding(top = d.dp(6f), start = d.dp(2f)))
 }
@@ -163,8 +170,8 @@ private fun Browser(accent: Color, modifier: Modifier, stretch: Boolean) {
             rows = 70, traceFrac = 0.32f, wholeRange = true)
         Row(Modifier.fillMaxWidth().padding(top = d.dp(4f), bottom = d.dp(4f)), verticalAlignment = Alignment.CenterVertically) {
             Text(if (health.isNotEmpty()) "%.3f MHz%s%s · %s".format(freq / 1e6, if (mode == SdrEngine.Mode.NONE) "" else " ${mode.name}", band?.let { " · ${it.what}" } ?: "", health)
-                 else "no IQ yet, attach a HackRF or an RTL-SDR over USB-OTG, or connect one on your network in RADIO", color = if (Tuning.previewHz != null) Palette.accent2 else Palette.muted,
-                fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f), maxLines = 3)
+                 else "no IQ yet, attach a HackRF, an RTL-SDR or a PlutoSDR over USB-OTG, or connect one on your network in RADIO", color = if (Tuning.previewHz != null) Palette.accent2 else Palette.muted,
+                fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
         }
         // a chip shows the whole band (as wide as this radio and screen take) and picks its strongest station
         ListenBandChips(accent, lo) { b ->
@@ -182,14 +189,14 @@ private fun Browser(accent: Color, modifier: Modifier, stretch: Boolean) {
 private fun homeGroups(kind: Radio.Kind): List<Pair<String, List<MayhemApp>>> {
     val groups = MayhemApp.entries
         .filter { (it != MayhemApp.TROLL || com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) && it.barKey() == it && !AppVisibility.hidden(it, kind) }
-        .groupBy { it.category }
-    return listOf("Receive", "Analyze", "Transmit", "Tools").mapNotNull { c -> groups[c]?.let { c to it } }
+        .groupBy { it.family }
+    return com.rocketgod.mayhem.core.AppFamily.entries.mapNotNull { f -> groups[f]?.let { f.title to it } }
 }
 
 /** Where the app list was scrolled to, kept while an app is open so coming back lands in the same place. */
 private object GridSpot { var index = 0; var offset = 0 }
 
-/** The apps by what they do: receivers, analysers, transmit, tools. 2-up on a phone, 5–6 across on a tablet. */
+/** The apps by family (Radio & TV, Air & Sea, ... Tools), each under its name. 2-up on a phone, 5–6 across on a tablet. */
 @Composable
 private fun AppGrid(modifier: Modifier) {
     val d = rememberDims()
@@ -284,9 +291,9 @@ private fun AppTile(app: MayhemApp, d: Dims, fill: Boolean = false, onClick: () 
             Box(Modifier.weight(1f))
             // the two-word names (Flight Messages, Weather Balloons) step down a size so they fit a phone's two-across tile whole
             Text(app.title, color = if (off) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold,
-                fontSize = d.sp(if (app.title.length > 12) 13f else 15f), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                fontSize = d.sp(if (app.title.length > 12) 13f else 15f))
             Text(if (off) "needs a HackRF" else app.blurb, color = Palette.muted,
-                fontFamily = Mono, fontSize = d.sp(9.5f), minLines = 2, maxLines = 2, lineHeight = d.sp(11.5f), modifier = Modifier.padding(top = d.dp(3f)))
+                fontFamily = Mono, fontSize = d.sp(9.5f), minLines = 2, lineHeight = d.sp(11.5f), modifier = Modifier.padding(top = d.dp(3f)))
         }
     }
 }

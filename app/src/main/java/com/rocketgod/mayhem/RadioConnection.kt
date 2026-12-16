@@ -7,7 +7,7 @@ import java.lang.ref.WeakReference
 
 // Process-scoped: a MainActivity recreated for dark mode, font scale, density or locale finds the radio thread still running.
 internal object RadioConnection {
-    const val NO_RADIO = "no radio, plug in a HackRF or an RTL-SDR via USB-OTG, or connect one on your network in RADIO"
+    const val NO_RADIO = "no radio, plug in a HackRF, an RTL-SDR or a PlutoSDR via USB-OTG, or connect one on your network in RADIO"
     val status = MutableStateFlow(NO_RADIO)
     val connected = MutableStateFlow(false)
     @Volatile var rxThread: Thread? = null

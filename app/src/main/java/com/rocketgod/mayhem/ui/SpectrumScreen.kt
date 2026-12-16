@@ -227,10 +227,10 @@ private fun SpTileView(t: SpTile, first: Boolean, accent: Color, modifier: Modif
     Column(modifier.clip(shape).background(Brush.verticalGradient(listOf(spLerp(Palette.surface, tint, if (first) 0.12f else 0.10f), Palette.surface)))
         .border(1.dp, spLerp(Palette.line, tint, if (first) 0.55f else 0.35f), shape).padding(horizontal = d.dp(10f), vertical = d.dp(6f))) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(t.label, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1, modifier = Modifier.weight(1f))
+            Text(t.label, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
             if (t.badge.isNotEmpty()) {
                 val on = t.badge == "AUTO" || (t.id == "ref" && Spectrum.s.refAuto && Spectrum.s.mode == SpMode.FREQ)
-                Text(t.badge, color = if (on) SP_BLACK else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1,
+                Text(t.badge, color = if (on) SP_BLACK else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, 
                     modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (on) accent else Color.Transparent).border(1.dp, if (on) accent else Palette.line, RoundedCornerShape(6.dp))
                         .clickable { Spectrum.badge(t.id) }.padding(horizontal = 6.dp, vertical = 2.dp))
             }
@@ -241,8 +241,7 @@ private fun SpTileView(t: SpTile, first: Boolean, accent: Color, modifier: Modif
                 withStyle(SpanStyle(color = Palette.muted, fontSize = d.sp(if (big) 12f else 10f), fontWeight = FontWeight.Bold, letterSpacing = 1.sp)) { append(" " + t.unit) }
                 // a tap types a value in: say so, or nobody tries it
                 withStyle(SpanStyle(color = accent.copy(alpha = 0.6f), fontSize = d.sp(if (big) 12f else 10f))) { append(" ⌨") }
-            }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (big) 24f else 18f), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-                style = TextStyle(shadow = Shadow(tint.copy(alpha = 0.45f), blurRadius = 28f)),
+            }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (big) 24f else 18f), style = TextStyle(shadow = Shadow(tint.copy(alpha = 0.45f), blurRadius = 28f)),
                 modifier = mod.clickable { Spectrum.openPad(t.id) }.padding(top = 2.dp))
         }
         if (!big) {
@@ -287,8 +286,7 @@ private fun SpStatus() {
     Text(buildAnnotatedString {
         append(left); append("   ")
         withStyle(SpanStyle(color = if (Spectrum.calOk) Palette.muted else SP_ACTIVE)) { append(note) }
-    }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), letterSpacing = 1.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(horizontal = 2.dp))
+    }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), letterSpacing = 1.sp, modifier = Modifier.padding(horizontal = 2.dp))
 }
 
 // ---- the keypad ------------------------------------------------------------------------------------------------
@@ -710,12 +708,11 @@ private fun SpSide(accent: Color) {
 private fun SpBigNum(b: SpBig, accent: Color, xl: Boolean = false) {
     val d = rememberDims()
     Column {
-        Text(b.label, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1)
+        Text(b.label, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp)
         Text(buildAnnotatedString {
             append(b.value)
             if (b.unit.isNotEmpty()) withStyle(SpanStyle(color = Palette.muted, fontSize = d.sp(if (xl) 18f else 11f), fontWeight = FontWeight.Bold)) { append(" " + b.unit) }
-        }, color = if (b.hot) SP_ACTIVE else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (xl) 38f else 19f), maxLines = 1, softWrap = false,
-            overflow = TextOverflow.Ellipsis, style = if (xl || b.hot) TextStyle(shadow = Shadow((if (b.hot) SP_ACTIVE else accent).copy(alpha = 0.55f), blurRadius = 36f)) else TextStyle.Default)
+        }, color = if (b.hot) SP_ACTIVE else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (xl) 38f else 19f), style = if (xl || b.hot) TextStyle(shadow = Shadow((if (b.hot) SP_ACTIVE else accent).copy(alpha = 0.55f), blurRadius = 36f)) else TextStyle.Default)
     }
 }
 
@@ -746,7 +743,7 @@ private fun SpTable(head: List<String>, rows: List<SpMkRow>, zero: Boolean) {
                 val cells = if (zero) listOf(r.x, r.y, r.noise, r.extra) else listOf("T${r.trace + 1}", r.x, r.y, if (r.noise.isEmpty()) "" else "${r.noise} ${Spectrum.unitLabel()}/Hz")
                 cells.forEachIndexed { i, v ->
                     Text(v, color = if (!zero && i == 0) TRACE_COLOR[r.trace] else c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(if (!zero && i == 3) 9f else 10.5f),
-                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(weights[i + 1]))
+                        modifier = Modifier.weight(weights[i + 1]))
                 }
             }
         }
@@ -781,8 +778,8 @@ private fun SpStep(label: String, value: String, accent: Color, modifier: Modifi
             Text("−", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1)
-            Text("  $value", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11.5f), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp)
+            Text("  $value", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11.5f))
         }
         Box(Modifier.fillMaxHeight().clickable { onStep(1) }.padding(horizontal = d.dp(12f)), contentAlignment = Alignment.Center) {
             Text("+", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
@@ -808,7 +805,7 @@ private fun SpModeTabs(mode: SpMode, accent: Color) {
                 .border(if (on) 1.5.dp else 1.dp, if (on) accent else Palette.line, shape)
                 .clickable { Spectrum.setMode(m) }.padding(horizontal = d.dp(12f), vertical = d.dp(8f)),
                 verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
-                Text(title, color = if (on) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(12f), letterSpacing = 2.sp, maxLines = 1)
+                Text(title, color = if (on) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(12f), letterSpacing = 2.sp)
                 Text(what, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(13f))
             }
         }

@@ -93,7 +93,7 @@ fun CaptureScreen(accent: Color) {
             }
             LaunchedEffect(recording) { if (!recording) files = rec.captureFiles() }
             Text(if (recording) "${file ?: ""}${if (dropped > 0) " · $dropped dropped" else ""}" else failed ?: rec.directory,
-                color = if (failed != null || dropped > 0) Palette.danger else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, textAlign = TextAlign.Center,
+                color = if (failed != null || dropped > 0) Palette.danger else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = d.dp(6f)))
             // SHARE sends the recording and its sidecar to any app
             Text("${files.size} CAPTURES", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp,
@@ -103,9 +103,9 @@ fun CaptureScreen(accent: Color) {
                 items(files, key = { it.name }) { f ->
                     Row(Modifier.fillMaxWidth().padding(vertical = d.dp(3f)), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(f.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(f.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
                             Text("%.1f MB · %s".format(f.length() / 1e6, java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(f.lastModified()))),
-                                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1)
+                                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
                         }
                         ToggleBox("SHARE", false, accent) { shareCapture(ctx, rec.filesOf(f)) }
                         Spacer(Modifier.width(d.dp(4f)))

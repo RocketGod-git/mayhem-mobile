@@ -685,7 +685,7 @@ private fun EndedHead(n: Int) {
     val d = rememberDims()
     Row(Modifier.fillMaxWidth().padding(start = d.dp(2f), end = d.dp(2f), top = d.dp(8f), bottom = d.dp(4f)), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
         Text("ENDED", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(9f), letterSpacing = 1.5.sp)
-        Text("$n · newest first · tap one for details", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.SemiBold, fontSize = d.sp(9f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("$n · newest first · tap one for details", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.SemiBold, fontSize = d.sp(9f), letterSpacing = 0.5.sp)
     }
 }
 
@@ -699,23 +699,22 @@ private fun EndedLine(c: CallRow, r: RecRow?, col: Color, acts: DispatchActs) {
     val d = rememberDims()
     val shape = RoundedCornerShape(d.dp(8f))
     val bar = if (c.emergency) Palette.danger else col
-    Row(Modifier.fillMaxWidth().padding(bottom = d.dp(3f)).height(d.dp(30f)).clip(shape).background(Palette.surface).border(1.dp, Palette.line, shape)
+    Row(Modifier.fillMaxWidth().padding(bottom = d.dp(3f)).heightIn(min = d.dp(30f)).clip(shape).background(Palette.surface).border(1.dp, Palette.line, shape)
         .drawBehind { drawRect(bar, size = Size(3.dp.toPx(), size.height)) }
         .clickable { acts.pick("call:${c.key}") }.padding(start = d.dp(10f), end = d.dp(8f)),
         horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-        Text(flClock(c.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+        Text(flClock(c.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
         FlPill(DispatchView.protoLabel(c.proto, c.tdma), col)
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-            Text(DispatchView.callWho(c), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(4f, fill = false).widthIn(min = d.dp(40f)))
+            Text(DispatchView.callWho(c), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(11f), modifier = Modifier.weight(4f, fill = false).widthIn(min = d.dp(40f)))
             val ag = acts.who.agency(c)?.name.orEmpty()
-            if (ag.isNotEmpty()) Text(ag, color = Palette.accent, fontFamily = Mono, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(3f, fill = false))
+            if (ag.isNotEmpty()) Text(ag, color = Palette.accent, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.weight(3f, fill = false))
             val who = acts.who.alias(c).ifEmpty { if (c.src != 0) "${c.src}" else "" }
-            if (who.isNotEmpty()) Text("← $who", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(2f, fill = false))
+            if (who.isNotEmpty()) Text("← $who", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.weight(2f, fill = false))
             val mi = DispatchView.secAir(c)
-            if (mi.isNotEmpty()) Text(mi, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            if (mi.isNotEmpty()) Text(mi, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 0.5.sp, modifier = Modifier.weight(1f, fill = false))
         }
-        Text(flDur(c.endMs - c.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+        Text(flDur(c.endMs - c.startMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
         when {
             r != null && r.audioMs > 0 && r.audio.isNotEmpty() -> RecPlayChip { DispatchRec.play(r) }
             c.audioMs > 0 -> ToggleBox("▶", false, col) { acts.replay(c.key) }
@@ -732,7 +731,7 @@ private fun RecPlayChip(onTap: () -> Unit) {
     Row(Modifier.clip(shape).border(1.dp, Palette.line, shape).clickable { onTap() }.semantics { contentDescription = "play the recording" }
         .padding(horizontal = d.dp(8f), vertical = d.dp(2f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Box(Modifier.size(6.dp).background(Palette.danger, CircleShape))
-        Text("REC ▶", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1)
+        Text("REC ▶", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f))
     }
 }
 
@@ -796,12 +795,11 @@ private fun TgTileBox(modifier: Modifier, title: String, sub: String, whenText: 
             .drawBehind { drawRect(edge, size = Size(3.dp.toPx(), size.height)) }
     Box(modifier.alpha(if (muted) 0.5f else 1f).pressable(look = look) { onTap() }) {
         Column(Modifier.fillMaxWidth().padding(start = d.dp(11f), end = d.dp(9f), top = d.dp(7f), bottom = d.dp(7f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
-            Text(title, color = if (onInfo == null) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (title.length > 12) 12f else 14f), maxLines = 2,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = d.dp(18f)))
-            Text(sub, color = Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, maxLines = 3)
+            Text(title, color = if (onInfo == null) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(if (title.length > 12) 12f else 14f), modifier = Modifier.padding(end = d.dp(18f)))
+            Text(sub, color = Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
                 if (onInfo != null) Box(Modifier.size(d.dp(6f)).background(if (live) Palette.ok else Palette.line, CircleShape))
-                Text(whenText, color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = if (live) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(10f), maxLines = 2)
+                Text(whenText, color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = if (live) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(10f))
             }
             if (sec.isNotEmpty()) Text(sec, color = if (sec == "CLEAR") Palette.ok else Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp)
             if (onInfo != null && (followed || muted)) Text(if (followed) "FOLLOWING" else "MUTED", color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), letterSpacing = 1.5.sp)
@@ -827,15 +825,15 @@ private fun ListenRow(hold: String, lock: Lock?, accent: Color, onAll: () -> Uni
         Row(Modifier.weight(1f).clip(shape).background(if (on) accent.copy(alpha = 0.14f) else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)
             .padding(horizontal = d.dp(10f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text(if (on) "FOLLOWING" else "HEARING", color = if (on) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), letterSpacing = 1.5.sp)
-            Text(if (on) DispatchView.holdLabel(hold) else "ALL", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
-            Text(DispatchView.listenText(hold, lock), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, modifier = Modifier.weight(1f))
+            Text(if (on) DispatchView.holdLabel(hold) else "ALL", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
+            Text(DispatchView.listenText(hold, lock), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             if (on) ToggleBox("BACK TO ALL", false, accent) { onAll() }
         }
         if (lock != null) {
             Row(Modifier.clip(shape).background(accent.copy(alpha = 0.14f)).border(1.dp, accent, shape).clickable { onLock(true) }.padding(horizontal = d.dp(9f), vertical = d.dp(6f)),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 Text("LOCKED ON", color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp)
-                Text(lock.label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = d.dp(180f)))
+                Text(lock.label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.widthIn(max = d.dp(180f)))
                 Text("UNLOCK", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
             }
         } else ToggleBox("LOCK SYSTEM", false, accent) { onLock(false) }
@@ -878,9 +876,9 @@ private fun FleetHead(s: FleetSnap?, scan: Dispatch.Scan, now: Long, accent: Col
     Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         val spanText = if (s != null) "${mhz(s.spanLo, 3)}–${mhz(s.spanHi, 3)} MHz · ${liveCarriers(s, now).size} carriers · ${s.slots} decoding" else ""
         if (d.wide) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(band?.let { "${it.name} MHz" } ?: "", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1)
+            Text(band?.let { "${it.name} MHz" } ?: "", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
             Text(spanText, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
-            Text(scanText, color = if (scan.found) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+            Text(scanText, color = if (scan.found) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
         } else {
             // a phone: the band, the span line under it (wrapping, never cut off) and the scan state on a line of its own
             Text(band?.let { "${it.name} MHz" } ?: "", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 1.sp)
@@ -902,7 +900,7 @@ private fun FleetHead(s: FleetSnap?, scan: Dispatch.Scan, now: Long, accent: Col
             for ((n, l) in listOf("${s?.systems?.size ?: 0}" to "SYSTEMS", "$sites" to "SITES", "${s?.units?.size ?: 0}" to "UNITS", "$onAir" to "ON AIR", "${s?.perMin ?: 0}" to "GRANTS/MIN", "${s?.blocks ?: 0}" to "BLOCKS")) {
                 val air = l == "ON AIR" && onAir > 0
                 Column(Modifier.weight(1f).panel(if (air) Palette.ok else Palette.line).padding(horizontal = d.dp(4f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(n, color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1, softWrap = false)
+                    Text(n, color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f))
                     // a narrow card breaks GRANTS/MIN after the slash rather than spilling out of its card
                     Text(l.replace("/", "/\u200B"), color = Glass.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 0.4.sp, textAlign = TextAlign.Center, lineHeight = d.sp(9f))
                 }
@@ -932,16 +930,15 @@ private fun LiveBar(s: FleetSnap?, now: Long, audioOn: Boolean, hold: String, lo
         if (c == null) {
             Text("LISTENING", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp)
             Text(if (!audioOn) "audio is off · the calls show below" else acts.who.silentText(s?.calls.orEmpty()).ifEmpty { "nothing clear on the air · ${DispatchView.listenText(hold, lock)}" },
-                color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 3, lineHeight = d.sp(12.5f))
+                color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9.5f), lineHeight = d.sp(12.5f))
             return@Column
         }
         val blink = (now / 500) % 2 == 0L
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Box(Modifier.size(d.dp(8f)).alpha(if (blink) 1f else 0.35f).background(Palette.ok, CircleShape))
-            Text("NOW PLAYING", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1)
+            Text("NOW PLAYING", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 2.sp)
             FlPill(DispatchView.protoLabel(c.proto, c.tdma), colorOf(c.sys))
-            Text(DispatchView.callWho(c), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f))
+            Text(DispatchView.callWho(c), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), modifier = Modifier.weight(1f))
             Text(flDur(now - c.startMs), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
@@ -952,7 +949,7 @@ private fun LiveBar(s: FleetSnap?, now: Long, audioOn: Boolean, hold: String, lo
                 if (talker.isNotEmpty()) { withStyle(SpanStyle(color = Palette.ink, fontWeight = FontWeight.Bold)) { append(talker) }; append(" · ") }
                 if (agency.isNotEmpty()) { withStyle(SpanStyle(color = Palette.ink, fontWeight = FontWeight.Bold)) { append(agency) }; append(" · ") }
                 append("${sys?.let { Dispatch.sysTitle(it) } ?: c.sys.ifEmpty { c.proto }}${if (c.site.isNotEmpty()) " · SITE ${c.site}" else ""} · ${DispatchWho.mhz4(c.hz)} MHz${c.pos?.let { " · ${DispatchView.posText(it, me)}" } ?: ""}")
-            }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = if (d.wide) 2 else 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
             FlBar(dispatchVuFrac(vu, c.key), Palette.ok, Modifier.width(d.dp(70f)).height(d.dp(6f)))
         }
     }
@@ -982,7 +979,7 @@ private fun RecToggle(on: Boolean, accent: Color) {
     Row(Modifier.clip(shape).background(if (on) Palette.danger.copy(alpha = 0.14f) else Palette.surface).border(1.dp, c, shape).clickable { DispatchRec.setOn(!on) }
         .padding(horizontal = d.dp(9f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         if (on) Box(Modifier.size(d.dp(7f)).background(Palette.danger, CircleShape))
-        Text("REC", color = if (on) Palette.danger else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1)
+        Text("REC", color = if (on) Palette.danger else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
     }
 }
 
@@ -1000,7 +997,7 @@ private fun RecStatus(text: String) {
 private fun RecHead(rows: List<RecRow>, accent: Color, onExport: () -> Unit, onClear: () -> Unit) {
     val d = rememberDims()
     Row(Modifier.fillMaxWidth().padding(vertical = d.dp(2f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-        Text(DispatchRecs.header(rows), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, modifier = Modifier.weight(1f).padding(start = d.dp(4f)))
+        Text(DispatchRecs.header(rows), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f).padding(start = d.dp(4f)))
         ToggleBox("EXPORT", false, accent) { onExport() }
         ToggleBox("CLEAR", false, accent) { onClear() }
     }
@@ -1019,14 +1016,14 @@ private fun RecLine(r: RecRow, now: Long, col: Color, selected: Boolean, acts: D
         Box(Modifier.size(d.dp(4f), d.dp(16f)).background(col, RoundedCornerShape(2.dp)))
         Text(flWhen(r.startMs, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         FlPill(DispatchView.protoLabel(r.proto, r.tdma), col)
-        Text(DispatchRecs.who(r), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
+        Text(DispatchRecs.who(r), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
         if (r.agency.isNotEmpty()) Text(r.agency, color = lerp(col, Palette.ink, 0.5f), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
         if (r.unitAlias.isNotEmpty()) Text(buildAnnotatedString {
             append("← "); withStyle(SpanStyle(color = col, fontWeight = FontWeight.ExtraBold)) { append(r.unitAlias) }; if (r.unit != 0) append(" ${r.unit}")
         }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
-        else DispatchRecs.talker(r).takeIf { it.isNotEmpty() }?.let { Text("← $it", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1) }
+        else DispatchRecs.talker(r).takeIf { it.isNotEmpty() }?.let { Text("← $it", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f)) }
         Text(listOf(r.sysLabel, if (r.site.isNotEmpty()) "SITE ${r.site}" else "").filter { it.isNotEmpty() }.joinToString(" · "), color = Palette.muted, fontFamily = Mono,
-            fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            fontSize = d.sp(9f))
         Text(flDur(r.lenMs), color = col, fontFamily = Mono, fontSize = d.sp(9.5f))
         if (r.emergency) FlPill("EMERG", Palette.danger)
         if (r.status.isNotEmpty()) FlPill(r.status, if (r.encrypted) Palette.accent2 else Palette.muted)
@@ -1042,9 +1039,9 @@ private const val AGENCY_NO_POS = "Turn on location to see which agency this is"
 private fun AgencyLine(name: String, kind: String) {
     val d = rememberDims()
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-        Text(name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Text(name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f, fill = false))
         val chip = agencyKindChip(kind)
-        if (chip.isNotEmpty()) Text(chip, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(7.5f), letterSpacing = 1.sp, maxLines = 1,
+        if (chip.isNotEmpty()) Text(chip, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(7.5f), letterSpacing = 1.sp, 
             modifier = Modifier.border(1.dp, Palette.line, RoundedCornerShape(d.dp(4f))).padding(horizontal = d.dp(4f), vertical = d.dp(1f)))
     }
 }
@@ -1089,8 +1086,8 @@ private fun AgencyHitRow(h: AgencyHit, system: Boolean, pinned: Boolean, col: Co
     Row(Modifier.fillMaxWidth().panel(if (pinned) col else Palette.line).then(if (onTap != null) Modifier.clickable { onTap() } else Modifier).padding(horizontal = d.dp(8f), vertical = d.dp(5f)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         Column(Modifier.weight(1f)) {
-            Text(h.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(agencyFacts(h, system), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 2)
+            Text(h.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
+            Text(agencyFacts(h, system), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
         }
         if (onTap != null) Text(if (pinned) "PINNED" else "PIN", color = if (pinned) col else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
     }
@@ -1131,13 +1128,13 @@ private fun AgencyHead(g: AgencyGroup, s: FleetSnap, closed: Boolean, accent: Co
     Row(Modifier.fillMaxWidth().panel(accent.copy(alpha = 0.5f)).clickable { onToggle() }.padding(horizontal = d.dp(10f), vertical = d.dp(7f)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         Text(if (closed) "›" else "⌄", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
-        Text(g.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        Text("${g.systems.size} systems · ${calls.size} ${if (calls.size == 1) "call" else "calls"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+        Text(g.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), modifier = Modifier.weight(1f, fill = false))
+        Text("${g.systems.size} systems · ${calls.size} ${if (calls.size == 1) "call" else "calls"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
         if (closed) {
             Spacer(Modifier.weight(1f))
             Box(Modifier.size(d.dp(7f)).background(if (busy != null || live) Palette.ok else Palette.muted, CircleShape))
             Text(if (busy != null) TgNames.label(busy.sys, busy.tg) else if (live) "LIVE" else flAgo(now - last), color = if (busy != null || live) Palette.ok else Palette.muted,
-                fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
         }
     }
 }
@@ -1197,7 +1194,7 @@ private fun OnAirStack(s: FleetSnap, now: Long, max: Int, audioOn: Boolean, foll
             verticalArrangement = Arrangement.spacedBy(d.dp(4f)), itemVerticalAlignment = Alignment.CenterVertically) {
             Text("ENCRYPTED ON THE AIR", color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp)
             for (c in locked) Text("${acts.who.whoLine(c)} · ${listOf(DispatchView.secText(c).removePrefix("ENCRYPTED").removePrefix(" · ").ifEmpty { "encrypted" }, DispatchView.secAir(c)).filter { it.isNotEmpty() }.joinToString(" · ")}",
-                color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1,
+                color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), 
                 modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, Palette.accent2.copy(alpha = 0.6f), RoundedCornerShape(50)).clickable { acts.pick(dispatchSel(c)) }
                     .padding(horizontal = d.dp(7f), vertical = d.dp(2f)))
         }
@@ -1213,10 +1210,10 @@ private fun IdChip(id: String, ago: Long, label: String = "ID", tint: Color = Pa
     Row(Modifier.clip(RoundedCornerShape(50)).border(1.dp, tint.copy(alpha = 0.7f), RoundedCornerShape(50)).background(tint.copy(alpha = 0.08f))
         .padding(horizontal = d.dp(7f), vertical = d.dp(2f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp)
-        Text(id, color = tint, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), maxLines = 1)
+        Text(id, color = tint, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
         // a time that was never stamped (0) reads as no time at all, never hundreds of thousands of hours ago
         val t = DispatchWho.idAgo(ago)
-        if (t.isNotEmpty()) Text(t, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), maxLines = 1)
+        if (t.isNotEmpty()) Text(t, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f))
     }
 }
 
@@ -1229,8 +1226,8 @@ private fun PosChip(c: CallRow, long: Boolean, me: Pair<Double, Double>?, now: L
     Row(Modifier.clip(RoundedCornerShape(d.dp(8f))).border(1.dp, col.copy(alpha = 0.7f), RoundedCornerShape(d.dp(8f))).clickable { acts.goTo(p.lat, p.lon, "${c.sys}/${p.unit}") }
         .padding(horizontal = d.dp(7f), vertical = d.dp(3f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Text(if (long) "HEARD FROM" else "AT", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp)
-        Text(DispatchView.posText(p, me), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        if (long) Text("${if (p.via == "unit") "UNIT" else "TG MEMBER"} ${p.unit} · ${flAgoText(now - p.ms)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), maxLines = 1)
+        Text(DispatchView.posText(p, me), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f, fill = false))
+        if (long) Text("${if (p.via == "unit") "UNIT" else "TG MEMBER"} ${p.unit} · ${flAgoText(now - p.ms)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f))
     }
 }
 
@@ -1352,7 +1349,7 @@ private fun SmallKeyBox(label: String, on: Boolean, c: Color, onTap: () -> Unit)
         else Modifier.clip(shape).border(1.dp, c, shape).background(if (on) c.copy(alpha = 0.18f) else Color.Transparent)
     Box(Modifier.then(if (d.cls == ScreenClass.COMPACT) Modifier.heightIn(min = 44.dp) else Modifier).pressable(look = look) { onTap() }
         .padding(horizontal = d.dp(if (glass) 10f else 7f), vertical = d.dp(3f)), contentAlignment = Alignment.Center) {
-        Text(label, color = if (on || label == "LOCK") Palette.ink else Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1)
+        Text(label, color = if (on || label == "LOCK") Palette.ink else Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp)
     }
 }
 
@@ -1362,7 +1359,7 @@ private fun YourName(text: String) {
     if (text.isEmpty()) return
     val d = rememberDims()
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-        Text("YOUR NAME", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(7.5f), letterSpacing = 1.5.sp, maxLines = 1)
+        Text("YOUR NAME", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(7.5f), letterSpacing = 1.5.sp)
         Text(text, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
     }
 }
@@ -1371,7 +1368,7 @@ private fun YourName(text: String) {
 @Composable
 private fun AirLabel(text: String) {
     val d = rememberDims()
-    Text(text, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(7.5f), letterSpacing = 1.5.sp, maxLines = 1, modifier = Modifier.width(d.dp(54f)))
+    Text(text, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(7.5f), letterSpacing = 1.5.sp, modifier = Modifier.width(d.dp(54f)))
 }
 
 /**
@@ -1458,16 +1455,16 @@ private fun CallLine(c: CallRow, now: Long, me: Pair<Double, Double>?, col: Colo
             Text("CW ID · ${mhz(c.hz)} MHz", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             return@FlowRow
         }
-        Text(DispatchView.callWho(c), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, modifier = Modifier.clickable { acts.pick("call:${c.key}") })
+        Text(DispatchView.callWho(c), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.clickable { acts.pick("call:${c.key}") })
         acts.who.agency(c)?.name?.takeIf { it.isNotEmpty() }?.let { Text(it, color = lerp(col, Palette.ink, 0.5f), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f)) }
         val alias = acts.who.alias(c)
         if (alias.isNotEmpty()) Text(buildAnnotatedString {
             append("← "); withStyle(SpanStyle(color = col, fontWeight = FontWeight.ExtraBold)) { append(alias) }; if (c.src != 0) append(" ${c.src}")
         }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
-        else if (c.src != 0) Text("← ${c.src}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1)
+        else if (c.src != 0) Text("← ${c.src}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         Text(flDur((if (c.onAir) now else c.endMs) - c.startMs) + if (c.voiceMs > 0) " · voice %.1f s".format(java.util.Locale.US, c.voiceMs / 1000.0) else "", color = col, fontFamily = Mono, fontSize = d.sp(9.5f))
         // an encrypted call's message indicator and privacy header, as the air sent them
-        DispatchView.secAir(c).takeIf { it.isNotEmpty() }?.let { Text(it, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        DispatchView.secAir(c).takeIf { it.isNotEmpty() }?.let { Text(it, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 0.5.sp) }
         if (c.onAir) FlPill("ON AIR", Palette.ok)
         if (c.emergency) FlPill("EMERG", Palette.danger)
         if (c.encrypted) FlPill(DispatchView.secText(c).replaceFirst("ENCRYPTED", "ENC"), Palette.accent2)
@@ -1480,7 +1477,7 @@ private fun CallLine(c: CallRow, now: Long, me: Pair<Double, Double>?, col: Colo
 @Composable
 private fun FlPill(text: String, c: Color) {
     val d = rememberDims()
-    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1,
+    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, c.copy(alpha = 0.7f), RoundedCornerShape(50)).background(c.copy(alpha = 0.10f))
             .padding(horizontal = d.dp(7f), vertical = d.dp(2f)))
 }
@@ -1515,10 +1512,10 @@ private fun SystemCard(x: SystemRow, s: FleetSnap, now: Long, selected: Boolean,
             verticalArrangement = Arrangement.spacedBy(d.dp(6f)), itemVerticalAlignment = Alignment.CenterVertically) {
             FlPill(x.proto, col)
             Column(Modifier.widthIn(min = d.dp(160f)).weight(1f)) {
-                Text(Dispatch.sysTitle(x), color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Dispatch.sysTitle(x), color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
                 if (agency != null) AgencyLine(agency.name, agency.kind)
                 Text("${if (x.security.isNotEmpty()) "${x.security} · " else ""}${if (x.callsign.isNotEmpty()) "${x.callsign} · " else ""}${x.sites.size} site${if (x.sites.size == 1) "" else "s"} · ${x.units} units · ${x.tgs} talkgroups · ${x.grants} grants",
-                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2)
+                    color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             if (x.cwId.isNotEmpty()) IdChip(x.cwId, now - x.cwIdMs)
             ToggleBox(if (lockedHere) "LOCKED" else "LOCK", lockedHere, col) { if (lockedHere) acts.unlock() else acts.lock(x.key, "") }
@@ -1547,7 +1544,7 @@ private fun SiteBlock(sys: SystemRow, site: SiteRow, s: FleetSnap, now: Long, co
                 ToggleBox(if (here) "LOCKED" else "LOCK SITE", here, col) { if (here) acts.unlock() else acts.lock(sys.key, site.label) }
             }
             FlBar((site.levelDb / 50).toFloat(), col, Modifier.width(d.dp(80f)).height(d.dp(5f)))
-            Text("%.0f dB · %s".format(java.util.Locale.US, site.levelDb, flAgo(age)), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+            Text("%.0f dB · %s".format(java.util.Locale.US, site.levelDb, flAgo(age)), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(5f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
             for (c in cars) {
@@ -1827,7 +1824,7 @@ private fun FlChips(label: String, chips: List<Pair<String, Boolean>>, col: Colo
         Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp)
         chips.forEachIndexed { i, (t, lit) ->
             val m = Modifier.clip(RoundedCornerShape(50)).border(1.dp, if (lit) col else Palette.line, RoundedCornerShape(50)).background(if (lit) col.copy(alpha = 0.14f) else Color.Transparent)
-            Text(t, color = if (lit) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1,
+            Text(t, color = if (lit) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), 
                 modifier = (if (onTap != null) m.clickable { onTap(i) } else m).padding(horizontal = d.dp(7f), vertical = d.dp(2f)))
         }
     }
@@ -1842,7 +1839,7 @@ private fun IdenTable(idens: List<Iden>) {
     @Composable
     fun row(cells: List<String>, head: Boolean) = Row(Modifier.fillMaxWidth()) {
         cells.forEachIndexed { i, c -> Text(c, color = if (head) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = if (head) FontWeight.Bold else FontWeight.Normal,
-            fontSize = d.sp(if (head) 8f else 9.5f), maxLines = 1, modifier = Modifier.weight(cols[i])) }
+            fontSize = d.sp(if (head) 8f else 9.5f), modifier = Modifier.weight(cols[i])) }
     }
     Column {
         row(listOf("ID", "BASE MHz", "STEP", "OFFSET", "KIND"), true)
@@ -1860,9 +1857,9 @@ private fun TgBars(s: FleetSnap, now: Long, colorOf: (String) -> Color, pick: (S
     val top = tgs.maxOf { it.recent.size }.coerceAtLeast(1)
     Column(Modifier.fillMaxWidth().panel().padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
         for (t in tgs) Row(Modifier.fillMaxWidth().clickable { pick("tg:${t.key}") }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(TgNames.label(t.sys, t.tg), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(84f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(TgNames.label(t.sys, t.tg), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.width(d.dp(84f)))
             FlBar(t.recent.size.toFloat() / top, colorOf(t.sys), Modifier.weight(1f).height(d.dp(7f)))
-            Text("${t.recent.size} · ${flAgo(now - t.lastMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+            Text("${t.recent.size} · ${flAgo(now - t.lastMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
     }
 }
@@ -1883,9 +1880,9 @@ private fun GrantLine(g: GrantRow, now: Long, col: Color, pick: (String) -> Unit
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         Box(Modifier.size(d.dp(4f), d.dp(18f)).background(col, RoundedCornerShape(2.dp)))
         Text(flClock(g.ms), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
-        Text(if (g.group) TgNames.label(g.sys, g.tg) else "UNIT ${DispatchView.tgText(g.sys, g.tg)}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
-        Text(if (g.src != 0) "← ${g.src}" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, modifier = Modifier.weight(1f))
-        Text(ch, color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1)
+        Text(if (g.group) TgNames.label(g.sys, g.tg) else "UNIT ${DispatchView.tgText(g.sys, g.tg)}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
+        Text(if (g.src != 0) "← ${g.src}" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(1f))
+        Text(ch, color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
         if (g.emergency) FlPill("EMERG", Palette.danger)
         if (g.encrypted) FlPill("ENC", Palette.accent2)
         if (g.kind == "datagrant") FlPill("DATA", Palette.muted) else if (g.kind == "u2u") FlPill("PRIVATE", Palette.muted)
@@ -1917,9 +1914,9 @@ private fun FreqLine(c: CarrierRow, s: FleetSnap, now: Long, selected: Boolean, 
             if (c.sys.isEmpty()) Dispatch.agencyPos()?.let { p -> Atlas.data.value.at(c.hz, p.first, p.second).firstOrNull() }?.let { AgencyLine(it.name, it.kind) }
         }
         FlBar((2 * c.levelDb / 100).toFloat(), if (live) Palette.ok else Palette.muted, Modifier.width(d.dp(40f)).height(d.dp(5f)))
-        Text("%.0f dB".format(java.util.Locale.US, c.levelDb), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+        Text("%.0f dB".format(java.util.Locale.US, c.levelDb), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         Text(if (live) (if (c.decoding) "DECODING" else "LIVE") else if (inSpan) flAgo(age) else "OUT OF SPAN", color = if (c.decoding && live) Palette.ok else Palette.muted,
-            fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1)
+            fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp)
     }
 }
 
@@ -2274,12 +2271,11 @@ private fun CardHead(id: String, kind: String, label: String, col: Color, chips:
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(if (wide) 14f else 10f))) {
         Column(Modifier.widthIn(max = d.dp(if (wide) 360f else 190f))) {
             val big = if (id.length > 12) (if (wide) 24f else 19f) else if (wide) 34f else 28f
-            Text(id, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(big), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(col.copy(alpha = 0.55f), blurRadius = 18f)))
+            Text(id, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(big), letterSpacing = 1.sp, style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(col.copy(alpha = 0.55f), blurRadius = 18f)))
             Text(kind, color = col, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), letterSpacing = 3.sp)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            if (label.isNotEmpty()) Text(label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (label.isNotEmpty()) Text(label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 1.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(5f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) { for (c in chips) StatusChip(c, now) }
         }
         Column(verticalArrangement = Arrangement.spacedBy(d.dp(5f)), horizontalAlignment = Alignment.End) {
@@ -2297,7 +2293,7 @@ private fun StatusChip(c: CardChip, now: Long) {
     Row(Modifier.clip(RoundedCornerShape(50)).background(if (filled) tone else Color.Transparent).border(1.dp, tone.copy(alpha = if (c.tone == ChipTone.PLAIN) 0.4f else 0.6f), RoundedCornerShape(50))
         .padding(horizontal = d.dp(8f), vertical = d.dp(3f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         if (c.live) Box(Modifier.size(d.dp(6f)).alpha(if ((now / 500) % 2 == 1L) 0.25f else 1f).background(tone, CircleShape))
-        Text(c.text, color = if (filled) Color.White else tone, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8.5f), letterSpacing = 1.2.sp, maxLines = 1)
+        Text(c.text, color = if (filled) Color.White else tone, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8.5f), letterSpacing = 1.2.sp)
     }
 }
 
@@ -2366,8 +2362,8 @@ private fun StatTiles(stats: List<Pair<String, String>>) {
                     val shape = RoundedCornerShape(d.dp(8f))
                     Column(Modifier.weight(1f).clip(shape).background(Palette.panel).border(1.dp, Palette.line, shape).padding(horizontal = d.dp(8f), vertical = d.dp(7f)),
                         verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
-                        Text(t.first, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(17f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(t.second, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.2.sp, maxLines = 2)
+                        Text(t.first, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(17f))
+                        Text(t.second, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.2.sp)
                     }
                 }
             }
@@ -2428,8 +2424,8 @@ private fun CardTags(tags: List<Triple<String, String, String>>, col: Color, act
             val shape = RoundedCornerShape(d.dp(7f))
             Row(Modifier.clip(shape).background(Palette.panel).border(1.dp, col.copy(alpha = 0.45f), shape).clickable { acts.pick(sel) }.padding(horizontal = d.dp(8f), vertical = d.dp(4f)),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
-                if (sub.isNotEmpty()) Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
+                if (sub.isNotEmpty()) Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
         }
     }
@@ -2462,7 +2458,7 @@ private fun CardSite(x: SystemRow, st: SiteRow, col: Color) {
         if (st.lcns.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
             for (l in st.lcns) {
                 val c = if (l.lcn == st.rest) Palette.ok else if (l.lcn in st.busy) Palette.accent2 else Palette.muted
-                Text("LCN ${l.lcn} ${mhz(l.hz)}", color = c, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1,
+                Text("LCN ${l.lcn} ${mhz(l.hz)}", color = c, fontFamily = Mono, fontSize = d.sp(9f), 
                     modifier = Modifier.clip(RoundedCornerShape(d.dp(5f))).border(1.dp, if (c == Palette.muted) Palette.line else c, RoundedCornerShape(d.dp(5f))).padding(horizontal = d.dp(6f), vertical = d.dp(1f)))
             }
         }
@@ -2497,7 +2493,7 @@ private fun FlSeg(labels: List<String>, selected: Int, accent: Color, modifier: 
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         labels.forEachIndexed { i, label ->
             val on = isOn(i)
-            Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+            Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, 
                 modifier = Modifier.clip(shape).background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape).clickable { onPick(i) }
                     .padding(horizontal = d.dp(10f), vertical = d.dp(7f)))
         }

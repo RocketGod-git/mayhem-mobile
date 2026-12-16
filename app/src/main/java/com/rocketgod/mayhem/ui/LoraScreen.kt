@@ -576,8 +576,8 @@ private fun LoraNetChip(label: String, count: Int, c: Color?, on: Boolean, accen
         .clickable { onClick() }.padding(horizontal = d.dp(10f), vertical = d.dp(8f)), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         if (c != null) Box(Modifier.size(d.dp(8f)).background(c, CircleShape))
-        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, softWrap = false)
-        Text("$count", color = if (on) tint else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), softWrap = false)
+        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
+        Text("$count", color = if (on) tint else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
     }
 }
 
@@ -587,7 +587,7 @@ private fun LoraChip(label: String, on: Boolean, accent: Color, enabled: Boolean
     val d = rememberDims()
     val shape = RoundedCornerShape(d.dp(8f))
     Text(label, color = if (!enabled) Palette.muted.copy(alpha = 0.5f) else if (on) Palette.ink else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f),
-        softWrap = false, modifier = Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.22f) else Palette.surface)
+        modifier = Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.22f) else Palette.surface)
             .border(1.dp, if (on) accent else accent.copy(alpha = if (enabled) 0.5f else 0.2f), shape).clickable(enabled = enabled) { onClick() }
             .padding(horizontal = d.dp(10f), vertical = d.dp(8f)))
 }
@@ -604,8 +604,8 @@ private fun LoraChannelPill(label: String, value: String, c: Color, on: Boolean,
         }.clip(RoundedCornerShape(r)).clickable { onClick() }.padding(horizontal = d.dp(10f), vertical = d.dp(6f)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Box(Modifier.size(d.dp(7f)).then(if (on) Modifier.background(c, CircleShape) else Modifier.border(1.dp, c, CircleShape)))
-        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f), softWrap = false)
-        Text(value, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10.5f), softWrap = false)
+        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f))
+        Text(value, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10.5f))
     }
 }
 
@@ -707,8 +707,8 @@ private fun LoraRow(n: LoraNode, now: Long, selected: Boolean, mine: Boolean, on
             Text(what.filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { n.proto }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         }
         Column(horizontalAlignment = Alignment.End) {
-            if (v != null) Text("${if (v >= 0) "+" else ""}$v dB", color = snrColor(v), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), softWrap = false)
-            Text((if (n.lat != null) "◉ " else "") + agoText(n.lastMs, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), softWrap = false)
+            if (v != null) Text("${if (v >= 0) "+" else ""}$v dB", color = snrColor(v), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+            Text((if (n.lat != null) "◉ " else "") + agoText(n.lastMs, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         }
     }
 }
@@ -816,10 +816,10 @@ private fun LoraNodeCard(n: LoraNode, now: Long, selected: Boolean, home: Pair<D
                 if (nm != null && !whole) withStyle(SpanStyle(color = Palette.ink)) { append("  $nm") }
             }, fontFamily = Mono, fontSize = d.sp(12.5f), modifier = Modifier.weight(1f))
             if (v != null) Text(buildAnnotatedString { append("${if (v >= 0) "+" else ""}$v"); withStyle(SpanStyle(fontSize = d.sp(8.5f))) { append("dB") } },
-                color = snrColor(v), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), softWrap = false)
+                color = snrColor(v), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                 Box(Modifier.padding(top = d.dp(1f)).size(d.dp(7f) * (1 + 0.5f * flash)).background(if (live) Palette.ok else Palette.muted, CircleShape))
-                Text(agoText(n.lastMs, now), color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), softWrap = false)
+                Text(agoText(n.lastMs, now), color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
             }
         }
         if (tag.isNotEmpty()) Text(tag, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(13f))

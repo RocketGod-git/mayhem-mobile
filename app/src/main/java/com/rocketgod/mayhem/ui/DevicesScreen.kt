@@ -131,10 +131,9 @@ fun DevicesScreen(accent: Color) {
             if (rep.span > 0) {
                 val lo = (freq - rep.span / 2) / 1e6; val hi = (freq + rep.span / 2) / 1e6
                 Text("WATCHING %.2f–%.2f MHz".format(lo, hi) + (if (rep.zwave.isNotEmpty()) " · Z-WAVE ${rep.zwave.joinToString(", ") { "%.2f".format(java.util.Locale.US, it) }}" else "") + (if (rep.channels > 0) " · TUNED TO ${rep.channels} BURST${if (rep.channels == 1) "" else "S"} NOW" else ""),
-                    color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
                 Text("${rep.followed} bursts followed · ${rep.decoded} decoded · ${rep.protocols} sensor protocols and every car key and remote run on each" +
-                    (if (rep.badChecksum > 0) " · ${rep.badChecksum} near misses" else ""), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2,
-                    overflow = TextOverflow.Ellipsis)
+                    (if (rep.badChecksum > 0) " · ${rep.badChecksum} near misses" else ""), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             } else Text("listening…", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 SegBar(listOf("${heard.size} DEVICE${if (heard.size == 1) "" else "S"}", "${Devices.protocols.size} PROTOCOLS"), if (showProtocols) 1 else 0, accent,
@@ -242,19 +241,17 @@ private fun DeviceCard(h: HeardDevice, now: Long, selected: Boolean, onClick: ()
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             KindGlyph(k, c)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(k.label, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), letterSpacing = 2.sp, maxLines = 1)
-                if (h.model.uppercase() != k.label) Text(h.model, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (id.isNotEmpty()) Text("ID $id", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(k.label, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), letterSpacing = 2.sp)
+                if (h.model.uppercase() != k.label) Text(h.model, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
+                if (id.isNotEmpty()) Text("ID $id", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             Box(Modifier.size(d.dp(8f) * (1 + 0.5f * flash)).background(if (live) Palette.ok else Palette.muted, CircleShape))
             Text(if (live) "LIVE" else Devices.ago(age), color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
                 fontSize = d.sp(9f), letterSpacing = 1.sp)
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(big, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(20f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false))
-            Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
+            Text(big, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(20f), modifier = Modifier.weight(1f, fill = false))
+            Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
             Text("${h.count}×", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(3f)))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -352,11 +349,11 @@ private fun ProtocolCard(p: R433Protocol) {
     Column(Modifier.fillMaxWidth().clip(shape).background(Palette.panel).border(1.dp, Palette.line.copy(alpha = 0.7f), shape)
         .padding(horizontal = d.dp(12f), vertical = d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(p.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(p.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), modifier = Modifier.weight(1f))
             if (p.num != 0) Text("${p.num}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f),
                 modifier = Modifier.border(1.dp, Palette.line, RoundedCornerShape(6.dp)).padding(horizontal = d.dp(6f), vertical = d.dp(1f)))
         }
-        if (p.what.isNotEmpty()) Text(p.what, color = Palette.ink.copy(alpha = 0.7f), fontFamily = Mono, fontSize = d.sp(11.5f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (p.what.isNotEmpty()) Text(p.what, color = Palette.ink.copy(alpha = 0.7f), fontFamily = Mono, fontSize = d.sp(11.5f))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
             for (b in p.bands) ProtocolTag(fmtValue(b), Palette.accent)
             for (t in codingTags(p.coding)) ProtocolTag(t, Palette.muted)
