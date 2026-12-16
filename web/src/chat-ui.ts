@@ -791,7 +791,7 @@ function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | nu
       const ph = el('button', 'c-photo'); ph.type = 'button'; ph.dataset.id = m.id; ph.setAttribute('aria-label', 'Photo, open full screen');
       if (m.w && m.h) ph.style.aspectRatio = `${m.w} / ${m.h}`;
       // one tap opens the viewer, unless a second tap (the heart) follows
-      ph.onclick = () => { if (tap.photo || Date.now() - tap.heartAt < 400) return; tap.photo = setTimeout(() => { tap.photo = 0; viewer(m.id); }, 260) as unknown as number; };
+      ph.onclick = () => { if (tap.photo || Date.now() - tap.heartAt < 400) return; tap.photo = setTimeout(() => { tap.photo = 0; void viewer(m.id); }, 260) as unknown as number; };
       main.appendChild(ph);
       const have = photoCache.get(m.id);
       if (have) setPhoto(ph, have); else if (r.io) r.io.observe(ph); else void showPhoto(ph);
@@ -1145,13 +1145,20 @@ async function setFlag(node: 'muted' | 'banned' | 'admins', uid: string, on: boo
 
 const photoCache = new Map<string, string>();
 const photoLoading = new Map<string, Promise<string | null>>();
+const PHOTO_MEM_MAX = 60, PHOTO_DISK_MAX = 300;
+function cachePhoto(id: string, data: string): void {
+  photoCache.delete(id); photoCache.set(id, data);
+  for (const k of photoCache.keys()) { if (photoCache.size <= PHOTO_MEM_MAX) break; photoCache.delete(k); }
+}
 
+let idbOpen: Promise<IDBDatabase | null> | null = null;
 function idb(): Promise<IDBDatabase | null> {
-  return new Promise((ok) => {
+  return idbOpen ??= new Promise((ok) => {
     try {
       const q = indexedDB.open('mm-chat', 1);
       q.onupgradeneeded = () => q.result.createObjectStore('img');
-      q.onsuccess = () => ok(q.result); q.onerror = () => ok(null);
+      q.onsuccess = () => { const db = q.result; db.onversionchange = () => { db.close(); idbOpen = null; }; ok(db); };
+      q.onerror = () => ok(null);
     } catch { ok(null); }
   });
 }
@@ -1164,7 +1171,17 @@ async function diskGet(id: string): Promise<string | null> {
 }
 async function diskPut(id: string, data: string): Promise<void> {
   const db = await idb(); if (!db) return;
-  try { db.transaction('img', 'readwrite').objectStore('img').put(data, id); } catch { /* full or blocked */ }
+  try {
+    const s = db.transaction('img', 'readwrite').objectStore('img');
+    s.put(data, id);
+    // photo ids are push ids, which sort by the time they were sent: the lowest keys are the oldest photos
+    const c = s.count();
+    c.onsuccess = () => {
+      let extra = c.result - PHOTO_DISK_MAX; if (extra <= 0) return;
+      const k = s.openKeyCursor();
+      k.onsuccess = () => { const cur = k.result; if (!cur || extra <= 0) return; if (cur.primaryKey !== id) { s.delete(cur.primaryKey); extra--; } cur.continue(); };
+    };
+  } catch { /* full or blocked */ }
 }
 
 /** A photo's bytes, loaded at most once per viewer (memory, then this device, then the database). */
@@ -1179,7 +1196,7 @@ function photoData(id: string): Promise<string | null> {
         const v = await cl().call('GET', `images/${id}`).catch(() => null) as { data?: unknown } | null;
         if (v && typeof v.data === 'string') { d = v.data; void diskPut(id, d); }
       }
-      if (d) photoCache.set(id, d);
+      if (d) cachePhoto(id, d);
       photoLoading.delete(id);
       return d;
     })();
@@ -1232,7 +1249,7 @@ async function sendPhoto(f: File): Promise<void> {
     if (caption && !r.editing) { body.text = caption; r.ui.input.value = ''; clearTyping(); }
     if (r.replyTo) body.re = r.replyTo.id;
     await cl().call('PUT', `msgs/${id}`, body);
-    photoCache.set(id, data); void diskPut(id, data);
+    cachePhoto(id, data); void diskPut(id, data);
     set(PHOTO_KEY, JSON.stringify({ day: quota.day, n: quota.n + 1 }));
     if (!r.editing) setMode(null, null);
     if (room === r) { say(''); r.ui.list.scrollTop = r.ui.list.scrollHeight; }
@@ -1241,8 +1258,8 @@ async function sendPhoto(f: File): Promise<void> {
   }
 }
 
-function viewer(id: string): void {
-  const data = photoCache.get(id); if (!data || !card) return;
+async function viewer(id: string): Promise<void> {
+  const data = photoCache.get(id) ?? await photoData(id); if (!data || !card) return;
   const v = el('div', 'c-viewer c-layer'); v.setAttribute('role', 'dialog'); v.setAttribute('aria-label', 'Photo');
   const img = el('img'); img.src = `data:image/jpeg;base64,${data}`; img.alt = 'Photo';
   const x = iconBtn(ICON.close, 'c-viewer-x', 'Close photo');

@@ -99,6 +99,7 @@ import type { Js8Speed } from './dsp/js8/modes.js';
 import { GeoMap, type GeoItem, type RadarCell, type GeoShape, type GeoImage, mapStart, saveLastPos, lastKnownPos, zoneGuess, GEO_ROUGH_M } from './geomap.js';
 import type { StationSnap, ProgramRow } from './dsp/hd/station.js';
 import { hdChannelLevels, hdLookPlan, hdMergeLevels, hdStrongStations, hdStrongest, hdVisitOrder, hdWindows, HD_BAND_HI, HD_BAND_LO, HD_REST_MS, type HdLookPlan } from './hdscan.js';
+import { hdLogoKey, hdParseLogoKey, hdStationsJson } from './hd-store.js';
 import { parseTrafficInfo, parseRadarInfo, tileBounds, trafficTile, radarImage, type TrafficInfo, type RadarInfo } from './dsp/hd/lot.js';
 import type { HdAudioStatus } from './dsp/hd/audio.js';
 import { programTypeName, dataTypeName, locationValid, clockCheck, localTimeHint, utcOffsetText, BLEND_NAMES, type SisSummary } from './dsp/hd/sis.js';
@@ -113,6 +114,7 @@ import { HOP_DRAIN_MS, HOP_LOOK_MS, bandHops, bandPick, channelScore, dialStays,
 import { BANDS as LORA_BANDS, stepDown as loraStepDown, MESHCORE as LORA_MESHCORE } from './dsp/lora/plan.js';
 import { LoraLocal } from './dsp/lora/local.js';
 import * as LoraTx from './dsp/lora/tx.js';
+import { LORA_NAME_MAX, loraClipBytes, loraMeStore, type LoraMe } from './lora-me.js';
 import { SONDE_BANDS, SONDE_WIDE, SONDE_NARROW, wideCenter as sondeWideCenter, narrowWindows as sondeWindows, type SondeChannelRow } from './dsp/sonde/front.js';
 import type { SondeRow } from './dsp/sonde/track.js';
 import type { HamMode, AgcMode } from './dsp/ham/demod.js';
@@ -5393,6 +5395,7 @@ function trainsBurst(): number | null {
 }
 const trAgo = (ms: number) => ms < 2_000 ? 'now' : ms < 60_000 ? `${Math.floor(ms / 1000)} s ago` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)} min ago` : `${Math.floor(ms / 3_600_000)} h ago`;
 const trClock = (ms: number) => new Date(ms).toLocaleTimeString();
+const trDb = (db: number) => `${db >= 0 ? '+' : ''}${db} dB`;
 const trPill = (text: string, tone: '' | 'ok' | 'red' | 'acc' = '') => `<span class="tr-pill ${tone}">${esc(text)}</span>`;
 
 /** What the rear unit's brake pipe says: a drop from where it was charged is a brake application, the line vented near
@@ -5482,7 +5485,7 @@ function trUnitCard(u: EotUnit, now: number): string {
     + `<div class="mt-h"><span class="mt-k"><span class="tr-id">${u.unit}</span><b>${u.channel === 'DPU' ? 'DISTRIBUTED POWER' : 'END OF TRAIN'}</b><small>${u.frames} report${u.frames === 1 ? '' : 's'} · first ${trAgo(now - u.firstMs)}</small></span>${trGauge(p.psig, br?.[1] === 'red')}</div>`
     + `<div class="tr-pills">${br ? trPill(br[0], br[1]) : ''}${trPill(p.motion ? 'MOVING' : 'STOPPED', p.motion ? 'acc' : '')}${trPill(p.markerLight ? 'MARKER ON' : 'MARKER OFF', p.markerLight ? 'ok' : '')}${trPill(`BATT ${p.batteryPct}%`, batt)}${p.arm !== 'NORMAL' ? trPill(p.arm, 'red') : ''}${u.hotMs > 0 && now - u.hotMs < 600_000 ? trPill('HOT LINK', 'acc') : ''}</div>`
     + trPressure(u)
-    + `<div class="tr-foot"><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE · ' : ''}${trAgo(age)}</span><small>battery ${p.batteryCond.toLowerCase()} · turbine ${p.turbine ? 'on' : 'off'}${u.snr.length ? ` · +${u.snr[u.snr.length - 1]} dB` : ''}</small></div></div>`;
+    + `<div class="tr-foot"><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE · ' : ''}${trAgo(age)}</span><small>battery ${p.batteryCond.toLowerCase()} · turbine ${p.turbine ? 'on' : 'off'}${u.snr.length ? ` · ${trDb(u.snr[u.snr.length - 1])}` : ''}</small></div></div>`;
 }
 /** One PTC station: where, what it is, how often it speaks, when it should speak next, whether its message changes,
  *  and the last five minutes. */
@@ -5510,10 +5513,10 @@ function trStationCard(s: PtcStation, now: number): string {
     + next
     + `<svg class="tr-time" viewBox="0 0 100 20" preserveAspectRatio="none"><g class="g">${[20, 40, 60, 80].map(x => `<line x1="${x}" x2="${x}" y1="1" y2="19"/>`).join('')}</g>${ticks}</svg>`
     + `<svg class="tr-print" viewBox="0 0 100 12" preserveAspectRatio="none">${print}</svg>`
-    + `<div class="tr-foot"><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE · ' : ''}${trAgo(age)}</span><small>π/4-DQPSK 16 kbps${s.snr.length ? ` · +${s.snr[s.snr.length - 1]} dB` : ''}</small></div></div>`;
+    + `<div class="tr-foot"><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE · ' : ''}${trAgo(age)}</span><small>π/4-DQPSK 16 kbps${s.snr.length ? ` · ${trDb(s.snr[s.snr.length - 1])}` : ''}</small></div></div>`;
 }
 function trHotRow(h: HotHeard, now: number): string {
-  return `<div class="tr-hot panel"><b>HOT</b><span><em>command ${h.data.toString(16).toUpperCase().padStart(8, '0')}${h.unit !== null ? ` → unit ${h.unit}` : ''}</em><small>sync ${h.sync24.toString(16).toUpperCase().padStart(6, '0')} · ${h.agree} of 3 copies agree${h.parityOk ? '' : ' · parity?'} · +${h.snrDb} dB</small></span><small>${trAgo(now - h.ms)}</small></div>`;
+  return `<div class="tr-hot panel"><b>HOT</b><span><em>command ${h.data.toString(16).toUpperCase().padStart(8, '0')}${h.unit !== null ? ` → unit ${h.unit}` : ''}</em><small>sync ${h.sync24.toString(16).toUpperCase().padStart(6, '0')} · ${h.agree} of 3 copies agree${h.parityOk ? '' : ' · parity?'} · ${trDb(h.snrDb)}</small></span><small>${trAgo(now - h.ms)}</small></div>`;
 }
 /** The PTC band, 216-222.5 MHz: the wayside, base and locomotive sub-bands, and every station heard as a mark at its
  *  frequency that flares on each burst. The waterfall at 8 MHz can't show a 20 ms burst; this can. */
@@ -5541,7 +5544,7 @@ function trEotFields(u: EotUnit, now: number): [string, string][] {
     ['ARM STATUS', p.arm.toLowerCase()], ['MESSAGE TYPE', `${p.type} (${p.type.toString(2).padStart(3, '0')})`], ['CONFIRM BIT', p.confirm ? '1' : '0'],
     ['HEAD UNIT LINK', u.hotMs > 0 ? `command heard ${trAgo(now - u.hotMs)}` : 'none heard'], ['REPORTS', `${u.frames}`],
     ['FIRST HEARD', trClock(u.firstMs)], ['LAST HEARD', `${trClock(u.lastMs)} · ${trAgo(now - u.lastMs)}`],
-    ['SIGNAL', u.snr.length ? `+${u.snr[u.snr.length - 1]} dB (best +${Math.max(...u.snr)} dB)` : '—'], ['CHECK', 'BCH(63,45) passed'], ['FRAME', hex],
+    ['SIGNAL', u.snr.length ? `${trDb(u.snr[u.snr.length - 1])} (best ${trDb(Math.max(...u.snr))})` : '—'], ['CHECK', 'BCH(63,45) passed'], ['FRAME', hex],
   ];
 }
 /** Everything that can be read off a PTC station without the network's keys. */
@@ -5553,7 +5556,7 @@ function trPtcFields(s: PtcStation, now: number): [string, string][] {
     ['PERIOD', per > 0 ? `${per.toFixed(2)} s (${s.gaps.slice(-4).map(g => g.toFixed(1)).join(' · ')})` : '—'], ['BURSTS', `${s.bursts}`],
     ['MESSAGE LENGTHS', s.lengths.map(n => `${n} sym`).join(' · ')], ['CONTENT', stationVaries(s) ? 'new every burst (a running counter or time)' : s.steady >= 1 ? `same ×${s.steady + 1}` : '—'],
     ['STATUS CHANGES', s.changes > 0 ? `${s.changes} · last ${trAgo(now - s.lastChangeMs)}` : 'none'], ['STATION HEADER', symHex(s.last, 0, 16)],
-    ['CARRIER', `${s.carrierHz >= 0 ? '+' : ''}${s.carrierHz.toFixed(0)} Hz off channel (its own crystal)`], ['SIGNAL', `+${s.snr[s.snr.length - 1] ?? 0} dB (best +${s.snrMax} dB)`],
+    ['CARRIER', `${s.carrierHz >= 0 ? '+' : ''}${s.carrierHz.toFixed(0)} Hz off channel (its own crystal)`], ['SIGNAL', `${trDb(s.snr[s.snr.length - 1] ?? 0)} (best ${trDb(s.snrMax)})`],
     ['FIRST HEARD', trClock(s.firstMs)], ['LAST HEARD', `${trClock(s.lastMs)} · ${trAgo(now - s.lastMs)}`],
     ['MODULATION', 'π/4-DQPSK · 8000 sym/s · 16 kbps · 25 kHz'], ['SYNC', '9-symbol preamble + shared 30-symbol word'], ['MESSAGE', symHex(s.last)],
   ];
@@ -5574,6 +5577,29 @@ function setTrainsFull(on: boolean): void {
   v.classList.toggle('trainsfull', on);
   const b = q('#tr-full'); if (b) { b.innerHTML = on ? EXIT_SVG : FULL_SVG; b.title = on ? 'leave full screen' : 'full screen'; }
   refreshTrains(true);
+}
+// compared with what was written, not el.innerHTML: the browser reserializes it (an SVG <line/> reads back as <line></line>)
+const trDrawn = new WeakMap<Element, string>();
+function trSet(el: Element, html: string): void {
+  if (trDrawn.get(el) === html) return;
+  trDrawn.set(el, html);
+  const t = document.createElement('template'); t.innerHTML = html;
+  trPatch(el, t.content);
+}
+// ages and countdowns change every tick: patching in place keeps the nodes that did not change, and with them focus and text selection
+function trPatch(to: Node, from: Node): void {
+  const old = to.childNodes, next = Array.from(from.childNodes);
+  next.forEach((n, i) => {
+    const o = old[i];
+    if (!o) { to.appendChild(n); return; }
+    if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName) { to.replaceChild(n, o); return; }
+    if (o instanceof Element && n instanceof Element) {
+      for (const a of Array.from(o.attributes)) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+      for (const a of Array.from(n.attributes)) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+      trPatch(o, n);
+    } else if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue;
+  });
+  while (old.length > next.length) to.removeChild(to.lastChild!);
 }
 function refreshTrains(force = false): void {
   if (state.app !== 'trains') return;
@@ -5621,16 +5647,16 @@ function refreshTrains(force = false): void {
     q('b', banner)!.textContent = head; q('small', banner)!.textContent = bits.join(' · ');
   }
   const strip = q('#tr-strip');
-  if (strip) { strip.hidden = !(band === 'PTC' || trainsUi.auto || stations.length > 0); if (!strip.hidden) strip.innerHTML = trStrip(stations, now); }
+  if (strip) { strip.hidden = !(band === 'PTC' || trainsUi.auto || stations.length > 0); if (!strip.hidden) trSet(strip, trStrip(stations, now)); }
   const cards = q('#tr-cards'), det = q('#tr-detail');
   if (cards && !paused.has('trains')) {
     const top = cards.scrollTop, v = trainsUi.view;
-    cards.innerHTML = v === 'units'
+    trSet(cards, v === 'units'
       ? (units.length ? [...units].sort((a, b) => a.firstMs - b.firstMs).map(u => trUnitCard(u, now)).join('') : `<div class="empty">${band === 'EOT' || trainsUi.auto ? 'no end-of-train unit heard yet · they report about once a minute and on every brake change' : 'switch to EOT · HOT to hear the rear units'}</div>`)
       : v === 'ptc'
         // in the order first heard: a new station joins at the end, so nothing the eye is on moves
         ? (stations.length ? [...stations].sort((a, b) => a.firstMs - b.firstMs).map(x => trStationCard(x, now)).join('') : `<div class="empty">${band === 'PTC' || trainsUi.auto ? `watching ${trainsSpan().map(x => x.toFixed(2)).join('–')} MHz for the train-control network${s && s.other > 0 ? ` · ${s.other} other bursts` : ''}` : 'switch to PTC 220 or BOTH to watch the train-control network'}</div>`)
-        : (hots.length ? hots.map(h => trHotRow(h, now)).join('') : '<div class="empty">no head-of-train command heard yet · a locomotive sends one when it checks on its rear unit or brakes</div>');
+        : (hots.length ? hots.map(h => trHotRow(h, now)).join('') : '<div class="empty">no head-of-train command heard yet · a locomotive sends one when it checks on its rear unit or brakes</div>'));
     cards.scrollTop = top;
   }
   if (det) {
@@ -5638,12 +5664,12 @@ function refreshTrains(force = false): void {
     const st = trainsUi.view === 'ptc' ? stations.find(x => 's' + x.hz === trainsUi.sel) : undefined;
     det.hidden = !u && !st;
     const top = det.scrollTop;
-    if (u) det.innerHTML = trDetail(`${u.unit}`, u.channel === 'DPU' ? 'DISTRIBUTED POWER' : 'END OF TRAIN', trEotFields(u, now), false);
-    else if (st) det.innerHTML = trDetail((st.hz / 1e6).toFixed(4), PTC_KIND_LABEL[st.kind], trPtcFields(st, now), st.kind === 'LOCOMOTIVE');
+    if (u) trSet(det, trDetail(`${u.unit}`, u.channel === 'DPU' ? 'DISTRIBUTED POWER' : 'END OF TRAIN', trEotFields(u, now), false));
+    else if (st) trSet(det, trDetail((st.hz / 1e6).toFixed(4), PTC_KIND_LABEL[st.kind], trPtcFields(st, now), st.kind === 'LOCOMOTIVE'));
     det.scrollTop = top;
   }
   const b = trainsBurst();
-  if (b !== null) setMeter(b / 40, `BURST +${b} dB`);
+  if (b !== null) setMeter(b / 40, `BURST ${trDb(b)}`);
   if (train) setLamp('TRAIN NEARBY', 'amber', true); else if (stations.length) setLamp(`${stations.length} PTC STATION${stations.length === 1 ? '' : 'S'}`, 'ok');
 }
 
@@ -6384,8 +6410,8 @@ const milUi = {
   hf: [...HFGCS_FREQS] as number[], hfCenter: 0,
   audioOn: true, gain: 1, mute: [] as string[],
   snapHf: null as HfgcsSnap | null, snapAle: null as AleSnap | null, snapUhf: null as AirSnap | null,
-  /** Where the radio is: HF, or a UHF window (its index); until when, held by traffic until when, paused. */
-  cur: '' as 'hf' | 'uhf' | '', uhfIdx: 0, until: 0, hold: 0, paused: false, stepping: false,
+  /** Where the radio is: HF, or a UHF window (its index, -1 before the first); until when, held by traffic until when, paused. */
+  cur: '' as 'hf' | 'uhf' | '', uhfIdx: -1, until: 0, hold: 0, paused: false, stepping: false,
   rate: 0, hfC: 0, watching: [] as number[], uhfWins: [] as number[], uhfLabels: new Map<number, string>([[GUARD_HZ, GUARD_LABEL]]),
   timer: 0, drawn: 0, pending: 0, hold2: false, wired: false, note: '', noteAt: 0,
 };
@@ -6434,8 +6460,7 @@ function milApply(): void {
   milUi.rate = milRate(); milUi.uhfWins = milWindows(milUi.rate);
   milUi.uhfLabels = milLabels(milFields());
   milSend({ cmd: 'bands', on: { hfgcs: milUi.on.hfgcs && !milWhy('hfgcs'), ale: milUi.on.ale && !milWhy('ale'), uhf: milUhfOn() } });
-  if (milUi.uhfIdx >= milUi.uhfWins.length) milUi.uhfIdx = 0;
-  if (!milUi.uhfIdx) milUi.uhfIdx = Math.max(0, milWindowOf(GUARD_HZ, milUi.rate));
+  if (milUi.uhfIdx < 0 || milUi.uhfIdx >= milUi.uhfWins.length) milUi.uhfIdx = Math.max(0, milWindowOf(GUARD_HZ, milUi.rate));
   const first = milHfOn() ? 'hf' : milUhfOn() ? 'uhf' : '';
   milUi.cur = '';
   const hz = first === 'uhf' ? milUi.uhfWins[milUi.uhfIdx] : milHfPlan().centerHz;
@@ -6540,7 +6565,7 @@ function renderMilitary(view: HTMLElement): void {
     const t = e.target as HTMLElement;
     const b = t.closest<HTMLElement>('[data-mlband]'); if (b) { milSetBand(b.dataset.mlband as MilBand); return; }
     const h = t.closest<HTMLElement>('[data-mlhf]'); if (h) { milSetHf(Number(h.dataset.mlhf)); return; }
-    if (t.closest('[data-mlpause]')) { milUi.paused = !milUi.paused; if (!milUi.paused) milUi.until = Date.now() + MIL_DWELL_MS; refreshMilitary(true); return; }
+    if (t.closest('[data-mlpause]')) { milUi.paused = !milUi.paused; if (!milUi.paused) milUi.until = Date.now() + (milUi.cur === 'hf' ? MIL_HF_DWELL_MS : MIL_DWELL_MS); refreshMilitary(true); return; }
     if (t.closest('[data-mlnext]')) { milNext(); refreshMilitary(true); return; }
     const mu = t.closest<HTMLElement>('[data-abmute]'); if (mu) { const k = mu.dataset.abmute!; milUi.mute = milUi.mute.includes(k) ? milUi.mute.filter(x => x !== k) : [...milUi.mute, k]; milSave(); milPushPrefs(); refreshMilitary(true); return; }
     const pl = t.closest<HTMLElement>('[data-mlplay]'); if (pl) { void ensureAudio(); milSend({ cmd: 'replay', eng: pl.dataset.mleng, ids: [Number(pl.dataset.mlplay)], label: pl.dataset.mllabel ?? '', kind: 'tx' }); return; }
@@ -6945,9 +6970,9 @@ let recPlay = { token: 0, timer: 0 };
 async function dispatchRecPlay(id: string): Promise<void> {
   const token = ++recPlay.token; clearTimeout(recPlay.timer);
   void ensureAudio();
-  let pcm: Int16Array | null = null;
-  try { const w = await recWav(id); pcm = w ? wavPcm(w) : null; } catch { pcm = null; }
-  if (!pcm || token !== recPlay.token) { if (!pcm) dispatchNote('REC', 'that call has no audio kept'); return; }
+  let pcm: Int16Array | null = null, err = '';
+  try { const w = await recWav(id); if (w) { pcm = wavPcm(w); if (!pcm) err = 'not a WAV file'; } } catch (e) { err = (e as Error)?.message ?? String(e); }
+  if (!pcm || token !== recPlay.token) { if (!pcm) dispatchNote('REC', err ? `that call's recording could not be read (${err})` : 'that call has no audio kept'); return; }
   const PART = 80_000, all = recFloat(pcm);
   const send = (part: number) => {
     if (token !== recPlay.token) return;
@@ -7689,6 +7714,24 @@ function dispatchPlanHtml(site: FleetSite): string {
   const btn = !p.text || p.how === 'entered' || p.how === 'learned' ? `<button class="chip fl-planb" data-flplan="${p.ccHz}">ENTER PLAN</button>` : '';
   return p.text ? `<div class="fl-kv fl-plan"><span>CHANNEL PLAN <b>${esc(p.text)}</b></span>${btn}</div>` : `<div class="fl-plan none"><span>${esc(SN_NO_PLAN)}</span>${btn}</div>`;
 }
+function flModal(el: HTMLElement, close: () => void): () => void {
+  const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true');
+  const h = el.querySelector('h3'); if (h) { h.id = `${el.id}-h`; el.setAttribute('aria-labelledby', h.id); }
+  // capture phase, so the window handler's Esc, which closes the app, never sees it
+  const key = (e: KeyboardEvent) => {
+    if (!el.isConnected) { window.removeEventListener('keydown', key, true); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key !== 'Tab') return;
+    const f = qa<HTMLElement>('button, input', el).filter(x => !(x as HTMLButtonElement | HTMLInputElement).disabled && x.offsetParent !== null);
+    if (!f.length) return;
+    const i = f.indexOf(document.activeElement as HTMLElement);
+    if (e.shiftKey ? i <= 0 : i < 0 || i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+  };
+  window.addEventListener('keydown', key, true);
+  el.onclick = e => { if (e.target === el) close(); };
+  return () => { window.removeEventListener('keydown', key, true); el.remove(); if (back?.isConnected) back.focus(); };
+}
 /**
  * The channel plan of a VHF or UHF Type II system, typed in from its published plan: base and high MHz, the spacing
  * and the first channel number. Kept for the control channel on [ccHz]; FORGET goes back to learning it from the air.
@@ -7703,8 +7746,7 @@ function dispatchPlanDialog(ccHz: number, kept: boolean): void {
     <div id="fl-plan-err" class="note" hidden>${esc(SN_PLAN_ERR)}</div>
     <div class="modal-actions">${kept ? '<button id="fl-plan-forget" class="chip">FORGET</button>' : ''}<button id="fl-plan-cancel" class="chip">CANCEL</button><button id="fl-plan-save" class="chip primary">SAVE</button></div></div>`;
   document.body.appendChild(el);
-  const close = () => el.remove();
-  el.onclick = e => { if (e.target === el) close(); };
+  const close = flModal(el, () => close());
   $('fl-plan-cancel').onclick = close;
   const fg = q('#fl-plan-forget'); if (fg) fg.onclick = () => { close(); worker?.postMessage({ type: 'fleet', cmd: 'plan', ccHz, plan: null }); };
   const num = (id: string) => { const v = ($(id) as HTMLInputElement).value.trim().replace(',', '.'); return v ? Number(v) : NaN; };
@@ -7737,8 +7779,8 @@ function dispatchRangeDialog(): void {
     if (fleetUi.windows[fleetUi.idx]) tune(fleetUi.windows[fleetUi.idx].hz);
     fleetDwell();
   };
-  const close = () => { el.remove(); if (changed && state.app === 'fleet') render('fleet'); };
-  el.onclick = e => { if (e.target === el) close(); };
+  const done = flModal(el, () => close());
+  const close = () => { done(); if (changed && state.app === 'fleet') render('fleet'); };
   $('fl-range-close').onclick = close;
   const paint = () => {
     const box = $('fl-range-list');
@@ -7772,8 +7814,7 @@ function dispatchForceDialog(): void {
     <div id="fl-force-err" class="note" hidden>${esc('Enter a frequency from 25 to 1300 MHz, then pick a protocol.')}</div>
     <div class="modal-actions"><button id="fl-force-close" class="chip">CLOSE</button></div></div>`;
   document.body.appendChild(el);
-  const close = () => el.remove();
-  el.onclick = e => { if (e.target === el) close(); };
+  const close = flModal(el, () => close());
   $('fl-force-close').onclick = close;
   qa<HTMLButtonElement>('[data-flfp]', el).forEach(b => b.onclick = () => {
     const proto = b.dataset.flfp ?? '';
@@ -8563,8 +8604,13 @@ const HD_RATE = RX_RATE;
 const HD_REACH = HD_RATE / 2 - 260_000;
 /** The FM band in windows at the HD rate, each heard from its middle, bottom up. */
 const HD_WINDOWS: number[] = hdWindows(HD_RATE);
+const hdUnmovedLogos = new Map<number, Record<string, string>>();
 function loadHdStations(): Map<number, HdStationRec> {
-  try { const v = JSON.parse(localStorage.getItem(HD_KEY) ?? '[]') as HdStationRec[]; return new Map(v.filter(s => s && s.hz).map(s => [s.hz, { ...s, logos: s.logos ?? {} }])); } catch { return new Map(); }
+  try {
+    const v = JSON.parse(localStorage.getItem(HD_KEY) ?? '[]') as HdStationRec[];
+    for (const s of v) if (s && s.hz && s.logos && Object.keys(s.logos).length) hdUnmovedLogos.set(s.hz, { ...s.logos });
+    return new Map(v.filter(s => s && s.hz).map(s => [s.hz, { ...s, logos: s.logos ?? {} }]));
+  } catch { return new Map(); }
 }
 function loadHdMaps(): { traffic: Record<string, TrafficInfo>; radar: Record<string, RadarInfo> } {
   try { const v = JSON.parse(localStorage.getItem(HD_MAPS_KEY) ?? '{}'); return { traffic: v.traffic ?? {}, radar: v.radar ?? {} }; } catch { return { traffic: {}, radar: {} }; }
@@ -8589,6 +8635,7 @@ const hdUi = {
   /** The newest spectrum row on this screen (0..1 of rangeDb), for AUTO's wide look. */
   bins: null as Float32Array | null, binsRange: 0,
   timer: 0, scanTimer: 0, saveTimer: 0, drawn: 0, pending: 0, hold: false, wired: false, mapKey: '', fitted: '',
+  logosLoaded: false, stationsUnsaved: false, logosUnsaved: false,
 };
 interface HdSnapMsg {
   hz: number; centerHz: number; rate: number; rx: { state: string; cfoHz: number; cpLock: number; blocks: number; blocksBad: number; psmi: number; bc: number };
@@ -8611,9 +8658,51 @@ const hdSize = (n: number) => n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB
 function hdSaveStations(): void {
   clearTimeout(hdUi.saveTimer);
   hdUi.saveTimer = window.setTimeout(() => {
-    try { localStorage.setItem(HD_KEY, JSON.stringify([...hdUi.stations.values()])); } catch { /* full or private */ }
-    try { localStorage.setItem(HD_MAPS_KEY, JSON.stringify(hdUi.maps)); } catch { /* full or private */ }
+    let ok = true;
+    try { localStorage.setItem(HD_KEY, hdStationsJson(hdUi.stations.values(), hdUnmovedLogos)); } catch { ok = false; }
+    try { localStorage.setItem(HD_MAPS_KEY, JSON.stringify(hdUi.maps)); } catch { ok = false; }
+    hdSaveResult('stationsUnsaved', ok);
   }, 800);
+}
+function hdSaveResult(what: 'stationsUnsaved' | 'logosUnsaved', ok: boolean): void {
+  if (hdUi[what] === !ok) return;
+  hdUi[what] = !ok;
+  if (!ok) log(`HD: ${what === 'logosUnsaved' ? 'station logos' : 'stations'} could not be saved, the device storage is full or blocked`);
+  refreshHd(true);
+}
+let hdLogoDbOpen: Promise<IDBDatabase | null> | null = null;
+function hdLogoDb(): Promise<IDBDatabase | null> {
+  return hdLogoDbOpen ??= new Promise(res => {
+    try { const r = indexedDB.open('mm-hd', 1); r.onupgradeneeded = () => r.result.createObjectStore('logos'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch { res(null); }
+  });
+}
+async function hdLogosLoad(): Promise<void> {
+  const db = await hdLogoDb();
+  if (!db) { hdSaveResult('logosUnsaved', false); return; }
+  try {
+    const tx = db.transaction('logos', 'readwrite'), store = tx.objectStore('logos');
+    for (const [hz, logos] of hdUnmovedLogos) for (const [p, url] of Object.entries(logos)) store.put(url, hdLogoKey(hz, p));
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const c = req.result; if (!c) return;
+      const k = hdParseLogoKey(String(c.key)), rec = k ? hdUi.stations.get(k.hz) : undefined;
+      if (k && rec && !(k.program in rec.logos) && typeof c.value === 'string') rec.logos[k.program] = c.value;
+      c.continue();
+    };
+    tx.oncomplete = () => { if (hdUnmovedLogos.size) { hdUnmovedLogos.clear(); hdSaveStations(); } refreshHd(true); };
+    tx.onabort = () => hdSaveResult('logosUnsaved', false);
+  } catch { hdSaveResult('logosUnsaved', false); }
+}
+function hdLogoSave(hz: number, program: string, url: string): void {
+  void hdLogoDb().then(db => {
+    if (!db) { hdSaveResult('logosUnsaved', false); return; }
+    try {
+      const tx = db.transaction('logos', 'readwrite');
+      tx.objectStore('logos').put(url, hdLogoKey(hz, program));
+      tx.oncomplete = () => hdSaveResult('logosUnsaved', true);
+      tx.onabort = () => hdSaveResult('logosUnsaved', false);
+    } catch { hdSaveResult('logosUnsaved', false); }
+  });
 }
 function hdOpen(): void {
   const known = [...hdUi.stations.values()].sort((a, b) => b.lastMs - a.lastMs)[0];
@@ -8625,6 +8714,7 @@ function hdOpen(): void {
   worker?.postMessage({ type: 'hdLook', on: false });
   hdSetProg(hdUi.prog, true);
   requestGeo();
+  if (!hdUi.logosLoaded) { hdUi.logosLoaded = true; void hdLogosLoad(); }
   if (!dial && !known) hdSetAuto(true);
   else if (hdUi.auto) hdBandStart();
 }
@@ -8793,7 +8883,7 @@ function hdNextCandidate(): void {
 /** Step to the next or previous station already heard. */
 function hdStep(dir: 1 | -1): void {
   const list = [...hdUi.stations.keys()].sort((a, b) => a - b);
-  if (!list.length) { hdTune(state.freq + dir * 200_000, false, true); return; }
+  if (!list.length) { hdSetAuto(false); hdTune(state.freq + dir * 200_000, false, true); return; }
   const next = dir > 0 ? list.find(h => h > state.freq + 50_000) ?? list[0] : [...list].reverse().find(h => h < state.freq - 50_000) ?? list[list.length - 1];
   hdSetAuto(false); hdTune(next, false, true);
 }
@@ -8837,7 +8927,11 @@ function hdOnObject(m: Record<string, unknown>): void {
   else if (kind === 'radar-info') { const r = parseRadarInfo(text()); if (r) { hdUi.maps.radar[r.area] = r; hdSaveStations(); } }
   else if (kind === 'logo' && bytes.length < 60_000) {
     const rec = hdUi.stations.get(hz);
-    if (rec) { let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192)); rec.logos[String(Math.max(0, o.program))] = `data:${mime};base64,${btoa(s)}`; hdSaveStations(); }
+    if (rec) {
+      let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      const prog = String(Math.max(0, o.program)), url = `data:${mime};base64,${btoa(s)}`;
+      rec.logos[prog] = url; hdLogoSave(hz, prog, url);
+    }
   }
   if (kind === 'traffic') hdTileUrl(o);
   refreshHd(true);
@@ -8987,6 +9081,7 @@ function hdHead(m: HdSnapMsg | null, now: number): string {
     + (sis?.alert ? `<div class="hd-alert" role="alert"><em>EMERGENCY ALERT</em><span>${esc(sis.alert.text || 'no text')}</span><small>${esc(hdAlertMeta(sis.alert))}</small></div>` : '')
     + (sis?.message ? `<div class="hd-ticker${sis.messagePriority ? ' prio' : ''}">${sis.messagePriority ? '<em>PRIORITY</em>' : ''}<span><i>${esc(sis.message)}</i></span></div>` : '')
     + (scan ? `<div class="hd-scan">${scan}</div>` : '')
+    + (hdUi.stationsUnsaved || hdUi.logosUnsaved ? `<div class="note warn">${hdUi.stationsUnsaved ? 'Stations' : 'Station logos'} could not be saved on this device: its storage is full or blocked.</div>` : '')
     + `<div class="hd-count">${tile(progs, 'PROGRAMS')}${tile(hdUi.stations.size, 'STATIONS')}${tile(hdObjects().length, 'OBJECTS')}${tile(st?.frames ?? 0, 'FRAMES')}${tile(st && st.frames ? (st.ber * 100).toFixed(2) + '%' : '-', 'RAW BER')}</div>`;
 }
 /** The station's transmitter as sent: a place on the map, or why it is not one. */
@@ -9176,7 +9271,7 @@ function hdMapLayers(): void {
   const radars = new Map<string, HdObj>();
   for (const o of hdUi.objects) { if (o.kind !== 'radar') continue; const r = radarImage(o.name); if (!r || !hdUi.maps.radar[r.area]) continue; const cur = radars.get(r.area); if (!cur || radarImage(cur.name)!.stamp < r.stamp) radars.set(r.area, o); }
   for (const [area, o] of radars) { const info = hdUi.maps.radar[area]; imgs.unshift({ id: `radar:${area}`, url: o.url, north: info.north, south: info.south, west: info.west, east: info.east, opacity: 0.7 }); radarLegend = info; radarStamp = radarImage(o.name)!.stamp; }
-  const key = JSON.stringify([pins.map(p => p.id), imgs.map(i => i.id + i.url)]);
+  const key = JSON.stringify([pins.map(p => p.id), imgs.map(i => i.id + i.url), hdKey(state.freq)]);
   if (key !== hdUi.mapKey) { hdUi.mapKey = key; geo.update(pins, `st:${hdKey(state.freq)}`); geo.setImages(imgs); }
   const fitKey = imgs.length ? imgs.map(i => i.id).sort().join() : '';
   if (geo.ready && fitKey && hdUi.fitted !== fitKey && !pins.length) { const n = Math.max(...imgs.map(i => i.north)), s = Math.min(...imgs.map(i => i.south)), w = Math.min(...imgs.map(i => i.west)), e = Math.max(...imgs.map(i => i.east)); geo.showBounds(n, s, w, e); hdUi.fitted = fitKey; }
@@ -9709,6 +9804,8 @@ const atscRate = () => atscRtl() ? (radioCan(2_400_000) ? 2_400_000 : 2_048_000)
 /** Where a channel is tuned: its center for a full decode, beside the pilot for a narrow radio (off its DC spike). */
 const atscHz = (ch: number) => atscRtl() ? pilotOf(ch) + 400_000 : centerOf(ch);
 const atscMhz = (hz: number, d = 0) => (hz / 1e6).toFixed(d);
+// a level below the floor reads -3, not +-3; one that rounds to zero reads +0
+const atscSigned = (db: number, d = 0) => { const t = (Math.abs(db) < 0.5 * 10 ** -d ? 0 : db).toFixed(d); return t.startsWith('-') ? t : `+${t}`; };
 const atscAgo = (ms: number) => ms < 5_000 ? 'now' : ms < 60_000 ? `${Math.floor(ms / 1000)} s ago` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)} min ago` : ms < 172_800_000 ? `${Math.floor(ms / 3_600_000)} h ago` : `${Math.floor(ms / 86_400_000)} d ago`;
 const atscTime = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 const atscVc = (x: AtscSub) => x.major ? `${x.major}.${x.minor}` : `P${x.program}`;
@@ -9887,7 +9984,7 @@ function atscHead(s: AtscSnap | null): string {
   const tile = (n: number | string, l: string) => `<span><b>${n}</b><small>${l}</small></span>`;
   const dec = s && s.capability === 'decode' ? `${s.decodedPct.toFixed(0)}%` : '-';
   return `<div class="at-cap ${tone}">${esc(cap)}</div>`
-    + `<div class="at-watch"><b>CH ${ch}${ch ? ` · ${atscMhz(centerOf(ch))} MHz` : ''}</b><small>${h && h.pilotOk ? `${h.tsid >= 0 ? `TSID 0x${h.tsid.toString(16).toUpperCase().padStart(4, '0')} · ` : ''}pilot +${h.pilotDb.toFixed(0)} dB · channel +${h.topDb.toFixed(0)} dB over the floor${h.sync ? ' · segment sync' : ''}${Number.isFinite(h.snrDb) ? ` · SNR ${h.snrDb.toFixed(1)} dB` : ''}` : h && Number.isFinite(h.topDb) ? `no 8VSB pilot · channel +${h.topDb.toFixed(0)} dB over the floor` : 'no 8VSB pilot yet'}${s && s.capability === 'decode' ? ` · ${s.workers || 1} decoder${(s.workers || 1) === 1 ? '' : 's'}` : ''}</small><em class="${h && (h.pilotOk || h.sync) ? 'on' : ''}">${esc(status)}</em></div>`
+    + `<div class="at-watch"><b>CH ${ch}${ch ? ` · ${atscMhz(centerOf(ch))} MHz` : ''}</b><small>${h && h.pilotOk ? `${h.tsid >= 0 ? `TSID 0x${h.tsid.toString(16).toUpperCase().padStart(4, '0')} · ` : ''}pilot ${atscSigned(h.pilotDb)} dB · channel ${atscSigned(h.topDb)} dB over the floor${h.sync ? ' · segment sync' : ''}${Number.isFinite(h.snrDb) ? ` · SNR ${h.snrDb.toFixed(1)} dB` : ''}` : h && Number.isFinite(h.topDb) ? `no 8VSB pilot · channel ${atscSigned(h.topDb)} dB over the floor` : 'no 8VSB pilot yet'}${s && s.capability === 'decode' ? ` · ${s.workers || 1} decoder${(s.workers || 1) === 1 ? '' : 's'}` : ''}</small><em class="${h && (h.pilotOk || h.sync) ? 'on' : ''}">${esc(status)}</em></div>`
     + `<div class="at-count">${tile(s?.stations.length ?? 0, 'STATIONS')}${tile(subs, 'CHANNELS')}${tile(onAir, 'ON NOW')}${tile(pics, 'PICTURES')}${tile(dec, 'DECODED')}</div>`;
 }
 function atscStillHtml(x: AtscSub, live: boolean): string {
@@ -9906,7 +10003,7 @@ function atscNowHtml(st: AtscStation, x: AtscSub): string {
 function atscStationHtml(st: AtscStation, s: AtscSnap): string {
   const live = s.ch === st.ch && Date.now() - st.pilotMs < 4_000, now = Date.now();
   const name = st.subs.find(x => x.longName)?.longName ?? st.tvName;
-  const head = `<div class="at-sth"><span class="at-rf"><b>${st.ch}</b><small>RF</small></span><span class="at-stt"><b>${esc(name || (st.tsid >= 0 ? `TSID 0x${st.tsid.toString(16).toUpperCase().padStart(4, '0')}` : 'PILOT ONLY'))}</b><small>${atscMhz(st.centerHz)} MHz${st.tsid >= 0 ? ` · TSID 0x${st.tsid.toString(16).toUpperCase().padStart(4, '0')}` : ''} · pilot +${st.pilotDb.toFixed(0)} dB${Number.isFinite(st.snrDb) ? ` · SNR ${st.snrDb.toFixed(1)} dB` : ''} · ${st.subs.length} channel${st.subs.length === 1 ? '' : 's'}</small></span><span class="mt-live ${live ? 'on' : ''}" data-atdo="signal:${st.key}"><i></i>${live ? 'LIVE' : atscAgo(now - st.lastMs).toUpperCase()}</span></div>`;
+  const head = `<div class="at-sth"><span class="at-rf"><b>${st.ch}</b><small>RF</small></span><span class="at-stt"><b>${esc(name || (st.tsid >= 0 ? `TSID 0x${st.tsid.toString(16).toUpperCase().padStart(4, '0')}` : 'PILOT ONLY'))}</b><small>${atscMhz(st.centerHz)} MHz${st.tsid >= 0 ? ` · TSID 0x${st.tsid.toString(16).toUpperCase().padStart(4, '0')}` : ''} · pilot ${atscSigned(st.pilotDb)} dB${Number.isFinite(st.snrDb) ? ` · SNR ${st.snrDb.toFixed(1)} dB` : ''} · ${st.subs.length} channel${st.subs.length === 1 ? '' : 's'}</small></span><span class="mt-live ${live ? 'on' : ''}" data-atdo="signal:${st.key}"><i></i>${live ? 'LIVE' : atscAgo(now - st.lastMs).toUpperCase()}</span></div>`;
   if (!st.subs.length) return `<div class="at-st">${head}<div class="at-dim">${s.capability === 'pilot' ? 'a station is on this channel: decoding it needs a HackRF at 8 MS/s' : live ? 'reading the channel list…' : 'channel list not decoded yet'}</div></div>`;
   const tiles = st.subs.map(x => `<div class="at-tile ${atscUi.sel === x.key ? 'sel' : ''}" data-atsel="${esc(x.key)}">${atscStillHtml(x, live)}<div class="at-tb"><div class="at-name"><b>${esc(x.name || `program ${x.program}`)}</b>${x.access ? '<span class="tr-pill acc">PAY</span>' : ''}${x.hidden ? '<span class="tr-pill">HIDDEN</span>' : ''}</div>${atscNowHtml(st, x)}<div class="at-meta">${esc(x.video || x.streams.map(y => y.typeName).join(' · '))}${x.streams.filter(y => y.type === 0x81 || y.type === 0x87).map(y => ` · ${esc(y.lang || 'audio')}`).join('')}${x.streams.some(y => y.captions) ? ' · CC' : ''}</div></div></div>`).join('');
   return `<div class="at-st">${head}<div class="at-tiles">${tiles}</div></div>`;
@@ -9994,7 +10091,7 @@ function atscSignalHtml(s: AtscSnap): string {
   if (!st) return chips + (s.stations.length ? '' : emptyState('atsc', 'No station yet', ['Each channel takes a moment, AUTO looks at every one for its pilot', 'An antenna up high, or outside, hears stations 60+ miles away']));
   const tot = st.rs.ok + st.rs.corrected + st.rs.failed, fail = tot ? 100 * st.rs.failed / tot : 0;
   const tile = (v: string, l: string, tone = '') => `<span class="${tone}"><b>${v}</b><small>${l}</small></span>`;
-  const tiles = `<div class="at-sig">${tile(`+${st.pilotDb.toFixed(1)}`, 'PILOT dB')}${tile(`${st.pilotHz >= 0 ? '+' : ''}${st.pilotHz.toFixed(0)}`, 'PILOT OFFSET Hz')}${tile(Number.isFinite(st.snrDb) ? st.snrDb.toFixed(1) : '-', 'EQUALIZER SNR dB', Number.isFinite(st.snrDb) ? (st.snrDb >= 16 ? 'ok' : st.snrDb >= 14.5 ? 'amber' : 'red') : '')}${tile(tot ? `${fail.toFixed(fail < 1 ? 2 : 0)}%` : '-', 'UNCORRECTABLE', tot ? (fail < 1 ? 'ok' : fail < 10 ? 'amber' : 'red') : '')}${tile(tot ? `${(100 * st.rs.corrected / tot).toFixed(0)}%` : '-', 'RS CORRECTED')}${tile(Number.isFinite(st.topDb) ? `+${st.topDb.toFixed(0)}` : '-', 'CHANNEL OVER FLOOR dB')}</div>`;
+  const tiles = `<div class="at-sig">${tile(atscSigned(st.pilotDb, 1), 'PILOT dB')}${tile(`${st.pilotHz >= 0 ? '+' : ''}${st.pilotHz.toFixed(0)}`, 'PILOT OFFSET Hz')}${tile(Number.isFinite(st.snrDb) ? st.snrDb.toFixed(1) : '-', 'EQUALIZER SNR dB', Number.isFinite(st.snrDb) ? (st.snrDb >= 16 ? 'ok' : st.snrDb >= 14.5 ? 'amber' : 'red') : '')}${tile(tot ? `${fail.toFixed(fail < 1 ? 2 : 0)}%` : '-', 'UNCORRECTABLE', tot ? (fail < 1 ? 'ok' : fail < 10 ? 'amber' : 'red') : '')}${tile(tot ? `${(100 * st.rs.corrected / tot).toFixed(0)}%` : '-', 'RS CORRECTED')}${tile(Number.isFinite(st.topDb) ? atscSigned(st.topDb) : '-', 'CHANNEL OVER FLOOR dB')}</div>`;
   if (!live) return chips + `<div class="at-sigh"><b>CH ${st.ch} · ${atscMhz(st.centerHz)} MHz</b><small>${s.ch === st.ch ? (s.capability === 'pilot' ? 'pilot and level only on this radio' : 'waiting for the first burst…') : `last heard ${atscAgo(Date.now() - st.lastMs)} · tune here for the live equalizer, echoes and packets`}</small>${s.ch !== st.ch ? `<button class="chip" data-atdo="hold:${st.ch}">TUNE</button>` : ''}</div>` + tiles;
   const L = live, rsTot = L.rs.ok + L.rs.corrected + L.rs.failed;
   const pidRows = L.pids.map(p => `<tr><td>0x${p.pid.toString(16).toUpperCase().padStart(4, '0')}</td><td class="at-role">${esc(p.role || '?')}</td><td class="at-kb"><span class="at-lvl"><i style="width:${Math.min(100, 100 * p.share / Math.max(0.01, ...L.pids.map(x => x.share))).toFixed(0)}%"></i></span>${p.kbps >= 1000 ? `${(p.kbps / 1000).toFixed(2)} Mb/s` : `${p.kbps.toFixed(0)} kb/s`}</td><td>${p.ccErrors || ''}</td><td>${p.pcrs ? `${p.pcrIntervalMs.toFixed(0)} ms · ${p.pcrPpm >= 0 ? '+' : ''}${p.pcrPpm.toFixed(1)} ppm` : ''}</td></tr>`).join('');
@@ -10091,7 +10188,7 @@ function refreshAtsc(force = false): void {
   if (html) { const top = det.scrollTop; det.innerHTML = html; det.scrollTop = top; }
   if (s) {
     const h = s.here && s.here.ch === s.ch ? s.here : null;
-    if (h && h.pilotOk) setMeter(Math.min(1, h.pilotDb / 40), `PILOT +${h.pilotDb.toFixed(0)} dB${Number.isFinite(h.snrDb) ? ` · SNR ${h.snrDb.toFixed(1)} dB` : ''}`);
+    if (h && h.pilotOk) setMeter(Math.min(1, h.pilotDb / 40), `PILOT ${atscSigned(h.pilotDb)} dB${Number.isFinite(h.snrDb) ? ` · SNR ${h.snrDb.toFixed(1)} dB` : ''}`);
     else setMeter(0, `CH ${s.ch || '-'} · NO PILOT`);
     const subs = s.stations.reduce((n, x) => n + x.subs.length, 0);
     if (subs) setLamp(`${subs} CHANNEL${subs === 1 ? '' : 'S'}`, 'ok'); else if (s.stations.length) setLamp(`${s.stations.length} STATION${s.stations.length === 1 ? '' : 'S'}`, 'ok'); else setLamp('SCANNING', 'amber', true);
@@ -10445,30 +10542,10 @@ function loraHistClear(): void {
   loraHist.msgs = []; loraHist.nodes = [];
   try { localStorage.removeItem(LORA_HIST_KEY); } catch { /* blocked */ }
 }
+const loraMeKept = loraMeStore({ getItem: k => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) }, () => crypto.getRandomValues(new Uint32Array(1))[0]);
 /** Your own node, for sending: an id made up once and kept, the names it goes by, and licensed (ham) mode. */
-interface LoraMe { id: number; long: string; short: string; licensed: boolean }
-/** Your node's names, in bytes: MeshCore keeps 31 of a name (Meshtastic 39, the same name goes to both), Meshtastic 4 of a short name. */
-const LORA_NAME_MAX = { long: 31, short: 4 } as const;
-/** The longest start of `s` that fits in `max` UTF-8 bytes, never cutting an emoji or accented letter in half. */
-function loraClipBytes(s: string, max: number): string {
-  const enc = new TextEncoder();
-  if (enc.encode(s).length <= max) return s;
-  let out = '';
-  const parts = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? Array.from(new (Intl as unknown as { Segmenter: new () => { segment(s: string): Iterable<{ segment: string }> } }).Segmenter().segment(s), x => x.segment) : Array.from(s);
-  for (const g of parts) { if (enc.encode(out + g).length > max) break; out += g; }
-  return out;
-}
-function loraMe(): LoraMe {
-  let m: Partial<LoraMe> = {};
-  try { m = JSON.parse(localStorage.getItem('mm.lora.me') ?? '{}') as Partial<LoraMe>; } catch { /* a fresh node */ }
-  let id = typeof m.id === 'number' ? m.id >>> 0 : 0;
-  if (id === 0 || id === 0xffffffff) { const a = new Uint32Array(1); crypto.getRandomValues(a); id = (a[0] >>> 0) || 0x4d4d4d4d; if (id === 0xffffffff) id = 0x4d4d4d4d; }
-  const hex = id.toString(16).padStart(8, '0');
-  const me: LoraMe = { id, long: loraClipBytes(m.long?.trim() || `Mayhem ${hex.slice(-4)}`, LORA_NAME_MAX.long), short: loraClipBytes(m.short?.trim() || hex.slice(-4), LORA_NAME_MAX.short), licensed: !!m.licensed };
-  loraStore('mm.lora.me', JSON.stringify(me));
-  return me;
-}
-const loraSaveMe = (me: LoraMe) => loraStore('mm.lora.me', JSON.stringify(me));
+const loraMe = (): LoraMe => loraMeKept.get();
+const loraSaveMe = (me: LoraMe) => loraMeKept.save(me);
 /** The name a licensed node goes by: the station's callsign from Settings when there is one. */
 const loraMyName = (me: LoraMe) => (me.licensed && state.ham.station.call.trim() ? state.ham.station.call.trim().toUpperCase() : me.long);
 /** Meshtastic's slow presets use coding rate 4/8, the rest 4/5 (a receiver reads it from the packet's header either way). */
@@ -10488,14 +10565,20 @@ function loraTxChannels(): LoraTxCh[] {
 }
 const loraTxStatus = (s: string) => { const e = q('#lr-txst'); if (e) e.textContent = s; };
 /** One packet on the air from your node, through the app's transmit gate (Settings, and the safety prompt once). */
-function loraTransmit(payload: Uint8Array, ch: LoraTxCh, what: string): boolean {
+function loraTransmit(payload: Uint8Array, ch: LoraTxCh, what: string, onFail?: () => void): boolean {
   if (!radio || radio.kind !== 'hackrf') { loraTxStatus('sending needs a HackRF; this radio only receives'); return false; }
   if (!tx.enabled) { loraTxStatus('transmit is switched off in Settings'); return false; }
   if (tx.needsPrompt) { showTxSafetyPrompt(); return false; }
+  // an earlier burst still on the air keeps its handler, so its own failure reaches its own message
+  if (tx.active) { loraTxStatus('already transmitting'); return false; }
   const rate = 2_000_000;
   const iq = LoraTx.loraModulate(payload, { sf: ch.sf, bw: ch.bw, cr: ch.cr, syncWord: ch.net === 'Meshtastic' ? LoraTx.MESHTASTIC_SYNC : LoraTx.MESHCORE_SYNC, preamble: ch.net === 'Meshtastic' ? 16 : 8, explicitHeader: true, crc: true }, rate);
-  tx.onStatus = loraTxStatus;
-  return tx.loraBurst(ch.hz, iq, rate, `${what} · ${ch.label}`);
+  // Tx reports how a burst ended only through its status line: 'done · …' or 'TX failed: …'
+  let open = true;
+  tx.onStatus = s => { loraTxStatus(s); if (!open) return; if (s.startsWith('TX failed')) { open = false; onFail?.(); } else if (s.startsWith('done')) open = false; };
+  if (tx.loraBurst(ch.hz, iq, rate, `${what} · ${ch.label}`)) return true;
+  open = false;
+  return false;
 }
 /** The emoji under the send bar's ☺: the ones people use on the mesh. */
 const LORA_EMOJI = ['👍', '👋', '✅', '❌', '🙏', '😀', '😂', '😎', '🤔', '👀', '❤️', '🔥', '🎉', '📡', '📶', '🔋', '📍', '🗺️', '🏠', '🚗', '🚲', '⛰️', '🌲', '☀️', '🌧️', '❄️', '⚡', '🌊', '🤖', '💬', '🆗', '⚠️'];
@@ -10525,8 +10608,15 @@ function loraSend(): void {
   try {
     payload = ch.net === 'Meshtastic' ? LoraTx.meshtasticText({ from: me.id, text, channelName: ch.preset, licensed: me.licensed }) : LoraTx.meshcorePublicText({ senderName: loraMyName(me), text });
   } catch (e) { loraTxStatus((e as Error).message); return; }
-  if (!loraTransmit(payload, ch, 'message')) return;
-  loraHist.msgs.push({ id: -Date.now(), ms: Date.now(), proto: ch.net, from: `${me.short} (you)`, nodeKey: null, text, channel: ch.preset });
+  const sent: LoraEventRow = { id: -Date.now(), ms: Date.now(), proto: ch.net, from: `${me.short} (you)`, nodeKey: null, text, channel: ch.preset };
+  const drop = () => { const i = loraHist.msgs.indexOf(sent); if (i >= 0) loraHist.msgs.splice(i, 1); };
+  loraHist.msgs.push(sent);
+  const failed = () => {
+    drop(); loraHistKeep();
+    const box = q<HTMLInputElement>('#lr-txtext'); if (box && !box.value) { box.value = text; loraTxCount(); }
+    refreshLora(true);
+  };
+  if (!loraTransmit(payload, ch, 'message', failed)) { drop(); return; }
   loraHistKeep();
   input.value = ''; loraTxCount();
   refreshLora(true);
@@ -10993,7 +11083,12 @@ function refreshLora(force = false): void {
   if (!cards || !mapv || !list || !chat || !chtab || !logEl || !nopos || !det || !stage) return;
   cards.hidden = loraUi.view !== 'nodes'; mapv.hidden = loraUi.view !== 'map'; chat.hidden = loraUi.view !== 'messages'; chtab.hidden = loraUi.view !== 'channels';
   // when each channel last gave a decoded frame: the newest packet of any node heard on it
-  const lastFrame = (c: LoraSnap['channels'][number]) => all.reduce((m, n) => Math.abs(n.hz - c.hz) <= c.bw / 4 && n.lastMs > m ? n.lastMs : m, 0);
+  const lastSeen = new Map<LoraSnap['channels'][number], number>();
+  const lastFrame = (c: LoraSnap['channels'][number]) => {
+    let t = lastSeen.get(c);
+    if (t === undefined) { t = all.reduce((m, n) => Math.abs(n.hz - c.hz) <= c.bw / 4 && n.lastMs > m ? n.lastMs : m, 0); lastSeen.set(c, t); }
+    return t;
+  };
   if (loraUi.view === 'channels') { const top = chtab.scrollTop; chtab.innerHTML = loraChannelsTab(snap?.channels ?? [], lastFrame, now); chtab.scrollTop = top; }
   logEl.hidden = loraUi.view !== 'log'; stage.hidden = loraUi.view === 'log';
   const compose = q('#lr-compose'); if (compose) compose.hidden = loraUi.view !== 'messages';
