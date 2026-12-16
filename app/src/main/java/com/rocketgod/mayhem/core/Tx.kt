@@ -93,12 +93,15 @@ object Tx {
      * Run a generator as one transmission; returns false if TX is disabled, the frequency is protected, the radio is
      * down, or busy. [hops]: every frequency the job retunes to. [halfSpanHz]: how far the signal reaches either side.
      */
+    fun refusal(freqs: LongArray, halfSpanHz: Long = 0): String {
+        if (!_enabled.value) return "transmit is switched off in Settings"
+        if (!_allowProtected.value) for (f in freqs) { val b = TxBands.blocked(f - halfSpanHz, f + halfSpanHz) ?: continue; return TxBands.message(b) }
+        return ""
+    }
+
     fun start(label: String, freqHz: Long, rateHz: Int, offsetHz: Int, txVgaDb: Int = _gain.value, amp: Boolean = _amp.value, hops: LongArray? = null, halfSpanHz: Long = 0, fill: (ByteArray) -> Int): Boolean {
-        if (!_enabled.value) { _status.value = "transmit is switched off in Settings"; return false }
-        if (!_allowProtected.value) for (f in hops ?: longArrayOf(freqHz)) {
-            val b = TxBands.blocked(f - halfSpanHz, f + halfSpanHz) ?: continue
-            _status.value = TxBands.message(b); return false
-        }
+        val why = refusal(hops ?: longArrayOf(freqHz), halfSpanHz)
+        if (why.isNotEmpty()) { _status.value = why; return false }
         if (_needsPrompt.value) { _status.value = "confirm the safety prompt first"; return false }
         if (!Radio.canTransmit) { _status.value = "${Radio.name} receives only, transmitting needs a HackRF"; return false }
         if (!pipe.running) { _status.value = "no radio that can transmit"; return false }

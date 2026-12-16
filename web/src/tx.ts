@@ -47,19 +47,19 @@ export class Tx {
     try { this.allowProtected = localStorage.getItem('mayhem.tx.protected') === '1'; } catch { /* ignore */ }
   }
   setEnabled(on: boolean): void { this.enabled = on; try { localStorage.setItem('mayhem.tx', on ? '1' : '0'); } catch { /* ignore */ } if (!on) this.stop(); }
+  refusal(freqs: number[], halfSpanHz = 0): string {
+    if (!this.enabled) return 'transmit is switched off in Settings';
+    if (!this.allowProtected) for (const f of freqs) { const b = blockedBand(f - halfSpanHz, f + halfSpanHz); if (b) return blockedMessage(b); }
+    return '';
+  }
   setAllowProtected(on: boolean): void { this.allowProtected = on; try { localStorage.setItem('mayhem.tx.protected', on ? '1' : '0'); } catch { /* ignore */ } }
   acknowledgeSafety(): void { this.needsPrompt = false; }
 
   /** hops: every frequency the job retunes to. halfSpanHz: how far the signal reaches either side of freqHz. */
   private begin(label: string, freqHz: number, rateHz: number, offsetHz: number, fill: (buf: Int8Array) => number, txVgaDb = this.gain, amp = this.amp,
     hops?: number[], halfSpanHz = 0): boolean {
-    if (!this.enabled) { this.onStatus('transmit is switched off in Settings'); return false; }
-    if (!this.allowProtected) {
-      for (const f of hops ?? [freqHz]) {
-        const b = blockedBand(f - halfSpanHz, f + halfSpanHz);
-        if (b) { this.onStatus(blockedMessage(b)); return false; }
-      }
-    }
+    const why = this.refusal(hops ?? [freqHz], halfSpanHz);
+    if (why) { this.onStatus(why); return false; }
     if (this.needsPrompt) { this.onStatus('confirm the safety prompt first'); return false; }
     const radio = this.radioGetter();
     if (!radio || !radio.running) { this.onStatus('no radio that can transmit'); return false; }

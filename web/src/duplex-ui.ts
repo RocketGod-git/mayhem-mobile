@@ -25,6 +25,7 @@ export interface Host {
   txBusy(): boolean;
   /** Whether the transmit safety question is still to be answered. */
   needsPrompt(): boolean;
+  toneRefusal(hz: number): string;
   toneOff(): void;
   /** Every receive block to [f] while set, and [gap] when the radio drops samples. */
   tap(f: ((b: Int8Array) => void) | null, gap?: () => void): void;
@@ -277,10 +278,10 @@ export class DuplexUi {
           r.loopback = this.mode === 'loop';
           let on = false;
           for (let i = 0; i < 20 && alive() && !(on = this.host.toneOn(freqs[0], LEVELS[this.level].vga)) && this.host.txBusy(); i++) await sleep(100);
-          if (!on) { toneKey = ''; this.note = this.host.needsPrompt() ? 'answer the transmit question to start' : 'the transmitter is busy with another app'; break; }
+          if (!on) { toneKey = ''; this.note = this.host.needsPrompt() ? 'answer the transmit question to start' : this.host.toneRefusal(freqs[0]) || 'the transmitter is busy with another app'; break; }
           toneKey = want;
           // running now: a note about why it could not start has had its day
-          if (this.note.startsWith('answer the transmit') || this.note.startsWith('the transmitter is busy')) this.note = '';
+          if (this.note.startsWith('answer the transmit') || this.note.startsWith('the transmitter is busy') || this.note.startsWith('transmit is switched off') || this.note.startsWith('blocked: ')) this.note = '';
           if (this.dirty) continue;   // changed while the tone was starting: read the settings again
         }
         if (!held) { this.host.holdGain(SWEEP_GAIN); held = true; }
@@ -332,7 +333,7 @@ export class DuplexUi {
       // a tone still ending (the last band's, a moment ago) is let finish first
       for (let i = 0; i < 20 && alive() && !(on = this.host.toneOn(hz, LEVELS[this.level].vga)) && this.host.txBusy(); i++) await sleep(100);
       if (on && !alive()) { this.host.toneOff(); return; }   // left while it was starting: nothing is left on
-      if (!on) { this.note = this.host.needsPrompt() ? 'answer the transmit question to start' : 'the transmitter is busy with another app'; this.refresh(); return; }
+      if (!on) { this.note = this.host.needsPrompt() ? 'answer the transmit question to start' : this.host.toneRefusal(hz) || 'the transmitter is busy with another app'; this.refresh(); return; }
       this.host.holdGain(RADAR_GAIN);
       await r.tuneBoth(hz);
       if (!alive()) { this.host.toneOff(); this.host.holdGain(null); return; }

@@ -95,6 +95,7 @@ object DuplexApps {
     /** A transmission still running (one just stopped may take a moment to end). */
     fun txBusy(): Boolean = Tx.active.value
     fun needsPrompt(): Boolean = Tx.needsPrompt.value
+    fun toneRefusal(hz: Long): String = Tx.refusal(longArrayOf(hz + TONE_OFFSET))
     /** Every receive block to [f] while set, and [gap] when the radio drops samples. */
     fun tap(f: ((ByteArray, Int) -> Unit)?, gap: (() -> Unit)? = null) {
         SdrEngine.gapTap = if (f != null) gap else null
@@ -280,10 +281,10 @@ class DuplexCtl(val radarApp: Boolean) {
                         if (on || !DuplexApps.txBusy()) break
                         Thread.sleep(100)
                     }
-                    if (!on) { toneKey = ""; note = if (DuplexApps.needsPrompt()) "answer the transmit question to start" else "the transmitter is busy with another app"; break }
+                    if (!on) { toneKey = ""; note = if (DuplexApps.needsPrompt()) "answer the transmit question to start" else DuplexApps.toneRefusal(freqs[0]).ifEmpty { "the transmitter is busy with another app" }; break }
                     toneKey = want
                     // running now: a note about why it could not start has had its day
-                    if (note.startsWith("answer the transmit") || note.startsWith("the transmitter is busy")) note = ""
+                    if (note.startsWith("answer the transmit") || note.startsWith("the transmitter is busy") || note.startsWith("transmit is switched off") || note.startsWith("blocked: ")) note = ""
                     if (dirty) continue   // changed while the tone was starting: read the settings again
                 }
                 if (!heldGain) { DuplexApps.holdGain(SWEEP_GAIN); heldGain = true }
@@ -347,7 +348,7 @@ class DuplexCtl(val radarApp: Boolean) {
                 Thread.sleep(100)
             }
             if (on && !alive()) { DuplexApps.toneOff(); return }   // left while it was starting: nothing is left on
-            if (!on) { note = if (DuplexApps.needsPrompt()) "answer the transmit question to start" else "the transmitter is busy with another app"; return }
+            if (!on) { note = if (DuplexApps.needsPrompt()) "answer the transmit question to start" else DuplexApps.toneRefusal(hz).ifEmpty { "the transmitter is busy with another app" }; return }
             DuplexApps.holdGain(RADAR_GAIN)
             DuplexApps.sweepRadio.tuneBoth(hz)
             if (!alive()) { DuplexApps.toneOff(); DuplexApps.holdGain(null); return }
