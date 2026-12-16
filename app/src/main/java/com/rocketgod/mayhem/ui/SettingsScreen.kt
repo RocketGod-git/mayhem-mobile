@@ -2,13 +2,17 @@ package com.rocketgod.mayhem.ui
 
 import com.rocketgod.mayhem.core.UnitSystem
 import com.rocketgod.mayhem.core.Units
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusable
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,7 +54,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -69,7 +72,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -137,16 +139,17 @@ private fun NotableAlertsRow() {
 }
 
 /**
- * Settings: everything that is about the radio, the bar or the app rather than the signal on screen. It opens on
- * the app it was opened from ("this app"), then the radio, and searches every row and every app's explainer. A
- * switch is a switch, a level is a slider, a choice is a segmented row; only the bias tee asks, once.
+ * Settings: everything that is about the radio, the bar or the app rather than the signal on screen. On a phone it is
+ * a list of sections, and a tapped section opens on its own page. On a wider window the list stays on the left and the
+ * picked section sits beside it. A search shows every section with a hit, open. A switch is a switch, a level is a
+ * slider, a choice is a segmented row; only the bias tee asks, once.
  */
 @Composable
 fun SettingsScreen(accent: Color) {
     val d = rememberDims()
     val ctx = LocalContext.current
     val scroll = rememberScrollState()
-    val tops = remember { HashMap<String, Int>() }
+    val listScroll = rememberScrollState()
     val edges = remember { floatArrayOf(0f, 0f) }   // the scroll viewport's top and bottom in the window, for drag auto-scroll
     var q by remember { mutableStateOf("") }
     val over = Apps.settingsOver()
@@ -157,21 +160,19 @@ fun SettingsScreen(accent: Color) {
     val opensLast by NavBar.opensOnLast.collectAsState()
     val txOn = com.rocketgod.mayhem.core.Tx.enabled.collectAsState().value
     var how by remember { mutableStateOf<MayhemApp?>(null) }
-    // Every group starts folded each time Settings opens, so the page reads as a short list of headings.
-    val opened = remember { mutableStateListOf<String>() }
+    // the section opened from the list; null is the list itself. Saved, so a turn, a fold or a restart keeps it.
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusPicked by remember { mutableStateOf(false) }
+    val pickedHead = remember { FocusRequester() }
     LaunchedEffect(SettingsNav.jump) {
         val j = SettingsNav.jump ?: return@LaunchedEffect
-        // RADIO has no body: its pill (and anything sent to it) opens the RADIO panel itself
-        if (j == "radio") { SettingsNav.jump = null; RadioUi.show(); return@LaunchedEffect }
-        if (j !in opened) opened.add(j)
-        delay(80)
-        tops[j]?.let { scroll.animateScrollTo(it) }
         SettingsNav.jump = null
+        // RADIO has no body: its row (and anything sent to it) opens the RADIO panel itself
+        if (j == "radio") { RadioUi.show(); return@LaunchedEffect }
+        q = ""; picked = j
     }
     val term = q.trim()
     fun hit(keys: String) = term.isEmpty() || keys.contains(term, ignoreCase = true)
-    // while searching, every group with a hit is open; clearing the search puts the folds back as they were
-    val folds = Folds(opened, term.isNotEmpty())
 
     // ---- the rows, by section ----
     val appRows = when (over) {
@@ -205,108 +206,151 @@ fun SettingsScreen(accent: Color) {
     val logKeys = "log diagnostics share save problem"
     val aboutKeys = "about version license source credits made by rocketgod pirates data sources fcc ised acma ourairports"
 
-    // section shortcuts: plain pills that jump; on a phone a sideways row under the radio card, at desktop widths a
-    // column down the left that stays put while the sections scroll beside it
-    val keys = buildList {
-        if (over != null && appRows.isNotEmpty()) add("app" to over.title.uppercase())
-        add("radio" to "RADIO"); add("bar" to "BAR"); add("look" to "LOOK"); add("station" to "STATION")
-        add("transmit" to "TRANSMIT"); add("how" to "HOW IT WORKS"); add("log" to "LOG"); add("about" to "ABOUT")
+    val appShown = if (over != null) appRows.filter { hit(it.keys + " " + over.title) } else emptyList()
+    val showBarList = hit(barKeys)
+    val barShown = barRows.filter { hit(it.keys) }
+    val howShown = howApps.filter { a -> hit("how it works help " + a.title + " " + a.blurb + " " + (HOW[a]?.joinToString(" ") ?: "")) }
+    val tipsShown = TIPS.filter { (k, v) -> hit("tips field notes $k $v") }
+
+    // every section once, in order, with what it draws; a search keeps the ones with a hit
+    val secs = buildList {
+        if (over != null && appShown.isNotEmpty()) add(SetSec("app", over.title.uppercase(), "this app") { Group(appShown) })
+        if (hit(radioKeys)) add(SetSec("radio", "RADIO", Radio.label.ifEmpty { null }, link = { RadioUi.show() }) {})
+        if (barShown.isNotEmpty() || showBarList) add(SetSec("bar", "BAR", null) {
+            if (barShown.isNotEmpty()) Group(barShown)
+            if (showBarList) {
+                Spacer(Modifier.height(d.dp(8f)))
+                BarChecklist(accent, scroll, edges)
+                Text("Ticked apps sit in the bar along the bottom, in this order. Drag ≡ to move one.", color = Palette.muted, fontFamily = Mono,
+                    fontSize = d.sp(10f), modifier = Modifier.padding(start = d.dp(4f), top = d.dp(6f)))
+            }
+        })
+        if (hit(lookKeys)) add(SetSec("look", "LOOK", null) { LookGroup(ctx) })
+        if (hit(stationKeys)) add(SetSec("station", "STATION", "for the HAM logbook, APRS and FT8") { StationGroup(accent) })
+        if (hit(txKeys)) add(SetSec("transmit", "TRANSMIT", null) {
+            Group(listOf(SRow(txKeys) {
+                SwitchRow("Transmit", txOn, "Signal generator, Morse, OOK. Most bands need a license; use a dummy load or a rated antenna.", tint = Palette.danger) {
+                    com.rocketgod.mayhem.core.Tx.setEnabled(ctx, it)
+                }
+            }))
+        })
+        if (howShown.isNotEmpty() || tipsShown.isNotEmpty()) add(SetSec("how", "HOW IT WORKS", null) {
+            for (cat in listOf("Receive", "Analyze", "Transmit", "Tools")) {
+                val apps = howShown.filter { it.category == cat }
+                if (apps.isEmpty()) continue
+                Text(cat.uppercase(), color = tintFor(apps.first()), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp,
+                    modifier = Modifier.padding(start = d.dp(4f), top = d.dp(8f), bottom = d.dp(4f)))
+                Group(apps.map { a -> SRow(a.name) { HowRow(a, how == a, accent) { how = if (how == a) null else a } } })
+            }
+            if (tipsShown.isNotEmpty()) {
+                Text("TIPS", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp,
+                    modifier = Modifier.padding(start = d.dp(4f), top = d.dp(10f), bottom = d.dp(4f)))
+                Group(tipsShown.map { (k, v) -> SRow(k) { ValueRow(k, "", v) } })
+            }
+        })
+        if (hit(logKeys)) add(SetSec("log", "LOG", null) {
+            Group(listOf(SRow(logKeys) {
+                SRowLayout("Diagnostics log", "What the radio and decoders are doing. Share it when reporting a problem.") {
+                    SmallButton("OPEN", accent) { LogUi.open = true }
+                }
+            }))
+        })
+        if (hit(aboutKeys)) add(SetSec("about", "ABOUT", null) { AboutGroup(accent) })
     }
-    val desk = d.widthDp >= 1100
-    @Composable
-    fun pill(k: String, l: String, modifier: Modifier = Modifier) {
-        val shape = RoundedCornerShape(if (desk) 10.dp else 50.dp)
-        val phone = d.cls == ScreenClass.COMPACT
-        Box(modifier.then(if (phone) Modifier.heightIn(min = 44.dp) else Modifier)
-            .pressable(look = if (Palette.glass) Modifier.glassCtl(shape) else Modifier.clip(shape).border(1.dp, accent.copy(alpha = 0.6f), shape)) { SettingsNav.jump = k }
-            .padding(horizontal = d.dp(if (desk) 14f else 14f), vertical = d.dp(if (desk) 11f else 6f)), contentAlignment = Alignment.CenterStart) {
-            Text(l, color = if (Palette.glass) Glass.mutedHi else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = if (Palette.glass) 1.sp else 0.sp)
+
+    // two panes from the medium window class up, and on a phone on its side where the app goes wide
+    val panes = d.cls != ScreenClass.COMPACT || d.wide
+    val searching = term.isNotEmpty()
+    // a section that is gone (opened over another app, say) falls back to the list, or to the first section beside it
+    val shown = secs.firstOrNull { it.key == picked && it.link == null }?.key
+        ?: if (panes) secs.firstOrNull { it.link == null }?.key else null
+    val pick = { k: String -> picked = k; focusPicked = true }
+    BackHandler(enabled = !panes && !searching && shown != null && !RadioUi.open && !ChatUi.open && !LogUi.open) { picked = null }
+    LaunchedEffect(shown, panes) { scroll.scrollTo(0) }
+    LaunchedEffect(shown, focusPicked) {
+        if (!focusPicked || shown == null) return@LaunchedEffect
+        focusPicked = false
+        withFrameNanos { }
+        runCatching { pickedHead.requestFocus() }
+    }
+    val trackEdges = Modifier.onGloballyPositioned { val y = it.positionInWindow().y; edges[0] = y; edges[1] = y + it.size.height }
+
+    if (panes) {
+        // the list on the left, always there; the picked section on the right. A half open foldable puts the list on
+        // one side of the fold and the section on the other.
+        val list = @Composable { m: Modifier ->
+            Column(m.verticalScroll(listScroll).padding(top = d.dp(4f), bottom = d.dp(16f)), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SearchField(q, accent) { q = it }
+                Spacer(Modifier.height(d.dp(4f)))
+                if (!searching) for (s in secs) PaneItem(s.title, selected = s.key == shown, tab = s.link == null, accent = accent) { if (s.link != null) s.link.invoke() else pick(s.key) }
+            }
         }
-    }
-    @Composable
-    fun sections(showPills: Boolean) {
-            SearchField(q, accent) { q = it }
-            Spacer(Modifier.height(d.dp(10f)))
-            RadioCard(accent)
-            // the section shortcuts wrap onto a second line rather than scrolling sideways, so none hides
-            if (showPills && term.isEmpty()) androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(top = d.dp(10f)),
-                horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                for ((k, l) in keys) pill(k, l)
-            }
-
-            if (over != null) Section("app", over.title.uppercase(), "this app", tops, folds, appRows.filter { hit(it.keys + " " + over.title) })
-            if (hit(radioKeys)) SectionHead("radio", "RADIO", Radio.label.ifEmpty { null }, tops, folds, link = { RadioUi.show() }) {}
-
-            val showBarList = hit(barKeys)
-            val barShown = barRows.filter { hit(it.keys) }
-            if (barShown.isNotEmpty() || showBarList) SectionHead("bar", "BAR", null, tops, folds) {
-                if (barShown.isNotEmpty()) Group(barShown)
-                if (showBarList) {
-                    Spacer(Modifier.height(d.dp(8f)))
-                    BarChecklist(accent, scroll, edges)
-                    Text("Ticked apps sit in the bar along the bottom, in this order. Drag ≡ to move one.", color = Palette.muted, fontFamily = Mono,
-                        fontSize = d.sp(10f), modifier = Modifier.padding(start = d.dp(4f), top = d.dp(6f)))
-                }
-            }
-
-            if (hit(lookKeys)) SectionHead("look", "LOOK", null, tops, folds) { LookGroup(ctx) }
-            if (hit(stationKeys)) SectionHead("station", "STATION", "for the HAM logbook, APRS and FT8", tops, folds) { StationGroup(accent) }
-            if (hit(txKeys)) SectionHead("transmit", "TRANSMIT", null, tops, folds) {
-                Group(listOf(SRow(txKeys) {
-                    SwitchRow("Transmit", txOn, "Signal generator, Morse, OOK. Most bands need a license; use a dummy load or a rated antenna.", tint = Palette.danger) {
-                        com.rocketgod.mayhem.core.Tx.setEnabled(ctx, it)
+        val section = @Composable { m: Modifier ->
+            CompositionLocalProvider(LocalSettingsPairs provides (d.widthDp >= 1100)) {
+                Column(m.then(trackEdges).verticalScroll(scroll)) {
+                    RadioCard(accent)
+                    if (searching) for (s in secs) SectionHead(s.title, s.sub, HeadKind.RESULT, link = s.link, content = s.content)
+                    else secs.firstOrNull { it.key == shown }?.let { s ->
+                        key(s.key) { SectionHead(s.title, s.sub, HeadKind.PANE, focus = pickedHead, content = s.content) }
                     }
-                }))
-            }
-
-            val howShown = howApps.filter { a -> hit("how it works help " + a.title + " " + a.blurb + " " + (HOW[a]?.joinToString(" ") ?: "")) }
-            val tipsShown = TIPS.filter { (k, v) -> hit("tips field notes $k $v") }
-            if (howShown.isNotEmpty() || tipsShown.isNotEmpty()) SectionHead("how", "HOW IT WORKS", null, tops, folds) {
-                for (cat in listOf("Receive", "Analyze", "Transmit", "Tools")) {
-                    val apps = howShown.filter { it.category == cat }
-                    if (apps.isEmpty()) continue
-                    Text(cat.uppercase(), color = tintFor(apps.first()), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp,
-                        modifier = Modifier.padding(start = d.dp(4f), top = d.dp(8f), bottom = d.dp(4f)))
-                    Group(apps.map { a -> SRow(a.name) { HowRow(a, how == a, accent) { how = if (how == a) null else a } } })
-                }
-                if (tipsShown.isNotEmpty()) {
-                    Text("TIPS", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp,
-                        modifier = Modifier.padding(start = d.dp(4f), top = d.dp(10f), bottom = d.dp(4f)))
-                    Group(tipsShown.map { (k, v) -> SRow(k) { ValueRow(k, "", v) } })
+                    Spacer(Modifier.height(d.dp(16f)))
                 }
             }
-
-            if (hit(logKeys)) SectionHead("log", "LOG", null, tops, folds) {
-                Group(listOf(SRow(logKeys) {
-                    SRowLayout("Diagnostics log", "What the radio and decoders are doing. Share it when reporting a problem.") {
-                        SmallButton("OPEN", accent) { LogUi.open = true }
-                    }
-                }))
-            }
-            if (hit(aboutKeys)) SectionHead("about", "ABOUT", null, tops, folds) { AboutGroup(accent) }
-            Spacer(Modifier.height(d.dp(16f)))
-    }
-
-    if (desk) {
-        // desktop widths: a wider page, the section list as a column down the left, the sections beside it, and inside
-        // an open section the rows two to a line
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Row(Modifier.widthIn(max = 1280.dp).fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                Column(Modifier.width(210.dp).padding(top = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (term.isEmpty()) for ((k, l) in keys) pill(k, l, Modifier.fillMaxWidth())
-                }
-                CompositionLocalProvider(LocalSettingsPairs provides true) {
-                    Column(Modifier.weight(1f).fillMaxSize().onGloballyPositioned { val y = it.positionInWindow().y; edges[0] = y; edges[1] = y + it.size.height }
-                        .verticalScroll(scroll)) { sections(showPills = false) }
-                }
+        }
+        if (FoldState.hinged && d.fold != FoldPose.FLAT) FoldPanes(d.dp(10f), Modifier.fillMaxSize(), lead = 0.6f,
+            first = { list(Modifier.fillMaxSize()) }, second = { section(Modifier.fillMaxSize()) })
+        else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Row(Modifier.widthIn(max = 1280.dp).fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(d.dp(16f))) {
+                list(Modifier.width(d.dp(220f)).fillMaxHeight())
+                section(Modifier.weight(1f).fillMaxHeight())
             }
         }
     } else Column(
-        Modifier.fillMaxSize().onGloballyPositioned { val y = it.positionInWindow().y; edges[0] = y; edges[1] = y + it.size.height }
-            .verticalScroll(scroll),
+        Modifier.fillMaxSize().then(trackEdges).verticalScroll(scroll),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) { sections(showPills = true) }
+        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+            val open = if (searching) null else secs.firstOrNull { it.key == shown }
+            if (open == null) {
+                SearchField(q, accent) { q = it }
+                Spacer(Modifier.height(d.dp(10f)))
+                RadioCard(accent)
+                for (s in secs) {
+                    if (searching) SectionHead(s.title, s.sub, HeadKind.RESULT, link = s.link, content = s.content)
+                    else SectionHead(s.title, s.sub, HeadKind.LIST, onHead = { if (s.link != null) s.link.invoke() else pick(s.key) }) {}
+                }
+            } else key(open.key) {
+                SectionHead(open.title, open.sub, HeadKind.PAGE, focus = pickedHead, onHead = { picked = null }, content = open.content)
+            }
+            Spacer(Modifier.height(d.dp(16f)))
+        }
+    }
+}
+
+/** One Settings section: its key, its title and note, what it draws, or for RADIO what its row opens instead. */
+private class SetSec(val key: String, val title: String, val sub: String?, val link: (() -> Unit)? = null, val content: @Composable ColumnScope.() -> Unit)
+
+/** A section's name in the list beside the open section: the open one lit, each a tab to a screen reader (RADIO, which
+ *  opens its panel instead, a button). */
+@Composable
+private fun PaneItem(title: String, selected: Boolean, tab: Boolean, accent: Color, onClick: () -> Unit) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(10.dp)
+    val glass = Palette.glass
+    val look = when {
+        glass && selected -> Modifier.glassCtl(shape, edge = accent).background(accent.copy(alpha = 0.16f), shape)
+        glass -> Modifier.glassCtl(shape)
+        selected -> Modifier.clip(shape).background(accent.copy(alpha = 0.16f)).border(1.dp, accent, shape)
+        else -> Modifier.clip(shape).border(1.dp, accent.copy(alpha = 0.6f), shape)
+    }
+    val ink = if (selected) Palette.ink else if (glass) Glass.mutedHi else Palette.ink
+    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp)
+        .semantics { if (tab) { this.selected = selected; role = Role.Tab } else role = Role.Button }
+        .pressable(look = look, onClick = onClick)
+        .padding(horizontal = d.dp(14f), vertical = d.dp(11f)), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = if (glass) 1.sp else 0.sp,
+            modifier = Modifier.weight(1f))
+        Chevron(if (selected) accent else ink, -90f, Modifier.size(d.dp(10f)))
     }
 }
 
@@ -769,12 +813,6 @@ private fun SearchField(value: String, accent: Color, onChange: (String) -> Unit
     }
 }
 
-/** Which Settings groups are open: the ones tapped open this visit, or every one with a hit while searching. */
-private class Folds(val opened: MutableList<String>, val searching: Boolean) {
-    fun isOpen(key: String) = searching || key in opened
-    fun flip(key: String) { if (key in opened) opened.remove(key) else opened.add(key) }
-}
-
 /** True inside the RADIO panel, which is red all through so it never reads as the general Settings. */
 private val LocalRadioRed = staticCompositionLocalOf { false }
 /** Settings at desktop widths: a group's rows sit two to a line. */
@@ -784,46 +822,57 @@ private val LocalSettingsPairs = staticCompositionLocalOf { false }
 @Composable
 private fun rowAccent(): Color = if (LocalRadioRed.current) Palette.danger else Palette.accent
 
-/** A section title with its rows; nothing at all when a search leaves it empty. */
+/** How a section card shows: a row of the phone's list, a page of its own, the open section beside the list, or a search hit. */
+private enum class HeadKind { LIST, PAGE, PANE, RESULT }
+
+/** A chevron drawn as two strokes, pointing down at 0°, right at -90° and left at 90°. */
 @Composable
-private fun Section(key: String, title: String, sub: String?, tops: HashMap<String, Int>, folds: Folds, rows: List<SRow>) {
-    if (rows.isEmpty()) return
-    SectionHead(key, title, sub, tops, folds) { Group(rows) }
+private fun Chevron(tint: Color, turn: Float, modifier: Modifier) {
+    androidx.compose.foundation.Canvas(modifier.graphicsLayer { rotationZ = turn }) {
+        val w = size.width; val h = size.height; val sw = 2.dp.toPx()
+        drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.15f, h * 0.35f), androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.7f), sw, StrokeCap.Round)
+        drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.7f), androidx.compose.ui.geometry.Offset(w * 0.85f, h * 0.35f), sw, StrokeCap.Round)
+    }
 }
 
 /**
- * One group as an accordion card: the heading row always shown, the body sliding open and shut beneath it. A [link]
- * group has no body: it stays folded and its heading opens what it names (RADIO opens the RADIO panel).
+ * One section as a card: the heading row, and under it the section's rows unless it is a row of the phone's list. A
+ * [link] section has no body: its heading opens what it names (RADIO opens the RADIO panel). On its own page the
+ * heading leads back to the list.
  */
 @Composable
-private fun SectionHead(key: String, title: String, sub: String?, tops: HashMap<String, Int>, folds: Folds, link: (() -> Unit)? = null,
-                        content: @Composable ColumnScope.() -> Unit) {
+private fun SectionHead(title: String, sub: String?, kind: HeadKind, link: (() -> Unit)? = null, focus: FocusRequester? = null,
+                        onHead: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val d = rememberDims()
-    val open = link == null && folds.isOpen(key)
+    val open = link == null && kind != HeadKind.LIST
     val shape = RoundedCornerShape(14.dp)
-    val edge by animateColorAsState(if (open) lerp(Palette.line, Palette.accent, 0.45f) else Palette.line, label = "setEdge")
-    val turn by animateFloatAsState(if (open) 0f else -90f, label = "setChevron")
+    val edge = if (open) lerp(Palette.line, Palette.accent, 0.45f) else Palette.line
     val glass = Palette.glass
-    Column(Modifier.fillMaxWidth().onGloballyPositioned { tops[key] = it.positionInParent().y.roundToInt() }.padding(top = d.dp(if (glass) 10f else 8f))) {
+    val tint = if (glass) Glass.inkHi else Palette.accent
+    val tap: (() -> Unit)? = link ?: onHead
+    val headTap = when {
+        tap == null -> Modifier.semantics { heading() }.then(if (focus != null) Modifier.focusRequester(focus).focusable() else Modifier)
+        kind == HeadKind.PAGE -> Modifier.semantics { heading() }.then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
+            .clickable(onClickLabel = "go back", role = Role.Button) { tap() }
+        else -> Modifier.clickable(role = Role.Button) { tap() }
+    }
+    Column(Modifier.fillMaxWidth().padding(top = d.dp(if (glass) 10f else 8f))) {
         // Layered Glass: each group a raised card, the open one edged in the accent, its title a "Radio" style heading
         Column(Modifier.fillMaxWidth().then(if (glass) Modifier.raised(RoundedCornerShape(Glass.rCard), edge = if (open) lerp(Glass.line, Palette.accent, 0.5f) else null)
             else Modifier.clip(shape).background(Palette.surface).border(1.dp, edge, shape))) {
-            Row(Modifier.fillMaxWidth().clickable { if (link != null) link() else folds.flip(key) }.padding(horizontal = d.dp(if (glass) 18f else 16f), vertical = d.dp(14f)),
+            Row(Modifier.fillMaxWidth().then(headTap).padding(horizontal = d.dp(if (glass) 18f else 16f), vertical = d.dp(14f)),
                 verticalAlignment = Alignment.CenterVertically) {
+                if (kind == HeadKind.PAGE) {
+                    Chevron(tint, 90f, Modifier.size(d.dp(12f)))
+                    Spacer(Modifier.width(d.dp(14f)))
+                }
                 if (glass) Text(title.lowercase().replaceFirstChar { it.uppercase() }, color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(17f))
                 else Text(title, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 3.sp)
                 // the note beside a title wraps on a phone rather than being cut off
                 Text(if (sub != null) "  ·  $sub" else "", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
-                val tint = if (glass) Glass.inkHi else Palette.accent
-                androidx.compose.foundation.Canvas(Modifier.size(d.dp(12f)).graphicsLayer { rotationZ = turn }) {
-                    val w = size.width; val h = size.height; val sw = 2.dp.toPx()
-                    drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.15f, h * 0.35f), androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.7f), sw, StrokeCap.Round)
-                    drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.7f), androidx.compose.ui.geometry.Offset(w * 0.85f, h * 0.35f), sw, StrokeCap.Round)
-                }
+                if (tap != null && kind != HeadKind.PAGE) Chevron(tint, -90f, Modifier.size(d.dp(12f)))
             }
-            AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                Column(Modifier.fillMaxWidth().padding(start = d.dp(10f), end = d.dp(10f), bottom = d.dp(10f))) { content() }
-            }
+            if (open) Column(Modifier.fillMaxWidth().padding(start = d.dp(10f), end = d.dp(10f), bottom = d.dp(10f))) { content() }
         }
     }
 }

@@ -45,6 +45,7 @@ export const HOW: Record<string, [string, string, string]> = {
 
 /** The apps that only work on a HackRF (the HOW row's badge). */
 export const NEEDS_HACKRF = ['btle', 'wlan', 'transmit', 'troll'];
+export const NEEDS_PLUTO = ['duplex', 'doppler'];
 
 /** The field notes: the things people ask about. */
 export const TIPS: [string, string][] = [
