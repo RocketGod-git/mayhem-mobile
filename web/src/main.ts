@@ -252,7 +252,7 @@ const state = {
   // Always FM on a fresh load. The strip still moves it, and that lasts as long as the tab does.
   launchBand: 'fm',
   viewLo: 0,                                   // the plain receiver's span center (radio LO); state.freq is the channel
-  ham: { freq: 146_520_000, mode: 'NFM' as HamMode, lo: 300, hi: 6000, pitch: 600, agc: 'slow' as AgcMode, nr: false, anf: false, squelch: 0, volume: 1, shift: 0, rev: false, back: 0,
+  ham: { freq: 146_520_000, mode: 'NFM' as HamMode, lo: 300, hi: 6000, pitch: 600, agc: 'slow' as AgcMode, nr: false, anf: false, squelch: 0, shift: 0, rev: false, back: 0,
     db: -120, floor: -120, open: true, tone: 0, toneDb: 0, dcs: 0, dcsInv: false, gain: 1, audioPeak: 0,
     digi: { mode: 'off' as 'off' | 'auto' | 'cw' | 'rtty' | 'psk31' | 'ft8' | 'dmr' | 'p25' | 'sstv', dmrSlot: 0, dmr: null as DmrStatus | null, p25: null as P25Status | null, text: '', winner: '', conf: [] as [string, number][], wpm: 0, pskHz: 1000, rttyBaud: 45.45, rttyShift: 170, rttyRev: false, ft8: [] as { utc: string; snr: number; dt: number; hz: number; text: string }[] },
     sat: { sel: 25544, svc: 0, view: 'track' as 'track' | 'orbcomm' | 'packet', tles: new Map<number, Tle>(), track: false, dopplerOn: true, passes: [] as Pass[], status: '', packets: [] as string[],
@@ -268,7 +268,7 @@ const state = {
   /** The pager app's mode, as on Android: MULTI hunts the span's carriers, SINGLE decodes the tuned channel. */
   pagerMulti: true,
   r433: { heard: [] as HeardDevice[], stats: null as R433Report | null, hop: false, band: 0,
-    protocols: [] as R433Protocol[], showProtocols: false, pgroup: 'all', pfind: '', pdrawn: '', span: 250_000, filter: 'all' as R433Filter, sel: '', hist: new Map<string, { t: number; d: HeardDevice; hz: number }[]>() }, muted: false, adsbView: 'map' as 'map' | 'list' | 'journal', adsbFollow: true, adsbSel: '' as string, home: lastKnownPos() as { lat: number; lon: number } | null,   // the last GPS fix, kept between visits
+    protocols: [] as R433Protocol[], showProtocols: false, pgroup: 'all', pfind: '', pdrawn: '', span: 250_000, filter: 'all' as R433Filter, sel: '', hist: new Map<string, { t: number; d: HeardDevice; hz: number }[]>() }, adsbView: 'map' as 'map' | 'list' | 'journal', adsbFollow: true, adsbSel: '' as string, home: lastKnownPos() as { lat: number; lon: number } | null,   // the last GPS fix, kept between visits
    
   capturing: false, captureName: '', captureBytes: 0, captures: [] as { name: string; size: number }[],
   aircraft: [] as Aircraft[], frames: 0, aisTable: [] as Vessel[], aisSel: 0, aisView: 'map' as 'map' | 'list' | 'log',
@@ -321,22 +321,41 @@ const tx = new Tx(() => (radio && (radio.kind === 'hackrf' || radio.kind === 'pl
 let worker: Worker | null = null;
 let audioCtx: AudioContext | null = null;
 let audioPort: MessagePort | null = null;
-let muteGain: GainNode | null = null;
-// A per-app output gain, between the player worklet and the global mute. The apps that play the tuned FM straight
-// through the worklet - Audio, HD Radio and Home - have no volume of their own, so this is it; every other app
-// drives its own volume in the worker, so appGain stays at 1 for them. The top-bar MUTE is muteGain, downstream.
-let appGain: GainNode | null = null;
-type AppVol = { vol: number; muted: boolean };
-const appVol: Record<'audio' | 'hd' | 'home', AppVol> = loadAppVol();
-function loadAppVol(): Record<'audio' | 'hd' | 'home', AppVol> {
-  const def = { audio: { vol: 1, muted: false }, hd: { vol: 1, muted: false }, home: { vol: 1, muted: false } };
-  try {
-    const v = JSON.parse(localStorage.getItem('mm.appvol') ?? 'null');
-    if (v) for (const k of ['audio', 'hd', 'home'] as const) if (v[k]) { def[k].vol = Number(v[k].vol) || 1; def[k].muted = !!v[k].muted; }
-  } catch { /* storage blocked */ }
-  return def;
+let outputGain: GainNode | null = null;
+const output = loadOutput();
+
+function loadOutput(): { vol: number; muted: boolean } {
+  const read = (key: string) => {
+    try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; }
+  };
+  const saved = read('mm.output');
+  const valid = (v: unknown): v is number => typeof v === 'number' && v >= 0 && v <= 2;
+  if (saved) return { vol: valid(saved.vol) ? saved.vol : 0, muted: saved.muted === true };
+
+  // Old profiles have no last-used marker. Never start louder than the quietest setting or 3%.
+  const initial = { vol: 0.03, muted: false };
+  const cards = read('mm.appvol');
+  for (const key of ['audio', 'hd', 'home']) {
+    const card = cards?.[key];
+    if (valid(card?.vol)) initial.vol = Math.min(initial.vol, card.vol);
+    if (card?.muted) initial.muted = true;
+  }
+  for (const key of ['mm.hamplus.v1', 'mm.cb.v1', 'mm.airband.v1', 'mm.military.v1', 'mm.gmrs.v1', 'mm.fleet.audio.v2']) {
+    const app = read(key);
+    if (valid(app?.gain)) initial.vol = Math.min(initial.vol, app.gain);
+    if (app?.audioOn === false || (key === 'mm.fleet.audio.v2' && app?.on === false)) initial.muted = true;
+  }
+  try { localStorage.setItem('mm.output', JSON.stringify(initial)); } catch { /* storage blocked */ }
+  return initial;
 }
-const saveAppVol = () => { try { localStorage.setItem('mm.appvol', JSON.stringify(appVol)); } catch { /* storage full or blocked */ } };
+
+function setVolume(vol: number, muted = output.muted): void {
+  output.vol = vol;
+  output.muted = muted;
+  if (outputGain) outputGain.gain.value = output.muted ? 0 : vol;
+  try { localStorage.setItem('mm.output', JSON.stringify(output)); } catch { /* storage blocked */ }
+}
+
 // Audio output pop counters, reported by the worklet. underruns = buffer ran dry and re-primed (a click);
 // overflowDrops = buffer filled and half was thrown away (a click). seen holds the values folded into the last
 // health line, so the line shows what moved in the last second rather than the running total.
@@ -352,28 +371,17 @@ function audioHealthNote(): string {
   if (o > 0) parts.push(`${o} overflow drop${o === 1 ? '' : 's'}`);
   return parts.length ? `audio ${parts.join(', ')}` : '';
 }
-/** Which per-app volume owns the output right now, or null for an app that sets its own volume in the worker. */
-function appVolKey(): 'audio' | 'hd' | 'home' | null {
-  if (state.app === 'audio') return 'audio';
-  if (state.app === 'hd') return 'hd';
-  if (state.app === null) return 'home';
-  return null;
+function volumeAttrs(): string {
+  const percent = Math.round(output.vol * 100);
+  // Ham can set up to 200%. Keep that value visible on the 150% sliders.
+  return `type="range" min="0" max="${Math.max(150, percent)}" value="${percent}" aria-label="volume"`;
 }
-/** Push the active app's volume and mute onto appGain; 1 for every app that handles its own level. */
-function applyAppGain(): void {
-  if (!appGain) return;
-  const k = appVolKey();
-  const a = k ? appVol[k] : null;
-  appGain.gain.value = a ? (a.muted ? 0 : a.vol) : 1;
-}
-/** A volume/mute card, modeled on Dispatch's: a mute chip, a VOLUME label, a 0-150% slider and a readout. */
 function volCardHtml(key: 'audio' | 'hd' | 'home', extra = ''): string {
-  const a = appVol[key];
   return `<div class="ctlrow volcard ${extra}"><button class="chip" data-volmute="${key}"></button><span class="rl">VOLUME</span>`
-    + `<input type="range" min="0" max="150" value="${Math.round(a.vol * 100)}" data-volrange="${key}" aria-label="volume"><span class="volv" data-volv="${key}"></span></div>`;
+    + `<input data-volrange="${key}" ${volumeAttrs()}><span class="volv" data-volv="${key}"></span></div>`;
 }
 function updateVolCard(key: 'audio' | 'hd' | 'home'): void {
-  const a = appVol[key];
+  const a = output;
   const mute = q<HTMLButtonElement>(`[data-volmute="${key}"]`);
   if (mute) { mute.textContent = a.muted ? 'MUTED' : 'MUTE'; mute.classList.toggle('on', !a.muted); mute.classList.toggle('muted', a.muted); }
   const vv = q(`[data-volv="${key}"]`); if (vv) vv.textContent = `${Math.round(a.vol * 100)}%`;
@@ -381,8 +389,8 @@ function updateVolCard(key: 'audio' | 'hd' | 'home'): void {
 function wireVolCard(root: ParentNode, key: 'audio' | 'hd' | 'home'): void {
   const mute = root.querySelector<HTMLButtonElement>(`[data-volmute="${key}"]`);
   const range = root.querySelector<HTMLInputElement>(`[data-volrange="${key}"]`);
-  if (mute) mute.onclick = () => { appVol[key].muted = !appVol[key].muted; saveAppVol(); applyAppGain(); updateVolCard(key); };
-  if (range) range.oninput = (e) => { appVol[key].vol = Number((e.target as HTMLInputElement).value) / 100; saveAppVol(); applyAppGain(); updateVolCard(key); };
+  if (mute) mute.onclick = toggleMute;
+  if (range) range.oninput = () => { setVolume(Number(range.value) / 100); updateVolCard(key); };
   updateVolCard(key);
 }
 let scope: Scope | null = null;
@@ -424,8 +432,16 @@ function logHeader(): string {
 
 function logText(): string { return logHeader() + '\n\n' + diag.join('\n'); }
 function toggleMute(): void {
-  state.muted = !state.muted;
-  if (muteGain) muteGain.gain.value = state.muted ? 0 : 1;
+  setVolume(output.vol, !output.muted);
+  for (const key of ['audio', 'hd', 'home'] as const) updateVolCard(key);
+  switch (state.app) {
+    case 'hamplus': refreshHamPlus(true); break;
+    case 'cb': refreshCb(true); break;
+    case 'airband': refreshAirband(true); break;
+    case 'military': refreshMilitary(true); break;
+    case 'gmrs': refreshGmrs(true); break;
+    case 'fleet': refreshFleet(true); break;
+  }
   refreshShell();
 }
 function setStatus(s: string, connected: boolean): void {
@@ -2295,8 +2311,6 @@ function render(app: AppId | null): void {
   wireCommon(view);
   bindHs(view);
   refreshReadout(); setGains(state.lna, state.vga, state.amp); setMode(state.mode);
-  // appGain follows the app: Audio, HD and Home each get their own volume, every other app drives its own.
-  applyAppGain();
   refreshShell();
   window.scrollTo(0, 0);
   // every app shares this one scroller; a new app opens at its top, not where the last one was left (a redraw of
@@ -2716,7 +2730,7 @@ function js8Open(): void {
   js8Params();
 }
 function js8Params(): void {
-  worker?.postMessage({ type: 'hamParams', params: { offsetHz: js8Dial() - state.hamLo, loHz: state.hamLo, mode: 'USB', lo: 100, hi: 3200, pitch: 600, agc: 'slow', nr: false, anf: false, squelchDb: 0, volume: state.ham.volume } });
+  worker?.postMessage({ type: 'hamParams', params: { offsetHz: js8Dial() - state.hamLo, loHz: state.hamLo, mode: 'USB', lo: 100, hi: 3200, pitch: 600, agc: 'slow', nr: false, anf: false, squelchDb: 0, volume: 1 } });
 }
 function js8Tune(hz: number): void {
   hz = Math.min(6_000_000_000, Math.max(1_000_000, Math.round(hz)));
@@ -2807,7 +2821,7 @@ function refreshFt8(): void {
 let ft8Timer = 0;
 function monitorSend(): void {
   const h = state.ham, band = bandOf(h.freq);
-  worker?.postMessage({ type: 'monitorParams', params: { centreHz: state.hamLo, spacingHz: h.mon.spacing, originHz: band?.lo ?? Math.floor(h.freq / 1e6) * 1e6, thresholdDb: h.mon.threshold, mode: h.mon.mode, lock: h.mon.lock, maxDemods: window.innerWidth >= 720 ? 4 : 2, volume: h.volume } });
+  worker?.postMessage({ type: 'monitorParams', params: { centreHz: state.hamLo, spacingHz: h.mon.spacing, originHz: band?.lo ?? Math.floor(h.freq / 1e6) * 1e6, thresholdDb: h.mon.threshold, mode: h.mon.mode, lock: h.mon.lock, maxDemods: window.innerWidth >= 720 ? 4 : 2, volume: 1 } });
 }
 function onMonitor(m: Record<string, unknown>): void {
   const mon = state.ham.mon;
@@ -2887,7 +2901,7 @@ function hamSetWidth(w: number): void {
 function hamSend(): void {
   const h = state.ham;
   const ssb = h.mode === 'USB' || h.mode === 'LSB';
-  worker?.postMessage({ type: 'hamParams', params: { offsetHz: h.freq - state.hamLo, loHz: state.hamLo, mode: h.mode, lo: ssb ? h.lo + h.shift : h.lo, hi: ssb ? h.hi + h.shift : h.hi, pitch: h.pitch, agc: h.agc, nr: h.nr, anf: h.anf, squelchDb: h.mode === 'NFM' ? hamSql() : 0, volume: h.volume } });
+  worker?.postMessage({ type: 'hamParams', params: { offsetHz: h.freq - state.hamLo, loHz: state.hamLo, mode: h.mode, lo: ssb ? h.lo + h.shift : h.lo, hi: ssb ? h.hi + h.shift : h.hi, pitch: h.pitch, agc: h.agc, nr: h.nr, anf: h.anf, squelchDb: h.mode === 'NFM' ? hamSql() : 0, volume: 1 } });
   refreshHamChannel();
 }
 /** Shade the demodulated pass band on the panadapter: SSB is one-sided, everything else symmetric. */
@@ -3079,7 +3093,7 @@ function renderHam(view: HTMLElement): void {
       <div id="ham-cw" class="hamfine"><div class="caption">CW PITCH · Hz</div><div class="row">${[500, 600, 700, 800].map(p => `<button class="chip" data-pitch="${p}">${p}</button>`).join('')}</div></div>
       <div class="ctlrow" id="ham-agcrow"><span class="rl">AGC</span>${segHtml((['off', 'fast', 'slow'] as AgcMode[]).map(a => `<button data-agc="${a}">${a.toUpperCase()}</button>`))}<button id="ham-nr" class="tog">NR</button><button id="ham-anf" class="tog">NOTCH</button></div>
       <div id="ham-sq" class="ctlrow"><span class="rl">SQL</span>${segHtml([0, 3, 6, 10, 15].map(d => `<button data-hsq="${d}">${d ? d : 'OFF'}</button>`))}<button id="ham-rep" class="tog" hidden>REV</button></div>
-      <div class="hamfine"><div class="caption">VOLUME</div><input id="ham-vol" type="range" min="0" max="2" step="0.05" value="${h.volume}"></div>
+      <div class="hamfine"><div class="caption">VOLUME</div><input id="ham-vol" type="range" min="0" max="2" step="0.01" value="${output.vol}"></div>
       <div class="caption">BAND PLAN · tap a segment to go there</div><div id="ham-bp" class="bandplan"></div>
     </section>`;
   scope = attach(tunableScope('scope', 200));
@@ -3093,7 +3107,7 @@ function renderHam(view: HTMLElement): void {
   $('ham-anf').onclick = () => { h.anf = !h.anf; hamSend(); refreshHamUi(); };
   $('ham-rep').onclick = () => { if (!h.rev) { const rin = repeaterInput(h.freq); if (rin === null) return; h.back = h.freq; h.rev = true; hamTune(rin); } else { h.rev = false; hamTune(h.back || h.freq); } };
   $<HTMLInputElement>('pbt').oninput = (e) => { h.shift = Number((e.target as HTMLInputElement).value); $('pbt-val').textContent = String(h.shift); hamSend(); };
-  $<HTMLInputElement>('ham-vol').oninput = (e) => { h.volume = Number((e.target as HTMLInputElement).value); hamSend(); };
+  $<HTMLInputElement>('ham-vol').oninput = (e) => { setVolume(Number((e.target as HTMLInputElement).value)); };
   $('ham-bp').onclick = (e) => { const r = (e.target as HTMLElement).closest<HTMLElement>('[data-bpf]'); if (r) { h.rev = false; hamTune(Number(r.dataset.bpf)); } };
   refreshHamUi();
 }
@@ -5657,7 +5671,7 @@ type HpHit = (x: number, y: number) => { tx?: HpTxRow; ms: number; hz?: number }
 const hpUi = {
   snap: null as HpSnap | null, band: 'AUTO', span: 8_000_000, prefs: { hold: '', mute: [] as string[], prio: [] as string[] }, labels: {} as Record<string, string>,
   // NEWEST unless MIX was picked: a saved MIX from before 0.9.65 was the old default, so it moves to NEWEST once
-  mode: 'newest' as 'mix' | 'newest', modeSet: false, audioOn: true, gain: 1, view: 'talk' as HpView, sel: '', open: new Set<number>(),
+  mode: 'newest' as 'mix' | 'newest', modeSet: false, view: 'talk' as HpView, sel: '', open: new Set<number>(),
   windows: [] as { band: string; hz: number }[], idx: 0, until: 0, autoMode: '', timer: 0, drawn: 0, pending: 0, hold: false, wired: false, savedAt: 0, anim: 0,
   hit: null as HpHit | null, hitWide: null as HpHit | null, note: '', noteUntil: 0,
 };
@@ -5687,11 +5701,11 @@ function hpExport(): void {
 (() => {
   try {
     const v = JSON.parse(localStorage.getItem(HP_KEY) ?? 'null');
-    if (v) { hpUi.band = v.band ?? 'AUTO'; hpUi.span = Number(v.span) || 8_000_000; hpUi.prefs = hpPrefsRestored(v.prefs); hpUi.labels = v.labels ?? {}; hpUi.modeSet = v.modeSet === true; hpUi.mode = hpUi.modeSet && v.mode === 'mix' ? 'mix' : 'newest'; hpUi.audioOn = v.audioOn !== false; hpUi.gain = Number(v.gain) || 1; }
+    if (v) { hpUi.band = v.band ?? 'AUTO'; hpUi.span = Number(v.span) || 8_000_000; hpUi.prefs = hpPrefsRestored(v.prefs); hpUi.labels = v.labels ?? {}; hpUi.modeSet = v.modeSet === true; hpUi.mode = hpUi.modeSet && v.mode === 'mix' ? 'mix' : 'newest'; }
   } catch { /* storage blocked */ }
 })();
 function hpSave(): void {
-  try { localStorage.setItem(HP_KEY, JSON.stringify({ band: hpUi.band, span: hpUi.span, prefs: hpPrefsSaved(hpUi.prefs), labels: hpUi.labels, mode: hpUi.mode, modeSet: hpUi.modeSet, audioOn: hpUi.audioOn, gain: hpUi.gain })); } catch { /* storage full or blocked */ }
+  try { localStorage.setItem(HP_KEY, JSON.stringify({ band: hpUi.band, span: hpUi.span, prefs: hpPrefsSaved(hpUi.prefs), labels: hpUi.labels, mode: hpUi.mode, modeSet: hpUi.modeSet })); } catch { /* storage full or blocked */ }
 }
 const hpRate = () => radioCan(hpUi.span) ? hpUi.span : radioCan(2_400_000) ? 2_400_000 : 2_000_000;
 const hpSend = (m: Record<string, unknown>) => worker?.postMessage({ type: 'hamplus', ...m });
@@ -5699,7 +5713,7 @@ const hpSend = (m: Record<string, unknown>) => worker?.postMessage({ type: 'hamp
  *  reference. A HackRF's are not measured yet, so none is assumed. */
 const hpOwnSpurStep = () => radio?.kind === 'rtlsdr' && (radio as RtlSdr).tuner.startsWith('R82') ? 28_800_000 : 0;
 const hpPushPrefs = () => hpSend({ cmd: 'prefs', prefs: hpUi.prefs, labels: hpUi.labels });
-const hpPushParams = () => hpSend({ cmd: 'params', params: { mode: hpUi.mode, volume: hpUi.audioOn ? hpUi.gain : 0 } });
+const hpPushParams = () => hpSend({ cmd: 'params', params: { mode: hpUi.mode, volume: 1 } });
 let hpAuto: FleetAuto | null = null, hpAutoSig = '', hpAutoSaved = 0;
 const hpScan = new HpScan();
 const hpSig = () => `${hpUi.band}|${hpUi.windows.map(w => w.hz).join(',')}`;
@@ -5719,7 +5733,7 @@ function hpOpen(): void {
   configure('NONE', hpUi.windows[0].hz, hpRate(), 32, 40, true, 'hamplus');
   hpPushPrefs(); hpPushParams();
   try { const k = JSON.parse(localStorage.getItem(HP_KNOWN) ?? 'null'); if (k) hpSend({ cmd: 'restore', saved: k }); } catch { /* storage blocked */ }
-  if (hpUi.audioOn) void ensureAudio();
+  void ensureAudio();
   hpDwell();
 }
 function hpSetBand(b: string): void { hpUi.band = b; hpSave(); hpUi.windows = hpWindows(b, hpRate()); hpUi.idx = 0; hpTuneWindow(0); hpDwell(); refreshHamPlus(true); }
@@ -5780,7 +5794,7 @@ function renderHamPlus(view: HTMLElement): void {
       <div id="hp-live" class="fl-now hp-live"></div>
       <div id="hp-head" class="hp-head"></div>
       <div id="hp-listen" class="ctlrow fl-mode hp-listen"></div>
-      <div class="ctlrow hp-audio"><button class="chip" id="hp-aud"></button><span class="rl">VOLUME</span><input id="hp-vol" type="range" min="0" max="150" value="${Math.round(hpUi.gain * 100)}" aria-label="volume"><span id="hp-volv" class="hp-volv"></span><button id="hp-clear" class="ib" title="forget what was heard" aria-label="clear"><svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button></div>
+      <div class="ctlrow hp-audio"><button class="chip" id="hp-aud"></button><span class="rl">VOLUME</span><input id="hp-vol" ${volumeAttrs()}><span id="hp-volv" class="hp-volv"></span><button id="hp-clear" class="ib" title="forget what was heard" aria-label="clear"><svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button></div>
       ${wide ? `<div class="hp-lower"><div id="hp-tiles" class="hp-tiles"></div><div class="hp-bottom"><div class="ctlrow hp-tabs">${segHtml(tabs.map(([v, l]) => `<button data-hpview="${v}">${l}</button>`))}<button class="chip hp-exp" data-hpexport="1">EXPORT</button></div><div id="hp-stage" class="hp-stage"></div></div><div id="hp-card" class="hp-cardbox over" hidden></div></div>`
       : `<div id="hp-card" class="hp-cardbox" hidden></div><div class="fl-sech" data-hpsec="ch">CHANNELS</div><div id="hp-tiles" class="hp-tiles"></div>
       <div class="fl-sech" data-hpsec="tl">TIMELINE · TAP A TRANSMISSION TO HEAR IT, ANYWHERE ELSE TO REPLAY THE BAND FROM THERE</div><div class="hp-tlbox"><canvas id="hp-tl" class="hp-tl"></canvas></div>
@@ -5827,8 +5841,8 @@ function renderHamPlus(view: HTMLElement): void {
     const md = t.closest<HTMLElement>('[data-hpmode]'); if (md) { hpUi.mode = md.dataset.hpmode as 'mix' | 'newest'; hpUi.modeSet = true; hpSave(); hpPushParams(); refreshHamPlus(true); return; }
     const f = t.closest<HTMLElement>('[data-hpfollow]'); if (f) { hpFollow(f.dataset.hpfollow ?? ''); return; }
   };
-  $('hp-aud').onclick = () => { hpUi.audioOn = !hpUi.audioOn; hpSave(); hpPushParams(); if (hpUi.audioOn) void ensureAudio(); refreshHamPlus(true); };
-  $('hp-vol').oninput = (e) => { hpUi.gain = Number((e.target as HTMLInputElement).value) / 100; hpSave(); hpPushParams(); refreshHamPlus(true); };
+  $('hp-aud').onclick = toggleMute;
+  $('hp-vol').oninput = (e) => { setVolume(Number((e.target as HTMLInputElement).value) / 100); refreshHamPlus(true); };
   $('hp-clear').onclick = () => { hpSend({ cmd: 'clear' }); try { localStorage.removeItem(HP_KNOWN); } catch { /* storage blocked */ } hpUi.snap = null; hpUi.sel = ''; refreshHamPlus(true); };
   for (const id of ['hp-tl', 'hp-tlw']) {
     const c = q<HTMLCanvasElement>(`#${id}`); if (!c) continue;
@@ -5880,10 +5894,10 @@ function refreshHamPlus(force = false): void {
   const set = (id: string, html: string) => { const el = q<HTMLElement>(`#${id}`); if (el && el.innerHTML !== html) { const top = el.scrollTop; el.innerHTML = html; el.scrollTop = top; } };
   set('hp-head', hpHeadHtml(s, hpScanLine(now)));
   set('hp-listen', hpListenHtml(hpUi.prefs.hold, hpUi.mode));
-  const lb = hpLiveHtml(s, now, hpUi.audioOn, hpUi.prefs.hold, now < hpUi.noteUntil ? hpUi.note : '', undefined, hpRes), live = q<HTMLElement>('#hp-live');
+  const lb = hpLiveHtml(s, now, !output.muted, hpUi.prefs.hold, now < hpUi.noteUntil ? hpUi.note : '', undefined, hpRes), live = q<HTMLElement>('#hp-live');
   if (live) { live.className = `fl-now hp-live ${lb.cls}`; live.style.setProperty('--sys', lb.col); if (live.innerHTML !== lb.html) live.innerHTML = lb.html; }
-  const aud = q<HTMLButtonElement>('#hp-aud'); if (aud) { aud.textContent = hpUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', hpUi.audioOn); }
-  const vv = q('#hp-volv'); if (vv) vv.textContent = `${Math.round(hpUi.gain * 100)}%`;
+  const aud = q<HTMLButtonElement>('#hp-aud'); if (aud) { aud.textContent = !output.muted ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', !output.muted); }
+  const vv = q('#hp-volv'); if (vv) vv.textContent = `${Math.round(output.vol * 100)}%`;
   set('hp-tiles', hpTilesHtml(s, now, hpUi.prefs.hold, emptyState('hamplus', (s?.stats.steady ?? 0) > 0 ? 'No voice heard yet' : undefined), hpRes));
   { const r = q('#capr'); const t = hpCountText(s); if (r && r.textContent !== t) r.textContent = t; }
   const card = q<HTMLElement>('#hp-card');
@@ -5908,7 +5922,7 @@ const cbUi = {
   snap: null as CbSnap | null, prefs: { hold: '', mute: [] as string[], prio: [] as string[] }, labels: {} as Record<string, string>,
   modes: {} as Record<string, CbMode | ''>, clar: {} as Record<string, number>,
   // NEWEST unless MIX was picked: a saved MIX from before 0.9.65 was the old default, so it moves to NEWEST once
-  mode: 'newest' as 'mix' | 'newest', modeSet: false, audioOn: true, gain: 1, view: 'talk' as HpView, sel: '', open: new Set<number>(),
+  mode: 'newest' as 'mix' | 'newest', modeSet: false, view: 'talk' as HpView, sel: '', open: new Set<number>(),
   timer: 0, drawn: 0, pending: 0, hold: false, wired: false, savedAt: 0, anim: 0,
   hit: null as HpHit | null, hitWide: null as HpHit | null, note: '', noteUntil: 0,
 };
@@ -5916,23 +5930,23 @@ function cbNote(text: string): void { cbUi.note = text; cbUi.noteUntil = Date.no
 (() => {
   try {
     const v = JSON.parse(localStorage.getItem(CB_KEY) ?? 'null');
-    if (v) { cbUi.prefs = hpPrefsRestored(v.prefs); cbUi.labels = v.labels ?? {}; cbUi.modes = v.modes ?? {}; cbUi.clar = v.clar ?? {}; cbUi.modeSet = v.modeSet === true; cbUi.mode = cbUi.modeSet && v.mode === 'mix' ? 'mix' : 'newest'; cbUi.audioOn = v.audioOn !== false; cbUi.gain = Number(v.gain) || 1; }
+    if (v) { cbUi.prefs = hpPrefsRestored(v.prefs); cbUi.labels = v.labels ?? {}; cbUi.modes = v.modes ?? {}; cbUi.clar = v.clar ?? {}; cbUi.modeSet = v.modeSet === true; cbUi.mode = cbUi.modeSet && v.mode === 'mix' ? 'mix' : 'newest'; }
   } catch { /* storage blocked */ }
 })();
 function cbSave(): void {
-  try { localStorage.setItem(CB_KEY, JSON.stringify({ prefs: hpPrefsSaved(cbUi.prefs), labels: cbUi.labels, modes: cbUi.modes, clar: cbUi.clar, mode: cbUi.mode, modeSet: cbUi.modeSet, audioOn: cbUi.audioOn, gain: cbUi.gain })); } catch { /* storage full or blocked */ }
+  try { localStorage.setItem(CB_KEY, JSON.stringify({ prefs: hpPrefsSaved(cbUi.prefs), labels: cbUi.labels, modes: cbUi.modes, clar: cbUi.clar, mode: cbUi.mode, modeSet: cbUi.modeSet })); } catch { /* storage full or blocked */ }
 }
 /** One span hears all 40: a HackRF at 2 MS/s, an RTL-SDR at 2.4. */
 const cbRate = () => radioCan(2_400_000) && radio?.kind === 'rtlsdr' ? 2_400_000 : radioCan(2_000_000) ? 2_000_000 : 2_400_000;
 const cbSend = (m: Record<string, unknown>) => worker?.postMessage({ type: 'cb', ...m });
 const cbPushPrefs = () => cbSend({ cmd: 'prefs', prefs: cbUi.prefs, labels: cbUi.labels, cb: { modes: cbUi.modes, clar: cbUi.clar } });
-const cbPushParams = () => cbSend({ cmd: 'params', params: { mode: cbUi.mode, volume: cbUi.audioOn ? cbUi.gain : 0 } });
+const cbPushParams = () => cbSend({ cmd: 'params', params: { mode: cbUi.mode, volume: 1 } });
 function cbOpen(): void {
   configure('NONE', CB_CENTER, cbRate(), 32, 40, true, 'cb');
   cbSend({ cmd: 'center', hz: CB_CENTER });
   cbPushPrefs(); cbPushParams();
   try { const k = JSON.parse(localStorage.getItem(CB_KNOWN) ?? 'null'); if (k) cbSend({ cmd: 'restore', saved: k }); } catch { /* storage blocked */ }
-  if (cbUi.audioOn) void ensureAudio();
+  void ensureAudio();
 }
 function cbPref(kind: 'hold' | 'mute' | 'prio', key: string): void {
   const p = cbUi.prefs;
@@ -5962,7 +5976,7 @@ function renderCb(view: HTMLElement): void {
       <div id="cb-live" class="fl-now hp-live"></div>
       <div id="cb-head" class="hp-head"></div>
       <div id="cb-listen" class="ctlrow fl-mode hp-listen"></div>
-      <div class="ctlrow hp-audio"><button class="chip" id="cb-aud"></button><span class="rl">VOLUME</span><input id="cb-vol" type="range" min="0" max="150" value="${Math.round(cbUi.gain * 100)}" aria-label="volume"><span id="cb-volv" class="hp-volv"></span><button id="cb-clear" class="ib" title="forget what was heard" aria-label="clear"><svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button></div>
+      <div class="ctlrow hp-audio"><button class="chip" id="cb-aud"></button><span class="rl">VOLUME</span><input id="cb-vol" ${volumeAttrs()}><span id="cb-volv" class="hp-volv"></span><button id="cb-clear" class="ib" title="forget what was heard" aria-label="clear"><svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button></div>
       ${wide ? `<div class="hp-lower"><div class="hp-tiles cb-scroll"><div id="cb-board"></div><div id="cb-tiles"></div></div><div class="hp-bottom"><div class="ctlrow hp-tabs">${segHtml(tabs.map(([v, l]) => `<button data-hpview="${v}">${l}</button>`))}</div><div id="cb-stage" class="hp-stage"></div></div><div id="cb-card" class="hp-cardbox over" hidden></div></div>`
       : `<div id="cb-card" class="hp-cardbox" hidden></div><div class="fl-sech" data-hpsec="ch">CHANNELS</div><div id="cb-board"></div><div id="cb-tiles" class="hp-tiles"></div>
       <div class="fl-sech" data-hpsec="tl">TIMELINE · TAP A TRANSMISSION TO HEAR IT, ANYWHERE ELSE TO REPLAY FROM THERE</div><div class="hp-tlbox"><canvas id="cb-tl" class="hp-tl"></canvas></div>
@@ -6003,8 +6017,8 @@ function renderCb(view: HTMLElement): void {
     const md = t.closest<HTMLElement>('[data-hpmode]'); if (md) { cbUi.mode = md.dataset.hpmode as 'mix' | 'newest'; cbUi.modeSet = true; cbSave(); cbPushParams(); refreshCb(true); return; }
     const f = t.closest<HTMLElement>('[data-hpfollow]'); if (f) { cbFollow(f.dataset.hpfollow ?? ''); return; }
   };
-  $('cb-aud').onclick = () => { cbUi.audioOn = !cbUi.audioOn; cbSave(); cbPushParams(); if (cbUi.audioOn) void ensureAudio(); refreshCb(true); };
-  $('cb-vol').oninput = (e) => { cbUi.gain = Number((e.target as HTMLInputElement).value) / 100; cbSave(); cbPushParams(); refreshCb(true); };
+  $('cb-aud').onclick = toggleMute;
+  $('cb-vol').oninput = (e) => { setVolume(Number((e.target as HTMLInputElement).value) / 100); refreshCb(true); };
   $('cb-clear').onclick = () => { cbSend({ cmd: 'clear' }); try { localStorage.removeItem(CB_KNOWN); } catch { /* storage blocked */ } cbUi.snap = null; cbUi.sel = ''; refreshCb(true); };
   for (const id of ['cb-tl', 'cb-tlw']) {
     const c = q<HTMLCanvasElement>(`#${id}`); if (!c) continue;
@@ -6050,10 +6064,10 @@ function refreshCb(force = false): void {
   const set = (id: string, html: string) => { const el = q<HTMLElement>(`#${id}`); if (el && el.innerHTML !== html) { const top = el.scrollTop; el.innerHTML = html; el.scrollTop = top; } };
   set('cb-head', cbHeadHtml(s));
   set('cb-listen', cbListenHtml(cbUi.prefs.hold, cbUi.mode));
-  const lb = hpLiveHtml(s, now, cbUi.audioOn, cbUi.prefs.hold, now < cbUi.noteUntil ? cbUi.note : '', CB_NAMER), live = q<HTMLElement>('#cb-live');
+  const lb = hpLiveHtml(s, now, !output.muted, cbUi.prefs.hold, now < cbUi.noteUntil ? cbUi.note : '', CB_NAMER), live = q<HTMLElement>('#cb-live');
   if (live) { live.className = `fl-now hp-live ${lb.cls}`; live.style.setProperty('--sys', lb.col); if (live.innerHTML !== lb.html) live.innerHTML = lb.html; }
-  const aud = q<HTMLButtonElement>('#cb-aud'); if (aud) { aud.textContent = cbUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', cbUi.audioOn); }
-  const vv = q('#cb-volv'); if (vv) vv.textContent = `${Math.round(cbUi.gain * 100)}%`;
+  const aud = q<HTMLButtonElement>('#cb-aud'); if (aud) { aud.textContent = !output.muted ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', !output.muted); }
+  const vv = q('#cb-volv'); if (vv) vv.textContent = `${Math.round(output.vol * 100)}%`;
   set('cb-board', cbBoardHtml(s, now, cbUi.prefs.hold, cbUi.sel));
   // (steady carriers on the board are not voices: with nothing heard yet the board still says so)
   set('cb-tiles', cbTilesHtml(s, now, cbUi.prefs.hold, s?.tiles.length ? '' : emptyState('cb', s?.chans.some(c => c.steady) ? 'No voice heard yet' : undefined)));
@@ -6086,7 +6100,7 @@ const airUi = {
   lastAp: null as AtlasAirport | null, base: [] as { hz: number; name: string; covered?: boolean }[], missing: 0,
   /** SCAN BAND's labels: a frequency named for the nearest airport that uses it. */
   scanLabels: new Map<number, string>(),
-  scanCenter: 0, solo: '', mute: [] as string[], audioOn: true, gain: 1, pick: false, openRow: '',
+  scanCenter: 0, solo: '', mute: [] as string[], pick: false, openRow: '',
   timer: 0, drawn: 0, pending: 0, hold: false, wired: false, press: 0,
   /** The band: civil VHF (the default) or military UHF, remembered on the device like Flight Msgs' band. */
   band: 'vhf' as 'vhf' | 'uhf',
@@ -6099,17 +6113,17 @@ try { airUi.band = localStorage.getItem(AIR_BAND_KEY) === 'uhf' ? 'uhf' : 'vhf';
 (() => {
   try {
     const v = JSON.parse(localStorage.getItem(AIR_KEY) ?? 'null');
-    if (v) { airUi.airport = typeof v.airport === 'string' ? v.airport : null; airUi.scanCenter = Number(v.scanCenter) || 0; airUi.solo = typeof v.solo === 'string' ? v.solo : ''; airUi.mute = Array.isArray(v.mute) ? v.mute.filter((x: unknown) => typeof x === 'string') : []; airUi.audioOn = v.audioOn !== false; airUi.gain = Number(v.gain) || 1;
+    if (v) { airUi.airport = typeof v.airport === 'string' ? v.airport : null; airUi.scanCenter = Number(v.scanCenter) || 0; airUi.solo = typeof v.solo === 'string' ? v.solo : ''; airUi.mute = Array.isArray(v.mute) ? v.mute.filter((x: unknown) => typeof x === 'string') : [];
       const a = v.ap; if (a && typeof a.ident === 'string' && Array.isArray(a.chans) && a.chans.every((c: { hz: unknown }) => Number.isFinite(c?.hz))) airUi.lastAp = a; }
   } catch { /* storage blocked */ }
 })();
 function airSave(): void {
-  try { localStorage.setItem(AIR_KEY, JSON.stringify({ airport: airUi.airport, scanCenter: airUi.scanCenter, solo: airUi.solo, mute: airUi.mute, audioOn: airUi.audioOn, gain: airUi.gain, ap: airUi.lastAp })); } catch { /* storage full or blocked */ }
+  try { localStorage.setItem(AIR_KEY, JSON.stringify({ airport: airUi.airport, scanCenter: airUi.scanCenter, solo: airUi.solo, mute: airUi.mute, ap: airUi.lastAp })); } catch { /* storage full or blocked */ }
 }
 const airSend = (m: Record<string, unknown>) => worker?.postMessage({ type: 'airband', ...m });
 /** SOLO is the watcher's follow, the mutes its mutes. */
 const airPushPrefs = () => airSend({ cmd: 'prefs', prefs: { hold: airUi.solo, mute: airUi.mute, prio: [] }, labels: {} });
-const airPushParams = () => airSend({ cmd: 'params', params: { mode: 'mix', volume: airUi.audioOn ? airUi.gain : 0 } });
+const airPushParams = () => airSend({ cmd: 'params', params: { mode: 'mix', volume: 1 } });
 /** The sample rates the radio offers Airband: an RTL-SDR runs at 2.4 MS/s, a HackRF picks the smallest span that fits. */
 const airRates = () => radio?.kind === 'hackrf' ? HACKRF_AIR_RATES.filter(r => radioCan(r)) : RTL_AIR_RATES;
 const airLabel = (hz: number) => { if (airUi.band === 'uhf') return milAirLabel(hz); const n = airUi.ap ? airUi.base.find(x => Math.abs(x.hz - hz) < 1_000)?.name : airUi.scanLabels.get(Math.round(hz)); return n ? `${n} ${airMhz(hz)}` : airMhz(hz); };
@@ -6164,7 +6178,7 @@ function airOpen(): void {
   // the nearest airport needs the position and the atlas; SCAN BAND runs at once and the airport follows when they come
   requestGeo();
   airApply();
-  if (airUi.audioOn) void ensureAudio();
+  void ensureAudio();
   void atlasEnsure().then(() => { if (state.app === 'airband') airAtlasReady(); });
 }
 /** The atlas arrived (or changed): the airport list fills and, with none picked by hand, the nearest airport is opened. */
@@ -6297,7 +6311,7 @@ function renderAirband(view: HTMLElement): void {
       <div id="ab-picker" hidden></div>
       <div id="ab-live" class="fl-now hp-live"></div>
       <div id="ab-head" class="hp-head"></div><div id="ab-scan" hidden></div>
-      <div class="ctlrow hp-audio"><button class="chip" id="ab-aud"></button><span class="rl">VOLUME</span><input id="ab-vol" type="range" min="0" max="150" value="${Math.round(airUi.gain * 100)}" aria-label="volume"><span id="ab-volv" class="hp-volv"></span></div>
+      <div class="ctlrow hp-audio"><button class="chip" id="ab-aud"></button><span class="rl">VOLUME</span><input id="ab-vol" ${volumeAttrs()}><span id="ab-volv" class="hp-volv"></span></div>
       <div class="fl-sech">CHANNELS</div><div id="ab-rows"></div><div id="ab-miss" class="ab-miss" hidden></div>
       <div class="fl-sech">LOG</div><div id="ab-log" class="hp-logs"></div>
       <div class="note about">${esc(AIR_ABOUT)}</div>
@@ -6330,8 +6344,8 @@ function renderAirband(view: HTMLElement): void {
     if (rw && !(e.target as HTMLElement).closest('[data-abmute]')) lp = window.setTimeout(() => { airUi.press = 0; airSolo(rw.dataset.abrow!); }, longPress);
   };
   view.onpointerup = view.onpointercancel = () => clearTimeout(lp);
-  $('ab-aud').onclick = () => { airUi.audioOn = !airUi.audioOn; airSave(); airPushParams(); if (airUi.audioOn) void ensureAudio(); refreshAirband(true); };
-  $('ab-vol').oninput = (e) => { airUi.gain = Number((e.target as HTMLInputElement).value) / 100; airSave(); airPushParams(); refreshAirband(true); };
+  $('ab-aud').onclick = toggleMute;
+  $('ab-vol').oninput = (e) => { setVolume(Number((e.target as HTMLInputElement).value) / 100); refreshAirband(true); };
   const release = () => { if (!airUi.hold) return; setTimeout(() => { airUi.hold = false; refreshAirband(true); }, 0); };
   if (!airUi.wired) { airUi.wired = true; window.addEventListener('pointerup', release); window.addEventListener('pointercancel', release); }
   clearInterval(airUi.timer);
@@ -6357,10 +6371,10 @@ function refreshAirband(force = false): void {
   set('ab-head', airHeadHtml(s, scan, rows.length, uhf));
   { const el = q<HTMLElement>('#ab-scan'), sc = airUi.uhfScan, show = uhf && scan && !!sc;
     if (el) { el.hidden = !show; if (show && sc) { const half = milWindowStep(airUi.uhfRate) / 2, c = s && s.rate ? s.centerHz : airUi.uhfWins[sc.idx] ?? 0, t = Date.now(); set('ab-scan', milScanHtml(sc.idx, sc.n, sc.left(t), sc.paused, c - half, c + half - 25_000, sc.hold > t)); } } }
-  const lb = hpLiveHtml(s, now, airUi.audioOn, airUi.solo, '', AIR_NAMER), live = q<HTMLElement>('#ab-live');
+  const lb = hpLiveHtml(s, now, !output.muted, airUi.solo, '', AIR_NAMER), live = q<HTMLElement>('#ab-live');
   if (live) { live.className = `fl-now hp-live ${lb.cls}`; live.style.setProperty('--sys', lb.col); if (live.innerHTML !== lb.html) live.innerHTML = lb.html; }
-  const aud = q<HTMLButtonElement>('#ab-aud'); if (aud) { aud.textContent = airUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', airUi.audioOn); }
-  const vv = q('#ab-volv'); if (vv) vv.textContent = `${Math.round(airUi.gain * 100)}%`;
+  const aud = q<HTMLButtonElement>('#ab-aud'); if (aud) { aud.textContent = !output.muted ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', !output.muted); }
+  const vv = q('#ab-volv'); if (vv) vv.textContent = `${Math.round(output.vol * 100)}%`;
   const empty = uhf ? emptyState('airband', scan ? 'Nothing heard on UHF yet' : 'Nothing on the air yet', [scan ? `The span steps through 225 to 400 MHz, ${airUi.uhfWins.length} ${airUi.uhfWins.length === 1 ? 'window' : 'windows'} on this radio, and lists every channel heard` : 'Every channel this field publishes in the span is heard at once', '243.000 MHz is GUARD, the international military aviation emergency channel', 'Military aircraft use AM on 25 kHz channels, and often encrypted or digital modes that AM does not decode'])
     : emptyState('airband', scan ? 'Nothing on the air yet' : undefined);
   set('ab-rows', airRowsHtml(rows, now, airUi.mute, airUi.solo, s?.playing ?? [], airUi.openRow, empty));
@@ -6382,7 +6396,7 @@ const milUi = {
   on: { hfgcs: true, ale: true, uhf: false } as Record<MilBand, boolean>,
   /** The HFGCS frequencies picked, and an HF center set by hand (0: the one that fits the picks). */
   hf: [...HFGCS_FREQS] as number[], hfCenter: 0,
-  audioOn: true, gain: 1, mute: [] as string[],
+  mute: [] as string[],
   snapHf: null as HfgcsSnap | null, snapAle: null as AleSnap | null, snapUhf: null as AirSnap | null,
   /** Where the radio is: HF, or a UHF window (its index); until when, held by traffic until when, paused. */
   cur: '' as 'hf' | 'uhf' | '', uhfIdx: 0, until: 0, hold: 0, paused: false, stepping: false,
@@ -6395,16 +6409,16 @@ const milUi = {
     if (v) {
       if (v.on && typeof v.on === 'object') for (const b of MIL_BANDS) milUi.on[b] = !!v.on[b];
       if (Array.isArray(v.hf)) milUi.hf = HFGCS_FREQS.filter(h => v.hf.includes(h));
-      milUi.hfCenter = Number(v.hfCenter) || 0; milUi.audioOn = v.audioOn !== false; milUi.gain = Number(v.gain) || 1;
+      milUi.hfCenter = Number(v.hfCenter) || 0;
       milUi.mute = Array.isArray(v.mute) ? v.mute.filter((x: unknown) => typeof x === 'string') : [];
     }
   } catch { /* storage blocked */ }
 })();
 function milSave(): void {
-  try { localStorage.setItem(MIL_KEY, JSON.stringify({ on: milUi.on, hf: milUi.hf, hfCenter: milUi.hfCenter, audioOn: milUi.audioOn, gain: milUi.gain, mute: milUi.mute })); } catch { /* storage full or blocked */ }
+  try { localStorage.setItem(MIL_KEY, JSON.stringify({ on: milUi.on, hf: milUi.hf, hfCenter: milUi.hfCenter, mute: milUi.mute })); } catch { /* storage full or blocked */ }
 }
 const milSend = (m: Record<string, unknown>) => worker?.postMessage({ type: 'military', ...m });
-const milPushParams = () => milSend({ cmd: 'params', params: { mode: 'mix', volume: milUi.audioOn ? milUi.gain : 0 } });
+const milPushParams = () => milSend({ cmd: 'params', params: { mode: 'mix', volume: 1 } });
 const milPushPrefs = () => { for (const eng of ['hf', 'uhf']) milSend({ cmd: 'prefs', eng, prefs: { hold: '', mute: milUi.mute, prio: [] }, labels: {} }); };
 /** The rate the Military app runs at: a HackRF's widest Airband rate (20 MS/s holds every HFGCS frequency), an RTL-SDR 2.4 MS/s. */
 const milRate = () => { const r = airRates(); return r[r.length - 1] ?? 2_400_000; };
@@ -6504,7 +6518,7 @@ function milOpen(): void {
   milUi.snapHf = null; milUi.snapAle = null; milUi.snapUhf = null; milUi.paused = false;
   requestGeo();
   milApply();
-  if (milUi.audioOn) void ensureAudio();
+  void ensureAudio();
   void atlasEnsure().then(() => { if (state.app === 'military') { milUi.uhfLabels = milLabels(milFields()); if (milUi.cur === 'uhf') milSend({ cmd: 'uhfLabels', chans: [...milUi.uhfLabels].map(([hz, label]) => ({ hz, label })) }); refreshMilitary(true); } });
 }
 /** A band chip: toggles in or out; at least one stays picked. */
@@ -6529,7 +6543,7 @@ function renderMilitary(view: HTMLElement): void {
       <div id="ml-bands"></div><div id="ml-why"></div>
       <div id="ml-watch"></div>
       <div id="ml-live" class="fl-now hp-live"></div>
-      <div class="ctlrow hp-audio"><button class="chip" id="ml-aud"></button><span class="rl">VOLUME</span><input id="ml-vol" type="range" min="0" max="150" value="${Math.round(milUi.gain * 100)}" aria-label="volume"><span id="ml-volv" class="hp-volv"></span></div>
+      <div class="ctlrow hp-audio"><button class="chip" id="ml-aud"></button><span class="rl">VOLUME</span><input id="ml-vol" ${volumeAttrs()}><span id="ml-volv" class="hp-volv"></span></div>
       <div id="ml-sec-hfgcs"><div class="fl-sech">HFGCS VOICE</div><div id="ml-hfc"></div><div id="ml-hfrows"></div><div class="fl-sech">HFGCS TRANSMISSIONS</div><div id="ml-hftx"></div></div>
       <div id="ml-sec-ale"><div class="fl-sech">ALE CALLS</div><div id="ml-alehead" class="hp-cost"></div><div id="ml-ale"></div></div>
       <div id="ml-sec-uhf"><div class="fl-sech">MIL AIR UHF</div><div id="ml-uhfrows"></div><div class="fl-sech">UHF TRANSMISSIONS</div><div id="ml-uhftx"></div></div>
@@ -6549,8 +6563,8 @@ function renderMilitary(view: HTMLElement): void {
   view.onpointerdown = () => { milUi.hold2 = true; };
   const release = () => { if (!milUi.hold2) return; setTimeout(() => { milUi.hold2 = false; refreshMilitary(true); }, 0); };
   if (!milUi.wired) { milUi.wired = true; window.addEventListener('pointerup', release); window.addEventListener('pointercancel', release); }
-  $('ml-aud').onclick = () => { milUi.audioOn = !milUi.audioOn; milSave(); milPushParams(); if (milUi.audioOn) void ensureAudio(); refreshMilitary(true); };
-  $('ml-vol').oninput = (e) => { milUi.gain = Number((e.target as HTMLInputElement).value) / 100; milSave(); milPushParams(); refreshMilitary(true); };
+  $('ml-aud').onclick = toggleMute;
+  $('ml-vol').oninput = (e) => { setVolume(Number((e.target as HTMLInputElement).value) / 100); refreshMilitary(true); };
   clearInterval(milUi.timer);
   milUi.timer = window.setInterval(() => { if (state.app !== 'military') { clearInterval(milUi.timer); return; } milStep(); refreshMilitary(); }, 500);
   refreshMilitary(true);
@@ -6568,10 +6582,10 @@ function refreshMilitary(force = false): void {
   set('ml-watch', milWatchHtml({ kind: milUi.cur, lo: c - wh, hi: c + wh, next: milNextName(), left: Math.max(0, Math.ceil((milUi.until - now) / 1000)), held: milUi.hold > now, paused: milUi.paused }));
   // the live bar: what is on the air in the band the radio is on
   const live = milUi.cur === 'uhf' ? milUi.snapUhf : milUi.snapHf;
-  const lb = hpLiveHtml(live, now, milUi.audioOn, '', milUi.note && now - milUi.noteAt < 4_000 ? milUi.note : '', MIL_NAMER), lv = q<HTMLElement>('#ml-live');
+  const lb = hpLiveHtml(live, now, !output.muted, '', milUi.note && now - milUi.noteAt < 4_000 ? milUi.note : '', MIL_NAMER), lv = q<HTMLElement>('#ml-live');
   if (lv) { lv.className = `fl-now hp-live ${lb.cls}`; lv.style.setProperty('--sys', lb.col); if (lv.innerHTML !== lb.html) lv.innerHTML = lb.html; }
-  const aud = q<HTMLButtonElement>('#ml-aud'); if (aud) { aud.textContent = milUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', milUi.audioOn); }
-  const vv = q('#ml-volv'); if (vv) vv.textContent = `${Math.round(milUi.gain * 100)}%`;
+  const aud = q<HTMLButtonElement>('#ml-aud'); if (aud) { aud.textContent = !output.muted ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', !output.muted); }
+  const vv = q('#ml-volv'); if (vv) vv.textContent = `${Math.round(output.vol * 100)}%`;
   const show = (id: string, on: boolean) => { const el = q<HTMLElement>(`#${id}`); if (el) el.hidden = !on; };
   const hfOk = milUi.on.hfgcs && !why.hfgcs, aleOk = milUi.on.ale && !why.ale, uhfOk = milUi.on.uhf && !why.uhf;
   show('ml-sec-hfgcs', hfOk); show('ml-sec-ale', aleOk); show('ml-sec-uhf', uhfOk);
@@ -6601,7 +6615,7 @@ function refreshMilitary(force = false): void {
 const GMRS_KEY = 'mm.gmrs.v1', gmrsKnown = (b: GmrsBand) => `mm.${b}.known1`;
 const gmrsUi = {
   snap: null as GmrsSnap | null, band: 'gmrs' as GmrsBand, prefs: { hold: '', mute: [] as string[], prio: [] as string[] }, labels: {} as Record<string, string>,
-  mode: 'newest' as 'mix' | 'newest', audioOn: true, gain: 1, view: 'talk' as HpView | 'calls', sel: '', open: new Set<number>(),
+  mode: 'newest' as 'mix' | 'newest', view: 'talk' as HpView | 'calls', sel: '', open: new Set<number>(),
   timer: 0, drawn: 0, pending: 0, hold: false, wired: false, savedAt: 0, anim: 0,
   hit: null as HpHit | null, hitWide: null as HpHit | null, note: '', noteUntil: 0,
 };
@@ -6609,25 +6623,25 @@ function gmrsNote(text: string): void { gmrsUi.note = text; gmrsUi.noteUntil = D
 (() => {
   try {
     const v = JSON.parse(localStorage.getItem(GMRS_KEY) ?? 'null');
-    if (v) { gmrsUi.prefs = hpPrefsRestored(v.prefs); gmrsUi.labels = v.labels ?? {}; gmrsUi.band = v.band === 'murs' ? 'murs' : 'gmrs'; gmrsUi.mode = v.mode === 'mix' ? 'mix' : 'newest'; gmrsUi.audioOn = v.audioOn !== false; gmrsUi.gain = Number(v.gain) || 1; }
+    if (v) { gmrsUi.prefs = hpPrefsRestored(v.prefs); gmrsUi.labels = v.labels ?? {}; gmrsUi.band = v.band === 'murs' ? 'murs' : 'gmrs'; gmrsUi.mode = v.mode === 'mix' ? 'mix' : 'newest'; }
   } catch { /* storage blocked */ }
 })();
 function gmrsSave(): void {
-  try { localStorage.setItem(GMRS_KEY, JSON.stringify({ prefs: hpPrefsSaved(gmrsUi.prefs), labels: gmrsUi.labels, band: gmrsUi.band, mode: gmrsUi.mode, audioOn: gmrsUi.audioOn, gain: gmrsUi.gain })); } catch { /* storage full or blocked */ }
+  try { localStorage.setItem(GMRS_KEY, JSON.stringify({ prefs: hpPrefsSaved(gmrsUi.prefs), labels: gmrsUi.labels, band: gmrsUi.band, mode: gmrsUi.mode })); } catch { /* storage full or blocked */ }
 }
 /** The whole band in one span: a HackRF at 8 MS/s (GMRS) or 4 (MURS); an RTL-SDR at 2.4, the part it can. */
 const gmrsWide = () => radio?.kind !== 'rtlsdr' && radioCan(gmrsUi.band === 'murs' ? MURS_RATE : GMRS_RATE);
 const gmrsRate = () => gmrsWide() ? (gmrsUi.band === 'murs' ? MURS_RATE : GMRS_RATE) : NARROW_RATE;
 const gmrsSend = (m: Record<string, unknown>) => worker?.postMessage({ type: 'gmrs', band: gmrsUi.band, ...m });
 const gmrsPushPrefs = () => gmrsSend({ cmd: 'prefs', prefs: gmrsUi.prefs, labels: gmrsUi.labels });
-const gmrsPushParams = () => gmrsSend({ cmd: 'params', params: { mode: gmrsUi.mode, volume: gmrsUi.audioOn ? gmrsUi.gain : 0 } });
+const gmrsPushParams = () => gmrsSend({ cmd: 'params', params: { mode: gmrsUi.mode, volume: 1 } });
 function gmrsOpen(): void {
   const hz = gmrsCenter(gmrsUi.band, gmrsWide());
   configure('NONE', hz, gmrsRate(), 32, 40, true, 'gmrs', { band: gmrsUi.band });
   gmrsSend({ cmd: 'center', hz });
   gmrsPushPrefs(); gmrsPushParams();
   try { const k = JSON.parse(localStorage.getItem(gmrsKnown(gmrsUi.band)) ?? 'null'); if (k) gmrsSend({ cmd: 'restore', saved: k }); } catch { /* storage blocked */ }
-  if (gmrsUi.audioOn) void ensureAudio();
+  void ensureAudio();
 }
 function gmrsBand(b: GmrsBand): void {
   if (b === gmrsUi.band) return;
@@ -6664,7 +6678,7 @@ function renderGmrs(view: HTMLElement): void {
       ${gmrsBandsHtml(gmrsUi.band)}
       <div id="gm-head" class="hp-head"></div>
       <div id="gm-listen" class="ctlrow fl-mode hp-listen"></div>
-      <div class="ctlrow hp-audio"><button class="chip" id="gm-aud"></button><span class="rl">VOLUME</span><input id="gm-vol" type="range" min="0" max="150" value="${Math.round(gmrsUi.gain * 100)}" aria-label="volume"><span id="gm-volv" class="hp-volv"></span><button id="gm-clear" class="ib" title="forget what was heard" aria-label="clear"><svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button></div>
+      <div class="ctlrow hp-audio"><button class="chip" id="gm-aud"></button><span class="rl">VOLUME</span><input id="gm-vol" ${volumeAttrs()}><span id="gm-volv" class="hp-volv"></span><button id="gm-clear" class="ib" title="forget what was heard" aria-label="clear"><svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button></div>
       ${wide ? `<div class="hp-lower"><div class="hp-tiles cb-scroll"><div id="gm-board"></div><div id="gm-tiles"></div></div><div class="hp-bottom"><div class="ctlrow hp-tabs">${segHtml(tabs.map(([v, l]) => `<button data-hpview="${v}">${l}</button>`))}</div><div id="gm-stage" class="hp-stage"></div></div><div id="gm-card" class="hp-cardbox over" hidden></div></div>`
       : `<div id="gm-card" class="hp-cardbox" hidden></div><div class="fl-sech" data-hpsec="ch">CHANNELS</div><div id="gm-board"></div><div id="gm-tiles" class="hp-tiles"></div>
       <div class="fl-sech" data-hpsec="tl">TIMELINE · TAP A KEYUP TO HEAR IT, ANYWHERE ELSE TO REPLAY FROM THERE</div><div class="hp-tlbox"><canvas id="gm-tl" class="hp-tl"></canvas></div>
@@ -6705,8 +6719,8 @@ function renderGmrs(view: HTMLElement): void {
     const md = t.closest<HTMLElement>('[data-hpmode]'); if (md) { gmrsUi.mode = md.dataset.hpmode as 'mix' | 'newest'; gmrsSave(); gmrsPushParams(); refreshGmrs(true); return; }
     const f = t.closest<HTMLElement>('[data-hpfollow]'); if (f) { gmrsFollow(f.dataset.hpfollow ?? ''); return; }
   };
-  $('gm-aud').onclick = () => { gmrsUi.audioOn = !gmrsUi.audioOn; gmrsSave(); gmrsPushParams(); if (gmrsUi.audioOn) void ensureAudio(); refreshGmrs(true); };
-  $('gm-vol').oninput = (e) => { gmrsUi.gain = Number((e.target as HTMLInputElement).value) / 100; gmrsSave(); gmrsPushParams(); refreshGmrs(true); };
+  $('gm-aud').onclick = toggleMute;
+  $('gm-vol').oninput = (e) => { setVolume(Number((e.target as HTMLInputElement).value) / 100); refreshGmrs(true); };
   $('gm-clear').onclick = () => { gmrsSend({ cmd: 'clear' }); try { localStorage.removeItem(gmrsKnown(gmrsUi.band)); } catch { /* storage blocked */ } gmrsUi.snap = null; gmrsUi.sel = ''; refreshGmrs(true); };
   for (const id of ['gm-tl', 'gm-tlw']) {
     const c = q<HTMLCanvasElement>(`#${id}`); if (!c) continue;
@@ -6752,10 +6766,10 @@ function refreshGmrs(force = false): void {
   const set = (id: string, html: string) => { const el = q<HTMLElement>(`#${id}`); if (el && el.innerHTML !== html) { const top = el.scrollTop; el.innerHTML = html; el.scrollTop = top; } };
   set('gm-head', gmrsHeadHtml(s, band));
   set('gm-listen', gmrsListenHtml(gmrsUi.prefs.hold, gmrsUi.mode));
-  const lb = hpLiveHtml(s, now, gmrsUi.audioOn, gmrsUi.prefs.hold, now < gmrsUi.noteUntil ? gmrsUi.note : '', GMRS_NAMER), live = q<HTMLElement>('#gm-live');
+  const lb = hpLiveHtml(s, now, !output.muted, gmrsUi.prefs.hold, now < gmrsUi.noteUntil ? gmrsUi.note : '', GMRS_NAMER), live = q<HTMLElement>('#gm-live');
   if (live) { live.className = `fl-now hp-live ${lb.cls}`; live.style.setProperty('--sys', lb.col); if (live.innerHTML !== lb.html) live.innerHTML = lb.html; }
-  const aud = q<HTMLButtonElement>('#gm-aud'); if (aud) { aud.textContent = gmrsUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', gmrsUi.audioOn); }
-  const vv = q('#gm-volv'); if (vv) vv.textContent = `${Math.round(gmrsUi.gain * 100)}%`;
+  const aud = q<HTMLButtonElement>('#gm-aud'); if (aud) { aud.textContent = !output.muted ? 'AUDIO ON' : 'AUDIO OFF'; aud.classList.toggle('on', !output.muted); }
+  const vv = q('#gm-volv'); if (vv) vv.textContent = `${Math.round(output.vol * 100)}%`;
   set('gm-board', gmrsBoardHtml(s, band, now, gmrsUi.prefs.hold, gmrsUi.sel));
   set('gm-tiles', gmrsTilesHtml(s, now, gmrsUi.prefs.hold, s?.tiles.length ? '' : emptyState(band, s?.chans.some(c => c.steady) ? 'No voice heard yet' : undefined)));
   { const r = q('#capr'); const t = hpCountText(s); if (r && r.textContent !== t) r.textContent = t; }
@@ -6818,7 +6832,7 @@ const fleetUi = {
   windows: [] as { band: string; hz: number }[], idx: 0, dwellEnd: 0, found: false, timer: 0, scanTimer: 0, drawn: 0, pending: 0, full: false, hold: false, wired: false,
   prefs: loadDispatchPrefs(), airSeen: new Map<string, number>(),
   /** Until when the line for calls with no talkgroup or audio keeps its place, so a call coming and going moves nothing under it. */
-  quietHold: 0, audioOn: true, gain: 0.8,
+  quietHold: 0,
   /** A wide screen's tabs region: its height when dragged (0 = as tall as the waterfall) and whether it fills the column. */
   botH: (() => { try { return Number(localStorage.getItem('mm.fl.both')) || 0; } catch { return 0; } })(), botFull: false, following: null as { key: string; hz: number; home: number; until: number; quietAt: number } | null,
   lock: loadDispatchLock(), force: loadFleetForce() as { hz: number; proto: string } | null, vu: { key: '', db: -90 },
@@ -7172,7 +7186,7 @@ function dispatchVisitDue(s: FleetSnap, now: number): boolean {
   // only AUTO leaves its band to check positions: a band the listener tapped holds, LOCK never leaves its system, and a
   // pinned frequency or a hand pause (manual control) never leaves at all
   if (fleetUi.lock || fleetUi.force || fleetUi.paused || fleetUi.band !== 'AUTO' || now - fleetUi.lastVisit < 120_000) return false;
-  if (fleetUi.audioOn && s.calls.some(c => c.key === s.playing && c.onAir)) return false;
+  if (!output.muted && s.calls.some(c => c.key === s.playing && c.onAir)) return false;
   // a look away only when nothing clear has played for a while
   if (fleetAuto && now - fleetAuto.lastClear < 15_000) return false;
   const out = (hz: number) => hz < s.spanLo + 20_000 || hz > s.spanHi - 20_000;
@@ -7263,12 +7277,6 @@ function fleetTgTilesHtml(s: FleetSnap, now: number): string {
       + `${t.followed ? '<u>FOLLOWING</u>' : t.muted ? '<u>MUTED</u>' : ''}<button class="fl-ti" data-flsel="tg:${esc(t.key)}" title="details" aria-label="details">i</button></div>`;
   }).join('')}</div>${tiles.length ? '' : '<div class="fl-dim">talkgroups show here as the control channels grant them and their calls are heard</div>'}`;
 }
-function dispatchAudio(on: boolean, gain = fleetUi.gain): void {
-  fleetUi.audioOn = on; fleetUi.gain = gain;
-  try { localStorage.setItem('mm.fleet.audio.v2', JSON.stringify({ on, gain })); } catch { /* storage blocked */ }
-  if (on) void ensureAudio();
-  worker?.postMessage({ type: 'fleet', cmd: 'audio', on, gain });
-}
 const fleetColor = (sys: string) => { const s = fleetUi.snap?.systems.find(x => x.key === sys); return s ? FLEET_COLORS[s.color % FLEET_COLORS.length] : 'var(--muted)'; };
 const fleetMhz = (hz: number, d = 5) => hz > 0 ? (hz / 1e6).toFixed(d) : '-';
 const fleetAgo = (ms: number) => !Number.isFinite(ms) || ms < 0 ? '' : ms < 2_000 ? 'now' : ms < 60_000 ? `${Math.floor(ms / 1000)} s` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)} min` : `${Math.floor(ms / 3_600_000)} h`;
@@ -7323,8 +7331,7 @@ function fleetOpen(): void {
   // a saved lock starts on the window holding the locked system's control channel
   const lk = fleetUi.lock;
   if (lk?.hz) { const half = fleetRate() * 0.4, i = fleetUi.windows.findIndex(x => Math.abs(x.hz - lk.hz) < half); if (i > 0) { fleetUi.idx = i; tune(fleetUi.windows[i].hz); } }
-  try { const a = JSON.parse(localStorage.getItem('mm.fleet.audio.v2') ?? 'null'); if (a) { fleetUi.audioOn = !!a.on; fleetUi.gain = Number(a.gain) || 0.8; } } catch { /* storage blocked */ }
-  worker?.postMessage({ type: 'fleet', cmd: 'audio', on: fleetUi.audioOn, gain: fleetUi.gain });
+  worker?.postMessage({ type: 'fleet', cmd: 'audio', on: true, gain: 1 });
   worker?.postMessage({ type: 'fleet', cmd: 'rec', on: fleetUi.rec });
   dispatchRecLoad();
   const pos = state.home ?? lastKnownPos();
@@ -7366,7 +7373,7 @@ function fleetDwell(): void {
     if (fleetUi.force || fleetUi.paused) { if (fleetUi.visit) { fleetUi.visit = null; fleetUi.lastVisit = now; } fleetUi.found = true; fleetUi.dwellEnd = now + 6_000; fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     // a look at a band where units report positions: back home when it is over, never under a call being heard or
     // within its hang (the reply)
-    if (fleetUi.visit) { if (s && fleetUi.audioOn && s.calls.some(c => c.key === s.playing && c.onAir)) fleetUi.visit.heardAt = now; if (now >= fleetUi.visit.until && now - fleetUi.visit.heardAt >= AUTO_HANG_MS) { tune(fleetUi.visit.home); fleetUi.visit = null; fleetUi.lastVisit = now; fleetUi.dwellEnd = Math.max(fleetUi.dwellEnd, now + 6_000); refreshFleet(true); } fleetUi.scanTimer = window.setTimeout(check, 500); return; }
+    if (fleetUi.visit) { if (s && !output.muted && s.calls.some(c => c.key === s.playing && c.onAir)) fleetUi.visit.heardAt = now; if (now >= fleetUi.visit.until && now - fleetUi.visit.heardAt >= AUTO_HANG_MS) { tune(fleetUi.visit.home); fleetUi.visit = null; fleetUi.lastVisit = now; fleetUi.dwellEnd = Math.max(fleetUi.dwellEnd, now + 6_000); refreshFleet(true); } fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     if (s && dispatchVisitDue(s, now)) { fleetUi.scanTimer = window.setTimeout(check, 500); return; }
     // locked: the receiver stays with the locked system (and goes back to it if something moved it)
     if (fleetUi.lock) { fleetUi.found = true; fleetUi.dwellEnd = now + 6_000; if (s && fleetUi.lock.hz && (fleetUi.lock.hz < s.spanLo || fleetUi.lock.hz > s.spanHi)) dispatchTuneLock(); fleetUi.scanTimer = window.setTimeout(check, 500); return; }
@@ -7374,7 +7381,7 @@ function fleetDwell(): void {
     // AUTO holds the window where clear voice is heard, looks elsewhere now and then, and scans while nothing has earned it
     const a = fleetAuto;
     if (a && s) {
-      const to = a.step({ now, calls: s.calls, playing: fleetUi.audioOn ? s.playing : '', controlLive: live, systems: s.systems.length });
+      const to = a.step({ now, calls: s.calls, playing: !output.muted ? s.playing : '', controlLive: live, systems: s.systems.length });
       fleetUi.found = a.mode !== 'scan' || a.found;
       fleetUi.dwellEnd = a.mode === 'hold' ? now + 6_000 : a.until;
       if (to !== null && to !== fleetUi.idx && fleetUi.windows[to]) { fleetUi.idx = to; tune(fleetUi.windows[to].hz); refreshFleet(true); }
@@ -7577,9 +7584,9 @@ function renderFleet(view: HTMLElement): void {
   $('fl-audio').onclick = (e) => {
     const t = e.target as HTMLElement;
     if (t.closest('[data-flrec]')) { dispatchRec(!fleetUi.rec); return; }
-    const b = t.closest<HTMLElement>('[data-flaudio]'); if (b) { dispatchAudio(!fleetUi.audioOn); refreshFleet(true); }
+    const b = t.closest<HTMLElement>('[data-flaudio]'); if (b) toggleMute();
   };
-  $('fl-audio').oninput = (e) => { const r = e.target as HTMLInputElement; if (r.type === 'range') dispatchAudio(fleetUi.audioOn, Number(r.value) / 100); };
+  $('fl-audio').oninput = (e) => { const r = e.target as HTMLInputElement; if (r.type === 'range') setVolume(Number(r.value) / 100); };
   // A redraw between press and release would swap the element under the pointer and lose the click.
   const hold = () => { fleetUi.hold = true; };
   const release = () => { if (!fleetUi.hold) return; setTimeout(() => { fleetUi.hold = false; refreshFleet(true); }, 0); };
@@ -8069,7 +8076,7 @@ function dispatchOnAirCard(c: FleetCall, s: FleetSnap, now: number): string {
   const first = fleetUi.airSeen.get(c.key) ?? now; if (!fleetUi.airSeen.has(c.key)) { fleetUi.airSeen.set(c.key, now); if (fleetUi.airSeen.size > 400) fleetUi.airSeen.delete(fleetUi.airSeen.keys().next().value as string); }
   const fresh = now - first < 450, blink = Math.floor(now / 500) % 2 === 1;
   const following = fleetUi.following?.key === c.key, car = c.hz > 0 ? s.carriers.find(x => Math.abs(x.hz - c.hz) < 3_200 && x.callsign) : undefined;
-  const playing = s.playing === c.key && fleetUi.audioOn, ended = !c.onAir;
+  const playing = s.playing === c.key && !output.muted, ended = !c.onAir;
   const badge = ended ? 'ENDED' : c.emergency ? 'EMERGENCY' : c.outside ? 'OTHER SYSTEM' : c.muted ? 'MUTED' : playing ? 'PLAYING' : 'ON AIR';
   const lockB = !fleetUi.lock && c.sys ? `<button class="chip fl-lockb" data-fllock="${esc(c.sys)}|" title="lock on this system">LOCK</button>` : '';
   const vu = playing ? `<div class="fl-vu" data-vu="${esc(c.key)}" style="--vu:${dispatchVuPct(c.key).toFixed(0)}%"><small>AUDIO</small><span><i></i></span></div>` : '';
@@ -8114,7 +8121,7 @@ function dispatchFollow(s: FleetSnap, now: number): void {
     if (!followStays(f, s.calls, now) || now > f.until) { fleetUi.following = null; tune(f.home); }
     return;
   }
-  if (!s.follow || !fleetUi.audioOn) return;
+  if (!s.follow || output.muted) return;
   const span = s.spanHi - s.spanLo, home = s.centerHz;
   const cc = s.carriers.find(c => c.role === 'control' && c.hz > s.spanLo && c.hz < s.spanHi && (!fleetUi.lock || c.sys === fleetUi.lock.sys));
   const center = followCenter(s.follow.hz, cc ? cc.hz : null, span, fleetShift(state.rate));
@@ -8428,8 +8435,8 @@ function refreshFleet(force = false): void {
     + (fleetUi.lock ? `<button class="fl-lockbar" data-flunlock="1" title="tap to hear every system again"><small>LOCKED ON</small><b>${esc(fleetUi.lock.label)}</b><em>UNLOCK</em></button>` : '<button class="chip fl-lockbtn" data-flmode="lock" title="stay on one system">LOCK SYSTEM</button>');
   dispatchNowBar(np, s, now);
   audio.hidden = !s || !s.codecs.length;
-  if (!audio.hidden && !audio.querySelector('input')) audio.innerHTML = `<button class="chip" data-flaudio="1"></button><span class="rl">VOLUME</span><input type="range" min="0" max="150" value="${Math.round(fleetUi.gain * 100)}" aria-label="volume"><button class="chip fl-recb" data-flrec="1" title="keep every call heard, with its audio" aria-pressed="false"><i></i>REC</button>`;
-  const ab = audio.querySelector<HTMLButtonElement>('[data-flaudio]'); if (ab) { ab.textContent = fleetUi.audioOn ? 'AUDIO ON' : 'AUDIO OFF'; ab.classList.toggle('on', fleetUi.audioOn); }
+  if (!audio.hidden && !audio.querySelector('input')) audio.innerHTML = `<button class="chip" data-flaudio="1"></button><span class="rl">VOLUME</span><input ${volumeAttrs()}><button class="chip fl-recb" data-flrec="1" title="keep every call heard, with its audio" aria-pressed="false"><i></i>REC</button>`;
+  const ab = audio.querySelector<HTMLButtonElement>('[data-flaudio]'); if (ab) { ab.textContent = !output.muted ? 'AUDIO ON' : 'AUDIO OFF'; ab.classList.toggle('on', !output.muted); }
   const rb = audio.querySelector<HTMLButtonElement>('[data-flrec]'); if (rb) { rb.classList.toggle('on', fleetUi.rec); rb.setAttribute('aria-pressed', String(fleetUi.rec)); rb.title = fleetUi.rec ? 'REC is on, every call is kept, tap to stop' : 'keep every call heard, with its audio'; }
   const wide = FLEET_WIDE.matches, showMap = wide || view === 'map';
   if (wide) {
@@ -8493,12 +8500,12 @@ function dispatchRecentHtml(s: FleetSnap, now: number): string {
 }
 /** The now-playing bar: what is heard right now, with its level; tapping it opens the talkgroup. */
 function dispatchNowBar(el: HTMLElement, s: FleetSnap | null, now: number): void {
-  const c = s && fleetUi.audioOn ? nowPlaying(s.calls, s.playing) : null;
+  const c = s && !output.muted ? nowPlaying(s.calls, s.playing) : null;
   // always there and always the same height, playing or not, so nothing under it moves when calls start and stop
   el.hidden = false;
   el.classList.toggle('on', !!c); el.classList.toggle('emerg', !!c?.emergency);
   if (!c) {
-    const what = !fleetUi.audioOn ? 'audio is off · the calls show below' : dispatchSilentText(s) || `nothing clear on the air · ${listenText(fleetUi.prefs.hold, fleetUi.lock)}`;
+    const what = output.muted ? 'audio is off · the calls show below' : dispatchSilentText(s) || `nothing clear on the air · ${listenText(fleetUi.prefs.hold, fleetUi.lock)}`;
     const nt = now < fleetUi.note.until ? fleetUi.note : null;
     el.innerHTML = `<div class="fl-np-r1"><span class="fl-np-l">${esc(nt ? nt.label : 'LISTENING')}</span></div><div class="fl-np-r2"><span class="fl-np-t">${esc(nt ? nt.text : what)}</span></div>`;
     return;
@@ -8935,10 +8942,10 @@ function renderHd(view: HTMLElement): void {
 
 /** The output level meter: taps the audio after the mute and moves every [data-hdvu] each frame. */
 function hdVuStart(): void {
-  if (hdUi.vuRaf || !audioCtx || !muteGain) return;
+  if (hdUi.vuRaf || !audioCtx || !outputGain) return;
   if (!hdUi.vuAn) {
     const ctx = audioCtx, sp = ctx.createChannelSplitter(2);
-    muteGain.connect(sp);
+    outputGain.connect(sp);
     hdUi.vuAn = [0, 1].map(i => { const a = ctx.createAnalyser(); a.fftSize = 1024; sp.connect(a, i); return a; });
   }
   const buf = new Float32Array(1024);
@@ -12244,7 +12251,7 @@ function thisAppRows(app: AppId | null): string {
           + srow('Passband shift', `${h.shift} Hz`, `<input id="set-pbt" type="range" min="-600" max="600" step="50" value="${h.shift}">`)
         : srow('Filter width', 'Hz', `<input class="txin num" id="set-w" value="${hamWidth()}" inputmode="numeric">`))
         + (h.mode === 'CW' ? srow('CW pitch', 'Hz', segHtml([500, 600, 700, 800].map(p => `<button data-setpitch="${p}" class="${h.pitch === p ? 'on' : ''}">${p}</button>`))) : '')
-        + srow('Volume', `${Math.round(h.volume * 100)} %`, `<input id="set-vol" type="range" min="0" max="2" step="0.05" value="${h.volume}">`);
+        + srow('Volume', `${Math.round(output.vol * 100)} %`, `<input id="set-vol" type="range" min="0" max="2" step="0.01" value="${output.vol}">`);
     }
     case 'pager': return srow('Mode', 'MULTI decodes up to four channels across the span at once; SINGLE the tuned one', segHtml([['0', 'SINGLE'], ['1', 'MULTI']].map(([v, l]) => `<button data-setmulti="${v}" class="${(v === '1') === state.pagerMulti ? 'on' : ''}">${l}</button>`)))
       + srow('Fold repeats', 'The same text sent again within two minutes is one card with a count', swHtml('set-fold', hunt.fold));
@@ -12266,7 +12273,7 @@ function radioCardHtml(line: string): string {
   const gain = state.agc ? 'AGC' : rtl ? `${rtlGainDb()} dB` : `${state.lna}/${state.vga} dB`;
   const stats = [['TUNED', (tunedHz() / 1e6).toFixed(3)], ['RATE', `${(radio.targetRateHz / 1e6).toFixed(2)} Msps`], ['GAIN', gain]]
     .map(([k, v]) => `<span class="rc-stat"><small>${k}</small><b>${v}</b></span>`).join('');
-  const badges = [rtl && radio.limits.minHz < 24_000_000 ? 'HF READY' : '', state.biast ? 'BIAS-T ON' : '', !rtl && state.amp ? 'AMP +14' : '', state.muted ? 'MUTED' : '']
+  const badges = [rtl && radio.limits.minHz < 24_000_000 ? 'HF READY' : '', state.biast ? 'BIAS-T ON' : '', !rtl && state.amp ? 'AMP +14' : '', output.muted ? 'MUTED' : '']
     .filter(Boolean).map(b => `<span class="rc-badge hot">${b}</span>`).join('');
   return head + `<div class="rc-stats">${stats}</div>${badges ? `<div class="rc-badges">${badges}</div>` : ''}<small>${esc(line)}</small>`;
 }
@@ -12467,7 +12474,7 @@ function bindSettings(view: HTMLElement): void {
   num('set-hi', v => { h.hi = Math.max(h.lo + 100, Math.min(6000, v)); h.shift = 0; hamSend(); refreshSettings(); });
   num('set-w', v => { hamSetWidth(Math.max(50, Math.min(50_000, v))); refreshSettings(); });
   const pbt = q<HTMLInputElement>('#set-pbt', view); if (pbt) pbt.oninput = () => { h.shift = Number(pbt.value); hamSend(); const d = pbt.closest('.srow')?.querySelector('small'); if (d) d.textContent = `${h.shift} Hz`; };
-  const vol = q<HTMLInputElement>('#set-vol', view); if (vol) vol.oninput = () => { h.volume = Number(vol.value); hamSend(); const d = vol.closest('.srow')?.querySelector('small'); if (d) d.textContent = `${Math.round(h.volume * 100)} %`; };
+  const vol = q<HTMLInputElement>('#set-vol', view); if (vol) vol.oninput = () => { setVolume(Number(vol.value)); const d = vol.closest('.srow')?.querySelector('small'); if (d) d.textContent = `${Math.round(output.vol * 100)} %`; };
   qa<HTMLButtonElement>('[data-setpitch]', view).forEach(b => b.onclick = () => { h.pitch = Number(b.dataset.setpitch); hamSend(); refreshSettings(); });
   qa<HTMLButtonElement>('[data-setmulti]', view).forEach(b => b.onclick = () => {
     const multi = b.dataset.setmulti === '1'; if (multi === state.pagerMulti) return;
@@ -13540,9 +13547,9 @@ async function ensureAudio(): Promise<void> {
     await audioCtx.audioWorklet.addModule('./audio-worklet.js');
     // 6 outputs where the device has them; the unused four stay silent and a stereo destination downmixes them away
     const node = playerNode = new AudioWorkletNode(audioCtx, 'mayhem-player', { outputChannelCount: [audioCtx.destination.maxChannelCount >= 6 ? 6 : 2] });
-    appGain = audioCtx.createGain(); applyAppGain();
-    muteGain = audioCtx.createGain(); muteGain.gain.value = state.muted ? 0 : 1;
-    node.connect(appGain); appGain.connect(muteGain); muteGain.connect(audioCtx.destination);
+    outputGain = audioCtx.createGain();
+    outputGain.gain.value = output.muted ? 0 : output.vol;
+    node.connect(outputGain); outputGain.connect(audioCtx.destination);
     // The worklet reports its pop counters here, about once a second when they change, so the health line can say
     // whether a click was an audio underrun or an overflow drop (as against a USB sample loss from the radio).
     node.port.onmessage = (e) => { const d = e.data; if (d && d.type === 'audiodiag') { audioDiag.underruns = d.underruns; audioDiag.concealed = d.concealed ?? 0; audioDiag.overflowDrops = d.overflowDrops; } };
@@ -14508,11 +14515,11 @@ function refreshShell(): void {
   syncRadioPanel();
   $('home').classList.toggle('on', state.app === null && !setOn);
   $('settings-btn').classList.toggle('on', setOn);
-  $('mute').classList.toggle('muted', state.muted);
-  $('mute').querySelector('span')!.textContent = state.muted ? 'MUTED' : 'MUTE';
-  $('nav-mute').classList.toggle('muted', state.muted);
-  $('nav-mute-t').textContent = state.muted ? 'MUTED' : 'MUTE';
-  $('nav-mute-ico').setAttribute('d', state.muted
+  $('mute').classList.toggle('muted', output.muted);
+  $('mute').querySelector('span')!.textContent = output.muted ? 'MUTED' : 'MUTE';
+  $('nav-mute').classList.toggle('muted', output.muted);
+  $('nav-mute-t').textContent = output.muted ? 'MUTED' : 'MUTE';
+  $('nav-mute-ico').setAttribute('d', output.muted
     ? 'M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z'
     : 'M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z');
   $('mute-ico').setAttribute('d', $('nav-mute-ico').getAttribute('d')!);
@@ -14523,8 +14530,8 @@ function refreshShell(): void {
   act('log')?.classList.toggle('on', !$('log-panel').hidden);
   const mu = act('mute');
   if (mu) {
-    mu.classList.toggle('muted', state.muted);
-    mu.querySelector('.al')!.textContent = state.muted ? 'MUTED' : 'MUTE';
+    mu.classList.toggle('muted', output.muted);
+    mu.querySelector('.al')!.textContent = output.muted ? 'MUTED' : 'MUTE';
     mu.querySelector('path')?.setAttribute('d', $('nav-mute-ico').getAttribute('d')!);
   }
   // while the no-WebUSB note is up it says everything the red line would, so only one of them shows
