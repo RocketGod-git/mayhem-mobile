@@ -172,8 +172,14 @@ export function bridgeWhere(url: string): string {
  * refused connection, a wrong path, a refused origin and an untrusted certificate all look the same), so that case can
  * only point at the usual causes. Once open, the bridge says why it closed.
  */
+export const UNREACHABLE = 'Could not reach the bridge. Check the URL and that its certificate is trusted.';
+/** Chromium asks before a public page may reach a private address, and a refusal looks like any other failed connect. */
+export function localNetworkNote(state: string): string {
+  return state === 'denied' ? ' The browser is blocking this page from your local network. Allow it in the site settings.'
+    : state === 'prompt' ? ' If the browser asks to reach devices on your network, choose Allow.' : '';
+}
 export function closeMessage(code: number, reason: string, opened: boolean, gotHeader: boolean): string {
-  if (!opened) return 'Could not reach the bridge. Check the URL and that its certificate is trusted.';
+  if (!opened) return UNREACHABLE;
   if (reason) return `The bridge closed the link: ${reason}.`;
   if (!gotHeader) return 'The bridge answered, but no rtl_tcp server did. Check that rtl_tcp is running.';
   return code === 1000 ? 'The bridge closed the link.' : 'Lost the link to the bridge.';

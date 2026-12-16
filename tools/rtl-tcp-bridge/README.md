@@ -120,6 +120,8 @@ Put the token in the address you enter in the app: `wss://sdr.example.net/?token
 2. Under NETWORK, enter the bridge address, such as `wss://sdr.example.net/`.
 3. Tap CONNECT.
 
+Chrome, Edge and Opera ask once whether this site may reach devices on your local network, when the bridge has a private address such as `192.0.2.10` or `localhost`. Choose Allow. If you blocked it, turn it back on in the browser's site settings for the app's address.
+
 The app remembers the address. While connected, a radio plugged into USB is left alone. DISCONNECT, or CONNECT on a USB radio, ends the network connection.
 
 At 2.4 Msps the stream is about 40 Mbit/s, so use a wired link or strong Wi-Fi.
@@ -133,6 +135,7 @@ At 2.4 Msps the stream is about 40 Mbit/s, so use a wired link or strong Wi-Fi.
 | Message | What to check |
 | --- | --- |
 | Could not reach the bridge. Check the URL and that its certificate is trusted. | The address and port, that the bridge is running, the certificate (Step 2), and the origin (Step 3). The browser reports all of these the same way. The bridge log shows "origin refused" when the origin is wrong. |
+| Could not reach the bridge. ... The browser is blocking this page from your local network. | The browser's site settings for the app's address: allow local network access (Step 5). |
 | The bridge closed the link: token refused. | The token in the address. |
 | The bridge closed the link: another client is using the radio. | Another browser or program has the radio. |
 | The bridge closed the link: the rtl_tcp server is not reachable. | That `rtl_tcp` runs on the address given to `--upstream`. |

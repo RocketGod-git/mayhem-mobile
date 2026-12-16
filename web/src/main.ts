@@ -4,7 +4,7 @@ import { BB_FILTER_BW, HackRf, HACKRF_FILTERS, isHackRf, isMayhemSerial, MAYHEM_
 import { RTL_MAX_GAIN_DB, RTLSDR_FILTERS, RTLSDR_READY, RtlSdr, isRtlSdr } from './rtlsdr.js';
 import { PlutoSdr, PLUTO_FILTERS, isPluto } from './pluto.js';
 import { BridgeError, RtlTcpRadio } from './rtltcp-radio.js';
-import { bridgeUrlProblem, bridgeWhere } from './rtltcp.js';
+import { UNREACHABLE, bridgeUrlProblem, bridgeWhere, localNetworkNote } from './rtltcp.js';
 /** Every radio the chooser offers: HackRF (and a PortaPack in Mayhem mode), RTL-SDR, and Pluto. */
 const radioFilters = (): USBDeviceFilter[] => [...HACKRF_FILTERS, MAYHEM_SERIAL_FILTER, ...(RTLSDR_READY ? RTLSDR_FILTERS : []), ...PLUTO_FILTERS];
 /** A radio with one RF gain rather than a HackRF's LNA, VGA and amp: a dongle, or a Pluto's AD936x. */
@@ -13824,6 +13824,7 @@ async function connectNet(url: string): Promise<void> {
   } catch (e) {
     const err = e as Error;
     netNote = r?.stopped ? '' : err instanceof BridgeError ? err.message : `Could not connect: ${err.message}`;
+    if (netNote === UNREACHABLE) netNote += localNetworkNote(await localNetworkState());
     log(`network connect failed: ${err.message}`);
   } finally {
     connecting = false;
@@ -13834,6 +13835,9 @@ async function connectNet(url: string): Promise<void> {
     refreshLauncherLimits();
     syncRadioPanel(); void drawRadioList();
   }
+}
+async function localNetworkState(): Promise<string> {
+  try { return (await navigator.permissions.query({ name: 'local-network-access' as PermissionName })).state; } catch { return ''; }
 }
 /** The network radio's trouble in the hint box, where a USB connect's trouble goes. */
 function showNetHint(text: string): void {
