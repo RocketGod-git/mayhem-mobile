@@ -4894,3 +4894,84 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .dx-wfp > canvas { display: block; width: 100%; height: 100%; min-height: 200px; flex: 1; }
 .view.duplex .visual > .dx-wfp { flex: 1; min-height: 200px; }
 @media (max-width: 719.98px) { .view.duplex .visual > .dx-wfp { flex: none; height: clamp(200px, 30vh, 320px); } }
+
+/* Compare: laid out like Duplex. On a phone the spectra keep the waterfall's place and the tiles, chart and controls
+ * follow; wider, the spectra on the left and the rest in the pane beside. */
+.view.compare .visual { flex: none; }
+.view.compare .visual > .dx-wfp { flex: none; height: clamp(220px, 32vh, 340px); }
+@media (min-width: 720px) {
+  .view.compare { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(360px, 1fr); gap: 12px; flex: 1; min-height: 0; align-items: stretch; }
+  .view.compare .visual { flex: 1; min-height: 0; }
+  .view.compare .visual > .dx-wfp { flex: 1; height: auto; min-height: 220px; }
+  .view.compare .controls.cm-controls { padding: 8px 10px 16px 10px; margin: -8px -6px 0 -10px; }
+}
+/* the charts read out on a tap and let a vertical swipe scroll the page */
+#cm-cv, #cm-cv2 { touch-action: pan-y; cursor: crosshair; }
+/* the radios, each with its letter in its color, then ADD RADIO */
+.mr-radios { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; align-items: center; }
+.mr-rx { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 44px; box-sizing: border-box; padding: 0 0 0 4px; border: 1px solid var(--line); border-left: 3px solid var(--c); border-radius: var(--r); background: var(--surface); font-size: 12px; }
+.mr-rx:not(:has(.mr-rm)) { padding-right: 8px; }
+.mr-rx i, .cm-th i, .cm-table i { font-style: normal; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: var(--c); color: #05080a; font-size: 11px; flex: none; }
+.mr-rx b { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mr-rx small { color: var(--muted); font-size: 9px; letter-spacing: 1.5px; white-space: nowrap; }
+.mr-rx small + small { margin-left: 2px; }
+.mr-rx small.mr-loss { color: var(--danger); }
+.mr-rm { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; padding: 0; cursor: pointer; border-radius: var(--r); }
+.mr-rm:hover { color: var(--danger); }
+.mr-add { flex: 0 0 auto; min-height: 44px; padding: 8px 12px; }
+/* a tile per radio: its reading big, the difference from A under it */
+.cm-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 8px 0; }
+.cm-tiles:empty { display: none; }
+.cm-tile { border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: var(--r); background: var(--surface); padding: 8px 10px; min-width: 0; font-variant-numeric: tabular-nums; }
+.cm-tile.best { box-shadow: 0 0 0 1px var(--c) inset; }
+.cm-th { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); min-width: 0; }
+.cm-th span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-big { font-size: 26px; font-weight: 700; color: var(--ink); margin-top: 4px; line-height: 1.1; }
+.cm-big small { font-size: 10px; font-weight: 400; color: var(--muted); margin-left: 6px; letter-spacing: 1px; }
+.cm-d { font-size: 12px; color: var(--ink); margin-top: 2px; }
+.cm-d.up::before { content: '▲ '; color: var(--ok); }
+.cm-d.down::before { content: '▼ '; color: var(--danger); }
+.cm-small { font-size: 10px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+/* the second chart: over time (LIVE) or the difference across the band (SWEEP) */
+.cm-chart { border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin: 8px 0; background: var(--paper); }
+.cm-chart canvas { display: block; width: 100%; height: clamp(160px, 22vh, 220px); }
+.cm-cap { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; padding: 6px 8px 2px; }
+.cm-cap b { font-size: 10px; letter-spacing: 1.5px; color: var(--ink); }
+.cm-cap span { font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+/* the band in segments, each marked with the radio that does best there */
+.cm-score { margin: 8px 0; }
+.cm-score:empty { display: none; }
+.cm-segs { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 2px; margin-top: 4px; }
+.cm-seg { font: inherit; color: inherit; border: 0; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 4px 0 3px; border-radius: 4px; background: var(--surface); border-top: 4px solid var(--c); min-width: 0; font-variant-numeric: tabular-nums; }
+.cm-seg.none, .cm-seg.tie { border-top-color: var(--line); color: var(--muted); }
+.cm-seg b { font-size: 12px; color: var(--ink); }
+.cm-seg span { font-size: 9px; color: var(--ink); min-height: 1.2em; }
+.cm-seg small { font-size: 8px; color: var(--muted); }
+.cm-segwhy { margin-top: 6px; font-size: 12px; color: var(--ink); overflow-wrap: anywhere; }
+/* the signals, a row each: tap one to measure it */
+.cm-list { margin: 8px 0; }
+.cm-tablewrap { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); margin-top: 4px; }
+.cm-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.cm-table th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-size: 10px; letter-spacing: 1px; text-align: right; padding: 6px 8px; font-weight: 700; }
+.cm-table th:first-child, .cm-table td:first-child { text-align: left; }
+/* the heading's letter spacing would push each radio's letter off the middle of its disc */
+.cm-table th i { letter-spacing: 0; vertical-align: middle; }
+.cm-table td { text-align: right; padding: 6px 8px; border-top: 1px solid var(--line); color: var(--ink); white-space: nowrap; }
+.cm-table td.win { font-weight: 700; }
+.cm-table tr[data-cmhz] { cursor: pointer; }
+.cm-table tr[data-cmhz] td { height: 44px; box-sizing: border-box; }
+.cm-table tr[data-cmhz]:hover td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+/* a choice row keeps its label beside it on a phone: the buttons share what is left */
+.cm-controls .ctlrow.dx-row > .seg { flex: 1 1 0; min-width: 0; }
+.cm-controls .ctlrow.dx-row:has(> .seg) { flex-wrap: nowrap; }
+.cm-controls .ctlrow.dx-row > .seg > button { min-width: 0; padding-left: 4px; padding-right: 4px; }
+.cm-controls { container-type: inline-size; }
+@container (max-width: 460px) {
+  .cm-segs { grid-template-columns: repeat(6, minmax(0, 1fr)); row-gap: 4px; }
+  /* two radios to a row: the letter, serial and gain say which is which */
+  .cm-controls .mr-radios { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mr-rx { gap: 3px; overflow: hidden; }
+  .mr-rx b { display: none; }
+  .mr-rx small { letter-spacing: 0; flex: none; }
+  .mr-rx small.mr-state { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
