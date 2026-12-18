@@ -22,7 +22,7 @@
  */
 
 import { DeliveryMeter } from './delivery.js';
-import type { Radio, RadioCaps, RadioEvents, RadioLimits, TxJob, TxRadio } from './radio.js';
+import { Backoff, type Radio, type RadioCaps, type RadioEvents, type RadioLimits, type TxJob, type TxRadio } from './radio.js';
 
 export const PLUTO_FILTERS: USBDeviceFilter[] = [
   { vendorId: 0x0456, productId: 0xb673 },   // ADALM-Pluto, and the Z7010 boards that run its firmware
@@ -50,6 +50,9 @@ export const PLUTO_LIMITS: RadioLimits = {
   cleanRate: 6_000_000,   // measured: 6 Msps lost nothing over minutes; 8 lost about 5%, 10 about 24% (16-bit over USB 2.0)
   fullDuplex: true,
 };
+
+/** The slowest an AD936x samples without its FIR filter: below it the driver samples faster and decimates. */
+export const PLUTO_RATE_FLOOR = 2_083_334;
 
 /** The one gain an AD936x has, its own automatic gain, and the correction. */
 export const PLUTO_CAPS: RadioCaps = {
@@ -493,7 +496,9 @@ export class PlutoSdr implements Radio, TxRadio {
   private resyncs = 0;
   private resyncSaid = 0;
   /** The chip's own sample-rate floor without its FIR filter, and its ceiling. */
-  private hwMin = 2_083_334;
+  private hwMin = PLUTO_RATE_FLOOR;
+  /** Samples the board's kernel buffers and the pipe may hold while streaming: what a retune leaves behind it. */
+  queuedSamples = 0;
   private hwMax = 61_440_000;
   private gainRange: [number, number] = [0, 73];
   private applied: PlutoRx | null = null;
@@ -780,7 +785,8 @@ export class PlutoSdr implements Radio, TxRadio {
     if (st < 0) throw iioErr('OPEN', st);
     const out = this.appliedRate;
     this.conv.configure(k, Math.max(4096, Math.min(65536, Math.round(out * 2 * 0.02))));
-    const restart = () => this.delivery.restart(out, performance.now(), 8 * S / k + 8 * 131072 / 4 / k, S / k);
+    this.queuedSamples = Math.round(8 * S / k + 8 * 131072 / 4 / k);
+    const restart = () => this.delivery.restart(out, performance.now(), this.queuedSamples, S / k);
     restart();
     const reqs: { remain: number; mask: boolean }[] = [];
     let ending: 'stop' | 'rate' | null = null;
@@ -857,6 +863,7 @@ export class PlutoSdr implements Radio, TxRadio {
       if (now - lastStatus > 1000) { lastStatus = now; this.ev.onStatus(`${this.label} · ${((this.applied?.freqHz ?? this.targetFreqHz) / 1e6).toFixed(3)} MHz`); }
     }
     } catch (e) { this.ev.onLog(`Pluto: stream trace (${p.stalls} stalled reads): ${trace.join(' | ')}`); throw e; }
+    this.queuedSamples = 0;
     await p.write(`CLOSE ${this.rxId}\r\n`);
     const c = await p.count(this.maskWords).then(x => x.n, () => -5);
     if (c < 0) this.ev.onLog(`Pluto: CLOSE ${c}`);
@@ -879,15 +886,25 @@ export class PlutoSdr implements Radio, TxRadio {
     const a = this.applied, w = this.snapshot();
     return !a || a.freqHz !== w.freqHz || a.ppm !== w.ppm || a.gainDb !== w.gainDb || a.hwAgc !== w.hwAgc;
   }
+  /** The slowest the chip samples at without decimating: [PLUTO_RATE_FLOOR] until bring-up reads its own. */
+  get rateFloor(): number { return this.hwMin; }
+  /** Every setting asked for has been written, the gain included. */
+  settled(): boolean { return !this.pending() && !this.ctlBusy && this.targetRateHz === this.appliedRate; }
   /** Apply a waiting change without holding up the stream: the command pipe is separate. */
   private kickControl(): void {
-    if (this.ctlBusy || !this.pending()) return;
+    const key = JSON.stringify(this.snapshot());
+    if (this.ctlBusy || !this.pending() || !this.ctlRetry.due(key, performance.now())) return;
     this.ctlBusy = true;
-    void this.applyRx(false).catch(e => this.ev.onLog(`Pluto: control failed, ${(e as Error).message}`)).finally(() => { this.ctlBusy = false; });
+    void this.applyRx(false).then(() => this.ctlRetry.took(), e => {
+      if (this.ctlRetry.refused(key, performance.now())) this.ev.onLog(`Pluto: control failed, trying again after 1, 2, 4, 8 and 16 s: ${(e as Error).message}`);
+    }).finally(() => { this.ctlBusy = false; });
   }
+  private ctlRetry = new Backoff();
   /** Everything waiting, written from one reading of the controls; [all] writes it all regardless. */
   private async applyRx(all: boolean): Promise<void> {
     const want = this.snapshot(), had = all ? null : this.applied;
+    // nothing is known until every write has gone: one that fails part way leaves the next pass writing them all
+    this.applied = null;
     let retuned = false;
     if (!had || had.freqHz !== want.freqHz || had.ppm !== want.ppm) {
       const hz = Math.round(want.freqHz / (1 + want.ppm / 1e6));
@@ -961,7 +978,8 @@ export class PlutoSdr implements Radio, TxRadio {
     try {
       if (this.txActive) await this.write('OUTPUT', 'altvoltage1', 'frequency', String(lo));
       await this.write('OUTPUT', 'altvoltage0', 'frequency', String(lo));
-      this.applied = { ...(this.applied ?? this.snapshot()), freqHz: hz };
+      // An LO write cannot confirm a gain change that failed earlier.
+      if (this.applied) this.applied.freqHz = hz;
     } finally { this.ctlBusy = false; }
     return this.blocksOut;
   }

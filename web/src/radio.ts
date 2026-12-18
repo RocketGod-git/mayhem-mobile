@@ -70,6 +70,10 @@ export interface Radio {
   readonly caps: RadioCaps;
   /** Samples delivered against wall time, at the rate streaming now. */
   readonly delivery: DeliveryMeter;
+  /** Samples in the reads asked for and not yet delivered: how many may still be from before a change just made. */
+  readonly queuedSamples?: number;
+  /** Every setting asked for (frequency, rate, gain) has been written to the radio, and took. */
+  settled?(): boolean;
 }
 
 /**
@@ -209,4 +213,27 @@ export function whyNot(r: RadioLimits, freqHz: number, rateHz: number): string {
     return `needs ${(rateHz / 1e6).toFixed(3)} Msps, above this radio's ${(top / 1e6).toFixed(1)} Msps`;
   }
   return '';
+}
+
+/**
+ * When a write a radio refused is sent again. Anything new goes at once; the same thing refused again waits 1, 2, 4,
+ * 8 and 16 s, and after that it is not sent again until something else is asked for: the radio streams on as it is,
+ * unsettled, as it did before writes were checked.
+ */
+export class Backoff {
+  private what = '';
+  private wait = 0;
+  private at = 0;
+  /** Whether [what] may be sent at [now]. */
+  due(what: string, now: number): boolean { return what !== this.what || (this.wait <= Backoff.MAX_MS && now >= this.at); }
+  /** [what] was refused at [now]; true when it was not refused just before (log it once). */
+  refused(what: string, now: number): boolean {
+    const news = what !== this.what;
+    this.what = what;
+    this.wait = news ? 1000 : this.wait * 2;
+    this.at = now + this.wait;
+    return news;
+  }
+  took(): void { this.what = ''; this.wait = 0; }
+  static readonly MAX_MS = 30_000;
 }

@@ -5,7 +5,7 @@
  */
 
 import { DeliveryMeter } from './delivery.js';
-import type { Radio, RadioCaps, RadioEvents, RadioLimits } from './radio.js';
+import { Backoff, type Radio, type RadioCaps, type RadioEvents, type RadioLimits } from './radio.js';
 
 export const HACKRF_FILTERS: USBDeviceFilter[] = [
   { vendorId: 0x1d50, productId: 0x6089 },   // HackRF One / One r9 / HackRF Pro
@@ -110,9 +110,10 @@ export class HackRf implements Radio {
   private txCancel = false;
   txActive = false;
   private stopFlag = false;
+  private powerOffStarted = false;
   private appliedFreq = 0;
   /** Exactly what was last written to the radio (null: nothing yet, or a transmission changed it). */
-  private applied: RxSettings | null = null;
+  private applied: AppliedRx | null = null;
   private dbgBuffers = 0;
 
   constructor(private dev: USBDevice, private ev: HackRfEvents) {}
@@ -143,7 +144,7 @@ export class HackRf implements Radio {
   /** Bring the radio up and stream until stop(). Resolves when streaming ends. */
   async run(): Promise<void> {
     if (this.running) return;
-    this.running = true; this.stopFlag = false; this.dbgBuffers = 0;
+    this.running = true; this.stopFlag = false; this.powerOffStarted = false; this.dbgBuffers = 0;
     this.appliedFreq = 0; this.applied = null;
     try {
       this.ev.onLog('=== HackRF bring-up (WebUSB, libhackrf protocol) ===');
@@ -169,9 +170,9 @@ export class HackRf implements Radio {
       this.ev.onStatus(`HackRF stopped: ${(e as Error).message}`);
     } finally {
       try { await this.setTransceiverMode(MODE_OFF); } catch { /* device may be gone */ }
-      // Never leave DC on the antenna port after we let go of the radio.
-      if (this.biasT || (this.applied as RxSettings | null)?.bias) { try { await this.setAntennaPower(false); } catch { /* gone */ } }
+      await this.disableAntennaPower();
       this.applied = null;
+      this.inflightReads = 0;
       try { await this.dev.releaseInterface(0); } catch { /* ignore */ }
       try { await this.dev.close(); } catch { /* ignore */ }
       this.running = false;
@@ -180,10 +181,13 @@ export class HackRf implements Radio {
   }
 
   stop(): void { this.stopFlag = true; }
-  /** On page unload: close the device, which aborts the in-flight bulk reads and releases the interface, so a refresh
-   *  re-claims the radio without a replug. Fire-and-forget: the page is unloading, so there is no time to await. The
-   *  transceiver is left in RECEIVE, which the next bring-up forces OFF first anyway. */
-  releaseNow(): void { this.stopFlag = true; this.setTransceiverMode(MODE_OFF).catch(() => undefined); this.dev.close().catch(() => undefined); }
+  // Page unload may abort both control transfers before they finish.
+  releaseNow(): void {
+    this.stopFlag = true;
+    void this.disableAntennaPower();
+    this.setTransceiverMode(MODE_OFF).catch(() => undefined);
+    this.dev.close().catch(() => undefined);
+  }
 
   /** Queue a transmission; the RX loop picks it up between buffers. Returns false if the radio is down or busy. */
   transmit(job: { label: string; freqHz: number; rateHz: number; txVgaDb: number; amp: boolean; fill: (buf: Int8Array) => number; onDone: (err: string | null) => void }): boolean {
@@ -205,20 +209,21 @@ export class HackRf implements Radio {
     // every value from one snapshot: the page moves the controls while each transfer is awaited
     const want = this.snapshot();
     const g = gainStages(want);
-    await this.setSampleRate(want.rateHz);
-    await this.setBasebandFilter(bbFor(want));
+    const rate = await this.setSampleRate(want.rateHz) === 8;
+    const bb = await this.setBasebandFilter(bbFor(want)) >= 0;
     const hz = hackrfTuneHz(want.freqHz, want.ppm);
     await this.setFreq(hz);
     await this.setGains(g);
     await this.setTransceiverMode(MODE_RECEIVE);
     // Pro: cache-busting re-tune after RECEIVE so the FPGA quarter shift is re-programmed
     await sleep(40);
-    await this.setFreq(hz + 1_000_000);
-    await this.setFreq(hz);
-    await this.setGains(g);
-    await this.setAntennaPower(want.bias);
-    this.appliedFreq = want.freqHz;
-    this.applied = want;   // a control moved during bring-up differs from this, so the first applyPending sends it
+    const freq = await this.retune(hz);
+    const gains = await this.setGains(g);
+    const bias = await this.setAntennaPower(want.bias);
+    this.appliedFreq = freq ? want.freqHz : 0;
+    // a control moved during bring-up differs from this, and one the radio refused is recorded as unknown: the first
+    // applyPending sends both
+    this.applied = recorded(want, { rate, bb, freq, gains }, bias);
     await sleep(60);
     this.ev.onLog(`HackRF: streaming IQ @ ${(want.freqHz / 1e6).toFixed(3)} MHz, ${(want.rateHz / 1e6).toFixed(2)} Msps`);
     this.ev.onStatus(`${this.board} · ${(want.freqHz / 1e6).toFixed(3)} MHz`);
@@ -272,9 +277,15 @@ export class HackRf implements Radio {
    * queue covers; a deeper queue costs only memory and a little delay, and only where reads were already lost.
    */
   private depthBoost = 1;
+  private inflightReads = 0;
+  /** When settings the radio refused are sent again. */
+  private retry = new Backoff();
+  /** Writes sent again after a refusal are not logged one by one. */
+  private quiet = false;
+  get queuedSamples(): number { return this.inflightReads * READ_SIZE / 2; }
   private depth(rate: number, hidden = false): number { return Math.min(MAX_DEPTH, readDepth(rate, hidden) * this.depthBoost); }
   private restartDelivery(): void {
-    const rate = this.applied?.rateHz ?? this.targetRateHz;
+    const had = this.applied?.rateHz, rate = had !== undefined && Number.isFinite(had) ? had : this.targetRateHz;
     this.delivery.restart(rate, performance.now(), this.depth(rate) * READ_SIZE / 2, READ_SIZE / 2);
   }
 
@@ -282,7 +293,13 @@ export class HackRf implements Radio {
   private async stream(): Promise<void> {
     const inflight: Promise<USBInTransferResult>[] = [];
     const topUp = (): void => {
-      while (!this.stopFlag && !this.txJob && inflight.length < this.depth(this.targetRateHz, typeof document !== 'undefined' && document.hidden)) inflight.push(this.dev.transferIn(this.epIn, READ_SIZE));
+      while (!this.stopFlag && !this.txJob && inflight.length < this.depth(this.targetRateHz, typeof document !== 'undefined' && document.hidden)) {
+        const read = this.dev.transferIn(this.epIn, READ_SIZE);
+        // An unplug rejects the whole queue at once. Await the original promise below to report the first error.
+        void read.catch(() => undefined);
+        inflight.push(read);
+      }
+      this.inflightReads = inflight.length;
     };
     topUp();
     this.restartDelivery();
@@ -314,13 +331,17 @@ export class HackRf implements Radio {
         this.ev.onLog(`HackRF: samples were lost, so ${this.depth(this.targetRateHz)} reads are kept waiting from now on`);
         topUp(); this.restartDelivery();
       }
-      if (await this.applyPending()) this.restartDelivery();
+      if (!this.stopFlag && await this.applyPending()) this.restartDelivery();
       const now = performance.now();
       if (now - lastStatus > 1000) { lastStatus = now; this.ev.onStatus(`${this.board} · ${(this.appliedFreq / 1e6).toFixed(3)} MHz`); }
     }
     // drain
     await Promise.allSettled(inflight);
+    this.inflightReads = 0;
   }
+
+  /** Every control as last written: nothing waits to go out. */
+  settled(): boolean { return !!this.applied && !retunePlan(this.snapshot(), this.applied).length; }
 
   /** The live controls at one instant. */
   snapshot(): RxSettings {
@@ -333,37 +354,63 @@ export class HackRf implements Radio {
     const want = this.snapshot();
     const plan = retunePlan(want, this.applied);
     if (!plan.length) return false;
+    // the same settings refused again wait their turn and go without logging each transfer; a new change goes now
+    const key = JSON.stringify(want);
+    if (!this.retry.due(key, performance.now())) return false;
+    this.quiet = !!this.writeError && key === this.lastTried;
+    this.lastTried = key;
+    const ok = { rate: true, bb: true, freq: true, gains: true, bias: true };
+    let bias: boolean | null = want.bias;
     for (const w of plan) {
       switch (w.kind) {
-        case 'rate': await this.setSampleRate(w.hz); break;
-        case 'bb': await this.setBasebandFilter(w.hz); break;
-        case 'bias': await this.setAntennaPower(w.on); break;
+        case 'rate': ok.rate = await this.setSampleRate(w.hz) === 8; break;
+        case 'bb': ok.bb = await this.setBasebandFilter(w.hz) >= 0; break;
+        case 'bias':
+          bias = await this.setAntennaPower(w.on);
+          ok.bias = bias !== null;
+          break;
         case 'retune':
-          await this.setFreq(hackrfTuneHz(w.hz, want.ppm) + 1_000_000);
-          await this.setFreq(hackrfTuneHz(w.hz, want.ppm));
+          ok.freq = await this.retune(hackrfTuneHz(w.hz, want.ppm));
+          // a refused transfer leaves the radio off where it was sent: not announced, and sent again next pass
+          if (!ok.freq) break;
           this.appliedFreq = w.hz;
           await sleep(50);
           this.ev.onStatus(`${this.board} · ${(w.hz / 1e6).toFixed(3)} MHz`);
           break;
-        case 'gains': await this.setGains(w); break;
+        case 'gains': ok.gains = await this.setGains(w); break;
       }
     }
-    this.applied = want;
-    // a new rate, and a retune's settling pause, are not lost samples
-    return plan.some(w => w.kind === 'rate' || w.kind === 'retune');
+    // only what the radio took is recorded: the rest stays pending, so it is sent again and settled() says so
+    this.applied = recorded(want, ok, bias);
+    this.quiet = false;
+    const failed = Object.entries(ok).filter(([, v]) => !v).map(([k]) => k).join(', ');
+    if (!failed) this.retry.took();
+    else if (this.retry.refused(key, performance.now()) && failed !== this.writeError) this.ev.onLog(`HackRF: the radio refused the ${failed} write, sending it again after 1, 2, 4, 8 and 16 s`);
+    this.writeError = failed;
+    // a new rate restarts the delivery meter; a retune does not, so a gap just before it is still found (the reads
+    // kept in flight cover its pause)
+    return plan.some(w => w.kind === 'rate') && ok.rate;
+  }
+  private writeError = '';
+  private lastTried = '';
+
+  /** To [hz] through [hz] + 1 MHz (the Pro's cache-busting retune): both are always sent, and both must take. */
+  private async retune(hz: number): Promise<boolean> {
+    const first = await this.setFreq(hz + 1_000_000) === 8;
+    return await this.setFreq(hz) === 8 && first;
   }
 
   // ---- vendor protocol ----------------------------------------------------------------------------------------
   private async ctrlOut(request: number, value: number, index: number, data?: BufferSource, tag = ''): Promise<number> {
     const r = await this.dev.controlTransferOut({ requestType: 'vendor', recipient: 'device', request, value, index }, data);
     const rc = r.status === 'ok' ? (r.bytesWritten ?? 0) : -1;
-    if (tag) this.ev.onLog(`HackRF tx ${tag.padEnd(9)} OUT req=${request} wV=0x${value.toString(16).padStart(4, '0')} wI=0x${index.toString(16).padStart(4, '0')} rc=${rc}`);
+    if (tag && !this.quiet) this.ev.onLog(`HackRF tx ${tag.padEnd(9)} OUT req=${request} wV=0x${value.toString(16).padStart(4, '0')} wI=0x${index.toString(16).padStart(4, '0')} rc=${rc}`);
     return rc;
   }
   private async ctrlIn(request: number, value: number, index: number, length: number, tag = ''): Promise<DataView | null> {
     const r = await this.dev.controlTransferIn({ requestType: 'vendor', recipient: 'device', request, value, index }, length);
     const ok = r.status === 'ok' && !!r.data;
-    if (tag) this.ev.onLog(`HackRF tx ${tag.padEnd(9)} IN  req=${request} wV=0x${value.toString(16).padStart(4, '0')} wI=0x${index.toString(16).padStart(4, '0')} rc=${ok ? r.data!.byteLength : -1}`);
+    if (tag && !this.quiet) this.ev.onLog(`HackRF tx ${tag.padEnd(9)} IN  req=${request} wV=0x${value.toString(16).padStart(4, '0')} wI=0x${index.toString(16).padStart(4, '0')} rc=${ok ? r.data!.byteLength : -1}`);
     return ok ? r.data! : null;
   }
 
@@ -387,12 +434,44 @@ export class HackRf implements Radio {
     const d = new DataView(new ArrayBuffer(8)); d.setUint32(0, mhz, true); d.setUint32(4, rem, true);
     return this.ctrlOut(REQ.SET_FREQ, 0, 0, d.buffer, 'SETFREQ');
   }
-  private setAntennaPower(on: boolean) { return this.ctrlOut(REQ.ANTENNA_ENABLE, on ? 1 : 0, 0, undefined, 'ANTPOWER'); }
-  private async setGains(g: { amp: boolean; lna: number; vga: number }): Promise<void> {
-    await this.ctrlOut(REQ.AMP_ENABLE, g.amp ? 1 : 0, 0, undefined, 'AMP');
-    await this.ctrlIn(REQ.SET_LNA_GAIN, 0, g.lna, 1, 'LNA');
-    await this.ctrlIn(REQ.SET_VGA_GAIN, 0, g.vga, 1, 'VGA');
+  private async setAntennaPower(on: boolean): Promise<boolean | null> {
+    // OFF overrides an ON queued before a rate or filter transfer.
+    const enable = on && this.biasT && !this.stopFlag;
+    // The switch can move back while the USB transfer is still in flight.
+    if (this.applied) this.applied.bias = null;
+    const rc = await this.ctrlOut(REQ.ANTENNA_ENABLE, enable ? 1 : 0, 0, undefined, 'ANTPOWER');
+    return rc >= 0 ? enable : null;
   }
+  private async disableAntennaPower(): Promise<void> {
+    // releaseNow and the run loop's cleanup can overlap while the device closes.
+    if (this.powerOffStarted || this.applied?.bias === false) return;
+    this.powerOffStarted = true;
+    try {
+      if (await this.setAntennaPower(false) === false) return;
+    } catch { /* device may be gone */ }
+    this.ev.onLog('HackRF: could not confirm antenna power is off');
+  }
+  /** True when the radio took all three. A gain is taken only when its one-byte reply is nonzero (libhackrf
+   *  hackrf_set_lna_gain): zero is a refusal that still completes the transfer. */
+  private async setGains(g: { amp: boolean; lna: number; vga: number }): Promise<boolean> {
+    const took = (d: DataView | null) => !!d && d.byteLength === 1 && d.getUint8(0) !== 0;
+    const amp = await this.ctrlOut(REQ.AMP_ENABLE, g.amp ? 1 : 0, 0, undefined, 'AMP') >= 0;
+    const lna = took(await this.ctrlIn(REQ.SET_LNA_GAIN, 0, g.lna, 1, 'LNA'));
+    const vga = took(await this.ctrlIn(REQ.SET_VGA_GAIN, 0, g.vga, 1, 'VGA'));
+    return amp && lna && vga;
+  }
+}
+
+// A refused write may have taken effect, so neither switch position is confirmed.
+type AppliedRx = Omit<RxSettings, 'amp' | 'bias'> & { amp: boolean | null; bias: boolean | null };
+
+function recorded(want: RxSettings, ok: { rate: boolean; bb: boolean; freq: boolean; gains: boolean }, bias: boolean | null): AppliedRx {
+  return {
+    rateHz: ok.rate ? want.rateHz : NaN, bbHz: ok.bb ? want.bbHz : NaN,
+    freqHz: ok.freq ? want.freqHz : NaN, ppm: ok.freq ? want.ppm : NaN,
+    lna: ok.gains ? want.lna : NaN, vga: ok.gains ? want.vga : NaN, amp: ok.gains ? want.amp : null,
+    bias,
+  };
 }
 
 /** Everything the radio is told in receive, read from the live controls at one instant. The page moves those controls while
@@ -421,7 +500,7 @@ export function gainStages(s: RxSettings): { amp: boolean; lna: number; vga: num
   return { amp: s.amp, lna: Math.min(40, Math.max(0, s.lna)) & ~7, vga: Math.min(62, Math.max(0, s.vga)) & ~1 };
 }
 /** The writes that take the radio from what it was last told (have) to want, or every one of them when nothing was. */
-export function retunePlan(want: RxSettings, have: RxSettings | null): RxWrite[] {
+export function retunePlan(want: RxSettings, have: AppliedRx | null): RxWrite[] {
   const rate = !have || have.rateHz !== want.rateHz;
   const freq = !have || have.freqHz !== want.freqHz || have.ppm !== want.ppm;
   const bb = !have || have.bbHz !== want.bbHz;

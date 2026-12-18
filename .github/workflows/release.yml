@@ -127,8 +127,8 @@ jobs:
           set -e
           mkdir -p site/build
           cp web/index.html web/privacy.html web/apple-callback.html web/styles.css web/manifest.webmanifest web/sw.js web/audio-worklet.js web/mic-worklet.js web/icon.svg web/icon-maskable.svg site/
-          # The page and the DSP worker are bundled (npm run bundle): two files instead of ~600 modules a visit.
-          cp web/build/app.js web/build/dsp-worker.js site/build/
+          # The page and its workers are bundled (npm run bundle): three files instead of ~600 modules a visit.
+          cp web/build/app.js web/build/dsp-worker.js web/build/compare-worker.js site/build/
           if [ -d web/assets ]; then mkdir -p site/assets && cp -r web/assets/. site/assets/; fi
           TAG='${{ needs.android.outputs.tag }}'
           cat > site/version.json <<JSON
