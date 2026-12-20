@@ -20,6 +20,7 @@ import { REGISTRY, groupOf, type R433Data, type RDevice } from './device.js';
 import { describeBurst, shapeSummary, type BurstShape } from './analyze.js';
 import type { R433Stats } from './runner.js';
 import { ZWaveNets, ZWaveRx, zwDescribe, zwHex, type ZwHeard } from './zwave.js';
+import { SsnNets, ssnDemod, ssnParse, ssnShort, type SsnFrame } from './ssn.js';
 import { NarrowOok, NARROW_MAX, type NarrowChannel } from './narrow.js';
 import { DmrSpot, DMR_DATA_TYPE, type DmrSeen } from './dmr.js';
 import { MeterBursts } from '../meter-bursts.js';
@@ -98,6 +99,8 @@ export function protocolList(): R433Protocol[] {
 /** The most of a burst kept for the meter reader, in samples at the channel rate (about 0.2 s: a frame is a few ms,
  *  and a channel held open longer by a neighbor still has the frame near its start). */
 const METER_IQ_MAX = 50_000;
+/** Where Silver Spring meshes are heard (the 902-928 MHz band, with a channel's margin). */
+const SSN_LO_HZ = 901_500_000, SSN_HI_HZ = 928_500_000;
 /** rtl_433's wireless M-Bus modes C and T (protocol 104), the one the meter reader's frames are reported as. */
 const WMBUS_TC = REGISTRY.find(d => d.num === 104);
 
@@ -122,7 +125,7 @@ export interface HeardDevice {
    */
   shape?: BurstShape;
   /** What kind of thing it is: an rtl_433 sensor, a car key, a gate or garage remote, or a weather sensor read by Mayhem's decoders. */
-  family: 'sensor' | 'key' | 'remote' | 'weather' | 'zwave' | 'radio';
+  family: 'sensor' | 'key' | 'remote' | 'weather' | 'zwave' | 'radio' | 'ssn';
   /** Where it was heard, as an offset from the radio's center in hertz. */
   offsetHz: number;
   /** Frequency shift keyed rather than on-off keyed. */
@@ -196,6 +199,10 @@ export class R433Processor implements IqProcessor {
   centerHz = 0;
   private readonly zw = new ZWaveRx(f => this.reportZw(f));
   readonly zwNets = new ZWaveNets();
+  /** The Silver Spring mesh: every node, link and route heard. */
+  readonly ssnNets = new SsnNets();
+  /** Silver Spring frames reported in the last few seconds of radio time (payload hex), so a frame read by both paths counts once. */
+  private readonly ssnSeen = new Map<string, number>();
   private rate = 0;
   private lastStats = 0;
   /** The offset of the channel being read right now, so a reading knows where it was heard. */
@@ -314,6 +321,8 @@ export class R433Processor implements IqProcessor {
     this.dmrBursts.clear();
     this.narrowLast.clear();
     this.zwNets.clear();
+    this.ssnNets.clear();
+    this.ssnSeen.clear();
   }
 
   onIq(iq: Int8Array, rate: number): void {
@@ -377,6 +386,11 @@ export class R433Processor implements IqProcessor {
     // checksum-verified sensor claimed this burst, what the key decoders made of it is noise.
     if (!s.verified) for (const k of s.pending) { this.curHz = k.hz; this.reportKey(k.r); }
     s.pending.length = 0; s.verified = false;
+    // Silver Spring: read from the channel's samples (the pulse path reads 100 kb/s poorly at this rate)
+    const abs = this.centerHz + ch.hz;
+    if (s.iqN >= 256 && (!this.centerHz || (abs > SSN_LO_HZ && abs < SSN_HI_HZ))) {
+      for (const f of ssnDemod(s.iq, s.iqN, ch.rate)) this.reportSsn(f, ch.hz);
+    }
     // wireless M-Bus modes T and C: read by the meter reader, which can (see `meters`)
     if (s.iqN >= 256) {
       this.curHz = ch.hz;
@@ -506,7 +520,43 @@ export class R433Processor implements IqProcessor {
     this.emit({ type: 'r433', ...entry });
   }
 
+  /**
+   * A Silver Spring frame whose CRC checked: the mesh's card, with every node, link and route, is sent again. One
+   * card for all of it, since nothing on the air names the network.
+   */
+  private reportSsn(f: SsnFrame, chHz: number): void {
+    const k = Array.from(f.psdu, b => b.toString(16).padStart(2, '0')).join(''), at = this.airMs;
+    for (const [x, t] of this.ssnSeen) if (at - t > 3000) this.ssnSeen.delete(x);
+    const seen = this.ssnSeen.get(k);
+    this.ssnSeen.set(k, at);
+    if (seen !== undefined && at - seen < 3000) return;
+    const now = Date.now();
+    const net = this.ssnNets.add(f, now);
+    const key = 'SilverSpring-Mesh';
+    const prev = this.heard.get(key);
+    const data: R433Data = {
+      model: 'SilverSpring-Mesh', nodes: net.nodes, links: net.links, collectors: net.collectors, frames: net.frames,
+      channels: net.channels, kinds: net.kinds, kind: f.kind, from: f.from ? ssnShort(f.from) : '', to: f.to ? ssnShort(f.to) : '',
+      channel: f.channel, mhz: f.mhz, raw: k,
+    };
+    if (f.level !== null) data.level_dBm = f.level;
+    const entry: HeardDevice = {
+      key, model: 'SilverSpring-Mesh', num: 383, what: 'Silver Spring utility mesh',
+      count: (prev?.count ?? 0) + 1, firstSeen: prev?.firstSeen ?? now, lastSeen: now, data,
+      family: 'ssn', offsetHz: Math.round(chHz), fsk: true,
+    };
+    this.heard.set(key, entry);
+    this.emit({ type: 'r433', ...entry });
+  }
+
   private report(dev: RDevice, data: R433Data, kind: PulseKind): void {
+    // Silver Spring frames go to the mesh's one card (the same frame may also come from the samples)
+    if (data.model === 'SilverSpring-Mesh' && typeof data.data === 'string') {
+      const psdu = Uint8Array.from((data.data.match(/../g) ?? []).map(h => parseInt(h, 16)));
+      const f = ssnParse(psdu, Number(data.channel ?? -1), Number(data.seed ?? 0));
+      if (f) this.reportSsn(f, this.curHz);
+      return;
+    }
     const key = keyOf(data.model, data);
     const now = Date.now();
 

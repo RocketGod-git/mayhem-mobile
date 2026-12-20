@@ -3,9 +3,10 @@ package com.rocketgod.mayhem.core.r433.devices
 import com.rocketgod.mayhem.core.r433.*
 
 /*
- * DirecTV RC66RX remote, Vivint security sensor and the Silver Spring Networks mesh endpoint.
+ * DirecTV RC66RX remote, Vivint security sensor and the Silver Spring Networks utility mesh.
  *
- * Ported from rtl_433 (GPL-2.0-or-later): directv.c, vivint.c, silverspring.c. Twin of web/src/dsp/r433/devices/deferred.ts.
+ * Ported from rtl_433 (GPL-2.0-or-later): directv.c, vivint.c. Silver Spring is our own decoder (../Ssn.kt), worked
+ * out from recordings. Twin of web/src/dsp/r433/devices/deferred.ts.
  */
 
 private val BAND_345 = listOf(345_000_000L)
@@ -121,168 +122,19 @@ private fun vivint(d: RDevice, bits: BitBuffer, ctx: DecodeCtx): Int {
     return 1
 }
 
-/** CRC-32/MPEG-2: all ones in, no final inversion, MSB first. */
-private fun crc32Mpeg2(d: UBytes, len: Int): Int {
-    var c = -1
-    for (i in 0 until len) {
-        c = c xor (d[i] shl 24)
-        for (b in 0 until 8) c = if (c < 0) (c shl 1) xor 0x04c11db7 else c shl 1
-    }
-    return c
-}
-
-/** An additive shift register, so the same routine undoes it. */
-private fun ssnDescramble(buf: UBytes, len: Int, seed: Int) {
-    var reg = seed and 0xff
-    for (i in 0 until len) {
-        var k = 0
-        for (b in 0 until 8) {
-            k = ((k shl 1) or ((reg shr 7) and 1)) and 0xff
-            var t = reg and 0x8e
-            t = t xor (t shr 4); t = t xor (t shr 2); t = t xor (t shr 1)
-            reg = ((reg shl 1) or (t and 1)) and 0xff
-        }
-        buf[i] = buf[i] xor k
-    }
-}
-
-private class SsnExtras {
-    var seenDll2 = false; var seenDll4 = false; var seenDll9 = false; var seenMpdu = false
-    var seq: IntArray? = null; var fet: Int? = null; var rssi: Int? = null; var cli: IntArray? = null; var syncChannel: Int? = null
-}
-
-/**
- * One type/length/value record and the bytes it took: the top bit of the first byte picks one of two layouts.
- * Upstream marks several of these fields as candidates rather than settled; its names are kept so the two agree.
- */
-private fun ssnTlv(psdu: UBytes, len: Int, i: Int, parts: MutableList<String>, extras: SsnExtras?): Triple<Int, Int, Boolean> {
-    if (i + 2 > len) return Triple(0, 0, false)
-    val h0 = psdu[i]; val h1 = psdu[i + 1]
-    val isMpdu = (h0 and 0x80) != 0
-    val type = if (isMpdu) h0 shr 3 else ((h0 shl 1) or (h1 shr 7)) and 0x1ff
-    val vlen = if (isMpdu) ((h0 and 0x07) shl 8) or h1 else h1 and 0x7f
-    if (i + 2 + vlen > len) return Triple(0, 0, false)
-    parts.add("${if (isMpdu) 'M' else 'D'}$type/$vlen")
-    if (isMpdu && type == 17 && vlen > 0) {
-        val nested = ArrayList<String>()
-        ssnTlv(psdu, i + 2 + vlen, i + 2, nested, null)
-        parts[parts.size - 1] = parts.last() + "{${nested.joinToString(" ")}}"
-    }
-    if (extras != null) {
-        val v = i + 2
-        if (isMpdu) extras.seenMpdu = true
-        else when (type) {
-            2 -> {
-                extras.seenDll2 = true
-                if (vlen == 3) {
-                    val raw = (psdu[v] shl 16) or (psdu[v + 1] shl 8) or psdu[v + 2]
-                    extras.cli = intArrayOf((raw shr 21) and 0x7, (raw shr 12) and 0x1ff, (raw shr 9) and 0x7, raw and 0x1ff)
-                }
-            }
-            4 -> {
-                extras.seenDll4 = true
-                if (vlen == 2) {
-                    val raw = (psdu[v] shl 8) or psdu[v + 1]
-                    extras.seq = intArrayOf((raw shr 15) and 1, (raw shr 14) and 1, (raw shr 10) and 0xf, raw and 0x3ff)
-                }
-            }
-            9 -> { extras.seenDll9 = true; if (vlen == 1) extras.rssi = signed(psdu[v], 8) }
-            1 -> if (vlen == 2) extras.fet = (psdu[v] shl 8) or psdu[v + 1]
-            8 -> if (vlen == 5) extras.syncChannel = psdu[v + 4]
-        }
-    }
-    return Triple(2 + vlen, type, !isMpdu)
-}
-
-/**
- * The record stream. One type marks that the last four bytes checksum everything before them; another ends the
- * stream ahead of a fragment that is not reassembled, whose size is reported.
- */
-private fun ssnTlvs(psdu: UBytes, psduLen: Int, start: Int, extras: SsnExtras): String {
-    val parts = ArrayList<String>()
-    var i = start
-    var sawCrcMarker = false
-    while (i < psduLen) {
-        val (used, type, isDll) = ssnTlv(psdu, psduLen, i, parts, extras)
-        if (used == 0) break
-        i += used
-        if (isDll && type == 6) { sawCrcMarker = true; continue }
-        if (isDll && type == 5) {
-            if (i < psduLen) parts.add("+${psduLen - i}B")
-            return parts.joinToString(" ")
-        }
-    }
-    if (sawCrcMarker && i + 4 == psduLen) parts.add(if (crc32Mpeg2(psdu, i) == u32be(psdu, i).toInt()) ":ok" else ":bad")
-    else if (i < psduLen) parts.add("+${psduLen - i}B")
-    return parts.joinToString(" ")
-}
-
-private fun ssnLink(fctrl: Int, e: SsnExtras): String = when (fctrl) {
-    2 -> "broadcast"
-    3 -> "poll"
-    1 -> if (e.seenDll4 || e.seenMpdu) "data" else if (e.seenDll2) "poll_ack" else if (e.seenDll9) "data_ack" else ""
-    else -> ""
-}
-
-private val SSN_SYNC = UBytes.of(0xaa, 0xaa, 0x18, 0xbf)
-
-/**
- * The per-hop scrambler seed is not sent, so every value is tried against the CRC-32: on a constructed frame
- * exactly one works, and a single flipped bit leaves none.
- */
+/** Silver Spring Networks mesh: our own decoder (../Ssn.kt), registered here to keep its place in the list. */
 private fun silverSpring(d: RDevice, bits: BitBuffer, ctx: DecodeCtx): Int {
     if (bits.numRows != 1) return DECODE_ABORT_EARLY
-    var pos = bits.search(0, 0, SSN_SYNC, 32)
-    if (pos >= bits.bitsPerRow[0]) {
-        bits.invert()                                    // both keying polarities turn up in the wild
-        pos = bits.search(0, 0, SSN_SYNC, 32)
-        if (pos >= bits.bitsPerRow[0]) return DECODE_ABORT_EARLY
-    }
-    // The frame begins on the last bit of the matched sync and is the complement of what matched.
-    val frameStart = pos + 32 - 1
-    val availBits = bits.bitsPerRow[0] - frameStart
-    if (availBits < (3 + 4) * 8) return DECODE_ABORT_LENGTH
-    val availBytes = minOf(availBits / 8, 512)
-    bits.invert()
-    val frame = bits.bytes(0, frameStart, availBytes * 8)
-    if ((frame[1] and 0xf8) != 0) return DECODE_FAIL_SANITY
-    val channel = frame[0]
-    val psduLen = ((frame[1] and 0x07) shl 8) or frame[2]
-    if (psduLen < 1 || 3 + psduLen + 4 > availBytes) return DECODE_ABORT_LENGTH
-    val scrLen = psduLen + 4
-    val psdu = UBytes(scrLen)
-    var seedFound = -1
-    for (seed in 1 until 256) {
-        psdu.setAll(frame.sub(3, 3 + scrLen))
-        ssnDescramble(psdu, scrLen, seed)
-        if (crc32Mpeg2(psdu, psduLen) == u32be(psdu, psduLen).toInt()) { seedFound = seed; break }
-    }
-    if (seedFound < 0) return DECODE_FAIL_MIC
-    val fctrl = psdu[0]
-    var at = 1
-    var dst = ""; var src = ""
-    if ((fctrl and 0x01) != 0 && at + 8 <= psduLen) { dst = hexBytes(psdu, 8, at); at += 8 }
-    if ((fctrl and 0x02) != 0 && at + 8 <= psduLen) { src = hexBytes(psdu, 8, at); at += 8 }
-    val extras = SsnExtras()
-    val tlvs = ssnTlvs(psdu, psduLen, at, extras)
-    val link = ssnLink(fctrl, extras)
-    val out = data("model" to "SilverSpring-Mesh", "type" to "Meter", "channel" to channel, "seed" to seedFound, "len" to psduLen,
-        "data" to hexBytes(psdu, psduLen), "mic" to "CRC")
-    if (dst.isNotEmpty()) out["dst_id"] = dst
-    if (src.isNotEmpty()) out["src_id"] = src
-    if (link.isNotEmpty()) out["link"] = link
-    if (tlvs.isNotEmpty()) out["tlvs"] = tlvs
-    extras.seq?.let { out["seq_num"] = it[3]; out["frag_num"] = it[2]; out["frag_more"] = it[1]; out["retry"] = it[0] }
-    extras.fet?.let { out["fet"] = it }
-    extras.rssi?.let { out["rssi"] = it }
-    extras.cli?.let { out["cli_tx_pri"] = it[0]; out["cli_tx_time"] = it[1]; out["cli_rx_pri"] = it[2]; out["cli_rx_time"] = it[3] }
-    extras.syncChannel?.let { out["sync_channel"] = it }
-    ctx.emit(out)
-    return 1
+    val row = bits.bb[0]; val n = bits.bitsPerRow[0]
+    if (n < 64) return DECODE_ABORT_LENGTH
+    val frames = ssnFrames({ bitAt(row, it) }, n)
+    if (frames.isEmpty()) return DECODE_ABORT_EARLY
+    for (f in frames) ctx.emit(ssnData(f))
+    return frames.size
 }
 
 internal val DEFERRED: List<RDevice> = listOf(
     dev(128, "DirecTV RC66RX Remote Control", Mod.FSK_PCM, 600, 600, 50000, gapLimit = 30000, bands = BAND_433, what = "satellite television remote", decode = ::directv),
     dev(342, "Vivint Door/Window Sensor, V-DW21R-345/V-DW11-345", Mod.OOK_MANCHESTER_ZEROBIT, 150, 0, 300, bands = BAND_345, what = "security sensor", decode = ::vivint),
-    dev(383, "Silver Spring Networks mesh endpoint (-s 1600k)", Mod.FSK_PCM, 10, 10, 1000, bands = BAND_915, what = "utility mesh endpoint", decode = ::silverSpring),
+    dev(383, "Silver Spring Networks utility mesh", Mod.FSK_PCM, 10, 10, 1000, bands = BAND_915, what = "utility mesh node", decode = ::silverSpring),
 )
