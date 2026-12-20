@@ -4894,6 +4894,14 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .dx-wfp > canvas { display: block; width: 100%; height: 100%; min-height: 200px; flex: 1; }
 .view.duplex .visual > .dx-wfp { flex: 1; min-height: 200px; }
 @media (max-width: 719.98px) { .view.duplex .visual > .dx-wfp { flex: none; height: clamp(200px, 30vh, 320px); } }
+.dv-card.k-metermesh { --kind: #4fd1a5; }
+.ssn-tree { margin: 2px 0 8px; overflow-x: auto; }
+.ssn-tree p { font-size: 9px; color: var(--muted); margin: 4px 0 2px; letter-spacing: 1px; }
+.ssn-r { display: flex; gap: 8px; align-items: baseline; padding-left: calc(var(--d) * 14px); white-space: nowrap; }
+.ssn-r b { font-size: 10px; font-family: var(--mono, monospace); color: var(--ink); font-weight: 600; }
+.ssn-r.top b { color: var(--kind, #4fd1a5); }
+.ssn-r span { font-size: 9px; color: var(--muted); }
+.ssn-none { font-size: 10px; color: var(--muted); }
 
 /* Compare: laid out like Duplex. On a phone the spectra keep the waterfall's place and the tiles, chart and controls
  * follow; wider, the spectra on the left and the rest in the pane beside. */
