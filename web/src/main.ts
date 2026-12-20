@@ -35,6 +35,7 @@ import { PACKET_SATS } from './packet-sats.js';
 import { GEOSCAN_SATS } from './dsp/geoscan.js';
 import type { HeardDevice, R433Data, R433Protocol, R433Report } from './dsp/r433/index.js';
 import { zwRateMhz, type ZwLink, type ZwNode } from './dsp/r433/zwave.js';
+import { ssnTree, ssnShort, type SsnLink, type SsnNode } from './dsp/r433/ssn.js';
 import { CREDITS } from './credits.js';
 import { syncRows } from './list-rows.js';
 import { r433Measure, r433Value } from './devices-fmt.js';
@@ -3957,7 +3958,7 @@ function renderR433(view: HTMLElement): void {
       <div class="countrow"><span class="count" id="r433-count">0 DEVICES</span><span class="row"><button class="tog" id="r433-ptoggle">PROTOCOLS</button>${pauseClearHtml('devices')}</span></div>
       <div class="mt-stage dv-stage"><div id="r433-list" class="mt-cards dv-cards"></div><div id="r433-detail" class="mt-detail" hidden></div></div>
       <div id="r433-protocols" class="panel devtable" hidden></div>
-      <div class="note about">Every burst in the span is tuned to on its own, wherever it lands, and offered to every decoder at once: car keys, gate and garage remotes, tire sensors, weather stations, alarms and hundreds more. Z-Wave networks are read on 908.42 and 916 (the two Z-WAVE bands), 868.42 and 869.85 in Europe, and 919.80 and 921.42 in Australia and New Zealand, in any span that holds them: each card is one network, its controller and nodes. A key that hops between two frequencies is followed on both. 315 and 433.92 are 119 MHz apart, further than any radio here spans, so HOP takes turns. Tire sensors (Schrader, Ford, GM, Toyota and dozens more) repeat about once a minute and wake up when a car moves: 315 in the US, 433.92 in Europe. Tap a card for everything it sent.</div>
+      <div class="note about">Every burst in the span is tuned to on its own, wherever it lands, and offered to every decoder at once: car keys, gate and garage remotes, tire sensors, weather stations, alarms and hundreds more. Z-Wave networks are read on 908.42 and 916 (the two Z-WAVE bands), 868.42 and 869.85 in Europe, and 919.80 and 921.42 in Australia and New Zealand, in any span that holds them: each card is one network, its controller and nodes. Silver Spring utility meshes (902-928 MHz) share one METER MESH card: every node, who talks to whom, and each node's route to its collector. A key that hops between two frequencies is followed on both. 315 and 433.92 are 119 MHz apart, further than any radio here spans, so HOP takes turns. Tire sensors (Schrader, Ford, GM, Toyota and dozens more) repeat about once a minute and wake up when a car moves: 315 in the US, 433.92 in Europe. Tap a card for everything it sent.</div>
     </section>`;
   scope = attach(tunableScope('scope', 80, 70));
   qa<HTMLButtonElement>('[data-r433f]', view).forEach(b => b.onclick = () => { state.r433.filter = b.dataset.r433f as R433Filter; state.r433.sel = ''; drawR433(); });
@@ -3977,13 +3978,14 @@ function renderR433(view: HTMLElement): void {
 let r433Tick = 0;
 
 type R433Filter = 'all' | 'key' | 'remote' | 'sensor';
-type R433Kind = 'CAR KEY' | 'REMOTE' | 'TIRE SENSOR' | 'WEATHER' | 'SECURITY' | 'METER' | 'SENSOR' | 'Z-WAVE' | 'RADIO';
+type R433Kind = 'CAR KEY' | 'REMOTE' | 'TIRE SENSOR' | 'WEATHER' | 'SECURITY' | 'METER' | 'SENSOR' | 'Z-WAVE' | 'METER MESH' | 'RADIO';
 /** What a card calls the thing, from who decoded it and what its protocol says it is. */
 function r433Kind(d: HeardDevice): R433Kind {
   if (d.family === 'key') return 'CAR KEY';
   if (d.family === 'remote') return 'REMOTE';
   if (d.family === 'weather') return 'WEATHER';
   if (d.family === 'zwave') return 'Z-WAVE';
+  if (d.family === 'ssn') return 'METER MESH';
   if (d.family === 'radio') return 'RADIO';
   const t = `${d.model} ${d.what} ${d.data.type ?? ''}`.toLowerCase();
   if (/tpms|tire|tyre/.test(t)) return 'TIRE SENSOR';
@@ -3993,7 +3995,7 @@ function r433Kind(d: HeardDevice): R433Kind {
   if (/remote|switch|button|doorbell|bell|keyfob|key fob|gate|garage|blind|shutter|outlet|plug|dimmer/.test(t)) return 'REMOTE';
   return 'SENSOR';
 }
-const R433_GROUP: Record<R433Kind, R433Filter> = { 'CAR KEY': 'key', REMOTE: 'remote', 'TIRE SENSOR': 'sensor', WEATHER: 'sensor', SECURITY: 'sensor', METER: 'sensor', SENSOR: 'sensor', 'Z-WAVE': 'sensor', RADIO: 'all' };
+const R433_GROUP: Record<R433Kind, R433Filter> = { 'CAR KEY': 'key', REMOTE: 'remote', 'TIRE SENSOR': 'sensor', WEATHER: 'sensor', SECURITY: 'sensor', METER: 'sensor', SENSOR: 'sensor', 'Z-WAVE': 'sensor', 'METER MESH': 'sensor', RADIO: 'all' };
 const R433_FILTER_LABEL: Record<R433Filter, string> = { all: 'ALL', key: 'KEYS', remote: 'REMOTES', sensor: 'SENSORS' };
 /** How long a device counts as live: a key or remote is a press, a sensor reports every half minute or so. */
 const r433LiveMs = (k: R433Kind) => (k === 'CAR KEY' || k === 'REMOTE' ? 15_000 : 120_000);
@@ -4006,6 +4008,7 @@ const r433Mhz = (hz: number) => `${(hz / 1e6).toFixed(3)} MHz`;
 function r433Headline(d: HeardDevice, k: R433Kind): [string, string] {
   const v = d.data;
   if (k === 'Z-WAVE') { const n = (v.nodes as ZwNode[] | undefined)?.length ?? 0; return [`${n} node${n === 1 ? '' : 's'}`, `${v.from} → ${v.to} ${v.said}`]; }
+  if (k === 'METER MESH') return ssnHeadline(v);
   if (k === 'RADIO') return [`CC ${v.color_code}`, `${v.burst} from ${v.from}`];
   if (k === 'CAR KEY' || k === 'REMOTE') return [String(v.button ?? v.btn ?? v.cmd ?? v.state ?? 'PRESS'), v.counter !== undefined ? `counter ${v.counter}` : v.hop !== undefined ? `code ${String(v.hop).slice(0, 8)}` : ''];
   // a tire or weather sensor: the same helpers write its detail, so the card and the detail agree on the units
@@ -4021,7 +4024,7 @@ function r433Card(d: HeardDevice & { hz?: number }, now: number): string {
   return `<div class="mt-card dv-card k-${k.replace(/ /g, '').toLowerCase()} ${state.r433.sel === d.key ? 'sel' : ''} ${live ? '' : 'dim'}" data-dv="${esc(d.key)}" style="--flash:${flash.toFixed(2)}">`
     + `<div class="mt-h"><span class="dv-glyph">${R433_GLYPH[k]}</span><span class="mt-k"><b>${k}</b>${d.model.toUpperCase() === k ? '' : `<small>${esc(d.model)}</small>`}${id ? `<i>ID ${esc(id)}</i>` : ''}</span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : r433Ago(age)}</span></div>`
     + `<div class="mt-clk"><b>${esc(big)}</b><small>${esc(sub)}</small><em>${d.count}×</em></div>`
-    + `<div class="dv-foot"><span>${k === 'Z-WAVE' ? `${((d.data.channels as number[] | undefined) ?? []).map(c => c.toFixed(2)).join(' · ')} MHz` : k === 'RADIO' ? esc(String(d.data.channels)) : d.hz ? r433Mhz(d.hz) : ''}</span><span>${live ? r433Ago(age) : r433Clock(d.lastSeen)}</span></div></div>`;
+    + `<div class="dv-foot"><span>${k === 'Z-WAVE' ? `${((d.data.channels as number[] | undefined) ?? []).map(c => c.toFixed(2)).join(' · ')} MHz` : k === 'METER MESH' ? ssnChannelsText(d.data.channels) : k === 'RADIO' ? esc(String(d.data.channels)) : d.hz ? r433Mhz(d.hz) : ''}</span><span>${live ? r433Ago(age) : r433Clock(d.lastSeen)}</span></div></div>`;
 }
 const R433_GLYPH: Record<R433Kind, string> = {
   'CAR KEY': '<svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="4.5"/><path d="M12.5 12H21v3M18 12v2.5"/></svg>',
@@ -4030,6 +4033,7 @@ const R433_GLYPH: Record<R433Kind, string> = {
   WEATHER: '<svg viewBox="0 0 24 24"><path d="M10 4v10.5a3.5 3.5 0 1 0 4 0V4a2 2 0 0 0-4 0z"/><path d="M12 9v7"/></svg>',
   SECURITY: '<svg viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.5-3.2 8-7.5 9.5-4.3-1.5-7.5-5-7.5-9.5V6z"/></svg>',
   METER: '<svg viewBox="0 0 24 24"><path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4-5"/></svg>',
+  'METER MESH': '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.2"/><circle cx="5.5" cy="18" r="2.2"/><circle cx="18.5" cy="18" r="2.2"/><circle cx="12" cy="13" r="1.8"/><path d="M12 7.2v4M10.6 14.3l-3.6 2.4M13.4 14.3l3.6 2.4"/></svg>',
   'Z-WAVE': '<svg viewBox="0 0 24 24"><path d="M4 11l8-6.5 8 6.5M6.5 9.5V19h11V9.5"/><circle cx="12" cy="14.5" r="1.4"/><path d="M9.6 12.1a3.4 3.4 0 0 1 4.8 0"/></svg>',
   RADIO: '<svg viewBox="0 0 24 24"><rect x="7.5" y="8" width="9" height="13" rx="2"/><path d="M10 8V3M10 12h4M10 15h4"/></svg>',
   SENSOR: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"/></svg>',
@@ -4055,6 +4059,51 @@ function zwDetailFields(d: HeardDevice & { hz?: number }): [string, string, stri
   f.push(['HEARD', `${d.count} frame${d.count === 1 ? '' : 's'} · first ${r433Clock(d.firstSeen)} · last ${r433Clock(d.lastSeen)}`]);
   return f;
 }
+/** The Silver Spring mesh card's two lines: how many nodes, then the collectors and the last frame. */
+function ssnHeadline(v: R433Data): [string, string] {
+  const n = (v.nodes as SsnNode[] | undefined)?.length ?? 0, c = (v.collectors as string[] | undefined)?.length ?? 0;
+  return [`${n} node${n === 1 ? '' : 's'}`, `${c} collector${c === 1 ? '' : 's'} · ${ssnHistLine(v)}`];
+}
+/** One frame in a few words: what it was, from whom to whom. */
+function ssnHistLine(v: R433Data): string {
+  const ends = v.from && v.to ? `${v.from} → ${v.to}` : v.from ? `from ${v.from}` : v.to ? `to ${v.to}` : '';
+  return [String(v.kind ?? ''), ends, v.level_dBm !== undefined ? `${v.level_dBm} dBm` : '', v.mhz ? `${Number(v.mhz).toFixed(1)} MHz` : ''].filter(Boolean).join(' · ');
+}
+const ssnChannelsText = (c: unknown) => {
+  const ch = (c as number[] | undefined) ?? [];
+  if (!ch.length) return '';
+  const lo = 902.3 + 0.3 * ch[0], hi = 902.3 + 0.3 * ch[ch.length - 1];
+  return `${ch.length} channel${ch.length === 1 ? '' : 's'} · ${lo.toFixed(1)}${ch.length > 1 ? `-${hi.toFixed(1)}` : ''} MHz`;
+};
+/** The route tree: each collector, the nodes whose adverts name it, by hop count, each under the neighbor it goes through. */
+function ssnTreeHtml(d: HeardDevice): string {
+  const nodes = (d.data.nodes as SsnNode[] | undefined) ?? [];
+  const rows = ssnTree(nodes);
+  if (!rows.length) return '<div class="ssn-tree"><p>ROUTES</p><div class="ssn-none">no route advert heard yet (nodes send one every few minutes)</div></div>';
+  return `<div class="ssn-tree"><p>ROUTES TO THE COLLECTORS</p>${rows.map(r => `<div class="ssn-r${r.depth === 0 ? ' top' : ''}" style="--d:${r.depth}"><b>${r.depth ? '└ ' : ''}${esc(r.label)}</b><span>${esc(r.note)}</span></div>`).join('')}</div>`;
+}
+/** The rest of the mesh card's detail: every node, who talks to whom, the last frame. */
+function ssnDetailFields(d: HeardDevice & { hz?: number }): [string, string, string?][] {
+  const v = d.data, nodes = (v.nodes as SsnNode[] | undefined) ?? [], links = (v.links as SsnLink[] | undefined) ?? [];
+  const kinds = (v.kinds as Record<string, number> | undefined) ?? {};
+  const f: [string, string, string?][] = [];
+  f.push(['NETWORK', 'Silver Spring Networks utility mesh · OUI 00:13:50 · 100 kb/s 2-FSK · 300 kHz channels', 'addresses are shown without the 001350 every one of them starts with']);
+  f.push(['FRAMES', `${v.frames} · ${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join(' · ')}`, 'REQUEST, CLEAR, DATA and ACK make one exchange; ROUTES is a node’s route advert']);
+  f.push(['CHANNELS', ssnChannelsText(v.channels)]);
+  for (const n of nodes) {
+    const parts = [n.role === 'COLLECTOR' ? 'collector' : n.role === 'RELAY' ? `relays for ${n.carries}` : '', `family ${n.family}`, n.sent || n.got ? `sent ${n.sent} · received ${n.got}` : ''];
+    for (const r of n.routes) parts.push(`${r.hops} hop${r.hops === 1 ? '' : 's'} to ${ssnShort(r.collector)} via ${ssnShort(r.via)}`);
+    parts.push(n.lastSeen ? `last ${r433Clock(n.lastSeen)}` : 'only named in routes, not heard itself');
+    f.push([`${n.role} ${ssnShort(n.eui)}`, parts.filter(Boolean).join(' · ')]);
+  }
+  for (const l of links.slice(0, 40)) f.push([`${ssnShort(l.from)} → ${ssnShort(l.to)}`, `${l.frames} frame${l.frames === 1 ? '' : 's'} · last ${l.last}`, 'frames with both addresses']);
+  if (links.length > 40) f.push(['MORE LINKS', `${links.length - 40} more`]);
+  f.push(['LAST FRAME', ssnHistLine(v)]);
+  f.push(['RAW', String(v.raw), 'the last frame’s payload after descrambling, its CRC-32 checked and left off']);
+  f.push(['DECODER', 'Silver Spring mesh, our own decoder from recordings, kept only when the CRC-32 checks']);
+  f.push(['HEARD', `${d.count} frame${d.count === 1 ? '' : 's'} · first ${r433Clock(d.firstSeen)} · last ${r433Clock(d.lastSeen)}`]);
+  return f;
+}
 function r433Fields(d: HeardDevice & { hz?: number }, doubtful: boolean): [string, string, string?][] {
   const fields: [string, string, string?][] = [];
   for (const [key, v] of Object.entries(d.data)) {
@@ -4075,16 +4124,18 @@ function r433Fields(d: HeardDevice & { hz?: number }, doubtful: boolean): [strin
 }
 function r433DetailPanel(d: HeardDevice & { hz?: number }, doubtful: boolean): string {
   const k = r433Kind(d);
-  const fields = k === 'Z-WAVE' ? zwDetailFields(d) : r433Fields(d, doubtful);
+  const fields = k === 'Z-WAVE' ? zwDetailFields(d) : k === 'METER MESH' ? ssnDetailFields(d) : r433Fields(d, doubtful);
   const hist = state.r433.hist.get(d.key) ?? [];
   const rows = hist.slice().reverse().map(h => `<div><b>${r433Clock(h.t)}</b><span>${esc(r433HistLine(h.d))}${h.hz ? ` · ${r433Mhz(h.hz)}` : ''}</span></div>`).join('');
   return `<div class="mt-dh"><b>${esc(d.data.id !== undefined ? String(d.data.id) : d.model)}</b><span>${d.model.toUpperCase() === k ? k : `${k} · ${esc(d.model)}`}</span><button class="chip" data-dvdo="close">✕</button></div>`
+    + (k === 'METER MESH' ? ssnTreeHtml(d) : '')
     + `<div class="mt-fields">${fields.map(([a, b, m]) => `<div${m ? ` title="${esc(m)}"` : ''}><b>${esc(a)}</b><span>${esc(b)}</span></div>`).join('')}`
     + (rows ? `<p>EVERY TIME IT WAS HEARD</p>${rows}` : '') + '</div>';
 }
 /** One line per reading for the history in the detail panel. */
 function r433HistLine(d: HeardDevice): string {
   if (d.family === 'zwave') return `${d.data.from} → ${d.data.to} ${d.data.said} · ${Number(d.data.snr).toFixed(1)} dB · ${d.data.raw}`;
+  if (d.family === 'ssn') return ssnHistLine(d.data);
   const k = r433Kind(d), [a, b] = r433Headline(d, k);
   return [a, b].filter(Boolean).join(' · ') || r433Summary(d.data);
 }
