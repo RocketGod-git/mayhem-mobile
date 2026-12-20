@@ -19,6 +19,7 @@ import com.rocketgod.mayhem.core.r433.fmtValue
 import com.rocketgod.mayhem.core.r433.groupOf
 import com.rocketgod.mayhem.core.r433.zwDescribe
 import com.rocketgod.mayhem.core.r433.zwMatches
+import com.rocketgod.mayhem.core.r433.ssnDemod
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.sqrt
@@ -73,6 +74,8 @@ class Burst(
 const val MAX_BURST_S = 1.0
 /** Carriers shorter than this are clicks, not signals. */
 private const val MIN_BURST_MS = 0.5
+/** Silver Spring frames read from a burst's samples carry the label its decoder in the device list gives them. */
+private const val SSN_LABEL = "sensor: SilverSpring-Mesh"
 /** Full scale of the envelope (see Baseband). */
 private const val ENV_FULL = 16384.0
 /**
@@ -367,6 +370,7 @@ class AnalyzerCapture(private val worker: java.util.concurrent.Executor? = null,
         val matches = LinkedHashSet<String>()
         for (l in (e.keys + e.found.rtl).sortedBy { it.first }) matches.add(l.second)
         for (f in zwMatches(e.iq, n, e.rate)) matches.add("Z-Wave: ${f.home} ${f.src}→${f.dst} ${zwDescribe(f).text}")
+        if (ssnDemod(e.iq, n, e.rate).isNotEmpty()) matches.add(SSN_LABEL)
         val noise = noiseOf(e.env, n, e.rate)
         val on = carrierOf(e.env, n, noise)
         var a = 0; var b = n; var peak = 0
@@ -770,6 +774,7 @@ fun burstOf(iq: ByteArray, rate: Double, hz: Double, t: Double, src: String): Bu
     pd.process(env, fm, n, sink); keys.slicer.process(env, fm, n)
     pd.flush(sink); keys.slicer.flush()
     for (f in zwMatches(ciq, n, crate)) found.add("Z-Wave: ${f.home} ${f.src}→${f.dst} ${zwDescribe(f).text}")
+    if (ssnDemod(ciq, n, crate).isNotEmpty()) found.add(SSN_LABEL)
     return Burst(nextId.getAndIncrement(), t, System.currentTimeMillis(), hz, crate, n, env, fm, ciq, (b - a) / crate * 1000,
         dbfsOf(peak), 20 * log10(max(1, peak) / noise), uniqueLabels(found), src)
 }
