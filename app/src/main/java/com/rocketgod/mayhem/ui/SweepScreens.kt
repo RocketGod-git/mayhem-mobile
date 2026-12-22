@@ -6,6 +6,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -201,6 +205,24 @@ fun SearchScreen(accent: Color) {
     val now = remember(live) { rowToSpec(live) }
     val floorDb = if (now.floorDb.isNaN()) done.floorDb else now.floorDb
     val rowPx = maxOf(1, (2 * LocalDensity.current.density).toInt())
+    var full by remember { mutableStateOf(false) }
+    /** How far over the floor a bin must rise to be a hit. */
+    @Composable
+    fun aboveRow() {
+        val ts = listOf(10, 15, 20, 30)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
+            RowLabel("ABOVE")
+            SegBar(ts.map { "+$it dB" }, ts.indexOf(threshold), accent, Modifier.weight(1f)) { threshold = ts[it] }
+        }
+    }
+    /** The hits, strongest first: the same inline and full screen. */
+    @Composable
+    fun hitList(modifier: Modifier) {
+        LogList(hits, modifier, empty = "sweeping… hits appear after the first full pass", accent = accent, emptyKey = "search") { line ->
+            val mhz = line.trim().split(" ")[0].toDoubleOrNull()
+            if (mhz != null) Apps.listen((mhz * 1e6).toLong(), if (mhz in 87.0..108.0) SdrEngine.Mode.WFM else SdrEngine.Mode.NFM)
+        }
+    }
     AdaptivePane(
         // the waterfall and the list under it split the screen evenly
         share = true,
@@ -219,17 +241,19 @@ fun SearchScreen(accent: Color) {
     ) {
         Column(Modifier.fillMaxWidth().padding(top = d.dp(6f), bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             RangeChips(accent, s)
-            val ts = listOf(10, 15, 20, 30)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-                RowLabel("ABOVE")
-                SegBar(ts.map { "+$it dB" }, ts.indexOf(threshold), accent, Modifier.weight(1f)) { threshold = ts[it] }
+            aboveRow()
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
+                Text("${hits.size} HITS · TAP ONE TO LISTEN", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp,
+                    modifier = Modifier.weight(1f))
+                IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             }
-            Text("${hits.size} HITS · TAP ONE TO LISTEN", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp)
         }
-        LogList(hits, Modifier.fillMaxWidth().weight(1f), empty = "sweeping… hits appear after the first full pass", accent = accent, emptyKey = "search") { line ->
-            val mhz = line.trim().split(" ")[0].toDoubleOrNull()
-            if (mhz != null) Apps.listen((mhz * 1e6).toLong(), if (mhz in 87.0..108.0) SdrEngine.Mode.WFM else SdrEngine.Mode.NFM)
-        }
+        hitList(Modifier.fillMaxWidth().weight(1f))
+    }
+    // full screen: the hits over the whole window, the threshold over them
+    if (full) FullscreenPanel("SEARCH · ${hits.size} HITS", accent, onClose = { full = false }) {
+        Box(Modifier.padding(bottom = d.dp(6f))) { aboveRow() }
+        hitList(Modifier.fillMaxWidth().weight(1f))
     }
 }
 

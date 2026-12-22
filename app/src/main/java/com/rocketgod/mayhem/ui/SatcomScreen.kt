@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,11 +19,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rocketgod.mayhem.core.Apps
 import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.SdrEngine
@@ -49,14 +55,26 @@ fun SatcomScreen(accent: Color) {
     val msgs = snap?.messages.orEmpty()
     val locked = (snap?.lock ?: 0.0) > 0.5
     val wf = waterfallOn(MayhemApp.SATCOM, phoneDefault = true)
-    // EGC's cards take the log's place; Aero keeps the log
-    val egcBody: @Composable ColumnScope.() -> Unit = {
-        Box(Modifier.fillMaxWidth().weight(1f)) {
+    var full by remember { mutableStateOf(false) }
+    /** EGC's message cards: the same inline and full screen. */
+    @Composable
+    fun egcCards(modifier: Modifier) {
+        Box(modifier) {
             if (msgs.isEmpty()) EmptyState("satcom", Modifier.fillMaxSize(), accent)
             else LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 items(msgs, key = { it.key }) { m -> EgcCard(m, accent) }
             }
         }
+    }
+    // EGC's cards take the log's place; Aero keeps the log. The row over the cards is the log's own: the count, then full screen
+    val egcBody: @Composable ColumnScope.() -> Unit = {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("${msgs.size} MESSAGE${if (msgs.size == 1) "" else "S"}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp,
+                modifier = Modifier.weight(1f))
+            IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
+        }
+        egcCards(Modifier.fillMaxWidth().weight(1f))
         AppNote("EGC: SafetyNET and FleetNET broadcasts on the region's NCS carrier, with their priority and area. Encrypted ones are flagged, not decoded. AERO's ACARS also shows in Flight Msgs, marked SATCOM. Needs an L-band patch antenna and an LNA.")
     }
     PacketFrame(accent, Apps.satcomLog, tag = "SATCOM", title = "INMARSAT · L-BAND", roomy = true, emptyKey = "satcom", waterfall = wf,
@@ -75,6 +93,9 @@ fun SatcomScreen(accent: Color) {
             Text(statusLine(snap, egc), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(4f)))
         },
         body = if (egc) egcBody else null)
+    if (full && egc) FullscreenPanel("EGC · ${msgs.size} MESSAGE${if (msgs.size == 1) "" else "S"}", accent, onClose = { full = false }) {
+        egcCards(Modifier.fillMaxWidth().weight(1f))
+    }
 }
 
 private fun statusLine(s: SatcomProcessor.Snap?, egc: Boolean): String {

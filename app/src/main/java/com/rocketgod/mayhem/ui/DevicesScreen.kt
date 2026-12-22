@@ -98,6 +98,34 @@ fun DevicesScreen(accent: Color) {
     // the waterfall can be put away (its corner button) and the SHOW WATERFALL strip brings it back, as in the other apps
     val wf = waterfallOn(MayhemApp.DEVICES, phoneDefault = true)
     val onWaterfall = { Apps.setWaterfall(MayhemApp.DEVICES, !wf) }
+    var full by remember { mutableStateOf(false) }
+    /** The kinds to show, with how many of each, and HOP. */
+    @Composable
+    fun filterRow(modifier: Modifier) {
+        Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            val filters = Devices.Filter.entries
+            SegBar(filters.map { f -> "${f.label} ${heard.count { Devices.shows(f, it) }}" }, filters.indexOf(filter), accent,
+                Modifier.weight(1f).fillMaxHeight()) { filter = filters[it]; sel = null }
+            ToggleBox("HOP", hop, accent, Modifier.fillMaxHeight()) { Devices.setHop(!hop) }
+        }
+    }
+    /** DEVICES or PROTOCOLS, the full screen button (inline only), then PAUSE and CLEAR. */
+    @Composable
+    fun switcher(withFull: Boolean, modifier: Modifier) {
+        Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            SegBar(listOf("${heard.size} DEVICE${if (heard.size == 1) "" else "S"}", "${Devices.protocols.size} PROTOCOLS"), if (showProtocols) 1 else 0, accent,
+                Modifier.weight(1f).fillMaxHeight()) { showProtocols = it == 1 }
+            if (withFull) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
+            ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.fillMaxHeight()) { paused = if (paused == null) live else null }
+            IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Devices.proc.clear(); sel = null; if (paused != null) paused = emptyList() }
+        }
+    }
+    /** The device cards or the protocol list: the same inline and full screen. */
+    @Composable
+    fun stage(modifier: Modifier) {
+        if (showProtocols) ProtocolList(Devices.protocols, modifier)
+        else DeviceCards(heard, filter, sel, now, modifier) { sel = it }
+    }
     AdaptivePane(
         // the card keeps its height; the waterfall and the device cards split the rest evenly
         share = true, noVisual = !wf,
@@ -124,12 +152,7 @@ fun DevicesScreen(accent: Color) {
         Column(Modifier.fillMaxWidth().padding(top = d.dp(6f), bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             // 315 and 433.92 are 119 MHz apart, further than any radio here spans, so HOP takes turns
             TileRow(Devices.BANDS.map { (label, hz) -> label.split(" · ").let { Tile(it[0], it.getOrElse(1) { "MHz" }, freq == hz) } }, accent, width = 84.dp) { Devices.pickFreq(Devices.BANDS[it].second) }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                val filters = Devices.Filter.entries
-                SegBar(filters.map { f -> "${f.label} ${heard.count { Devices.shows(f, it) }}" }, filters.indexOf(filter), accent,
-                    Modifier.weight(1f).fillMaxHeight()) { filter = filters[it]; sel = null }
-                ToggleBox("HOP", hop, accent, Modifier.fillMaxHeight()) { Devices.setHop(!hop) }
-            }
+            filterRow(Modifier.fillMaxWidth())
             if (rep.span > 0) {
                 val lo = (freq - rep.span / 2) / 1e6; val hi = (freq + rep.span / 2) / 1e6
                 Text("WATCHING %.2f–%.2f MHz".format(lo, hi) + (if (rep.zwave.isNotEmpty()) " · Z-WAVE ${rep.zwave.joinToString(", ") { "%.2f".format(java.util.Locale.US, it) }}" else "") + (if (rep.channels > 0) " · TUNED TO ${rep.channels} BURST${if (rep.channels == 1) "" else "S"} NOW" else ""),
@@ -137,15 +160,15 @@ fun DevicesScreen(accent: Color) {
                 Text("${rep.followed} bursts followed · ${rep.decoded} decoded · ${rep.protocols} sensor protocols and every car key and remote run on each" +
                     (if (rep.badChecksum > 0) " · ${rep.badChecksum} near misses" else ""), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             } else Text("listening…", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                SegBar(listOf("${heard.size} DEVICE${if (heard.size == 1) "" else "S"}", "${Devices.protocols.size} PROTOCOLS"), if (showProtocols) 1 else 0, accent,
-                    Modifier.weight(1f).fillMaxHeight()) { showProtocols = it == 1 }
-                ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.fillMaxHeight()) { paused = if (paused == null) live else null }
-                IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Devices.proc.clear(); sel = null; if (paused != null) paused = emptyList() }
-            }
+            switcher(true, Modifier.fillMaxWidth())
         }
-        if (showProtocols) ProtocolList(Devices.protocols, Modifier.fillMaxWidth().weight(1f))
-        else DeviceCards(heard, filter, sel, now, Modifier.fillMaxWidth().weight(1f)) { sel = it }
+        stage(Modifier.fillMaxWidth().weight(1f))
+    }
+    // full screen: the title and its exit on top, the kinds and the switcher under them, then the cards
+    if (full) FullscreenPanel(if (showProtocols) "DEVICES · ${Devices.protocols.size} PROTOCOLS" else "DEVICES · ${heard.size} HEARD", accent, onClose = { full = false }) {
+        filterRow(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)))
+        switcher(false, Modifier.fillMaxWidth().padding(bottom = d.dp(6f)))
+        stage(Modifier.fillMaxWidth().weight(1f))
     }
 }
 

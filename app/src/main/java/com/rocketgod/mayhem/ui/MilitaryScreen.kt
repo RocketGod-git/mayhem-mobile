@@ -135,6 +135,7 @@ fun MilitaryScreen(accent: Color) {
     val gain by Military.gain.collectAsState()
     val mute by Military.mute.collectAsState()
     val atlas by Atlas.data.collectAsState()
+    var full by remember { mutableStateOf(false) }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
     LaunchedEffect(Unit) { while (true) { Military.tick(); delay(500) } }
     LaunchedEffect(atlas) { Military.atlasReady() }
@@ -148,6 +149,57 @@ fun MilitaryScreen(accent: Color) {
     val hfOk = on[MilBand.HFGCS] == true && why[MilBand.HFGCS].isNullOrEmpty()
     val aleOk = on[MilBand.ALE] == true && why[MilBand.ALE].isNullOrEmpty()
     val uhfOk = on[MilBand.UHF] == true && why[MilBand.UHF].isNullOrEmpty()
+
+    /** The list (the live bar, the channels, the transmissions and the calls), inline and again full screen. */
+    @Composable
+    fun page(modifier: Modifier) {
+        LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+            // the live bar scrolls with the lists, never pinned over them (as on the web)
+            item(key = "live") { HpLiveBar(live, now, audioOn, "", accent, acts) }
+            if (!hfOk && !aleOk && !uhfOk) item(key = "empty") { EmptyState("military", Modifier.fillMaxWidth().heightIn(min = d.dp(220f)).panel(), accent) }
+            if (hfOk) {
+                item(key = "hf:head") { HpSecHead("HFGCS VOICE") }
+                item(key = "hf:chips") {
+                    Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                            for (hz in HFGCS_FREQS) Chip(khz(hz), hz in picks, accent, dim = hz !in watch.watching && hz in picks) { Military.setHf(hz) }
+                        }
+                        Text(hfgcsNote(picks, watch.watching, onHf), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
+                    }
+                }
+                // one row per frequency watched, before the receiver runs too, so the rows agree with "Watching now" (web airRows)
+                val rows = com.rocketgod.mayhem.core.military.milHfRows(hfSnap?.chans, hfSnap?.tiles, watch.watching)
+                if (rows.isEmpty()) item(key = "hf:none") { Dim("no HFGCS frequency in this span") }
+                items(rows, key = { "hf:c:${it.key}" }) { c ->
+                    ChanLine(Military.label(c.hz), c.open, c.lastMs, c.key in mute, hfSnap?.playing?.contains(c.key) == true, now.toDouble(), accent) { Military.toggleMute(c.key) }
+                }
+                item(key = "hf:txh") { HpSecHead("HFGCS TRANSMISSIONS") }
+                txItems(this, hfSnap, "hf", "every HFGCS transmission heard is kept here with its time, frequency and length, a tap on PLAY plays it", accent)
+            }
+            if (aleOk) {
+                item(key = "ale:head") { HpSecHead("ALE CALLS") }
+                item(key = "ale:stat") { Text(if (onHf) aleHeadText(aleSnap) else "ALE is read while the span is on HF", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f)) }
+                val calls = (aleSnap?.live.orEmpty() + aleSnap?.calls.orEmpty()).take(200)
+                if (calls.isEmpty()) item(key = "ale:none") { Dim("ALE calls heard anywhere in the HF span show here, who called whom, the frequency and the time") }
+                items(calls, key = { "ale:${it.id}:${it.live}" }) { c -> AleLine(c, accent) }
+            }
+            if (uhfOk) {
+                item(key = "uhf:head") { HpSecHead("MIL AIR UHF") }
+                val here = uhfSnap?.chans?.filter { it.inSpan && (it.open || it.steady || uhfSnap.tiles.any { t -> t.key == it.key }) }.orEmpty()
+                val keys = here.map { it.key }.toSet()
+                val away = uhfSnap?.tiles?.filter { it.key !in keys && it.lastMs > 0 }?.sortedByDescending { it.lastMs }.orEmpty()
+                if (here.isEmpty() && away.isEmpty()) item(key = "uhf:none") { Dim("nothing heard on UHF yet, the span steps through 225 to 400 MHz in ${watch.uhfWindows} ${if (watch.uhfWindows == 1) "window" else "windows"} on this radio, 243.000 is GUARD") }
+                items(here, key = { "uhf:c:${it.key}" }) { c ->
+                    val t = uhfSnap?.tiles?.firstOrNull { it.key == c.key }
+                    ChanLine(Military.label(c.hz), c.open, t?.lastMs ?: 0.0, c.key in mute, uhfSnap?.playing?.contains(c.key) == true, now.toDouble(), accent) { Military.toggleMute(c.key) }
+                }
+                items(away, key = { "uhf:a:${it.key}" }) { t -> ChanLine(Military.label(t.hz), false, t.lastMs, t.key in mute, false, now.toDouble(), accent) { Military.toggleMute(t.key) } }
+                item(key = "uhf:txh") { HpSecHead("UHF TRANSMISSIONS") }
+                txItems(this, uhfSnap, "uhf", "every UHF transmission heard is kept here with its time, frequency and length", accent)
+            }
+            item(key = "about") { Text(MIL_ABOUT, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.padding(d.dp(6f))) }
+        }
+    }
 
     PacketFrame(accent, Military.log, tag = "MILITARY", title = "HFGCS · ALE · UHF AIR", roomy = true, titleRow = true, waterfall = wf,
         right = if (heard > 0) "$heard heard" else "nothing heard yet",
@@ -180,55 +232,13 @@ fun MilitaryScreen(accent: Color) {
                 Slider(value = dragging ?: (gain * 100).toFloat(), onValueChange = { dragging = it; Military.setAudio(audioOn, it / 100.0) }, onValueChangeFinished = { dragging = null },
                     valueRange = 0f..150f, colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = Palette.line), modifier = Modifier.weight(1f))
                 Text("${(dragging ?: (gain * 100).toFloat()).toInt()}%", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+                IconBox(FullscreenIcon, "Full screen") { full = true }
             }
         }, body = {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-                // the live bar scrolls with the lists, never pinned over them (as on the web)
-                item(key = "live") { HpLiveBar(live, now, audioOn, "", accent, acts) }
-                if (!hfOk && !aleOk && !uhfOk) item(key = "empty") { EmptyState("military", Modifier.fillMaxWidth().heightIn(min = d.dp(220f)).panel(), accent) }
-                if (hfOk) {
-                    item(key = "hf:head") { HpSecHead("HFGCS VOICE") }
-                    item(key = "hf:chips") {
-                        Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                                for (hz in HFGCS_FREQS) Chip(khz(hz), hz in picks, accent, dim = hz !in watch.watching && hz in picks) { Military.setHf(hz) }
-                            }
-                            Text(hfgcsNote(picks, watch.watching, onHf), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
-                        }
-                    }
-                    // one row per frequency watched, before the receiver runs too, so the rows agree with "Watching now" (web airRows)
-                    val rows = com.rocketgod.mayhem.core.military.milHfRows(hfSnap?.chans, hfSnap?.tiles, watch.watching)
-                    if (rows.isEmpty()) item(key = "hf:none") { Dim("no HFGCS frequency in this span") }
-                    items(rows, key = { "hf:c:${it.key}" }) { c ->
-                        ChanLine(Military.label(c.hz), c.open, c.lastMs, c.key in mute, hfSnap?.playing?.contains(c.key) == true, now.toDouble(), accent) { Military.toggleMute(c.key) }
-                    }
-                    item(key = "hf:txh") { HpSecHead("HFGCS TRANSMISSIONS") }
-                    txItems(this, hfSnap, "hf", "every HFGCS transmission heard is kept here with its time, frequency and length, a tap on PLAY plays it", accent)
-                }
-                if (aleOk) {
-                    item(key = "ale:head") { HpSecHead("ALE CALLS") }
-                    item(key = "ale:stat") { Text(if (onHf) aleHeadText(aleSnap) else "ALE is read while the span is on HF", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f)) }
-                    val calls = (aleSnap?.live.orEmpty() + aleSnap?.calls.orEmpty()).take(200)
-                    if (calls.isEmpty()) item(key = "ale:none") { Dim("ALE calls heard anywhere in the HF span show here, who called whom, the frequency and the time") }
-                    items(calls, key = { "ale:${it.id}:${it.live}" }) { c -> AleLine(c, accent) }
-                }
-                if (uhfOk) {
-                    item(key = "uhf:head") { HpSecHead("MIL AIR UHF") }
-                    val here = uhfSnap?.chans?.filter { it.inSpan && (it.open || it.steady || uhfSnap.tiles.any { t -> t.key == it.key }) }.orEmpty()
-                    val keys = here.map { it.key }.toSet()
-                    val away = uhfSnap?.tiles?.filter { it.key !in keys && it.lastMs > 0 }?.sortedByDescending { it.lastMs }.orEmpty()
-                    if (here.isEmpty() && away.isEmpty()) item(key = "uhf:none") { Dim("nothing heard on UHF yet, the span steps through 225 to 400 MHz in ${watch.uhfWindows} ${if (watch.uhfWindows == 1) "window" else "windows"} on this radio, 243.000 is GUARD") }
-                    items(here, key = { "uhf:c:${it.key}" }) { c ->
-                        val t = uhfSnap?.tiles?.firstOrNull { it.key == c.key }
-                        ChanLine(Military.label(c.hz), c.open, t?.lastMs ?: 0.0, c.key in mute, uhfSnap?.playing?.contains(c.key) == true, now.toDouble(), accent) { Military.toggleMute(c.key) }
-                    }
-                    items(away, key = { "uhf:a:${it.key}" }) { t -> ChanLine(Military.label(t.hz), false, t.lastMs, t.key in mute, false, now.toDouble(), accent) { Military.toggleMute(t.key) } }
-                    item(key = "uhf:txh") { HpSecHead("UHF TRANSMISSIONS") }
-                    txItems(this, uhfSnap, "uhf", "every UHF transmission heard is kept here with its time, frequency and length", accent)
-                }
-                item(key = "about") { Text(MIL_ABOUT, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.padding(d.dp(6f))) }
-            }
+            page(Modifier.fillMaxWidth().weight(1f))
         })
+    // full screen: the same list at full height
+    if (full) FullscreenPanel("MILITARY", accent, onClose = { full = false }) { page(Modifier.fillMaxWidth().weight(1f)) }
 }
 
 private fun txItems(scope: androidx.compose.foundation.lazy.LazyListScope, s: HpSnap?, eng: String, empty: String, accent: Color) {
