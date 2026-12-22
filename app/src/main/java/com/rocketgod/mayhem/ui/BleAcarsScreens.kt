@@ -120,14 +120,15 @@ private fun BleChTag(ch: Int) {
         modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(bleChColor(ch)).padding(horizontal = d.dp(4f)))
 }
 
-/** The card stage's switcher: the cards or the log, with PAUSE and CLEAR beside it. */
+/** The card stage's switcher: the cards or the log, with full screen (when [onFull] is given), PAUSE and CLEAR beside it. */
 @Composable
 private fun StageBar(labels: List<String>, view: Int, accent: Color, paused: Boolean, onView: (Int) -> Unit, onPause: () -> Unit, onClear: () -> Unit,
-                     waterfall: Boolean? = null, onWaterfall: () -> Unit = {}) {
+                     waterfall: Boolean? = null, onWaterfall: () -> Unit = {}, onFull: (() -> Unit)? = null) {
     val d = rememberDims()
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
         verticalAlignment = Alignment.CenterVertically) {
         SegBar(labels, view, accent, Modifier.weight(1f).fillMaxHeight()) { onView(it) }
+        if (onFull != null) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { onFull() }
         ToggleBox(if (paused) "RESUME" else "PAUSE", paused, accent, Modifier.fillMaxHeight()) { onPause() }
         IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { onClear() }
     }
@@ -236,6 +237,7 @@ fun BtleScreen(accent: Color) {
     var sel by rememberSaveable { mutableStateOf("") }
     var held by remember { mutableStateOf<List<BleDevice>?>(null) }
     var heldLog by remember { mutableStateOf<List<String>?>(null) }
+    var full by remember { mutableStateOf(false) }
     // HOP: the receiver steps through the three advertising channels (they are 24 to 78 MHz apart, wider than any span)
     var hop by rememberSaveable { mutableStateOf(false) }
     // show only the devices heard on this advertising channel (0: all)
@@ -270,6 +272,44 @@ fun BtleScreen(accent: Color) {
 
     // BLE advertisements are sub-millisecond hops across 2.4 GHz: a phone gives the waterfall's room to the cards
     val wf = waterfallOn(MayhemApp.BTLE, phoneDefault = false)
+    // DEVICES and the LOG: one switcher, the same inline and full screen
+    @Composable
+    fun bar(withFull: Boolean) {
+        StageBar(listOf("DEVICES ${devs.size}", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
+            onPause = { if (held == null) { held = live; heldLog = snap.lines } else { held = null; heldLog = null } },
+            onClear = { Apps.bleClear(); sel = ""; if (held != null) { held = emptyList(); heldLog = emptyList() } },
+            onFull = if (withFull) ({ full = true }) else null,
+        )
+    }
+
+    /** The device cards or the log, with the selected device's details over the cards. */
+    @Composable
+    fun stage(modifier: Modifier) {
+        if (view == 1) {
+            LogList(heldLog ?: snap.lines, modifier, total = if (heldLog == null) snap.total else null, accent = accent, emptyKey = "btle")
+        } else Box(modifier) {
+            val note = "BLE advertises on three channels, 2402, 2426 and 2480 MHz: farther apart than any radio's span, so one is heard at a time. " +
+                "HOP steps through all three; each card's colored tags show the channels its device was heard on, and SHOW narrows the list to one channel. " +
+                "One card per device, by its address: the maker from its manufacturer ID, the type from what it advertises (Find My, Tile, SmartTag, " +
+                "Find Hub, iBeacon, Eddystone, Fast Pair, AirPods, phones, watches). A tracker that stays near you for 20 minutes, or is still there after " +
+                "you move 500 m (with location allowed), is flagged. Phones and tags change their random address every 15 minutes or so, so one phone can " +
+                "show up as several cards over time."
+            if (devs.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
+                val stageH = maxHeight
+                // the empty state fills the stage, and keeps its room on a short phone (then the stage scrolls to the note)
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    EmptyState("btle", Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
+                    AppNote(note)
+                }
+            } else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                items(devs, key = { it.mac }) { dv -> BleCard(dv, accent, now, sel == dv.mac) { sel = if (sel == dv.mac) "" else dv.mac } }
+                item(key = "note", span = { GridItemSpan(maxLineSpan) }) { AppNote(note) }
+            }
+            if (picked != null) BleDetail(picked, accent, now, Modifier.align(Alignment.BottomCenter).padding(d.dp(6f))) { sel = "" }
+        }
+    }
+
     PacketFrame(accent, Apps.btleLog, tag = "BLUETOOTH", title = "BLUETOOTH DEVICES", tunable = false, emptyKey = "btle", waterfall = wf,
         onWaterfall = { Apps.setWaterfall(MayhemApp.BTLE, !wf) },
         lamp = {
@@ -294,34 +334,14 @@ fun BtleScreen(accent: Color) {
         },
         body = {
             DevBannerHost("btle", MayhemApp.BTLE) { mac -> view = 0; sel = mac }
-            StageBar(listOf("DEVICES ${devs.size}", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
-                onPause = { if (held == null) { held = live; heldLog = snap.lines } else { held = null; heldLog = null } },
-                onClear = { Apps.bleClear(); sel = ""; if (held != null) { held = emptyList(); heldLog = emptyList() } },
-            )
-            if (view == 1) {
-                LogList(heldLog ?: snap.lines, Modifier.fillMaxWidth().weight(1f), total = if (heldLog == null) snap.total else null, accent = accent, emptyKey = "btle")
-            } else Box(Modifier.fillMaxWidth().weight(1f)) {
-                val note = "BLE advertises on three channels, 2402, 2426 and 2480 MHz: farther apart than any radio's span, so one is heard at a time. " +
-                    "HOP steps through all three; each card's colored tags show the channels its device was heard on, and SHOW narrows the list to one channel. " +
-                    "One card per device, by its address: the maker from its manufacturer ID, the type from what it advertises (Find My, Tile, SmartTag, " +
-                    "Find Hub, iBeacon, Eddystone, Fast Pair, AirPods, phones, watches). A tracker that stays near you for 20 minutes, or is still there after " +
-                    "you move 500 m (with location allowed), is flagged. Phones and tags change their random address every 15 minutes or so, so one phone can " +
-                    "show up as several cards over time."
-                if (devs.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val stageH = maxHeight
-                    // the empty state fills the stage, and keeps its room on a short phone (then the stage scrolls to the note)
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                        EmptyState("btle", Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
-                        AppNote(note)
-                    }
-                } else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                    items(devs, key = { it.mac }) { dv -> BleCard(dv, accent, now, sel == dv.mac) { sel = if (sel == dv.mac) "" else dv.mac } }
-                    item(key = "note", span = { GridItemSpan(maxLineSpan) }) { AppNote(note) }
-                }
-                if (picked != null) BleDetail(picked, accent, now, Modifier.align(Alignment.BottomCenter).padding(d.dp(6f))) { sel = "" }
-            }
+            bar(true)
+            stage(Modifier.fillMaxWidth().weight(1f))
         })
+    // full screen: the same switcher and stage, every card at full height
+    if (full) FullscreenPanel(if (view == 1) "BLUETOOTH · LOG" else "BLUETOOTH · ${devs.size} DEVICES", accent, onClose = { full = false }) {
+        bar(false)
+        stage(Modifier.fillMaxWidth().weight(1f))
+    }
 }
 
 @Composable
@@ -491,6 +511,7 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
     var focusKey by remember { mutableIntStateOf(0) }
     var held by remember { mutableStateOf<List<AcRow>?>(null) }
     var heldLog by remember { mutableStateOf<List<String>?>(null) }
+    var full by remember { mutableStateOf(false) }
     // HOP: the receiver steps through the three advertising channels (they are 24 to 78 MHz apart, wider than any span)
     var hop by rememberSaveable { mutableStateOf(false) }
     // show only the devices heard on this advertising channel (0: all)
@@ -524,6 +545,68 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
     val picked = if (pickedStation == null) live.firstOrNull { it.key == sel } else null
 
     val wf = waterfallOn(app, phoneDefault = true)
+    // AIRCRAFT, MAP, STATS and the LOG: one switcher, the same inline and full screen
+    @Composable
+    fun bar(withFull: Boolean) {
+        StageBar(listOf("AIRCRAFT ${live.size}", "MAP ${where.size + placedStations.size + hfGs.size}", "STATS", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
+            onPause = { if (held == null) { held = live; heldLog = snap.lines } else { held = null; heldLog = null } },
+            onClear = { if (hf) Apps.hfdlClear() else if (vdl) Apps.vdl2Clear() else Apps.acarsClear(); sel = ""; if (held != null) { held = emptyList(); heldLog = emptyList() } },
+            onFull = if (withFull) ({ full = true }) else null,
+        )
+    }
+
+    /** The aircraft cards, the map, the stats or the log, with the selected aircraft's or station's details over them. */
+    @Composable
+    fun stage(modifier: Modifier) {
+        if (view == 3) {
+            LogList(heldLog ?: snap.lines, modifier, total = if (heldLog == null) snap.total else null, accent = accent, emptyKey = key)
+        } else Box(modifier) {
+            val note = if (hf) "HFDL, the HF data link aircraft use over oceans and remote land. Ground stations around the world each work several frequencies " +
+                "from 2.9 to 22 MHz, and the frequencies watched here are picked for where you are and the hour (higher by day, lower by night), then for " +
+                "what the stations say in their squitters is in use. Every HFDL frequency inside the span is decoded at once, at all four rates, each frame " +
+                "checked. ACARS messages become cards like the other bands, and position reports put flights on the MAP with the stations heard. Aircraft " +
+                "heard on HF can be thousands of kilometers away."
+            else if (vdl) "VDL Mode 2, the digital link that carries most airline ACARS now: every channel from 136.10 to 136.975 MHz at once, " +
+                "each frame checked. One card per aircraft by its ICAO address (exact, so ADS-B links straight to it), ACARS or not, with its " +
+                "registration and flight once it sends ACARS; ground stations below, placed at the airport their XIDs name. MAP plots the aircraft " +
+                "where their own messages put them, with lines to the stations they work."
+            else "One card per aircraft (by registration, else flight), each message read into plain words: out, off, on and in times, positions, " +
+                "weather, ATIS, free text, engine data. MAP plots them where their own messages put them. ADS-B links " +
+                "to the same aircraft when ADS-B has seen it (by its ICAO address, its registration or its flight)."
+            when (view) {
+                1 -> AcarsMap(rows, stations, where, vdl, accent, fix, sel, focusKey, now, hfGs) { id -> sel = if (sel == id.removePrefix("dest:")) "" else id.removePrefix("dest:") }
+                2 -> AcarsStatsView(vdl, rows.size, accent, now, tick, hf = hf, hfKhz = hfFit?.khz ?: emptyList(), hfFrames = hfStats.chans.sumOf { it.frames }, hfStations = hfSq.size)
+                else -> if (rows.isEmpty() && stations.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val stageH = maxHeight
+                    // the empty state fills the stage, and keeps its room on a short phone (then the stage scrolls to the note)
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        EmptyState(key, Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
+                        AppNote(note)
+                    }
+                } else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                    items(rows, key = { it.key }) { r -> AcarsCard(r, adsOf[r.key], accent, now, sel == r.key) { sel = if (sel == r.key) "" else r.key } }
+                    if (vdl) {
+                        item(key = "gs-head", span = { GridItemSpan(maxLineSpan) }) {
+                            Column { PanelCaption("GROUND STATIONS · ${stations.size}", Palette.accent2)
+                                if (stations.isEmpty()) Text("none heard yet", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f)) }
+                        }
+                        items(stations, key = { "G:${it.addr}" }) { g -> StationCard(g, now, sel == "G:${g.addr}") { sel = if (sel == "G:${g.addr}") "" else "G:${g.addr}" } }
+                    }
+                    item(key = "note", span = { GridItemSpan(maxLineSpan) }) { AppNote(note) }
+                }
+            }
+            val onMap: () -> Unit = { view = 1; focusKey++ }
+            if (picked != null) {
+                val ads = adsOf[picked.key] ?: acarsAdsbMatch(picked, aircraft)
+                AcarsDetail(picked, ads, stations, accent, now, Modifier.align(Alignment.BottomCenter).padding(d.dp(6f)),
+                    onMap = if (acWhere(picked) != null && view != 1) onMap else null,
+                    onAdsb = if (ads != null) ({ Apps.adsbPick = ads.icao; Apps.open(MayhemApp.ADSB) }) else null) { sel = "" }
+            } else if (pickedStation != null) StationDetail(pickedStation, live, now, Modifier.align(Alignment.BottomCenter).padding(d.dp(6f)),
+                onMap = if (placedStations.contains(pickedStation) && view != 1) onMap else null) { sel = "" }
+        }
+    }
+
     PacketFrame(accent, plog, tag = "FLIGHT MSGS", title = "AIRLINE MESSAGES", roomy = true, shift = shift, emptyKey = key, waterfall = wf,
         onWaterfall = { Apps.setWaterfall(app, !wf) },
         lamp = { if (live.isNotEmpty() && radioUp()) Lamp("${live.size} AIRCRAFT", Palette.ok) else ListenLamp() },
@@ -537,58 +620,16 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
                 Preset("131.450", "JP", 131_450_000L), Preset("130.025", "US 2", 130_025_000L)), shift = shift)
         },
         body = {
-            StageBar(listOf("AIRCRAFT ${live.size}", "MAP ${where.size + placedStations.size + hfGs.size}", "STATS", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
-                onPause = { if (held == null) { held = live; heldLog = snap.lines } else { held = null; heldLog = null } },
-                onClear = { if (hf) Apps.hfdlClear() else if (vdl) Apps.vdl2Clear() else Apps.acarsClear(); sel = ""; if (held != null) { held = emptyList(); heldLog = emptyList() } },
-            )
-            if (view == 3) {
-                LogList(heldLog ?: snap.lines, Modifier.fillMaxWidth().weight(1f), total = if (heldLog == null) snap.total else null, accent = accent, emptyKey = key)
-            } else Box(Modifier.fillMaxWidth().weight(1f)) {
-                val note = if (hf) "HFDL, the HF data link aircraft use over oceans and remote land. Ground stations around the world each work several frequencies " +
-                    "from 2.9 to 22 MHz, and the frequencies watched here are picked for where you are and the hour (higher by day, lower by night), then for " +
-                    "what the stations say in their squitters is in use. Every HFDL frequency inside the span is decoded at once, at all four rates, each frame " +
-                    "checked. ACARS messages become cards like the other bands, and position reports put flights on the MAP with the stations heard. Aircraft " +
-                    "heard on HF can be thousands of kilometers away."
-                else if (vdl) "VDL Mode 2, the digital link that carries most airline ACARS now: every channel from 136.10 to 136.975 MHz at once, " +
-                    "each frame checked. One card per aircraft by its ICAO address (exact, so ADS-B links straight to it), ACARS or not, with its " +
-                    "registration and flight once it sends ACARS; ground stations below, placed at the airport their XIDs name. MAP plots the aircraft " +
-                    "where their own messages put them, with lines to the stations they work."
-                else "One card per aircraft (by registration, else flight), each message read into plain words: out, off, on and in times, positions, " +
-                    "weather, ATIS, free text, engine data. MAP plots them where their own messages put them. ADS-B links " +
-                    "to the same aircraft when ADS-B has seen it (by its ICAO address, its registration or its flight)."
-                when (view) {
-                    1 -> AcarsMap(rows, stations, where, vdl, accent, fix, sel, focusKey, now, hfGs) { id -> sel = if (sel == id.removePrefix("dest:")) "" else id.removePrefix("dest:") }
-                    2 -> AcarsStatsView(vdl, rows.size, accent, now, tick, hf = hf, hfKhz = hfFit?.khz ?: emptyList(), hfFrames = hfStats.chans.sumOf { it.frames }, hfStations = hfSq.size)
-                    else -> if (rows.isEmpty() && stations.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
-                        val stageH = maxHeight
-                        // the empty state fills the stage, and keeps its room on a short phone (then the stage scrolls to the note)
-                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                            EmptyState(key, Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
-                            AppNote(note)
-                        }
-                    } else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                        items(rows, key = { it.key }) { r -> AcarsCard(r, adsOf[r.key], accent, now, sel == r.key) { sel = if (sel == r.key) "" else r.key } }
-                        if (vdl) {
-                            item(key = "gs-head", span = { GridItemSpan(maxLineSpan) }) {
-                                Column { PanelCaption("GROUND STATIONS · ${stations.size}", Palette.accent2)
-                                    if (stations.isEmpty()) Text("none heard yet", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f)) }
-                            }
-                            items(stations, key = { "G:${it.addr}" }) { g -> StationCard(g, now, sel == "G:${g.addr}") { sel = if (sel == "G:${g.addr}") "" else "G:${g.addr}" } }
-                        }
-                        item(key = "note", span = { GridItemSpan(maxLineSpan) }) { AppNote(note) }
-                    }
-                }
-                val onMap: () -> Unit = { view = 1; focusKey++ }
-                if (picked != null) {
-                    val ads = adsOf[picked.key] ?: acarsAdsbMatch(picked, aircraft)
-                    AcarsDetail(picked, ads, stations, accent, now, Modifier.align(Alignment.BottomCenter).padding(d.dp(6f)),
-                        onMap = if (acWhere(picked) != null && view != 1) onMap else null,
-                        onAdsb = if (ads != null) ({ Apps.adsbPick = ads.icao; Apps.open(MayhemApp.ADSB) }) else null) { sel = "" }
-                } else if (pickedStation != null) StationDetail(pickedStation, live, now, Modifier.align(Alignment.BottomCenter).padding(d.dp(6f)),
-                    onMap = if (placedStations.contains(pickedStation) && view != 1) onMap else null) { sel = "" }
-            }
+            bar(true)
+            stage(Modifier.fillMaxWidth().weight(1f))
         })
+    // full screen: the same switcher and stage, the cards, map, stats or log at full height
+    val band = if (hf) "HFDL" else if (vdl) "VDL2" else "ACARS"
+    if (full) FullscreenPanel(listOf("$band · ${live.size} AIRCRAFT", "$band · MAP", "$band · STATS", "$band · LOG").getOrElse(view) { band },
+        accent, onClose = { full = false }) {
+        bar(false)
+        stage(Modifier.fillMaxWidth().weight(1f))
+    }
 }
 
 /** A small outlined word: a message kind, a phase, an airport. */

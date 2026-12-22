@@ -141,6 +141,7 @@ fun CbScreen(accent: Color) {
     var view by rememberSaveable { mutableIntStateOf(HP_V_TALK) }
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var full by remember { mutableStateOf(false) }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
     LaunchedEffect(Unit) { while (true) { delay(500); if (Apps.playing() == MayhemApp.CB) Cb.tick(System.currentTimeMillis()) } }
     DisposableEffect(Unit) { onDispose { Cb.saveKnown() } }
@@ -178,6 +179,76 @@ fun CbScreen(accent: Color) {
         }
     }
 
+    /** The phone's page, inline and again full screen (each with its own scroll and section chips). */
+    @Composable
+    fun page(modifier: Modifier, withFull: Boolean) {
+        // the phone: one page that scrolls; the section chips and the live bar stay pinned on top
+        val list = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        val starts = remember { IntArray(HP_SECTIONS.size) }
+        val th = with(LocalDensity.current) { d.dp(24f).roundToPx() }
+        val active by remember { derivedStateOf {
+            val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > th }
+            val k = (first?.key as? String)?.substringBefore(':') ?: "ch"
+            if (!list.canScrollForward && list.canScrollBackward) HP_SECTIONS.size - 1 else HP_SECTIONS.indexOfFirst { it.first == k }.coerceAtLeast(0)
+        } }
+        LaunchedEffect(sel) { if (sel != null) list.animateScrollToItem(3) }
+        val counts = listOf(tiles.size, s?.rows?.count { now - it.startMs < HP_TL_MS || it.live } ?: 0, s?.convs?.size ?: 0, 0, s?.rows?.size ?: 0)
+        LazyColumn(modifier, state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            var idx = 0
+            // nothing on the page sticks: the section chips (wrapping) and the live bar scroll with the rest, so they never
+            // cover what sits under them (as on the web)
+            // the full screen button sits beside the chips, at the top of the page
+            item(key = "top:0") {
+                Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                    Box(Modifier.weight(1f)) { HpJump(counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }
+                    if (withFull) IconBox(FullscreenIcon, "Full screen", Modifier.padding(vertical = d.dp(4f))) { full = true }
+                }
+            }; idx++
+            item(key = "top:1") { HpLiveBar(s, now, audioOn, prefs.hold, accent, acts) }; idx++
+            item(key = "ch:top") {
+                Column(Modifier.fillMaxWidth().padding(top = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                    CbHead(s, accent)
+                    HpListenRow(prefs.hold, mode, accent, acts)
+                    HpAudioRow(audioOn, gain, accent, acts)
+                }
+            }; idx++
+            item(key = "ch:card") { detail(Modifier.fillMaxWidth()) }; idx++
+            starts[0] = idx; item(key = "ch:head") { HpSecHead("CHANNELS") }; idx++
+            item(key = "ch:grid") { channels() }; idx++
+            starts[1] = idx; item(key = "tl:head") { HpSecHead("TIMELINE · TAP A TRANSMISSION TO HEAR IT, ANYWHERE ELSE TO REPLAY FROM THERE") }; idx++
+            item(key = "tl:tl") { HpTimeline(s, now, accent, acts, Modifier.fillMaxWidth(), lanesMax = 8) }; idx++
+            starts[2] = idx; item(key = "talk:head") { HpSecHead("CONVERSATIONS") }; idx++
+            idx += hpTalkItems(s, now, accent, acts, max = 12)
+            starts[3] = idx; item(key = "act:head") { HpSecHead("ACTIVITY · 24 HOURS A CHANNEL") }; idx++
+            item(key = "act:map") { HpHeatmap(s, now, Modifier.fillMaxWidth(), cbHeatRows(s), CB_HEAT_EMPTY) }; idx++
+            starts[4] = idx; item(key = "log:head") { HpSecHead("LOG") }; idx++
+            hpLogItems(s, now, CB_NAMER)
+        }
+    }
+
+    /** The wide layout's tab row, and the tab's list under it: in the region beside the timeline, and again full screen. */
+    @Composable
+    fun tabs(withFull: Boolean, modifier: Modifier = Modifier) {
+        Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+            HpSeg(HP_WIDE_TABS, view, accent, Modifier.weight(1f)) { view = it }
+            if (withFull) IconBox(FullscreenIcon, "Full screen") { full = true }
+        }
+    }
+
+    @Composable
+    fun tabList(modifier: Modifier) {
+        val list = rememberLazyListState()
+        LaunchedEffect(view) { list.scrollToItem(0) }
+        LazyColumn(modifier, state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            when (view) {
+                HP_V_TALK -> hpTalkItems(s, now, accent, acts, max = 20)
+                HP_V_ACT -> item(key = "act:map") { HpHeatmap(s, now, Modifier.fillMaxWidth(), cbHeatRows(s), CB_HEAT_EMPTY) }
+                else -> hpLogItems(s, now, CB_NAMER)
+            }
+        }
+    }
+
     PacketFrame(accent, Cb.log, tag = "CB RADIO", title = "ALL 40 CHANNELS", roomy = true, titleRow = true, waterfall = wf, right = hpCountText(tiles),
         widePane = { m -> Column(m.padding(top = d.dp(4f))) { HpTimeline(s, now, accent, acts, Modifier.fillMaxSize(), lanesMax = 14, fill = true) } }, paneWaterfall = bottomH,
         onWaterfall = { Apps.setWaterfall(MayhemApp.CB, !wf) },
@@ -189,45 +260,8 @@ fun CbScreen(accent: Color) {
         },
         controls = {}, body = {
             if (!wide) {
-                // the phone: one page that scrolls; the section chips and the live bar stay pinned on top
-                val list = rememberLazyListState()
-                val scope = rememberCoroutineScope()
-                val starts = remember { IntArray(HP_SECTIONS.size) }
-                val th = with(LocalDensity.current) { d.dp(24f).roundToPx() }
-                val active by remember { derivedStateOf {
-                    val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > th }
-                    val k = (first?.key as? String)?.substringBefore(':') ?: "ch"
-                    if (!list.canScrollForward && list.canScrollBackward) HP_SECTIONS.size - 1 else HP_SECTIONS.indexOfFirst { it.first == k }.coerceAtLeast(0)
-                } }
-                LaunchedEffect(sel) { if (sel != null) list.animateScrollToItem(3) }
-                val counts = listOf(tiles.size, s?.rows?.count { now - it.startMs < HP_TL_MS || it.live } ?: 0, s?.convs?.size ?: 0, 0, s?.rows?.size ?: 0)
-                Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f))) {
-                    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        var idx = 0
-                        // nothing on the page sticks: the section chips (wrapping) and the live bar scroll with the rest, so they never
-                        // cover what sits under them (as on the web)
-                        item(key = "top:0") { HpJump(counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }; idx++
-                        item(key = "top:1") { HpLiveBar(s, now, audioOn, prefs.hold, accent, acts) }; idx++
-                        item(key = "ch:top") {
-                            Column(Modifier.fillMaxWidth().padding(top = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                                CbHead(s, accent)
-                                HpListenRow(prefs.hold, mode, accent, acts)
-                                HpAudioRow(audioOn, gain, accent, acts)
-                            }
-                        }; idx++
-                        item(key = "ch:card") { detail(Modifier.fillMaxWidth()) }; idx++
-                        starts[0] = idx; item(key = "ch:head") { HpSecHead("CHANNELS") }; idx++
-                        item(key = "ch:grid") { channels() }; idx++
-                        starts[1] = idx; item(key = "tl:head") { HpSecHead("TIMELINE · TAP A TRANSMISSION TO HEAR IT, ANYWHERE ELSE TO REPLAY FROM THERE") }; idx++
-                        item(key = "tl:tl") { HpTimeline(s, now, accent, acts, Modifier.fillMaxWidth(), lanesMax = 8) }; idx++
-                        starts[2] = idx; item(key = "talk:head") { HpSecHead("CONVERSATIONS") }; idx++
-                        idx += hpTalkItems(s, now, accent, acts, max = 12)
-                        starts[3] = idx; item(key = "act:head") { HpSecHead("ACTIVITY · 24 HOURS A CHANNEL") }; idx++
-                        item(key = "act:map") { HpHeatmap(s, now, Modifier.fillMaxWidth(), cbHeatRows(s), CB_HEAT_EMPTY) }; idx++
-                        starts[4] = idx; item(key = "log:head") { HpSecHead("LOG") }; idx++
-                        hpLogItems(s, now, CB_NAMER)
-                    }
-                }
+                // the phone: one page that scrolls, with a full screen button beside its section chips
+                Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f))) { page(Modifier.fillMaxWidth().weight(1f), withFull = true) }
             } else Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 // HAM+'s steady grid: the controls never move, the board and the channels scroll in their own space,
                 // and the tabs sit in a region as tall as the waterfall
@@ -241,16 +275,8 @@ fun CbScreen(accent: Color) {
                             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { channels() }
                         }
                         Column(Modifier.fillMaxWidth().height(d.dp(bottomH)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                            HpSeg(HP_WIDE_TABS, view, accent, Modifier.fillMaxWidth()) { view = it }
-                            val list = rememberLazyListState()
-                            LaunchedEffect(view) { list.scrollToItem(0) }
-                            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                                when (view) {
-                                    HP_V_TALK -> hpTalkItems(s, now, accent, acts, max = 20)
-                                    HP_V_ACT -> item(key = "act:map") { HpHeatmap(s, now, Modifier.fillMaxWidth(), cbHeatRows(s), CB_HEAT_EMPTY) }
-                                    else -> hpLogItems(s, now, CB_NAMER)
-                                }
-                            }
+                            tabs(withFull = true)
+                            tabList(Modifier.fillMaxWidth().weight(1f))
                         }
                     }
                     // a channel's card opens over the board and the tabs, in a scroll of its own
@@ -258,6 +284,14 @@ fun CbScreen(accent: Color) {
                 }
             }
         })
+    // full screen: the phone's whole page at full height; a wide screen's tabs (the conversations and the log) the same
+    if (full) FullscreenPanel(if (wide) "CB RADIO · ${HP_WIDE_TABS.getOrElse(view) { "" }}" else "CB RADIO", accent, onClose = { full = false }) {
+        if (!wide) page(Modifier.fillMaxWidth().weight(1f), withFull = false)
+        else {
+            tabs(withFull = false, Modifier.padding(bottom = d.dp(8f)))
+            tabList(Modifier.fillMaxWidth().weight(1f))
+        }
+    }
 }
 
 /** The band and how much of it is in the span, the counters, and the demodulators in use against what the device keeps up with. */

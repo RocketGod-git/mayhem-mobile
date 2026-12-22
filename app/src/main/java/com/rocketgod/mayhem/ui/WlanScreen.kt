@@ -272,6 +272,7 @@ fun WlanScreen(accent: Color) {
     var sel by rememberSaveable { mutableStateOf("") }
     var held by remember { mutableStateOf<WlanSnap?>(null) }
     var sort by rememberSaveable { mutableIntStateOf(0) }
+    var full by remember { mutableStateOf(false) }
     // the tabs: ALL (the default), NETWORKS, CLIENTS, ZIGBEE, LOG
     // 802.15.4 is read only while the ZIGBEE tab is open: it costs about a third of a core on its own
     LaunchedEffect(view) { Wlan.census.zbOn = view == 3 }
@@ -299,6 +300,71 @@ fun WlanScreen(accent: Color) {
     }
 
     val wf = waterfallOn(MayhemApp.WLAN, phoneDefault = false)
+    // the tabs with PAUSE and CLEAR: one switcher, the same inline and full screen
+    @Composable
+    fun bar(withFull: Boolean) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
+            verticalAlignment = Alignment.CenterVertically) {
+            WlTabs(labels, view, accent, Modifier.weight(1f).fillMaxHeight()) { view = it; sel = "" }
+            if (withFull) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
+            ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent, Modifier.fillMaxHeight()) {
+                if (held == null) { held = snap; heldLog = logSnap.lines } else { held = null; heldLog = null }
+            }
+            IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Wlan.clear(); sel = ""; holds.forEach { it.sort = -1 }; if (held != null) { held = WlanSnap(); heldLog = emptyList() } }
+        }
+    }
+
+    /** The cards of the selected tab or the log, with the selected card's details over the cards. */
+    @Composable
+    fun stage(modifier: Modifier) {
+        if (view == 4) {
+            LogList(heldLog ?: logSnap.lines, modifier, total = if (heldLog == null) logSnap.total else null, accent = accent, emptyKey = "wlan")
+        } else Box(modifier) {
+            val rows = when (view) {
+                0 -> s.nets.map { anyRow(netRow(it)) } + s.clients.map { anyRow(cliRow(it)) } + s.pans.map { anyRow(panRow(it)) }
+                1 -> s.nets.map(::netRow); 2 -> s.clients.map(::cliRow); else -> s.pans.map(::panRow)
+            }
+            val (keys, counts) = wlArrange(rows, sort, filters[view], holds[view], now)
+            if (rows.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
+                val stageH = maxHeight
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    EmptyState("wlan", Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
+                    AppNote(wlNote(has5))
+                }
+            } else Column(Modifier.fillMaxSize()) {
+              // the sort and filter rows scroll sideways like the channel row, every label whole
+              Column(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                val fs = WL_FILTERS[view]
+                WlChips(WL_SORTS, sort, accent) { sort = it }
+                WlChips(fs.map { (k, l) -> "$l ${counts[k] ?: 0}" }, fs.indexOfFirst { it.first == filters[view] }.coerceAtLeast(0), accent) { i ->
+                    filters = filters.toMutableList().also { it[view] = fs[i].first }
+                }
+              }
+              if (keys.isEmpty()) Text("Nothing here under this filter.", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(d.dp(8f)))
+              else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                items(keys, key = { it }) { k ->
+                    val pick = { sel = if (sel == k) "" else k }
+                    // a card by its key's kind, so ALL draws all three in one list
+                    when (k.substringBefore(':')) {
+                        "net" -> s.nets.firstOrNull { "net:${it.bssid}" == k }?.let { NetCard(it, accent, now, sel == k, pick) }
+                        "cli" -> s.clients.firstOrNull { "cli:${it.mac}" == k }?.let { ClientCard(it, s, accent, now, sel == k, pick) }
+                        else -> s.pans.firstOrNull { "pan:${it.key}" == k }?.let { PanCard(it, accent, now, sel == k, pick) }
+                    }
+                }
+                item(key = "note", span = { GridItemSpan(maxLineSpan) }) { AppNote(wlNote(has5)) }
+              }
+            }
+            val kind = sel.substringBefore(':'); val key = sel.substringAfter(':')
+            val m = Modifier.align(Alignment.BottomCenter).padding(d.dp(6f))
+            when (kind) {
+                "net" -> s.nets.firstOrNull { it.bssid == key }?.let { NetDetail(it, s, accent, now, m, { sel = "" }) { c -> if (view != 0) view = 2; sel = "cli:$c" } }
+                "cli" -> s.clients.firstOrNull { it.mac == key }?.let { ClientDetail(it, s, accent, now, m) { sel = "" } }
+                "pan" -> s.pans.firstOrNull { it.key == key }?.let { PanDetail(it, s, accent, now, m) { sel = "" } }
+            }
+        }
+    }
+
     PacketFrame(accent, Wlan.log, tag = "WI-FI", title = "NETWORKS · CLIENTS · ZIGBEE", tunable = false, emptyKey = "wlan", waterfall = wf,
         onWaterfall = { Apps.setWaterfall(MayhemApp.WLAN, !wf) },
         lamp = {
@@ -316,61 +382,14 @@ fun WlanScreen(accent: Color) {
         body = {
             // a banner opens its card where it is shown: ALL keeps it, another list goes to the card's own
             DevBannerHost("wlan", MayhemApp.WLAN) { k -> val own = if (k.startsWith("cli:")) 2 else 1; if (view != 0 && view != own) view = own; sel = k }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
-                verticalAlignment = Alignment.CenterVertically) {
-                WlTabs(labels, view, accent, Modifier.weight(1f).fillMaxHeight()) { view = it; sel = "" }
-                ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent, Modifier.fillMaxHeight()) {
-                    if (held == null) { held = snap; heldLog = logSnap.lines } else { held = null; heldLog = null }
-                }
-                IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Wlan.clear(); sel = ""; holds.forEach { it.sort = -1 }; if (held != null) { held = WlanSnap(); heldLog = emptyList() } }
-            }
-            if (view == 4) {
-                LogList(heldLog ?: logSnap.lines, Modifier.fillMaxWidth().weight(1f), total = if (heldLog == null) logSnap.total else null, accent = accent, emptyKey = "wlan")
-            } else Box(Modifier.fillMaxWidth().weight(1f)) {
-                val rows = when (view) {
-                    0 -> s.nets.map { anyRow(netRow(it)) } + s.clients.map { anyRow(cliRow(it)) } + s.pans.map { anyRow(panRow(it)) }
-                    1 -> s.nets.map(::netRow); 2 -> s.clients.map(::cliRow); else -> s.pans.map(::panRow)
-                }
-                val (keys, counts) = wlArrange(rows, sort, filters[view], holds[view], now)
-                if (rows.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val stageH = maxHeight
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                        EmptyState("wlan", Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
-                        AppNote(wlNote(has5))
-                    }
-                } else Column(Modifier.fillMaxSize()) {
-                  // the sort and filter rows scroll sideways like the channel row, every label whole
-                  Column(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                    val fs = WL_FILTERS[view]
-                    WlChips(WL_SORTS, sort, accent) { sort = it }
-                    WlChips(fs.map { (k, l) -> "$l ${counts[k] ?: 0}" }, fs.indexOfFirst { it.first == filters[view] }.coerceAtLeast(0), accent) { i ->
-                        filters = filters.toMutableList().also { it[view] = fs[i].first }
-                    }
-                  }
-                  if (keys.isEmpty()) Text("Nothing here under this filter.", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(d.dp(8f)))
-                  else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                    items(keys, key = { it }) { k ->
-                        val pick = { sel = if (sel == k) "" else k }
-                        // a card by its key's kind, so ALL draws all three in one list
-                        when (k.substringBefore(':')) {
-                            "net" -> s.nets.firstOrNull { "net:${it.bssid}" == k }?.let { NetCard(it, accent, now, sel == k, pick) }
-                            "cli" -> s.clients.firstOrNull { "cli:${it.mac}" == k }?.let { ClientCard(it, s, accent, now, sel == k, pick) }
-                            else -> s.pans.firstOrNull { "pan:${it.key}" == k }?.let { PanCard(it, accent, now, sel == k, pick) }
-                        }
-                    }
-                    item(key = "note", span = { GridItemSpan(maxLineSpan) }) { AppNote(wlNote(has5)) }
-                  }
-                }
-                val kind = sel.substringBefore(':'); val key = sel.substringAfter(':')
-                val m = Modifier.align(Alignment.BottomCenter).padding(d.dp(6f))
-                when (kind) {
-                    "net" -> s.nets.firstOrNull { it.bssid == key }?.let { NetDetail(it, s, accent, now, m, { sel = "" }) { c -> if (view != 0) view = 2; sel = "cli:$c" } }
-                    "cli" -> s.clients.firstOrNull { it.mac == key }?.let { ClientDetail(it, s, accent, now, m) { sel = "" } }
-                    "pan" -> s.pans.firstOrNull { it.key == key }?.let { PanDetail(it, s, accent, now, m) { sel = "" } }
-                }
-            }
+            bar(true)
+            stage(Modifier.fillMaxWidth().weight(1f))
         })
+    // full screen: the same tabs and the selected one at full height
+    if (full) FullscreenPanel("WI-FI · " + listOf("ALL", "NETWORKS", "CLIENTS", "ZIGBEE", "LOG").getOrElse(view) { "" }, accent, onClose = { full = false }) {
+        bar(false)
+        stage(Modifier.fillMaxWidth().weight(1f))
+    }
 }
 
 /** The card style Bluetooth uses: an accent wash, a thicker edge when picked, dimmed when quiet. */
