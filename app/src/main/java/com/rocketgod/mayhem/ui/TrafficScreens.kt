@@ -97,6 +97,8 @@ private fun TrafficFrame(
     /** Whether the waterfall shows, and the WATERFALL button's action (null: no button, the waterfall always shows). */
     waterfall: Boolean = true,
     onWaterfall: (() -> Unit)? = null,
+    /** The full screen button's action, between the views and PAUSE (null: no button). */
+    onFull: (() -> Unit)? = null,
     body: @Composable ColumnScope.() -> Unit,
 ) {
     val d = rememberDims()
@@ -130,13 +132,22 @@ private fun TrafficFrame(
         if (!waterfall && onWaterfall != null) WaterfallCorner(false, Modifier.fillMaxWidth().padding(top = d.dp(6f)), onWaterfall)
         Column(Modifier.fillMaxWidth().padding(top = d.dp(6f), bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             extra()
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                SegBar(views.map { it.name }, views.indexOf(view), accent, Modifier.weight(1f).fillMaxHeight()) { onView(views[it]) }
-                ToggleBox(if (paused) "RESUME" else "PAUSE", paused, accent, Modifier.fillMaxHeight()) { onPause() }
-                IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { onClear() }
-            }
+            TrafficSwitcher(accent, views, view, onView, paused, onPause, onClear, onFull, Modifier.fillMaxWidth())
         }
         body()
+    }
+}
+
+/** MAP / LIST / LOG, the full screen button (when [onFull] is given), then PAUSE and CLEAR: the same inline and full screen. */
+@Composable
+private fun TrafficSwitcher(accent: Color, views: List<View>, view: View, onView: (View) -> Unit, paused: Boolean, onPause: () -> Unit, onClear: () -> Unit,
+                            onFull: (() -> Unit)?, modifier: Modifier = Modifier) {
+    val d = rememberDims()
+    Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        SegBar(views.map { it.name }, views.indexOf(view), accent, Modifier.weight(1f).fillMaxHeight()) { onView(views[it]) }
+        if (onFull != null) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { onFull() }
+        ToggleBox(if (paused) "RESUME" else "PAUSE", paused, accent, Modifier.fillMaxHeight()) { onPause() }
+        IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { onClear() }
     }
 }
 
@@ -219,25 +230,33 @@ fun AdsbScreen(accent: Color) {
             emptySub = mapEmptySub("aircraft appear here once each one sends its position", home),
             full = full, onFull = { full = !full }) { sel = it }
     }
+    // a journal row picks its aircraft, and one with a position opens on the map
+    val pickJournal: (String) -> Unit = { icao -> sel = icao; planes.firstOrNull { it.icao == icao }?.let { if (it.lat != null) { view = View.MAP; focusKey++ } } }
     // 1090 MHz pulses hardly show on a waterfall: a phone gives its room to the map
     val wf = waterfallOn(MayhemApp.ADSB, phoneDefault = false)
     TrafficFrame(accent, tunable = false, tag = "AIRCRAFT", title = "$frames FRAMES", count = planes.size, unit = "AIRCRAFT",
         waterfall = wf, onWaterfall = { Apps.setWaterfall(MayhemApp.ADSB, !wf) },
         views = listOf(View.MAP, View.LIST, View.JOURNAL), view = view, onView = { view = it },
-        paused = frozen != null, onPause = { frozen = if (frozen == null) live else null }, onClear = { AdsbStore.clear(); sel = null; if (frozen != null) frozen = emptyList() }) {
+        paused = frozen != null, onPause = { frozen = if (frozen == null) live else null }, onClear = { AdsbStore.clear(); sel = null; if (frozen != null) frozen = emptyList() },
+        onFull = { full = true }) {
         banner?.let { s -> NotableBanner(s, onDismiss = { banner = null }) { sel = s.icao; if (s.lat != null) { view = View.MAP; focusKey++ }; banner = null } }
         if (a != null) AircraftCard(a, home, now, onMap = if (a.lat != null) ({ view = View.MAP; focusKey++ }) else null) { sel = null }
         val m = Modifier.fillMaxWidth().weight(1f)
         when (view) {
             View.MAP -> if (full) EmptyPanel("the map is open full screen", m) else mapPane(m)
-            View.JOURNAL -> AircraftJournal(now, m) { icao -> sel = icao; planes.firstOrNull { it.icao == icao }?.let { if (it.lat != null) { view = View.MAP; focusKey++ } } }
+            View.JOURNAL -> AircraftJournal(now, m, pickJournal)
             else -> AircraftList(notableSorted(planes), sel, home, m) { p ->
                 sel = p.icao; if (p.lat != null) { view = View.MAP; focusKey++ }
             }
         }
     }
+    // the journal over the whole window, the selected aircraft over it; a flight with a position turns it into the map
+    if (full && view == View.JOURNAL) FullscreenPanel("FLIGHTS · JOURNAL", accent, onClose = { full = false }) {
+        if (a != null) AircraftCard(a, home, now, onMap = if (a.lat != null) ({ view = View.MAP; focusKey++ }) else null) { sel = null }
+        AircraftJournal(now, Modifier.fillMaxWidth().weight(1f), pickJournal)
+    }
     // the map over the whole window, the selected aircraft and the list with it
-    if (full) FullscreenPanel("FLIGHTS · ${planes.size} AIRCRAFT", accent, onClose = { full = false }) {
+    else if (full) FullscreenPanel("FLIGHTS · ${planes.size} AIRCRAFT", accent, onClose = { full = false }) {
         val pick: (Aircraft) -> Unit = { p -> sel = p.icao; if (p.lat != null) focusKey++ }
         if (d.wide) Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             mapPane(Modifier.weight(1f).fillMaxHeight())
@@ -466,12 +485,13 @@ fun AisScreen(accent: Color) {
     val vessels = frozen ?: live
     val now = ticker()
     val v = live.firstOrNull { it.mmsi == sel } ?: vessels.firstOrNull { it.mmsi == sel }
-    TrafficFrame(accent, tunable = true, tag = "SHIPS", title = "$count PACKETS", count = vessels.size, unit = "VESSELS",
-        views = listOf(View.MAP, View.LIST, View.LOG), view = view, onView = { view = it },
-        paused = frozen != null, onPause = { frozen = if (frozen == null) live else null },
-        onClear = { Apps.ais.clear(); Apps.aisLog.clear(); sel = 0; if (frozen != null) frozen = emptyList() },
-        shift = Apps.NARROW_SHIFT,
-        extra = { PresetTiles(accent, listOf(Preset("161.975", "AIS A", 161_975_000L), Preset("162.025", "AIS B", 162_025_000L)), shift = Apps.NARROW_SHIFT) }) {
+    var full by remember { mutableStateOf(false) }
+    val views = listOf(View.MAP, View.LIST, View.LOG)
+    val onPause: () -> Unit = { frozen = if (frozen == null) live else null }
+    val onClear: () -> Unit = { Apps.ais.clear(); Apps.aisLog.clear(); sel = 0; if (frozen != null) frozen = emptyList() }
+    /** The selected vessel's card and the chosen view: the same inline and full screen. */
+    @Composable
+    fun ColumnScope.stage() {
         if (v != null) VesselCard(v, home, now, onMap = if (v.lat != null) ({ view = View.MAP; focusKey++ }) else null) { sel = 0 }
         val m = Modifier.fillMaxWidth().weight(1f)
         when (view) {
@@ -496,6 +516,18 @@ fun AisScreen(accent: Color) {
             }
             View.JOURNAL -> {}
         }
+    }
+    TrafficFrame(accent, tunable = true, tag = "SHIPS", title = "$count PACKETS", count = vessels.size, unit = "VESSELS",
+        views = views, view = view, onView = { view = it },
+        paused = frozen != null, onPause = onPause, onClear = onClear, onFull = { full = true },
+        shift = Apps.NARROW_SHIFT,
+        extra = { PresetTiles(accent, listOf(Preset("161.975", "AIS A", 161_975_000L), Preset("162.025", "AIS B", 162_025_000L)), shift = Apps.NARROW_SHIFT) }) {
+        stage()
+    }
+    // full screen: the title and its exit on top, the views with PAUSE and CLEAR under them, then the card and the view
+    if (full) FullscreenPanel(when (view) { View.LIST -> "SHIPS · ${vessels.size} VESSELS"; View.LOG -> "SHIPS · LOG"; else -> "SHIPS · MAP" }, accent, onClose = { full = false }) {
+        TrafficSwitcher(accent, views, view, { view = it }, frozen != null, onPause, onClear, null, Modifier.fillMaxWidth().padding(bottom = rememberDims().dp(6f)))
+        stage()
     }
 }
 
@@ -577,21 +609,22 @@ fun AprsScreen(accent: Color) {
     // distances from your position, else from the grid in Settings
     val ref = home ?: com.rocketgod.mayhem.core.ham.gridToLatLon(com.rocketgod.mayhem.core.Station.grid())
     val gap = rememberDims().dp(6f)
-    TrafficFrame(accent, tunable = true, tag = "HAM MAP", title = "$count PACKETS" + if (spots.isNotEmpty()) " · ${spots.size} GRIDS" else "",
-        count = stations.size + spots.size, unit = "STATIONS",
-        views = listOf(View.MAP, View.LIST, View.LOG), view = view, onView = { view = it },
-        paused = frozen != null, onPause = { if (frozen == null) { frozen = live; frozenSpots = spotsAll } else { frozen = null; frozenSpots = null } },
-        onClear = { Apps.aprs.clear(); Apps.aprsLog.clear(); HamSpots.clear(); sel = ""; if (frozen != null) { frozen = emptyList(); frozenSpots = emptyList() } },
-        shift = Apps.NARROW_SHIFT,
-        extra = {
-            PresetTiles(accent, listOf(Preset("144.390", "N. America", 144_390_000L), Preset("144.800", "Europe", 144_800_000L),
-                Preset("145.175", "Australia", 145_175_000L), Preset("144.640", "Japan", 144_640_000L)), shift = Apps.NARROW_SHIFT)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                Chip("APRS", layers.aprs, accent, Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(aprs = !layers.aprs)) }
-                Chip("FT8", layers.ft8, Color(SPOT_ARGB.getValue(SpotMode.FT8)), Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(ft8 = !layers.ft8)) }
-                Chip("JS8", layers.js8, Color(SPOT_ARGB.getValue(SpotMode.JS8)), Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(js8 = !layers.js8)) }
-            }
-        }) {
+    var full by remember { mutableStateOf(false) }
+    val views = listOf(View.MAP, View.LIST, View.LOG)
+    val onPause: () -> Unit = { if (frozen == null) { frozen = live; frozenSpots = spotsAll } else { frozen = null; frozenSpots = null } }
+    val onClear: () -> Unit = { Apps.aprs.clear(); Apps.aprsLog.clear(); HamSpots.clear(); sel = ""; if (frozen != null) { frozen = emptyList(); frozenSpots = emptyList() } }
+    /** APRS, FT8 and JS8: which layers show, the same inline and full screen. */
+    @Composable
+    fun layerChips(modifier: Modifier = Modifier) {
+        Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            Chip("APRS", layers.aprs, accent, Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(aprs = !layers.aprs)) }
+            Chip("FT8", layers.ft8, Color(SPOT_ARGB.getValue(SpotMode.FT8)), Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(ft8 = !layers.ft8)) }
+            Chip("JS8", layers.js8, Color(SPOT_ARGB.getValue(SpotMode.JS8)), Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(js8 = !layers.js8)) }
+        }
+    }
+    /** The selected station's card and the chosen view: the same inline and full screen. */
+    @Composable
+    fun ColumnScope.stage() {
         // the card takes at most half of what is left and scrolls inside it, so the map or list keeps the other half
         val half = Modifier.weight(1f, fill = false)
         if (s != null && layers.aprs) StationCard(s, home, now, onMap = if (s.lat != null) ({ view = View.MAP; focusKey++ }) else null, modifier = half) { sel = "" }
@@ -628,6 +661,24 @@ fun AprsScreen(accent: Color) {
             View.LOG -> HamLog(layers, frozen != null, m) { sel = it }
             View.JOURNAL -> {}
         }
+    }
+    TrafficFrame(accent, tunable = true, tag = "HAM MAP", title = "$count PACKETS" + if (spots.isNotEmpty()) " · ${spots.size} GRIDS" else "",
+        count = stations.size + spots.size, unit = "STATIONS",
+        views = views, view = view, onView = { view = it },
+        paused = frozen != null, onPause = onPause, onClear = onClear, onFull = { full = true },
+        shift = Apps.NARROW_SHIFT,
+        extra = {
+            PresetTiles(accent, listOf(Preset("144.390", "N. America", 144_390_000L), Preset("144.800", "Europe", 144_800_000L),
+                Preset("145.175", "Australia", 145_175_000L), Preset("144.640", "Japan", 144_640_000L)), shift = Apps.NARROW_SHIFT)
+            layerChips()
+        }) {
+        stage()
+    }
+    // full screen: the title and its exit on top, the layers and the views under them, then the card and the view
+    if (full) FullscreenPanel(when (view) { View.LIST -> "HAM MAP · ${stations.size + spots.size} STATIONS"; View.LOG -> "HAM MAP · LOG"; else -> "HAM MAP · MAP" }, accent, onClose = { full = false }) {
+        layerChips(Modifier.padding(bottom = gap))
+        TrafficSwitcher(accent, views, view, { view = it }, frozen != null, onPause, onClear, null, Modifier.fillMaxWidth().padding(bottom = gap))
+        stage()
     }
 }
 

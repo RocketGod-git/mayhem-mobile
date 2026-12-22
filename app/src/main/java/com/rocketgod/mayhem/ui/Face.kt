@@ -328,7 +328,7 @@ fun TileRow(tiles: List<Tile>, accent: Color, width: Dp = 74.dp, onPick: (Int) -
     val content: @Composable () -> Unit = {
         tiles.forEachIndexed { i, t ->
             val shape = RoundedCornerShape(d.dp(if (Palette.glass) 14f else 12f))
-            Column(Modifier.width(tileW).alpha(if (t.dim) 0.4f else 1f)
+            Column(Modifier.widthIn(min = tileW).alpha(if (t.dim) 0.4f else 1f)
                 .pressable(look = if (Palette.glass) tileLook(t.on, accent, shape) else Modifier.clip(shape)
                 .background(if (t.on) Brush.verticalGradient(listOf(accent.copy(alpha = 0.24f), Palette.surface)) else SolidColor(Palette.surface))
                 .border(1.dp, if (t.on) accent else Palette.line, shape)
@@ -340,10 +340,11 @@ fun TileRow(tiles: List<Tile>, accent: Color, width: Dp = 74.dp, onPick: (Int) -
                     }
                 }) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onPick(i) }
                 .padding(horizontal = d.dp(8f), vertical = d.dp(6f))) {
+                // a big font size (the phone's display or font size) widens the tile to its label, never a frequency broken over two lines
                 val tag = t.tag
                 if (tag != null) Text(t.title, color = Color(0xFF0B0F16), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 1.sp, 
                     modifier = Modifier.clip(RoundedCornerShape(d.dp(4f))).background(tag).padding(horizontal = d.dp(5f)))
-                else Text(t.title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 1.sp)
+                else Text(t.title, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 1.sp, softWrap = false)
                 Text(t.sub, color = if (t.on) (if (Palette.glass) lerp(accent, Color.White, 0.45f) else accent) else Glass.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
         }
@@ -431,14 +432,26 @@ fun FreqCard(
             // lays the header out as a phone's, the gain pill short and the lamp whole, and gives the subtitle its own row
             val tight = phone || (cardW in 1 until tightPx)
             Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                // a tight header: the tag and its buttons on the left, the gain pill and the lamp on the right; when a big
+                // display or font size leaves no room for both, the pill and the lamp take a line of their own under the
+                // tag, whole, rather than the pill squeezed to a column of letters
+                if (tight) androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+                    Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                        FaceTag(tag, accent)
+                        if (actions != null) actions() else if (onTune != null) DialActions(accent, freq, onTune = onTune)
+                    }
+                    Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                        GainChip(accent, short = true)
+                        lamp()
+                    }
+                } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     FaceTag(tag, accent)
-                    if (!tight && titleRow) Spacer(Modifier.weight(1f))
+                    if (titleRow) Spacer(Modifier.weight(1f))
                     // a long subtitle (Dispatch names every protocol it reads) takes two lines rather than lose its end
-                    else if (!tight) Text(title, color = titleColor, fontFamily = Mono, fontSize = d.sp(if (title.length > 30) 9f else 10f), letterSpacing = if (title.length > 30) 1.sp else 2.sp, modifier = Modifier.weight(1f).padding(horizontal = d.dp(8f)))
+                    else Text(title, color = titleColor, fontFamily = Mono, fontSize = d.sp(if (title.length > 30) 9f else 10f), letterSpacing = if (title.length > 30) 1.sp else 2.sp, modifier = Modifier.weight(1f).padding(horizontal = d.dp(8f)))
                     if (actions != null) actions() else if (onTune != null) DialActions(accent, freq, onTune = onTune)
-                    // the status lamp (SENDING, 4 HEARD) always shows whole: on a phone the gain pill takes what room is left and shortens
-                    if (tight) Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { GainChip(accent, short = true) } else GainChip(accent)
+                    GainChip(accent)
                     lamp()
                 }
                 // the subtitle on its own row: under the header on a tight card (as the web and Apple place it), under the

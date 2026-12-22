@@ -46,6 +46,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -454,6 +456,8 @@ fun FullscreenPanel(title: String, accent: Color, onClose: () -> Unit, actions: 
                 IconChip(FullscreenExitIcon, "Exit full screen", accent) { onClose() }
             }
             content()
+            val current by com.rocketgod.mayhem.core.Apps.current.collectAsState()
+            LocationCard(current)
         }
     }
 }
@@ -528,12 +532,39 @@ fun AdaptivePane(
     } else {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val total = maxHeight
-            Column(Modifier.fillMaxSize()) {
+            if (share) {
+                // Under the card and the controls a phone can leave the waterfall and the list only a strip (more so with a
+                // big display or font size). Then the page scrolls instead: the waterfall keeps the height it had (never
+                // under [visFloor]) and the list below it gets [listRoom], so scrolled down the messages have most of the
+                // screen. A phone that gives the list [cramped] or more lays out as it always has.
+                val density = LocalDensity.current
+                val cramped = maxOf(160.dp, total * 0.25f)
+                val listRoom = maxOf(260.dp, total * 0.6f)
+                val visFloor = 120.dp
+                var room by remember(total) { mutableStateOf(total) }
+                // the waterfall's height once the page scrolls (null: the usual even split, not scrolling)
+                var visH by remember(total) { mutableStateOf<Dp?>(null) }
+                val scroll = rememberScrollState()
+                val outer = if (room > total) Modifier.fillMaxWidth().scrollGlow(scroll).verticalScroll(scroll) else Modifier.fillMaxSize()
+                Column(outer) {
+                    Column(Modifier.fillMaxWidth().height(room)) {
+                        if (face != null) Box(Modifier.fillMaxWidth().padding(bottom = d.dp(6f))) { face() }
+                        val fixed = visH
+                        if (!noVisual) visual(if (fixed != null) Modifier.fillMaxWidth().height(fixed) else Modifier.fillMaxWidth().weight(1f).onSizeChanged { px ->
+                            // the list's share of the leftover is about the waterfall's (they split it evenly)
+                            val n = with(density) { px.height.toDp() }
+                            if (n < cramped) {
+                                val v = maxOf(n, visFloor)
+                                visH = v
+                                room = total + (listRoom - n) + (v - n)
+                            }
+                        })
+                        controls()
+                    }
+                }
+            } else Column(Modifier.fillMaxSize()) {
                 if (face != null) Box(Modifier.fillMaxWidth().padding(bottom = d.dp(6f))) { face() }
-                if (share) {
-                    if (!noVisual) visual(Modifier.fillMaxWidth().weight(1f))
-                    controls()
-                } else {
+                run {
                     // an upright tablet has the height for a real waterfall: at least a third of the screen
                     val floor = (visualHeightNarrow ?: total * 0.4f).let { if (d.cls != ScreenClass.COMPACT) maxOf(it, (d.heightDp * 0.32f).dp) else it }
                     visual(Modifier.fillMaxWidth().weight(1f))

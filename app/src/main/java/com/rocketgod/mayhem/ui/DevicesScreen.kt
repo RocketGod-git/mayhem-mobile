@@ -62,6 +62,8 @@ import com.rocketgod.mayhem.core.SdrEngine
 import com.rocketgod.mayhem.core.r433.Devices
 import com.rocketgod.mayhem.core.r433.HeardDevice
 import com.rocketgod.mayhem.core.r433.R433Protocol
+import com.rocketgod.mayhem.core.r433.SsnNode
+import com.rocketgod.mayhem.core.r433.ssnTree
 import com.rocketgod.mayhem.core.r433.fmtValue
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -96,6 +98,34 @@ fun DevicesScreen(accent: Color) {
     // the waterfall can be put away (its corner button) and the SHOW WATERFALL strip brings it back, as in the other apps
     val wf = waterfallOn(MayhemApp.DEVICES, phoneDefault = true)
     val onWaterfall = { Apps.setWaterfall(MayhemApp.DEVICES, !wf) }
+    var full by remember { mutableStateOf(false) }
+    /** The kinds to show, with how many of each, and HOP. */
+    @Composable
+    fun filterRow(modifier: Modifier) {
+        Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            val filters = Devices.Filter.entries
+            SegBar(filters.map { f -> "${f.label} ${heard.count { Devices.shows(f, it) }}" }, filters.indexOf(filter), accent,
+                Modifier.weight(1f).fillMaxHeight()) { filter = filters[it]; sel = null }
+            ToggleBox("HOP", hop, accent, Modifier.fillMaxHeight()) { Devices.setHop(!hop) }
+        }
+    }
+    /** DEVICES or PROTOCOLS, the full screen button (inline only), then PAUSE and CLEAR. */
+    @Composable
+    fun switcher(withFull: Boolean, modifier: Modifier) {
+        Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            SegBar(listOf("${heard.size} DEVICE${if (heard.size == 1) "" else "S"}", "${Devices.protocols.size} PROTOCOLS"), if (showProtocols) 1 else 0, accent,
+                Modifier.weight(1f).fillMaxHeight()) { showProtocols = it == 1 }
+            if (withFull) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
+            ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.fillMaxHeight()) { paused = if (paused == null) live else null }
+            IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Devices.proc.clear(); sel = null; if (paused != null) paused = emptyList() }
+        }
+    }
+    /** The device cards or the protocol list: the same inline and full screen. */
+    @Composable
+    fun stage(modifier: Modifier) {
+        if (showProtocols) ProtocolList(Devices.protocols, modifier)
+        else DeviceCards(heard, filter, sel, now, modifier) { sel = it }
+    }
     AdaptivePane(
         // the card keeps its height; the waterfall and the device cards split the rest evenly
         share = true, noVisual = !wf,
@@ -122,12 +152,7 @@ fun DevicesScreen(accent: Color) {
         Column(Modifier.fillMaxWidth().padding(top = d.dp(6f), bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             // 315 and 433.92 are 119 MHz apart, further than any radio here spans, so HOP takes turns
             TileRow(Devices.BANDS.map { (label, hz) -> label.split(" · ").let { Tile(it[0], it.getOrElse(1) { "MHz" }, freq == hz) } }, accent, width = 84.dp) { Devices.pickFreq(Devices.BANDS[it].second) }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                val filters = Devices.Filter.entries
-                SegBar(filters.map { f -> "${f.label} ${heard.count { Devices.shows(f, it) }}" }, filters.indexOf(filter), accent,
-                    Modifier.weight(1f).fillMaxHeight()) { filter = filters[it]; sel = null }
-                ToggleBox("HOP", hop, accent, Modifier.fillMaxHeight()) { Devices.setHop(!hop) }
-            }
+            filterRow(Modifier.fillMaxWidth())
             if (rep.span > 0) {
                 val lo = (freq - rep.span / 2) / 1e6; val hi = (freq + rep.span / 2) / 1e6
                 Text("WATCHING %.2f–%.2f MHz".format(lo, hi) + (if (rep.zwave.isNotEmpty()) " · Z-WAVE ${rep.zwave.joinToString(", ") { "%.2f".format(java.util.Locale.US, it) }}" else "") + (if (rep.channels > 0) " · TUNED TO ${rep.channels} BURST${if (rep.channels == 1) "" else "S"} NOW" else ""),
@@ -135,15 +160,15 @@ fun DevicesScreen(accent: Color) {
                 Text("${rep.followed} bursts followed · ${rep.decoded} decoded · ${rep.protocols} sensor protocols and every car key and remote run on each" +
                     (if (rep.badChecksum > 0) " · ${rep.badChecksum} near misses" else ""), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             } else Text("listening…", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                SegBar(listOf("${heard.size} DEVICE${if (heard.size == 1) "" else "S"}", "${Devices.protocols.size} PROTOCOLS"), if (showProtocols) 1 else 0, accent,
-                    Modifier.weight(1f).fillMaxHeight()) { showProtocols = it == 1 }
-                ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.fillMaxHeight()) { paused = if (paused == null) live else null }
-                IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Devices.proc.clear(); sel = null; if (paused != null) paused = emptyList() }
-            }
+            switcher(true, Modifier.fillMaxWidth())
         }
-        if (showProtocols) ProtocolList(Devices.protocols, Modifier.fillMaxWidth().weight(1f))
-        else DeviceCards(heard, filter, sel, now, Modifier.fillMaxWidth().weight(1f)) { sel = it }
+        stage(Modifier.fillMaxWidth().weight(1f))
+    }
+    // full screen: the title and its exit on top, the kinds and the switcher under them, then the cards
+    if (full) FullscreenPanel(if (showProtocols) "DEVICES · ${Devices.protocols.size} PROTOCOLS" else "DEVICES · ${heard.size} HEARD", accent, onClose = { full = false }) {
+        filterRow(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)))
+        switcher(false, Modifier.fillMaxWidth().padding(bottom = d.dp(6f)))
+        stage(Modifier.fillMaxWidth().weight(1f))
     }
 }
 
@@ -157,6 +182,7 @@ private fun kindColor(k: Devices.Kind): Color = when (k) {
     Devices.Kind.METER -> Color(0xFF8FD14F)
     Devices.Kind.SENSOR -> Palette.accent
     Devices.Kind.ZWAVE -> Color(0xFFFF8FC8)
+    Devices.Kind.METER_MESH -> Color(0xFF4FD1A5)
     Devices.Kind.RADIO -> Color(0xFFF2C94C)
 }
 
@@ -169,6 +195,7 @@ private val KIND_GLYPH: Map<Devices.Kind, String> = mapOf(
     Devices.Kind.SECURITY to "M12 3l7.5 3v5.5c0 4.5-3.2 8-7.5 9.5-4.3-1.5-7.5-5-7.5-9.5V6z",
     Devices.Kind.METER to "M4 16a8 8 0 1 1 16 0M12 16l4-5",
     Devices.Kind.ZWAVE to "M4 11l8-6.5 8 6.5M6.5 9.5V19h11V9.5M10.6 14.5a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0M9.6 12.1a3.4 3.4 0 0 1 4.8 0",
+    Devices.Kind.METER_MESH to "M9.8 5a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0M3.3 18a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0M16.3 18a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0M10.2 13a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0M12 7.2v4M10.6 14.3l-3.6 2.4M13.4 14.3l3.6 2.4",
     Devices.Kind.RADIO to "M9.5 8h5a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-5a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2zM10 8V3M10 12h4M10 15h4",
     Devices.Kind.SENSOR to "M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14",
 )
@@ -208,7 +235,7 @@ private fun DeviceCards(heard: List<HeardDevice>, filter: Devices.Filter, sel: S
         val picked = heard.firstOrNull { it.key == sel }
         if (picked != null) {
             val k = Devices.kind(picked)
-            val zw = if (k == Devices.Kind.ZWAVE) Devices.zwDetailFields(picked) else null
+            val zw = if (k == Devices.Kind.ZWAVE) Devices.zwDetailFields(picked) else if (k == Devices.Kind.METER_MESH) Devices.ssnDetailFields(picked) else null
             val fields = zw?.map { it.first to it.second } ?: detailFields(picked)
             // a tap on an underlined label says what the field means
             val meanings = zw?.filter { it.third.isNotEmpty() }?.associate { it.first to it.third }
@@ -217,7 +244,8 @@ private fun DeviceCards(heard: List<HeardDevice>, filter: Devices.Filter, sel: S
                 Modifier.align(Alignment.BottomCenter).padding(d.dp(6f)),
                 history = picked.history.asReversed().map { r ->
                     Devices.clock(r.at) to (Devices.historyLine(picked, r.data) + if (r.hz > 0) " · ${Devices.mhz(r.hz)}" else "")
-                }, meanings = meanings) { onSel(null) }
+                }, meanings = meanings,
+                top = if (k == Devices.Kind.METER_MESH) ({ SsnRouteTree(picked, kindColor(k)) }) else null) { onSel(null) }
         }
     }
 }
@@ -256,6 +284,7 @@ private fun DeviceCard(h: HeardDevice, now: Long, selected: Boolean, onClick: ()
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(if (k == Devices.Kind.ZWAVE) "${(h.data["channels"] as? List<*>).orEmpty().joinToString(" · ") { "%.2f".format(java.util.Locale.US, it as Double) }} MHz"
+                else if (k == Devices.Kind.METER_MESH) Devices.ssnChannelsText(h.data["channels"])
                 else if (k == Devices.Kind.RADIO) "${h.data["channels"]}" else if (h.hz > 0) Devices.mhz(h.hz) else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
             Text(if (live) Devices.ago(age) else Devices.clock(h.lastSeen), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
         }
@@ -367,4 +396,26 @@ private fun ProtocolTag(text: String, c: Color) {
     val d = rememberDims()
     Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), letterSpacing = 0.6.sp,
         modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(c.copy(alpha = 0.15f)).padding(horizontal = d.dp(7f), vertical = d.dp(2f)))
+}
+
+/**
+ * The Silver Spring mesh's route tree: each collector, the nodes whose adverts name it, each under the neighbor its
+ * route goes through. Rows that do not fit scroll sideways, as a whole, rather than being cut. Twin of ssnTreeHtml.
+ */
+@Composable
+private fun SsnRouteTree(h: HeardDevice, accent: Color) {
+    val d = rememberDims()
+    val rows = ssnTree((h.data["nodes"] as? List<*>).orEmpty().filterIsInstance<SsnNode>())
+    Text(if (rows.isEmpty()) "ROUTES" else "ROUTES TO THE COLLECTORS", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
+    if (rows.isEmpty()) {
+        Text("no route advert heard yet (nodes send one every few minutes)", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+        return
+    }
+    Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
+        for (r in rows) Row(Modifier.padding(start = d.dp(14f) * r.depth), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+            Text((if (r.depth > 0) "└ " else "") + r.label, color = if (r.depth == 0) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                fontSize = d.sp(10f), softWrap = false)
+            Text(r.note, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), softWrap = false)
+        }
+    }
 }
