@@ -732,7 +732,13 @@ export class ProtoPirateUi {
     return { error: 'this remote has no encoder yet (receive only)' };
   }
 
-  /** Open the desync warning and button picker over the stage. */
+  /**
+   * Open the emulate card over the stage. It reuses the receiver's fob face: the LOCK / UNLOCK / TRUNK / PANIC
+   * buttons (or a remote's own buttons) are the picker and light up the way RX lights the last press, the odometer
+   * drums roll to the counter the next press will send, and the maker logo, serial, protocol and check chip read
+   * like the tag. Rolling codes keep the desync warning; fixed codes get the replay note. SEND still hands off to
+   * the Transmit app and its safety gate - nothing goes on air from here.
+   */
   private openEmulate(key: string): void {
     const f = this.fobs.get(key); if (!f) return;
     this.emu = { key };
@@ -741,17 +747,56 @@ export class ProtoPirateUi {
     const emu = this.emulator(f);
     const tx = this.host.txReason();
     const canSend = emu.ok && !tx;
-    const status = !emu.ok ? emu.reason : tx ? tx : `ready · ${esc(emu.protocol)} · ${mhz(this.host.freq())}`;
+    const p = f.presses[f.presses.length - 1];
+    const status = !emu.ok ? emu.reason
+      : tx ? tx
+      : `ready to hand to Transmit, ${esc(emu.protocol)} at ${mhz(this.host.freq())}, sending needs a HackRF or radio`;
     const rolling = this.isRolling(f);
     const choices = this.buttonChoices(f);
     const curBtn = this.lastButtonValue(f);
+    const car = f.family === 'key' ? CAR_ENCODERS[f.model] : undefined;
+    const isFob = f.kind === 'car' && !!(car && Object.keys(car.buttons).length > 1);
+    const cur = this.lastCounter(f);
+    const hasCounter = cur !== null && Number.isFinite(cur);
+    const next = (cur ?? 0) + 1;
     panel.hidden = false;
-    panel.innerHTML = `<div class="pp-emubox"><div class="pp-emuh"><b>EMULATE ${esc(f.make)} ${esc(f.model)}</b><button class="chip" data-ppemu="close" aria-label="close">✕</button></div>`
-      + (rolling ? `<div class="pp-warn big"><b>⚠ ROLLING CODE, THIS MAY DESYNC THE REMOTE</b><span>Sending the next press steps the counter on. If the real receiver does not hear this press, the real fob can be a step behind and may need several presses, or a re-sync, before it works again. Only do this with a receiver you own.</span></div>` : `<div class="pp-note">A fixed-code remote repeats the same code, so emulating it is a replay.</div>`)
-      + `<div class="pp-emubtns"><small>WHICH BUTTON</small><div class="seg">${choices.map(c => `<button data-ppemubtn="${c.val}" class="${c.val === curBtn ? 'on' : ''}">${BTN_SVG[c.btn]}${esc(c.label)}</button>`).join('')}</div></div>`
+    panel.innerHTML = `<div class="pp-emubox">`
+      + `<div class="pp-emuhead">${this.emblem(f.make, true)}<span class="pp-dt"><b>${esc(f.id || f.model)}</b><small>${esc(f.model)} · ${KIND_WORD[f.kind]} · NEXT PRESS</small></span>${p ? this.checkChip(p.check) : ''}<button class="chip" data-ppemu="close" aria-label="close">✕</button></div>`
+      + (rolling
+          ? `<div class="pp-warn big"><b>⚠ ROLLING CODE, THIS MAY DESYNC THE REMOTE</b><span>Sending the next press steps the counter on. If the real receiver does not hear this press, the real fob can be a step behind and may need several presses, or a re-sync, before it works again. Only do this with a receiver you own.</span></div>`
+          : `<div class="pp-note emu">A fixed-code remote repeats the same code, so emulating it is a replay, with no counter to step.</div>`)
+      + this.emuFaceHtml(choices, curBtn, isFob, rolling, hasCounter, cur, next)
       + `<div class="pp-emufoot"><span id="pp-emustat">${esc(status)}</span>`
-      + `<button class="chip send" id="pp-emusend" data-ppemu="send"${canSend ? '' : ' disabled'}>SEND NEXT PRESS</button></div></div>`;
+      + `<button class="chip send" id="pp-emusend" data-ppemu="send"${canSend ? '' : ' disabled'}>⇈ SEND NEXT PRESS</button></div></div>`;
     (panel.querySelector('#pp-emusend') as HTMLElement | null)?.setAttribute('data-ppemubtnval', String(curBtn));
+    // roll the drums forward: render at the current counter, then step to +1 so the odometer reads as moving on
+    if (rolling && hasCounter) {
+      const drums = panel.querySelector<HTMLElement>('#pp-emu-drums');
+      if (drums) requestAnimationFrame(() => {
+        const s = String(next).padStart(6, '0').slice(-6);
+        const reels = drums.querySelectorAll<HTMLElement>('.pp-reel');
+        if (reels.length === 6) [...s].forEach((ch, i) => reels[i].style.setProperty('--d', ch));
+      });
+    }
+  }
+
+  /**
+   * The emulate face card: the fob graphic (its buttons are the picker) for a 4-button car fob, or a keypad of the
+   * remote's own buttons otherwise, in the same lit-button style the receiver uses for the last press; beside it the
+   * odometer drums for the counter the next press will send, and the rolling / fixed tell-tale.
+   */
+  private emuFaceHtml(choices: { val: number; label: string; btn: Btn }[], curVal: number, isFob: boolean, rolling: boolean, hasCounter: boolean, cur: number | null, next: number): string {
+    const lit = (c: { val: number; label: string; btn: Btn }) =>
+      `<button type="button" class="pp-fb ${c.btn}${c.val === curVal ? ' on lit' : ''}" data-ppemubtn="${c.val}">${BTN_SVG[c.btn]}<small>${esc(c.label)}</small></button>`;
+    const picker = isFob
+      ? `<div class="pp-fob"><i class="pp-ring"></i><div class="pp-fobbody">${choices.map(lit).join('')}</div></div>`
+      : `<div class="pp-pad">${choices.map(lit).join('')}</div>`;
+    const drumVal = hasCounter ? cur : null;
+    const odoLabel = rolling && hasCounter ? 'NEXT COUNTER' : 'COUNTER';
+    const odoWho = rolling && hasCounter ? `steps ${cur} to ${next}` : hasCounter ? `${cur}, sent as heard` : 'fixed code, no counter';
+    return `<div class="pp-cluster emu">${picker}`
+      + `<div class="pp-gauges"><div class="pp-odo"><small>${odoLabel}</small><div class="pp-drums" id="pp-emu-drums">${this.drumsHtml(drumVal)}</div><em>${esc(odoWho)}</em></div>`
+      + `<div class="pp-tells"><span class="pp-tell ${rolling ? 'red' : 'amber'} on"><i></i>${rolling ? 'ROLLING' : 'FIXED'}</span><span class="pp-tell"><i></i>NEEDS RADIO</span></div></div></div>`;
   }
   /** Whether this remote is a rolling code (a stepping counter), which alone earns the desync warning. */
   private isRolling(f: Fob): boolean {
@@ -787,6 +832,7 @@ export class ProtoPirateUi {
     const panel = v.querySelector<HTMLElement>('#pp-emu')!;
     if (btn) {
       panel.querySelectorAll('[data-ppemubtn]').forEach(b => b.classList.toggle('on', b === btn));
+      btn.classList.remove('lit'); void btn.offsetWidth; btn.classList.add('lit');
       const send = panel.querySelector('#pp-emusend'); if (send) send.setAttribute('data-ppemubtnval', btn.dataset.ppemubtn!);
       return;
     }

@@ -5164,26 +5164,37 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
   .pp-corner-map { right: 42px; }
 }
 
-/* the emulate panel: desync warning, button picker, send */
+/* the emulate card: the receiver's fob face as the picker, the next-counter drums, the desync warning, SEND */
 .pp-emu { position: absolute; inset: 0; z-index: 800; display: flex; align-items: flex-start; justify-content: center; padding: 14px;
   background: color-mix(in srgb, var(--paper) 72%, transparent); backdrop-filter: blur(3px); overflow-y: auto; }
-.pp-emubox { width: min(460px, 100%); border-radius: 16px; padding: 14px 16px 16px; background: var(--paper); border: 1px solid var(--line);
-  box-shadow: 0 18px 50px color-mix(in srgb, #000 40%, transparent); display: flex; flex-direction: column; gap: 12px; }
-.pp-emuh { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.pp-emuh b { font-size: 14px; letter-spacing: .03em; }
+/* same dark Layered Glass readout the receiver detail card uses, so emulate reads as the same instrument */
+.pp-emubox { width: min(500px, 100%); border-radius: 16px; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px;
+  border: 1.5px solid color-mix(in srgb, var(--pp) 70%, transparent);
+  background: radial-gradient(120% 60% at 50% 0%, color-mix(in srgb, var(--pp) 10%, transparent), transparent 55%), linear-gradient(180deg, #121826, #090c13);
+  box-shadow: 0 18px 50px color-mix(in srgb, #000 55%, transparent); }
+.pp-emuhead { display: flex; align-items: center; gap: 12px; min-height: 36px; }
+.pp-emuhead .pp-dt { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.pp-emuhead .pp-dt b { font-size: 18px; letter-spacing: 1px; color: var(--ink); overflow-wrap: anywhere; }
+.pp-emuhead .pp-dt small { font-size: 9.5px; letter-spacing: 1px; color: var(--muted); overflow-wrap: anywhere; }
+.pp-emuhead .chip { width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0; flex: none; display: inline-flex; align-items: center; justify-content: center; }
 .pp-warn.big { border: 1px solid color-mix(in srgb, var(--pp-red, #e5484d) 55%, transparent); background: color-mix(in srgb, var(--pp-red, #e5484d) 12%, transparent);
   border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; }
 .pp-warn.big b { color: var(--pp-red, #e5484d); font-size: 12px; letter-spacing: .04em; }
 .pp-warn.big span { font-size: 12px; line-height: 1.45; color: color-mix(in srgb, var(--ink) 80%, transparent); }
-.pp-emubtns { display: flex; flex-direction: column; gap: 6px; }
-.pp-emubtns > small { font-size: 10px; letter-spacing: .1em; color: color-mix(in srgb, var(--ink) 55%, transparent); }
-.pp-emubtns .seg { flex-wrap: wrap; }
-.pp-emubtns .seg > button { display: inline-flex; align-items: center; gap: 5px; }
-.pp-emubtns .seg > button.on { background: var(--pp); color: #0b0d12; }
-.pp-emubtns .seg svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.pp-emufoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.pp-emufoot #pp-emustat { font-size: 11px; color: color-mix(in srgb, var(--ink) 65%, transparent); flex: 1; min-width: 0; }
-.pp-emufoot .send { background: var(--pp); color: #0b0d12; font-weight: 800; }
+.pp-note.emu { padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: rgba(0,0,0,.25); font-size: 11px; line-height: 1.5; color: var(--muted); }
+/* the fob/keypad as the picker: lit like the receiver's last press, and tappable */
+.pp-cluster.emu { margin-top: 0; padding-top: 0; border-top: none; flex-wrap: wrap; gap: 14px; align-items: center; }
+.pp-fb.on { color: var(--pp); background: color-mix(in srgb, var(--pp) 14%, #161c2a); box-shadow: 0 0 0 1px color-mix(in srgb, var(--pp) 50%, transparent), 0 1px 0 rgba(255,255,255,.07) inset; }
+.pp-fb.panic.on { color: var(--pp-red); background: color-mix(in srgb, var(--pp-red) 14%, #161c2a); box-shadow: 0 0 0 1px color-mix(in srgb, var(--pp-red) 50%, transparent), 0 1px 0 rgba(255,255,255,.07) inset; }
+.pp-cluster.emu .pp-fb { cursor: pointer; font: inherit; -webkit-appearance: none; appearance: none; }
+.pp-cluster.emu .pp-fb:hover:not(.on) { color: var(--ink); }
+.pp-pad { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
+.pp-pad .pp-fb { width: 86px; padding: 11px 6px 9px; cursor: pointer; font: inherit; gap: 4px; -webkit-appearance: none; appearance: none; }
+.pp-pad .pp-fb svg { width: 20px; height: 20px; }
+.pp-pad .pp-fb small { font-size: 8px; letter-spacing: .6px; }
+.pp-emufoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pp-emufoot #pp-emustat { font-size: 11px; line-height: 1.4; color: color-mix(in srgb, var(--ink) 70%, transparent); flex: 1; min-width: 150px; }
+.pp-emufoot .send { background: var(--pp); color: #0b0d12; font-weight: 800; flex: none; }
 .pp-emufoot .send:disabled { opacity: .4; }
 
 /* kind filter: never clip a label with an ellipsis (owner rule) - let the chips size to their text */
