@@ -138,12 +138,21 @@ object RemoteFields {
                 } else { serial = 0; cnt = 0; btn = 0 }
             }
             S.KEELOQ, S.SUPERROLLO -> {
-                // No manufacturer keystore here: raw fix/hop split only, cnt stays absent and manufacturer is unknown.
+                // Raw fix/hop split, then the manufacturer scan (keeloq.c: 4-bit button, 10-bit serial check). When a
+                // key is embedded and matches, the counter and manufacturer are recovered; otherwise cnt stays absent
+                // and the manufacturer is Unknown, exactly as before.
                 val rev = FG.reverseKey(data, 64)
                 btn = (rev ushr 60).toInt()
                 serial = (rev ushr 32) and 0xFFFFFFF
                 val fix = u32(rev ushr 32); val encrypted = u32(rev)
-                extra.add("Fix: " + hex8(fix)); extra.add("Encrypted: " + hex8(encrypted)); extra.add("Manufacturer: Unknown")
+                extra.add("Fix: " + hex8(fix)); extra.add("Encrypted: " + hex8(encrypted))
+                val match = com.rocketgod.mayhem.core.apps.ism.pirate.PPKeystore.keeloqScan(fix, encrypted)
+                if (match != null) {
+                    cnt = match.cnt.toInt()
+                    extra.add("Decrypted: " + hex8(match.decrypt)); extra.add("Manufacturer: " + match.name)
+                } else {
+                    extra.add("Manufacturer: Unknown")
+                }
             }
             S.KINGGATES_STYLO_4K -> {
                 val fix = FG.reverseKey(data, 53)
@@ -176,8 +185,13 @@ object RemoteFields {
                 serial = if (id1 == 0L) (fixed / 27) % 2187 else fixed / 27
             }
             S.STARLINE -> {
-                val keyFix = u32(FG.reverseKey(data, bits) ushr 32)
+                val rev = FG.reverseKey(data, bits)
+                val keyFix = u32(rev ushr 32)
                 serial = keyFix and 0x00FFFFFF; btn = (keyFix ushr 24).toInt()
+                // star_line.c selector (8-bit button, 8-bit serial check): recover the counter and manufacturer when a
+                // key is embedded and matches; otherwise leave them as before.
+                val match = com.rocketgod.mayhem.core.apps.ism.pirate.PPKeystore.starLineScan(keyFix, u32(rev))
+                if (match != null) { cnt = match.cnt.toInt(); extra.add("Manufacturer: " + match.name) }
             }
             S.X10 -> {
                 serial = (data and 0xF0000000L) ushr (24 + 4)

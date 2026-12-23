@@ -80,6 +80,24 @@ android {
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }
 
+// --- Build-time manufacturer-key blob -------------------------------------------------------------------------
+// Generates the gitignored app/build/generated/ppkeys/.../PPKeysGen.kt from the PP_KEYS secret (or a local gh
+// fetch, or nothing) via tools/pp_keys_gen.py. The script holds no keys; the blob is obfuscated at rest. Release
+// builds pass PP_KEYS_REQUIRE=1 so a keyless store build fails; local/dev builds fall back to an empty key set.
+// The blob lands in the normal main source tree (so Kotlin compiles it) but the one file is gitignored, so keys
+// are never committed. The task regenerates it before every Kotlin compile.
+val generatePpKeys by tasks.registering(Exec::class) {
+    val outFile = file("src/main/java/com/rocketgod/mayhem/core/apps/ism/pirate/PPKeysGen.kt")
+    outputs.file(outFile)
+    outputs.upToDateWhen { false }   // PP_KEYS lives in the environment; always regenerate
+    doFirst { outFile.parentFile.mkdirs() }
+    val py = if (System.getProperty("os.name").lowercase().contains("win")) "python" else "python3"
+    commandLine(py, "${rootProject.projectDir}/tools/pp_keys_gen.py", "--android", outFile.absolutePath)
+}
+tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.configureEach {
+    dependsOn(generatePpKeys)
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.activity:activity-compose:1.13.0")
