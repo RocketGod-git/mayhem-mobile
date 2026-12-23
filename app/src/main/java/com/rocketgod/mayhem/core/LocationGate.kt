@@ -27,6 +27,9 @@ fun locationAsk(granted: Boolean, manual: Boolean, dismissed: Boolean, asked: Bo
     else -> LocationAsk.BLOCKED
 }
 
+internal fun canUseCaptureLocation(current: MayhemApp?, granted: Boolean): Boolean =
+    current == MayhemApp.PROTOPIRATE && granted
+
 /** Why each screen wants the position and where it goes, written from what the code does with it. */
 val LOCATION_WHY: Map<MayhemApp, String> = mapOf(
     MayhemApp.ADSB to "Flights uses your position to place an aircraft from a single message, center the map and show how far each aircraft is. It stays on this device.",

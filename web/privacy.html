@@ -40,9 +40,10 @@
     <li><strong>USB</strong>, to talk to the SDR hardware you plug in. This is the whole point of the app.</li>
     <li><strong>Location</strong>, used on the device to center the map, as the reference position
       that aircraft position messages are decoded against, and to pick the agency and airport data
-      for your area (see below). In the browser version, an app that uses it says why and asks only when
-      you tap Use my location. Your exact location is not stored anywhere outside the app, and the only
-      service it is sent to is SondeHub, by Weather Balloons in the browser version (see below).</li>
+      for your area (see below). The app asks for permission only when you choose to use location.
+      If you already granted permission, ProtoPirate can save your position with a capture.
+      Files you export can include those coordinates. In the browser version, Weather Balloons
+      sends your position to SondeHub (see below).</li>
     <li><strong>Microphone</strong>, only while you hold push-to-talk to transmit your voice through a
       HackRF (HAM Radio and Satellites). The audio goes straight to the radio. It is never recorded,
       stored or sent anywhere else. Receive-only use never asks for it.</li>

@@ -302,11 +302,10 @@ fun WlanScreen(accent: Color) {
     val wf = waterfallOn(MayhemApp.WLAN, phoneDefault = false)
     // the tabs with PAUSE and CLEAR: one switcher, the same inline and full screen
     @Composable
-    fun bar(withFull: Boolean) {
+    fun bar() {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
             verticalAlignment = Alignment.CenterVertically) {
             WlTabs(labels, view, accent, Modifier.weight(1f).fillMaxHeight()) { view = it; sel = "" }
-            if (withFull) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent, Modifier.fillMaxHeight()) {
                 if (held == null) { held = snap; heldLog = logSnap.lines } else { held = null; heldLog = null }
             }
@@ -325,17 +324,12 @@ fun WlanScreen(accent: Color) {
                 1 -> s.nets.map(::netRow); 2 -> s.clients.map(::cliRow); else -> s.pans.map(::panRow)
             }
             val (keys, counts) = wlArrange(rows, sort, filters[view], holds[view], now)
-            if (rows.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
-                val stageH = maxHeight
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    EmptyState("wlan", Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
-                    AppNote(wlNote(has5))
-                }
-            } else Column(Modifier.fillMaxSize()) {
+            if (rows.isEmpty()) EmptyState("wlan", Modifier.fillMaxSize().panel(), accent, note = wlNote(has5)) else Column(Modifier.fillMaxSize()) {
               // the sort and filter rows scroll sideways like the channel row, every label whole
               Column(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 val fs = WL_FILTERS[view]
-                WlChips(WL_SORTS, sort, accent) { sort = it }
+                // inline, the sort row stops short of the window's full screen button
+                Box(Modifier.padding(end = if (full) 0.dp else d.dp(36f))) { WlChips(WL_SORTS, sort, accent) { sort = it } }
                 WlChips(fs.map { (k, l) -> "$l ${counts[k] ?: 0}" }, fs.indexOfFirst { it.first == filters[view] }.coerceAtLeast(0), accent) { i ->
                     filters = filters.toMutableList().also { it[view] = fs[i].first }
                 }
@@ -382,12 +376,12 @@ fun WlanScreen(accent: Color) {
         body = {
             // a banner opens its card where it is shown: ALL keeps it, another list goes to the card's own
             DevBannerHost("wlan", MayhemApp.WLAN) { k -> val own = if (k.startsWith("cli:")) 2 else 1; if (view != 0 && view != own) view = own; sel = k }
-            bar(true)
-            stage(Modifier.fillMaxWidth().weight(1f))
+            bar()
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
         })
     // full screen: the same tabs and the selected one at full height
     if (full) FullscreenPanel("WI-FI · " + listOf("ALL", "NETWORKS", "CLIENTS", "ZIGBEE", "LOG").getOrElse(view) { "" }, accent, onClose = { full = false }) {
-        bar(false)
+        bar()
         stage(Modifier.fillMaxWidth().weight(1f))
     }
 }

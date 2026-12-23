@@ -9,6 +9,13 @@ class LocationGateTest {
     private fun ask(granted: Boolean = false, manual: Boolean = false, dismissed: Boolean = false, asked: Boolean = false, rationale: Boolean = false) =
         locationAsk(granted, manual, dismissed, asked, rationale)
 
+    @Test fun captureLocationRequiresBothTheCaptureScreenAndPermission() {
+        assertEquals(false, canUseCaptureLocation(MayhemApp.DEVICES, true))
+        assertEquals(false, canUseCaptureLocation(null, true))
+        assertEquals(false, canUseCaptureLocation(MayhemApp.PROTOPIRATE, false))
+        assertEquals(true, canUseCaptureLocation(MayhemApp.PROTOPIRATE, true))
+    }
+
     @Test fun grantedUsesLocationWithNoCard() {
         assertEquals(LocationAsk.USE, ask(granted = true))
         assertEquals(LocationAsk.USE, ask(granted = true, dismissed = true, asked = true))

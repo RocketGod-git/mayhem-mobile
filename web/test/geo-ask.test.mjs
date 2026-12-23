@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { geoStep, geoRead, watchGeoPerm, readNotNow, writeNotNow, GEO_WHY } from '../dist/geo-ask.js';
+import { canUseCaptureLocation, geoStep, geoRead, watchGeoPerm, readNotNow, writeNotNow, GEO_WHY } from '../dist/geo-ask.js';
 
 function fakeNav({ perm, active, activation = true, throws = false } = {}) {
   const calls = [];
@@ -15,6 +15,13 @@ function fakeNav({ perm, active, activation = true, throws = false } = {}) {
   return { nav, calls, status };
 }
 const noop = () => undefined;
+
+test('a capture cannot use a cached location on another screen or without permission', () => {
+  for (const perm of ['unknown', 'denied', 'prompt']) assert.equal(canUseCaptureLocation('protopirate', perm), false);
+  assert.equal(canUseCaptureLocation('devices', 'granted'), false);
+  assert.equal(canUseCaptureLocation(null, 'granted'), false);
+  assert.equal(canUseCaptureLocation('protopirate', 'granted'), true);
+});
 
 test('granted reads at once, prompt and unknown show the card, denied shows the blocked card', () => {
   const base = { api: true, known: false, notNow: false };

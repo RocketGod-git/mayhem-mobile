@@ -147,6 +147,8 @@ class MainActivity : ComponentActivity(), Geo.Asker {
         RtlTcp.onReleased = { runOnUiThread { if (!isDestroyed) { status.value = "network radio disconnected"; autoConnect() } } }
         com.rocketgod.mayhem.ui.Waterfalls.load(this)
         com.rocketgod.mayhem.core.Tx.load(this)
+        com.rocketgod.mayhem.core.r433.ProtoPirate.load(this)
+        com.rocketgod.mayhem.core.r433.BrandLogos.load(this)
         com.rocketgod.mayhem.core.NavBar.load(this)
         com.rocketgod.mayhem.core.Station.load(this)
         com.rocketgod.mayhem.core.js8.Js8.init(this)
@@ -357,6 +359,34 @@ class MainActivity : ComponentActivity(), Geo.Asker {
             val data = com.rocketgod.mayhem.core.r433.R433Data().apply { put("model", "Auriol-HG02832"); put("id", "186"); put("temperature", "19.1 °C"); put("humidity", "41%"); put("channel", "1"); put("battery", "OK") }
             com.rocketgod.mayhem.core.r433.Devices.proc.injectForTest(com.rocketgod.mayhem.core.r433.HeardDevice("weather:Auriol-HG02832:186", "Auriol-HG02832", 0, "weather sensors", 3,
                 now - 60_000, now, data, false, family = "weather", hz = 433_920_000L, history = listOf(com.rocketgod.mayhem.core.r433.HeardReading(now, data, 0, 433_920_000L))))
+        }
+        // `--ez ppdemo true` replays the web demo's car-key readings (protopirate-demo.json, debug resources only) into
+        // ProtoPirate and Devices: one Ford fob pressed eleven times over nine minutes, newest three seconds ago, and
+        // eight other makes once each
+        if (i.getBooleanExtra("ppdemo", false)) {
+            val txt = MainActivity::class.java.classLoader?.getResourceAsStream("protopirate-demo.json")?.bufferedReader()?.use { it.readText() }
+            if (txt != null) {
+                val root = org.json.JSONObject(txt)
+                val now = System.currentTimeMillis()
+                val r433 = com.rocketgod.mayhem.core.r433.Devices.proc
+                val counts = HashMap<String, Int>()
+                fun feed(o: org.json.JSONObject, t: Long, off: Int) {
+                    val data = com.rocketgod.mayhem.core.r433.R433Data()
+                    for (k in o.keys()) data[k] = o.get(k)
+                    val model = o.getString("model")
+                    val key = "key/$model/${o.optString("id").ifEmpty { o.optString("code") }}"
+                    val n = (counts[key] ?: 0) + 1; counts[key] = n
+                    val hz = 433_920_000L + off
+                    val h = com.rocketgod.mayhem.core.r433.HeardDevice(key, model, 0, "car key", n, t, t, data, false, family = "key", offsetHz = off, hz = hz,
+                        history = listOf(com.rocketgod.mayhem.core.r433.HeardReading(t, data, off, hz)))
+                    r433.injectForTest(h)
+                    com.rocketgod.mayhem.core.r433.ProtoPirate.note(h)
+                }
+                val others = root.getJSONArray("others")
+                for (k in 0 until others.length()) feed(others.getJSONObject(k), now - 400_000 + k * 45_000L, 20_000 + k * 3_000)
+                val ford = root.getJSONArray("ford")
+                for (k in 0 until ford.length()) { val p = ford.getJSONObject(k); feed(p.getJSONObject("data"), now - 540_000 + k * (537_000L / (ford.length() - 1)), p.getInt("off")) }
+            }
         }
         // `--es units METRIC` or `IMPERIAL` picks the units, as the Settings choice does
         i.getStringExtra("units")?.let { u -> runCatching { com.rocketgod.mayhem.core.Units.setUnits(com.rocketgod.mayhem.core.UnitSystem.valueOf(u)) } }

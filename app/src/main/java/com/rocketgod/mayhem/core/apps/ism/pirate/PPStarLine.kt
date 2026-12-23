@@ -13,11 +13,9 @@ class PPStarLine : PPDecoder("Star Line", PPModulation.AM, PPConst(250, 500, 120
         private const val STEP_RESET = 0; private const val STEP_CHECK_PREAMBULA = 1; private const val STEP_SAVE_DURATION = 2; private const val STEP_CHECK_DURATION = 3
     }
 
-    /** The keystore's mfname: "" after reset, "Unknown" once a frame found no key (it then skips the key search). */
-    private var keystoreMfname = ""
     private var manufactureName = ""
 
-    override fun reset() { parserStep = STEP_RESET; keystoreMfname = "" }
+    override fun reset() { parserStep = STEP_RESET }
 
     override fun feed(level: Boolean, duration: Int) {
         val teShort = c.teShort; val teLong = c.teLong; val teDelta = c.teDelta
@@ -54,13 +52,17 @@ class PPStarLine : PPDecoder("Star Line", PPModulation.AM, PPConst(250, 500, 120
         }
     }
 
-    /** subghz_protocol_star_line_check_remote_controller with an empty keystore: the selector's key loop never runs. */
+    /** subghz_protocol_star_line_check_remote_controller: the selector tries each embedded manufacturer key. */
     private fun checkRemoteController() {
         val key = PPMath.reverseKey(data, dataCountBit)
         val fix = (key ushr 32) and M32
-        if (keystoreMfname != "Unknown") {
-            // "" (not set) or a name: no key matches, so the C falls through to "Unknown" and clears the counter.
-            manufactureName = "Unknown"; keystoreMfname = "Unknown"; cnt = 0
+        val hop = key and M32
+        val match = PPKeystore.starLineScan(fix, hop)
+        if (match != null) {
+            manufactureName = match.name; cnt = match.cnt
+        } else {
+            // No key matched (or none embedded): the C falls through to "Unknown" and clears the counter.
+            manufactureName = "Unknown"; cnt = 0
         }
         serial = fix and 0x00FFFFFF
         btn = ((fix ushr 24) and 0xFF).toInt()

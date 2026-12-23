@@ -394,6 +394,8 @@ class R433Processor : IqProcessor {
         val e = entry.copy(history = hist)
         heard[e.key] = e
         _devices.value = heard.values.sortedByDescending { it.lastSeen }
+        // every car-key press goes to ProtoPirate too, whichever of the two apps is open
+        if (e.family == "key") ProtoPirate.note(e)
         onReading?.invoke(e)
     }
 

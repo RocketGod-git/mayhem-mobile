@@ -42,6 +42,7 @@ import { r433Measure, r433Value } from './devices-fmt.js';
 import * as U from './units.js';
 import { AnalyzerUi } from './analyzer-ui.js';
 import { LiveEyeUi } from './liveeye-ui.js';
+import { ProtoPirateUi, PP_BANDS, type PPMapHandle, type PPMapItem } from './protopirate-ui.js';
 import { DuplexUi, type Host as DuplexHost } from './duplex-ui.js';
 import { SWEEP_RATE, TONE_OFFSET } from './duplex.js';
 import { EYE_RATE } from './dsp/liveeye/engine.js';
@@ -126,7 +127,7 @@ import { fieldGroups, reselectionLadder } from './dsp/cell/sysinfo.js';
 import { loadBar, saveBar, barList, toggleBar, moveBar, startApp, type BarState } from './bar-prefs.js';
 import { WF_PALETTES, isWfPalette, wfLut, type WfPalette } from './wf-palette.js';
 import { HOW, TIPS, NEEDS_HACKRF } from './how.js';
-import { GEO_BLOCKED_TEXT, GEO_WHY, geoFailText, geoRead, geoRoughText, geoStep, readNotNow, watchGeoPerm, writeNotNow, type GeoPerm } from './geo-ask.js';
+import { GEO_BLOCKED_TEXT, GEO_WHY, canUseCaptureLocation, geoFailText, geoRead, geoRoughText, geoStep, readNotNow, watchGeoPerm, writeNotNow, type GeoPerm } from './geo-ask.js';
 import { parseWarningArea, parseGeoTrigger, areaRelation, type WarningArea } from './dsp/cell/area.js';
 import { CELL_BANDS, findCarriers, newProfile, scanCandidates, stitch, cellRegion, setCellRegion, guessCellRegion, cellRegionAt, type CarrierGuess, type Profile, type CellRegion } from './dsp/cell/bands.js';
 import { EOT_CENTER as TR_EOT_CENTER, EOT_RATE as TR_EOT_RATE, EOT_NARROW as TR_EOT_NARROW, PTC_CENTER as TR_PTC_CENTER, PTC_RATE as TR_PTC_RATE, PTC_NARROW as TR_PTC_NARROW, PTC_KIND_LABEL, stationPeriod, stationVaries, symHex, type EotUnit, type HotHeard, type PtcStation } from './dsp/trains.js';
@@ -144,7 +145,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -166,6 +167,7 @@ const APPS: AppDef[] = [
   { id: 'ais', title: 'Ships', blurb: 'AIS · 162 MHz', cat: 'Receive' },
   { id: 'cell', title: 'Cell', blurb: 'LTE alerts · cell info', cat: 'Receive' },
   { id: 'devices', title: 'Devices', blurb: 'keys · remotes · TPMS', cat: 'Receive' },
+  { id: 'protopirate', title: 'ProtoPirate', blurb: 'car key fobs · rolling codes', cat: 'Receive' },
   { id: 'js8', title: 'JS8', blurb: 'HF chat · groups', cat: 'Receive' },
   { id: 'ham', title: 'Ham Radio', blurb: 'SSB · CW · repeaters', cat: 'Receive' },
   { id: 'aprs', title: 'Ham Map', blurb: 'APRS · FT8 · JS8', cat: 'Receive' },
@@ -204,7 +206,7 @@ const FAMILY: Record<AppId, Family> = {
   adsb: 'air', airband: 'air', uat: 'air', acars: 'air', vdl2: 'air', hfdl: 'air', ais: 'air',
   fleet: 'safety', pager: 'safety', trains: 'safety', military: 'safety',
   ham: 'ham', hamplus: 'ham', aprs: 'ham', js8: 'ham', cb: 'ham', gmrs: 'ham',
-  devices: 'iot', ert: 'iot', btle: 'iot', wlan: 'iot', cell: 'iot', lora: 'iot',
+  devices: 'iot', protopirate: 'iot', ert: 'iot', btle: 'iot', wlan: 'iot', cell: 'iot', lora: 'iot',
   sat: 'space', satcom: 'space', sondes: 'space',
   spectrum: 'tool', analyzer: 'tool', liveeye: 'tool', lookingglass: 'tool', search: 'tool',
   duplex: 'duplex', doppler: 'duplex',
@@ -1268,6 +1270,11 @@ function open(app: AppId | null): void {
       // whether or not a radio is plugged in.
       ensureWorker().postMessage({ type: 'r433', cmd: 'list' });
       worker?.postMessage({ type: 'r433', cmd: 'span', hz: state.r433.span }); break;
+    // the Devices decoders, car keys only: the same front end, rate and gains, opening on 433.92
+    case 'protopirate':
+      configure('NONE', takeHandoff() ?? PP_BANDS[1][1], 2e6, 32, 40, true, 'r433');
+      ensureWorker().postMessage({ type: 'r433', cmd: 'list' });
+      worker?.postMessage({ type: 'r433', cmd: 'span', hz: state.r433.span }); break;
     // the Devices front end with every burst kept: the same bands, gains and rate as Devices
     case 'analyzer': configure('NONE', takeHandoff() ?? R433_BANDS[0][1], 2e6, 32, 40, true, 'analyzer'); break;
     // the same bands and gains as the Analyzer, the channel heard off the radio's spike as Audio hears a dial
@@ -2326,6 +2333,7 @@ function render(app: AppId | null): void {
     case 'hfdl': renderAcars(view, 'hfdl'); break;
     case 'acars': renderAcars(view, 'acars'); break;
     case 'devices': renderR433(view); break;
+    case 'protopirate': renderProtoPirate(view); break;
     case 'analyzer': renderAnalyzer(view); break;
     case 'liveeye': renderLiveEye(view); break;
     case 'duplex': renderDuplex(view); break;
@@ -4000,6 +4008,44 @@ function renderLiveEye(view: HTMLElement): void {
   liveEyeUi.mount(view);
 }
 
+/** ProtoPirate: its screen lives in protopirate-ui.ts; this is the radio around it, the waterfall over it as every receiver has. */
+const captureLocation = () => canUseCaptureLocation(state.app, geoPerm) ? state.home : null;
+const ppUi = new ProtoPirateUi({
+  showing: () => state.app === 'protopirate',
+  connected: () => state.connected,
+  tune: (hz) => tune(hz),
+  paused: () => paused.has('protopirate'),
+  freq: () => state.freq,
+  here: captureLocation,
+  txReason: () => !tx.enabled ? 'turn on transmit in Settings' : (!radio || radio.kind !== 'hackrf') ? 'sending needs a HackRF' : '',
+  // hand the built press to the Transmit app, which asks its own safety question and replays it (same path the Analyzer uses)
+  emulate: (sub, hz, fsk) => { txHandoff = { sub, hz, fsk }; open('transmit'); tune(hz); },
+  makeMap: (el, onPick): PPMapHandle => {
+    const home = captureLocation();
+    const gm = new GeoMap(el, { onPick, home, start: mapStart(home), fitPins: true, twoFinger: true, log });
+    let last: PPMapItem[] = [], sel = '';
+    const render = () => gm.update(last.map(it => ({ id: it.id, lat: it.lat, lon: it.lon, label: it.label, kind: it.kind === 'car' ? 'object' : it.kind === 'garage' ? 'station' : 'aton', color: it.saved ? currentSkin().accent2 : undefined, cls: it.id === sel ? 'sel' : '', logo: it.logo })), sel);
+    return {
+      update: (items, s) => { last = items; sel = s; render(); },
+      select: (id) => { sel = id; render(); },
+      invalidate: () => gm.invalidate(),
+      destroy: () => undefined,
+    };
+  },
+  log,
+});
+function renderProtoPirate(view: HTMLElement): void {
+  view.innerHTML = `
+    <section class="${visCls('protopirate')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
+    <section class="controls pp-controls">
+      <div class="ctlrow pp-bands">${presetHtml('BAND', PP_BANDS)}<button id="pp-hop" class="tog">HOP</button></div>
+      ${ppUi.html(pauseClearHtml('protopirate'))}
+    </section>`;
+  scope = attach(tunableScope('scope', 80, 70));
+  q('.face')?.insertAdjacentHTML('beforeend', ppUi.faceHtml());
+  ppUi.mount(view);
+}
+
 function renderR433(view: HTMLElement): void {
   view.innerHTML = `
     <section class="${visCls('devices')}">${readoutHtml()}<div id="scope" class="panel short"></div></section>
@@ -4031,6 +4077,25 @@ let r433Tick = 0;
 
 type R433Filter = 'all' | 'key' | 'remote' | 'sensor';
 type R433Kind = 'CAR KEY' | 'REMOTE' | 'TIRE SENSOR' | 'WEATHER' | 'SECURITY' | 'METER' | 'SENSOR' | 'Z-WAVE' | 'METER MESH' | 'RADIO';
+/**
+ * A real Security+ capture read by the rtl_433 path carries the fixed and rolling codes (and the button) that the
+ * ism decoders do not expose, so ProtoPirate can emulate it. Route a copy into ProtoPirate as a garage remote, with
+ * those fields, keyed by the stable remote id so successive presses group as one fob. Devices keeps the original.
+ */
+function ppSecplusReading(d: HeardDevice & { hz?: number }): HeardDevice & { hz?: number } {
+  const sd = d.data as Record<string, unknown>;
+  const v2 = /v2/i.test(d.model);
+  const rolling = Number(sd.rolling);
+  const id = String(sd.remote_id ?? sd.pad_id ?? sd.id ?? '');
+  const data: Record<string, unknown> = {
+    model: v2 ? 'Security+ 2.0' : 'Security+ 1.0',
+    id,
+    button: String(sd.button_id ?? sd.pin ?? ''),
+    counter: Number.isFinite(rolling) ? rolling : undefined,
+    fixed: sd.fixed, rolling: sd.rolling, bits: v2 ? 40 : 40,
+  };
+  return { ...d, family: 'remote', model: data.model as string, key: `secplus${v2 ? 2 : 1}/${id}`, data: data as HeardDevice['data'] };
+}
 /** What a card calls the thing, from who decoded it and what its protocol says it is. */
 function r433Kind(d: HeardDevice): R433Kind {
   if (d.family === 'key') return 'CAR KEY';
@@ -5518,7 +5583,7 @@ const WF_PHONE: Partial<Record<AppId, boolean>> = { hamplus: false, cb: false, g
 const WF_SVG = WF_ICON;
 /** The apps whose waterfall can be put away. The button is the scope's own (Scope.setHide, top left corner), wired
  *  for these apps in wireCommon, so no screen draws one of its own. */
-const WF_HIDE = new Set<AppId>(['adsb', 'devices', 'uat', 'btle', 'wlan', 'acars', 'vdl2', 'hfdl', 'ert', 'lora', 'sondes', 'trains', 'fleet', 'hd', 'cell', 'atsc']);
+const WF_HIDE = new Set<AppId>(['adsb', 'devices', 'protopirate', 'uat', 'btle', 'wlan', 'acars', 'vdl2', 'hfdl', 'ert', 'lora', 'sondes', 'trains', 'fleet', 'hd', 'cell', 'atsc']);
 function wfShown(app: AppId): boolean {
   let v: string | null = null;
   try { v = localStorage.getItem('mm.wf.' + app); } catch { /* storage blocked */ }
@@ -12741,6 +12806,7 @@ function redraw(id: string): void {
     case 'aprs': refreshAprs(); break;
     case 'adsb': refreshAdsb(); break;
     case 'devices': drawR433(); break;
+    case 'protopirate': ppUi.refresh(); break;
     case 'psat': refreshPacketSats(); break;
     case 'ert': refreshList(id); refreshMeters(true); break;
     case 'lora': refreshList(id); refreshLora(true); break;
@@ -12767,6 +12833,7 @@ function clearApp(id: string): void {
     case 'aprs': state.aprsStations = []; state.aprsSel = ''; aprsLogMs.length = 0; hamSpots.clear(); break;
     case 'adsb': state.aircraft = []; state.frames = 0; state.adsbSel = ''; bannerSeen.clear(); break;
     case 'devices': state.r433.heard = []; break;
+    case 'protopirate': ppUi.clear(); break;
     case 'btle': bleUi.tracker.clear(); bleUi.sel = ''; break;
     case 'wlan': wlanUi.snap = null; wlanUi.sel = ''; wlForget(); worker?.postMessage({ type: 'wlan', cmd: 'clear' }); break;
     case 'vdl2': case 'acars': case 'hfdl': acarsUis[id].planes.clear(); acarsUis[id].stats.clear(); acarsUis[id].vdl.clear(); acarsUis[id].sel = ''; if (id === 'hfdl') { hfdlUi.pos.clear(); hfdlUi.sq.clear(); } break;
@@ -13422,6 +13489,7 @@ function ensureWorker(): Worker {
   (window as unknown as { mmFeed: (m: unknown) => void }).mmFeed = (m) => worker!.onmessage!({ data: m } as MessageEvent);   // support hook: inject a worker message
   (window as unknown as { mmWorker: (m: unknown) => void }).mmWorker = (m) => worker!.postMessage(m);                             // support hook: send the worker a message
   (window as unknown as { mmTune: (hz: number) => void }).mmTune = (hz) => tune(hz);                                               // support hook: tune the radio
+  (window as unknown as { mmGeo: (lat: number, lon: number) => void }).mmGeo = (lat, lon) => { state.home = { lat, lon }; geo?.setHome(state.home); };   // support hook: set the position stamped on captures
   worker.onmessage = (e: MessageEvent) => {
     const m = e.data;
     switch (m.type) {
@@ -13523,6 +13591,8 @@ function ensureWorker(): Worker {
         h.push({ t: d.lastSeen, d, hz: d.hz });
         if (h.length > 40) h.shift();
         r.hist.set(d.key, h);
+        if (d.family === 'key' || d.family === 'remote') ppUi.onReading(d);
+        else if (d.family === 'sensor' && /^Secplus-v[12]$/i.test(d.model)) ppUi.onReading(ppSecplusReading(d));
         refreshR433();
         break;
       }
@@ -13961,7 +14031,7 @@ function bindDesktop(): void {
     // drop the radio mid-session.
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-    const tunable = !state.app || state.app === 'audio' || state.app === 'capture' || state.app === 'pager' || state.app === 'aprs' || state.app === 'ais' || state.app === 'ert' || state.app === 'lora' || state.app === 'acars' || state.app === 'devices' || state.app === 'analyzer' || state.app === 'liveeye';
+    const tunable = !state.app || state.app === 'audio' || state.app === 'capture' || state.app === 'pager' || state.app === 'aprs' || state.app === 'ais' || state.app === 'ert' || state.app === 'lora' || state.app === 'acars' || state.app === 'devices' || state.app === 'protopirate' || state.app === 'analyzer' || state.app === 'liveeye';
     // start typing a number (or F) to key in a frequency; a focused readout digit already took its own keystroke
     if ((tunable || state.app === 'ham') && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.,fF]$/.test(e.key)) {
       freqEntry(/[fF]/.test(e.key) ? '' : e.key); e.preventDefault(); return;
@@ -14162,7 +14232,7 @@ const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
   js8: ['JS8', 'HF MESSAGING'],
   hamplus: ['REPEATERS', 'EVERY CHANNEL · EVERY TALKER'], cb: ['CB RADIO', 'ALL 40 CHANNELS'], airband: ['AIRBAND', 'EVERY TOWER CHANNEL'], military: ['MILITARY', 'HFGCS · ALE · UHF AIR'], gmrs: ['GMRS', 'ALL 30 CHANNELS · MURS'], pager: ['PAGER', 'PAGER MESSAGES'], hd: ['HD RADIO', 'STATION DATA · ART · TRAFFIC'], vdl2: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], hfdl: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], acars: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], trains: ['TRAINS', 'END OF TRAIN · TRAIN CONTROL'], fleet: ['DISPATCH', 'TRUNKED DISPATCH · CALLS'], cell: ['CELL', 'CELL TOWERS · ALERTS'], atsc: ['TV', 'DIGITAL TV'],
   ert: ['METERS', 'UTILITY METERS'], lora: ['MESH', 'MESH RADIO TEXT'], sondes: ['BALLOONS', 'WEATHER BALLOONS'], btle: ['BLUETOOTH', 'BLUETOOTH DEVICES'], wlan: ['WI-FI', 'NETWORKS · CLIENTS · ZIGBEE'], adsb: ['AIRCRAFT', 'AIRCRAFT OVERHEAD'], ais: ['SHIPS', 'SHIPS NEARBY'], aprs: ['HAM MAP', 'STATIONS ON THE MAP'], uat: ['FLIGHT UAT', 'FLIGHT WEATHER · SMALL PLANES'],
-  devices: ['DEVICES', 'KEYS · REMOTES · SENSORS'], spectrum: ['SPECTRUM', 'ANALYZER · ZERO SPAN'], analyzer: ['ANALYZER', 'CAPTURE · DEMOD · COMPARE'], liveeye: ['LIVE EYE', 'EYE DIAGRAM · I×Q'], capture: ['CAPTURE', 'RAW IQ TO FILE'], prowl: ['PROWL', 'HUNTING FOR VOICE'], lookingglass: ['GLASS', 'WIDEBAND SWEEP'],
+  devices: ['DEVICES', 'KEYS · REMOTES · SENSORS'], protopirate: ['PROTOPIRATE', 'CAR KEY FOBS · ROLLING CODES'], spectrum: ['SPECTRUM', 'ANALYZER · ZERO SPAN'], analyzer: ['ANALYZER', 'CAPTURE · DEMOD · COMPARE'], liveeye: ['LIVE EYE', 'EYE DIAGRAM · I×Q'], capture: ['CAPTURE', 'RAW IQ TO FILE'], prowl: ['PROWL', 'HUNTING FOR VOICE'], lookingglass: ['GLASS', 'WIDEBAND SWEEP'],
   duplex: ['ANTENNA', 'SWR · FILTERS · CABLES'], doppler: ['RADAR', 'MOTION · MICRO-DOPPLER'],
   search: ['SEARCH', 'ACTIVE FREQUENCIES'], transmit: ['TX', 'IDLE'], troll: ['TROLL', 'IDLE'],
 };
@@ -14175,7 +14245,7 @@ const APP_TECH: Partial<Record<AppId, string>> = {
   audio: 'WFM · NFM · AM · SSB · RDS', hd: 'NRSC-5 · IBOC · FM HYBRID', fleet: 'P25 · DMR · NXDN · TETRA · SMARTNET · MPT 1327 · EDACS · LTR',
   pager: 'POCSAG · FLEX', lora: 'LORA · MESHTASTIC · MESHCORE · LORAWAN', adsb: 'ADS-B · MODE S · 1090 MHZ',
   uat: 'UAT · FIS-B · 978 MHZ', acars: 'ACARS · VHF AIRBAND', vdl2: 'VDL MODE 2 · 136.975 MHZ', hfdl: 'HFDL · HF DATA LINK · 2.9–22 MHZ', trains: 'EOT · HOT · PTC 220 MHZ',
-  ais: 'AIS · 161.975 / 162.025 MHZ', satcom: 'INMARSAT · STD-C EGC · AERO · L-BAND', cell: 'LTE · SIB · WEA · ETWS', devices: 'OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ',
+  ais: 'AIS · 161.975 / 162.025 MHZ', satcom: 'INMARSAT · STD-C EGC · AERO · L-BAND', cell: 'LTE · SIB · WEA · ETWS', devices: 'OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ', protopirate: 'OOK · 2-FSK · 315 · 433.92 · 434.25 · 434.42 MHZ',
   js8: 'JS8 · 8-FSK · HF USB', ham: 'SSB · CW · FM · FT8 · SSTV',
   hamplus: 'FM · DMR · D-STAR · FUSION · P25 · NXDN · M17', cb: 'CB · 26.965–27.405 MHZ · AM · FM · SSB', airband: 'AM · 118–137 MHZ · 225–400 MHZ · 25 KHZ · 8.33 KHZ', military: 'HFGCS USB · ALE 2G 8-FSK · UHF AM 225–400 MHZ', gmrs: 'GMRS · FRS · MURS · NFM · CTCSS · DCS', aprs: 'APRS · AX.25 · 144.390 MHZ',
   ert: 'ERT · R900 · ORION · M-BUS · GRIDSTREAM', btle: 'BLE · ADVERTISING · 2.4 GHZ', wlan: '802.11A/G/N · 802.15.4 · 2.4 + 5 GHZ', sat: 'SGP4 · DOPPLER · APT · LRPT · AX.25',

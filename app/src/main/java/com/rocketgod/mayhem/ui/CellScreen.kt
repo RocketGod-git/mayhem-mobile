@@ -228,7 +228,7 @@ fun CellScreen(accent: Color) {
     }
 
     @Composable
-    fun switcher(withFull: Boolean, modifier: Modifier = Modifier) {
+    fun switcher(modifier: Modifier = Modifier) {
         val counts = listOf(if (groups.isNotEmpty()) "· ${groups.size} ALERT${if (groups.size == 1) "" else "S"}" else "${s?.feed?.size ?: 0}", "${(s?.cells?.size ?: 0) + (s?.nr?.size ?: 0)}", "$nbCount", "${s?.paging?.total ?: 0}", "")
         Row(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.Top) {
             ClSeg(tabs.map { "${CL_VIEWS[it]} ${counts[it]}".trim() }, tabs.indexOf(view), accent, Modifier.weight(1f)) { view = tabs[it] }
@@ -236,7 +236,6 @@ fun CellScreen(accent: Color) {
             PauseClear(paused, accent, Modifier, onPause = { paused = !paused; heldSnap = liveSnap; heldLog = logSnap.lines }) {
                 scope.launch(Dispatchers.Default) { Apps.cell.clear() }; sel = null; heldSnap = null; heldLog = emptyList()
             }
-            if (withFull && !wide) IconBox(FullscreenIcon, "Full screen") { full = true }
         }
     }
 
@@ -348,14 +347,14 @@ fun CellScreen(accent: Color) {
         }, body = {
             Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 CellHead(s, scan, freq, kind, groups.size, now, accent, if (!wide && view != 0) banner else "") { view = 0; banner = "" }
-                switcher(true, Modifier.fillMaxWidth())
+                switcher(Modifier.fillMaxWidth())
                 // a wide screen docks the details above the cards
                 if (wide) detailPanel(Modifier.fillMaxWidth())
-                stage(Modifier.fillMaxWidth().weight(1f))
+                FullWindow(if (wide) null else ({ full = true }), Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
             }
         })
     if (full) FullscreenPanel("CELL · ${CL_VIEWS[view]}", accent, onClose = { full = false }) {
-        switcher(false, Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
+        switcher(Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
         stage(Modifier.fillMaxWidth().weight(1f))
     }
 }

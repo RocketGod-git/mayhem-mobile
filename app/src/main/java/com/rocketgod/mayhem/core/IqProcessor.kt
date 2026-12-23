@@ -40,6 +40,13 @@ interface IqProcessor {
      * output can take now, so nothing is dropped when a burst comes (Dispatch hands over a call's kept speech at once).
      */
     val pacedAudio: Boolean get() = false
+
+    /**
+     * The radio moved on to another processor (another app was opened): drop the working buffers that are built again
+     * on the next [reset] or buffer, so a decoder the user left does not keep its memory. What the screen shows (logs,
+     * counts, tables) stays. Called on the DSP thread.
+     */
+    fun release() {}
 }
 
 /** Newest-first text log a decoder publishes to its screen. */

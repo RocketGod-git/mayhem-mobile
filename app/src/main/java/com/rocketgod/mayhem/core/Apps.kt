@@ -42,6 +42,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     AIS("Ships", "AIS · 162 MHz", "Receive"),
     CELL("Cell", "LTE alerts · cell info", "Receive"),
     DEVICES("Devices", "keys · remotes · TPMS", "Receive"),
+    PROTOPIRATE("ProtoPirate", "car key fobs · rolling codes", "Receive"),
     JS8("JS8", "HF chat · groups", "Receive"),
     HAM("Ham Radio", "SSB · CW · repeaters", "Receive"),
     APRS("Ham Map", "APRS · FT8 · JS8", "Receive"),
@@ -96,6 +97,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         AIS -> "AIS · 161.975 / 162.025 MHZ"
         CELL -> "LTE · SIB · WEA · ETWS"
         DEVICES -> "OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ"
+        PROTOPIRATE -> "OOK · 2-FSK · 315 · 433.92 · 434.25 · 434.42 MHZ"
         JS8 -> "JS8 · 8-FSK · HF USB"
         HAM -> "SSB · CW · FM · FT8 · SSTV"
         HAMPLUS -> "FM · DMR · D-STAR · FUSION · P25 · NXDN · M17"
@@ -697,6 +699,8 @@ object Apps {
             MayhemApp.JS8 -> com.rocketgod.mayhem.core.js8.Js8.open()
             MayhemApp.SAT -> com.rocketgod.mayhem.core.sat.Sats.open()
             MayhemApp.DEVICES -> com.rocketgod.mayhem.core.r433.Devices.open()
+            // the Devices decoders, car keys only: the same front end, rate and gains, opening on 433.92
+            MayhemApp.PROTOPIRATE -> com.rocketgod.mayhem.core.r433.ProtoPirate.open()
             // already listening (from the launcher, or back from Settings): carry on exactly where it is
             MayhemApp.AUDIO -> when {
                 // (a channel the launcher left on the radio's spike goes beside it)

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -239,10 +240,9 @@ fun MilitaryScreen(accent: Color) {
                 Slider(value = dragging ?: (gain * 100).toFloat(), onValueChange = { dragging = it; Military.setAudio(audioOn, it / 100.0) }, onValueChangeFinished = { dragging = null },
                     valueRange = 0f..150f, colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = Palette.line), modifier = Modifier.weight(1f))
                 Text("${(dragging ?: (gain * 100).toFloat()).toInt()}%", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
-                IconBox(FullscreenIcon, "Full screen") { full = true }
             }
         }, body = {
-            page(Modifier.fillMaxWidth().weight(1f))
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { page(Modifier.fillMaxSize()) }
         })
     // full screen: the same list at full height
     if (full) FullscreenPanel("MILITARY", accent, onClose = { full = false }) { page(Modifier.fillMaxWidth().weight(1f)) }

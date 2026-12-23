@@ -79,8 +79,48 @@ function permuteBits(k: PPAut64Key, b: number): number {
   return result;
 }
 
+/** reverse_box: the inverse of a permutation box (pbox 8, sbox 16). */
+function reverseBox(box: number[], len: number): number[] {
+  const out = new Array<number>(len).fill(0);
+  for (let i = 0; i < len; i++) out[box[i] & (len - 1)] = i;
+  return out;
+}
+
+/** aut64.c encrypt_final_byte_nibble: the i whose table_offset[offset + i] equals the given nibble (0 if none). */
+function encryptFinalByteNibble(k: PPAut64Key, nibble: number, table: number[]): number {
+  const offset = finalByteNibble(k, table);
+  for (let i = 0; i < 16; i++) if (tableOffset[(offset + i) & 0xFF] === nibble) return i;
+  return 0;
+}
+
+/** aut64.c encrypt_compress: the new last byte for one encryption round. */
+function encryptCompress(k: PPAut64Key, state: number[], r: number): number {
+  const rk = roundKey(k, state, r);
+  let hi = (rk >>> 4) & 0x0F, lo = rk & 0x0F;
+  hi ^= encryptFinalByteNibble(k, state[BLOCK_SIZE - 1] >>> 4, tableUn[r]);
+  lo ^= encryptFinalByteNibble(k, state[BLOCK_SIZE - 1] & 0x0F, tableLn[r]);
+  return ((hi << 4) | lo) & 0xFF;
+}
+
 export const PPAut64 = {
   NUM_ROUNDS, BLOCK_SIZE, PACKED_KEY_SIZE: 16,
+
+  /** aut64_encrypt: one 8-byte block in place, the inverse of decrypt (builds the reversed-box key as the C does). */
+  encrypt(k: PPAut64Key, message: number[]): void {
+    const rk = new PPAut64Key();
+    rk.index = k.index;
+    for (let i = 0; i < 8; i++) rk.key[i] = k.key[i];
+    const rp = reverseBox(k.pbox, PPAut64.BLOCK_SIZE), rs = reverseBox(k.sbox, 16);
+    for (let i = 0; i < 8; i++) rk.pbox[i] = rp[i];
+    for (let i = 0; i < 16; i++) rk.sbox[i] = rs[i];
+    for (let i = 0; i < NUM_ROUNDS; i++) {
+      permuteBytes(rk, message);
+      message[BLOCK_SIZE - 1] = encryptCompress(rk, message, i);
+      message[BLOCK_SIZE - 1] = substitute(rk, message[BLOCK_SIZE - 1]);
+      message[BLOCK_SIZE - 1] = permuteBits(rk, message[BLOCK_SIZE - 1]);
+      message[BLOCK_SIZE - 1] = substitute(rk, message[BLOCK_SIZE - 1]);
+    }
+  },
 
   /** aut64_decrypt: one 8-byte block in place (message[0..7]). */
   decrypt(k: PPAut64Key, message: number[]): void {

@@ -22,6 +22,10 @@ export function geoStep(s: { api: boolean; perm: GeoPerm; known: boolean; notNow
   return s.perm === 'denied' ? 'blocked' : 'ask';
 }
 
+export function canUseCaptureLocation(app: string | null, perm: GeoPerm): boolean {
+  return app === 'protopirate' && perm === 'granted';
+}
+
 /** Why each app wants the position and what happens to it, one or two sentences shown on its card. */
 export const GEO_WHY: Record<string, string> = {
   adsb: 'Flights uses your position to place aircraft from a single position message, center the map and show how far each aircraft is. It stays on this device.',

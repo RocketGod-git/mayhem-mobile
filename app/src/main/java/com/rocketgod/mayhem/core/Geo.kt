@@ -45,6 +45,12 @@ object Geo {
         if (la != null && lo != null && la.isFinite() && lo.isFinite()) last = la to lo
     }
     fun lastKnownPos(): Pair<Double, Double>? = last
+
+    fun captureLocation(): Pair<Double, Double>? {
+        val ctx = app ?: return null
+        return if (canUseCaptureLocation(Apps.current.value, granted(ctx))) last else null
+    }
+
     /** Rough middles of the US time zones, for a device that has never reported a position. */
     private val ZONE_MIDS = mapOf(
         "America/Los_Angeles" to (36.0 to -120.0), "America/Phoenix" to (33.5 to -112.0), "America/Denver" to (39.7 to -105.0), "America/Boise" to (43.6 to -116.2),

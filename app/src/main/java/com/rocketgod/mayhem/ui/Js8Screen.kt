@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -212,16 +214,16 @@ fun Js8Screen(accent: Color) {
             if (!list.canScrollForward && list.canScrollBackward) J8_VIEWS.size - 1 else J8_VIEWS.indexOfFirst { it.first == k }.coerceAtLeast(0)
         } }
         LaunchedEffect(jump, jumps) { if (!jumps) return@LaunchedEffect; val j = jump ?: return@LaunchedEffect; val i = J8_VIEWS.indexOfFirst { it.first == j }; if (i >= 0) list.animateScrollToItem(starts[i]); jump = null }
-        Column(modifier) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        FullWindow(onFull, modifier) {
+            LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 var idx = 0
                 // nothing on the page sticks: the section chips (wrapping) and the live bar scroll with the rest, so they never
                 // cover what sits under them (as on the web)
-                // the full screen button rides at the end of the section chips (inline only)
+                // the chips leave room for the full screen button on the window's top right corner (inline only)
                 item(key = "top:0") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) { J8Jump(J8_VIEWS.map { it.second }, J8_VIEWS.map { counts[it.first] ?: 0 }, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }
-                        if (onFull != null) IconBox(FullscreenIcon, "Full screen") { onFull() }
+                        if (onFull != null) Spacer(Modifier.width(d.dp(36f)))
                     }
                 }; idx++
                 item(key = "chat:top") { J8Head(s, now, accent) }; idx++

@@ -396,12 +396,11 @@ fun HdScreen(accent: Color) {
                 ToggleBox("EXPORT", false, accent, Modifier.fillMaxHeight()) { export() }
                 ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent, Modifier.fillMaxHeight()) { held = if (held == null) live to liveObjs else null }
                 IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { HdApp.clear(); HdBitmaps.clear(); held = null; sel = null }
-                if (!wide) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             }
         }, body = {
             Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 switcher(Modifier.fillMaxWidth())
-                stage(Modifier.fillMaxWidth().weight(1f))
+                FullWindow(if (wide) null else ({ full = true }), Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
             }
         })
     if (full) FullscreenPanel("HD RADIO · ${HD_VIEWS[view]}", accent, onClose = { full = false }) {
