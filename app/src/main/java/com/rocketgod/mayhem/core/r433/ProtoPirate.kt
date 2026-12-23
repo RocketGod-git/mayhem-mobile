@@ -1,9 +1,14 @@
 package com.rocketgod.mayhem.core.r433
 
+import android.content.Context
 import com.rocketgod.mayhem.core.SdrEngine
+import com.rocketgod.mayhem.core.apps.ism.pirate.PPEncode
+import com.rocketgod.mayhem.core.apps.ism.pirate.PPTx
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * The ProtoPirate app: car key fobs heard by the Devices decoders (ProtoPirate's car-key protocols and Mayhem's car
@@ -22,8 +27,22 @@ object ProtoPirate {
     enum class CheckState { OK, ERR, NONE }
     data class Check(val state: CheckState, val text: String)
 
+    /** What kind of remote a fob is: a car fob, a garage opener, or a gate remote. Its outline reads the type. */
+    enum class Kind(val word: String) { CAR("CAR"), GARAGE("GARAGE"), GATE("GATE") }
+
+    /** Where a capture was heard, when precise location is allowed. */
+    data class Place(val lat: Double, val lon: Double, val t: Long)
+
     data class Press(val t: Long, val counter: Long?, val button: String, val btn: Btn, val check: Check, val code: String, val bits: Int, val hz: Long, val repeat: Boolean)
-    data class Fob(val key: String, val model: String, val make: String, val id: String, val presses: List<Press>, val first: Long, val last: Long, val data: Map<String, Any?>)
+    data class Fob(val key: String, val model: String, val make: String, val id: String, val presses: List<Press>, val first: Long, val last: Long, val data: Map<String, Any?>,
+                   val kind: Kind = Kind.CAR, val family: String = "key", val saved: Boolean = false, val places: List<Place> = emptyList())
+
+    /** What kind of remote this is, from its family and model name: a car fob, a garage opener, or a gate remote. */
+    fun kindOf(family: String, model: String): Kind {
+        if (family == "key") return Kind.CAR
+        if (Regex("secplus|security\\+|keeloq|hcs|chamberlain|liftmaster|genie|marantec|hormann|doorbell", RegexOption.IGNORE_CASE).containsMatchIn(model)) return Kind.GARAGE
+        return Kind.GATE
+    }
 
     private val fobs = LinkedHashMap<String, Fob>()
     private val _list = MutableStateFlow<List<Fob>>(emptyList())
@@ -51,27 +70,43 @@ object ProtoPirate {
     /** 315 and the 433.92 group are 119 MHz apart: turns between the two, 433.92's span holding Ford and VAG. */
     fun hopNext() { val next = if (_band.value == 0) 1 else 0; _band.value = next; SdrEngine.tune(BANDS[next].second) }
 
-    /** A car-key reading (from the receiver's worker, or the debug demo). */
+    /** A car-key or remote reading (from the receiver's worker, or the debug demo). */
     @Synchronized fun note(h: HeardDevice) {
-        if (h.family != "key") return
-        val data = h.data
-        val prev = fobs[h.key]
+        if (h.family != "key" && h.family != "remote") return
+        // The ism SecPlus decoders carry no fixed/rolling, so the rtl_433-sourced Security+ tag is the one to keep.
+        if (h.family == "remote" && Regex("^secplus v[12]$", RegexOption.IGNORE_CASE).matches(h.model)) return
+        ingest(h.key, h.model, h.family, LinkedHashMap(h.data), h.lastSeen, h.hz)
+    }
+
+    /** A reading from the air or a file, listed newest-first; a place is kept when precise location is allowed. */
+    @Synchronized fun ingest(key: String, model: String, family: String, data: Map<String, Any?>, when_: Long, hz: Long) {
+        val prev = fobs[key]
         val counter = when (val c = data["counter"]) { is Number -> c.toLong(); null -> null; else -> c.toString().trim().toLongOrNull() }
         val button = (data["button"] ?: data["btn"])?.let { fmtValue(it) } ?: ""
         val presses = ArrayList(prev?.presses ?: emptyList())
-        val p = Press(h.lastSeen, counter, button, btnOf(button), checkOf(data), data["code"]?.toString() ?: "", (data["bits"] as? Number)?.toInt() ?: data["bits"]?.toString()?.toIntOrNull() ?: 0,
-            h.hz, counter != null && counter > 0 && presses.any { it.counter == counter })
+        val p = Press(when_, counter, button, btnOf(button), checkOf(data), data["code"]?.toString() ?: "", (data["bits"] as? Number)?.toInt() ?: data["bits"]?.toString()?.toIntOrNull() ?: 0,
+            hz, counter != null && counter > 0 && presses.any { it.counter == counter })
         presses.add(p)
         while (presses.size > 200) presses.removeAt(0)
-        fobs[h.key] = Fob(h.key, h.model, prev?.make ?: makeOf(h.model), prev?.id ?: data["id"]?.let { fmtValue(it) }.orEmpty(), presses,
-            prev?.first ?: h.lastSeen, h.lastSeen, LinkedHashMap(data))
+        val places = ArrayList(prev?.places ?: emptyList())
+        com.rocketgod.mayhem.core.Geo.lastKnownPos()?.let { (lat, lon) ->
+            if (places.none { kotlin.math.abs(it.lat - lat) < 1e-4 && kotlin.math.abs(it.lon - lon) < 1e-4 }) places.add(Place(lat, lon, when_))
+        }
+        val saved = prev?.saved ?: savedKeys.contains(key)
+        fobs[key] = Fob(key, model, prev?.make ?: makeOf(model), prev?.id ?: data["id"]?.let { fmtValue(it) }.orEmpty(), presses,
+            prev?.first ?: when_, when_, LinkedHashMap(data), kindOf(family, model), family, saved, places)
         _lastPress.value = p.btn to ((_lastPress.value?.second ?: 0) + 1)
+        if (saved) persist()
         publish()
     }
 
-    @Synchronized fun clear() { fobs.clear(); _lastPress.value = null; publish() }
+    @Synchronized fun clear() {
+        val keep = fobs.filterValues { it.saved }
+        fobs.clear(); fobs.putAll(keep); _lastPress.value = null; publish()
+    }
 
-    private fun publish() { _list.value = fobs.values.sortedByDescending { it.last } }
+    // saved pinned to the top (saved mark), then newest first
+    private fun publish() { _list.value = fobs.values.sortedWith(compareByDescending<Fob> { it.saved }.thenByDescending { it.last }) }
 
     /** The maker a protocol belongs to, as its emblem reads. */
     private val MAKES: List<Pair<Regex, String>> = listOf(
@@ -149,4 +184,251 @@ object ProtoPirate {
         if (first > 0) mark(0, first, Seg.SYNC)
         return kinds
     }
+
+    // ---- saved store (SharedPreferences) -----------------------------------------------------------------
+    private var ctx: Context? = null
+    private val savedKeys = HashSet<String>()
+    private const val PREF = "mayhem"; private const val PREF_KEY = "pp_saved"
+
+    /** Read the saved remotes back in at startup (called from MainActivity, like Tx.load). */
+    @Synchronized fun load(c: Context) {
+        ctx = c.applicationContext
+        try {
+            val raw = ctx!!.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(PREF_KEY, "[]") ?: "[]"
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val key = o.getString("key"); savedKeys.add(key)
+                if (fobs.containsKey(key)) continue
+                val data = LinkedHashMap<String, Any?>()
+                val dj = o.optJSONObject("data"); if (dj != null) for (k in dj.keys()) data[k] = dj.get(k)
+                val places = ArrayList<Place>()
+                val pj = o.optJSONArray("places"); if (pj != null) for (j in 0 until pj.length()) { val pp = pj.getJSONObject(j); places.add(Place(pp.getDouble("lat"), pp.getDouble("lon"), pp.optLong("t"))) }
+                val model = o.getString("model"); val family = o.optString("family", "key")
+                val button = o.optString("button"); val counter = if (o.has("counter") && !o.isNull("counter")) o.getLong("counter") else null
+                val press = Press(o.optLong("last"), counter, button, btnOf(button), checkOf(data), o.optString("code"), o.optInt("bits"), 0, false)
+                fobs[key] = Fob(key, model, makeOf(model), o.optString("id"), listOf(press), o.optLong("last"), o.optLong("last"), data, kindOf(family, model), family, true, places)
+            }
+            publish()
+        } catch (_: Exception) { }
+    }
+    private fun persist() {
+        val c = ctx ?: return
+        try {
+            val arr = JSONArray()
+            for (f in fobs.values) if (f.saved) {
+                val p = f.presses.lastOrNull()
+                val o = JSONObject()
+                o.put("key", f.key); o.put("model", f.model); o.put("family", f.family); o.put("id", f.id); o.put("last", f.last)
+                o.put("button", p?.button ?: ""); if (p?.counter != null) o.put("counter", p.counter) else o.put("counter", JSONObject.NULL)
+                o.put("code", p?.code ?: ""); o.put("bits", p?.bits ?: 0)
+                val dj = JSONObject(); for ((k, v) in f.data) dj.put(k, v?.toString() ?: JSONObject.NULL); o.put("data", dj)
+                val pj = JSONArray(); for (pl in f.places) pj.put(JSONObject().put("lat", pl.lat).put("lon", pl.lon).put("t", pl.t)); o.put("places", pj)
+                arr.put(o)
+            }
+            c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(PREF_KEY, arr.toString()).apply()
+        } catch (_: Exception) { }
+    }
+    @Synchronized fun toggleSave(key: String) {
+        val f = fobs[key] ?: return
+        val now = !f.saved
+        if (now) savedKeys.add(key) else savedKeys.remove(key)
+        fobs[key] = f.copy(saved = now)
+        persist(); publish()
+    }
+
+    // ---- EMULATE -----------------------------------------------------------------------------------------
+    /** The car-key protocols we can emulate: a builder and the buttons that protocol's fob carries. */
+    class CarProto(val encode: (serial: Int, button: Int, counter: Int) -> PPTx, val buttons: Map<Btn, Int>)
+    private val CAR_ENCODERS: Map<String, CarProto> = mapOf(
+        "Kia V0" to CarProto({ s, b, c -> PPEncode.kiaV0Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x3, Btn.PANIC to 0x4)),
+        "Kia V1" to CarProto({ s, b, c -> PPEncode.kiaV1Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x3, Btn.PANIC to 0x4)),
+        "Kia V2" to CarProto({ s, b, c -> PPEncode.kiaV2Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x3, Btn.PANIC to 0x4)),
+        "Kia V4" to CarProto({ s, b, c -> PPEncode.kiaV3V4Encode(s, b, c, false) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x3, Btn.PANIC to 0x4)),
+        "Kia V3" to CarProto({ s, b, c -> PPEncode.kiaV3V4Encode(s, b, c, true) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x3, Btn.PANIC to 0x4)),
+        "Kia V3/V4" to CarProto({ s, b, c -> PPEncode.kiaV3V4Encode(s, b, c, false) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x3, Btn.PANIC to 0x4)),
+        "Kia V5" to CarProto({ s, b, c -> PPEncode.kiaV5Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x3, Btn.PANIC to 0x4)),
+        "Kia V6" to CarProto({ s, b, c -> PPEncode.kiaV6Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x3, Btn.PANIC to 0x4)),
+        "Kia V7" to CarProto({ s, b, c -> PPEncode.kiaV7Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x3, Btn.PANIC to 0x8)),
+        "Subaru" to CarProto({ s, b, c -> PPEncode.subaruEncode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x3, Btn.PANIC to 0x4)),
+        "Mazda V0" to CarProto({ s, b, c -> PPEncode.mazdaV0Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x4, Btn.PANIC to 0x8)),
+        "Ford V0" to CarProto({ s, b, c -> PPEncode.fordV0Encode(s, b, c) }, mapOf(Btn.LOCK to 0x2, Btn.UNLOCK to 0x4, Btn.TRUNK to 0x8, Btn.PANIC to 0x1)),
+        "Ford V1" to CarProto({ s, b, c -> PPEncode.fordV1Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x4, Btn.PANIC to 0x8)),
+        "Ford V2" to CarProto({ s, b, c -> PPEncode.fordV2Encode(s, b, c) }, mapOf(Btn.LOCK to 0x10, Btn.UNLOCK to 0x11, Btn.TRUNK to 0x13, Btn.PANIC to 0x14)),
+        "Honda Static" to CarProto({ s, b, c -> PPEncode.hondaStaticEncode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x4, Btn.PANIC to 0x8)),
+        "Honda V1" to CarProto({ s, b, c -> PPEncode.hondaV1Encode(s, b, c) }, mapOf(Btn.LOCK to 0x08, Btn.UNLOCK to 0x00, Btn.TRUNK to 0x09, Btn.PANIC to 0x0A)),
+        "Honda V2" to CarProto({ s, b, c -> PPEncode.hondaV2Encode(s, b, c) }, mapOf(Btn.LOCK to 0x02, Btn.UNLOCK to 0x04)),
+        "Land Rover FSK" to CarProto({ s, b, c -> PPEncode.hondaV2Encode(s, b, c) }, mapOf(Btn.LOCK to 0x02, Btn.UNLOCK to 0x04)),
+        "Renault V0" to CarProto({ s, b, c -> PPEncode.renaultV0Encode(s, b, c) }, mapOf(Btn.LOCK to 0x06, Btn.UNLOCK to 0x0A, Btn.TRUNK to 0x05)),
+        "Fiat V1" to CarProto({ s, b, c -> PPEncode.fiatV1Encode(s, b, c) }, mapOf(Btn.LOCK to 0x4, Btn.UNLOCK to 0x8, Btn.TRUNK to 0x2, Btn.PANIC to 0x1)),
+        "Renault V1" to CarProto({ s, b, c -> PPEncode.renaultV1Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x4, Btn.PANIC to 0x8)),
+        "Fiat V0" to CarProto({ s, b, c -> PPEncode.fiatV0Encode(s, b, c) }, emptyMap()),
+    )
+    /** Why a car protocol that was heard still cannot be emulated, by model, when no encoder is wired. */
+    private fun carDisabledReason(model: String): String = when {
+        Regex("vag", RegexOption.IGNORE_CASE).containsMatchIn(model) -> "this VAG fob needs the AUT64 keys, which are not in the keystore yet"
+        Regex("chrysler", RegexOption.IGNORE_CASE).containsMatchIn(model) -> "Chrysler V0 sends two serial blocks and a 6-bit seed, not a plain counter, and a single capture does not retain both decrypted blocks needed to build the next press"
+        Regex("hyundai|fiat v2|scher", RegexOption.IGNORE_CASE).containsMatchIn(model) -> "this car-key protocol has no encoder (receive only)"
+        else -> "this car-key rolling code has no re-encoder yet, so a stepped press cannot be built"
+    }
+
+    sealed class Build { data class Ok(val protocol: String, val tx: PPTx) : Build(); data class Err(val reason: String) : Build() }
+    data class EmuInfo(val ok: Boolean, val reason: String, val protocol: String)
+    data class BtnChoice(val value: Int, val label: String, val btn: Btn)
+
+    private fun field(d: Map<String, Any?>, vararg names: String): String {
+        for (n in names) for ((k, v) in d) if (k.equals(n, true)) return fmtValue(v)
+        return ""
+    }
+    private fun numField(d: Map<String, Any?>, name: String): Double? = when (val v = d[name]) { is Number -> v.toDouble(); null -> null; else -> v.toString().trim().toDoubleOrNull() }
+    private fun hexField(d: Map<String, Any?>, name: String): Long? {
+        val v = d[name] ?: return null
+        val s = fmtValue(v).trim().removePrefix("0x").removePrefix("0X").takeWhile { it.isLetterOrDigit() }
+        return s.toLongOrNull(16)?.and(0xFFFFFFFFL)
+    }
+    private fun serialOf(f: Fob): Int = ((f.id.ifBlank { "0" }.removePrefix("0x").removePrefix("0X").toLongOrNull(16) ?: 0L) and 0xFFFFFFFFL).toInt()
+    fun lastButtonValue(f: Fob): Int {
+        val bs = (f.data["button"]?.let { fmtValue(it) } ?: f.presses.lastOrNull()?.button ?: "").removePrefix("0x").removePrefix("0X")
+        val m = Regex("^([0-9A-Fa-f]{1,2})").find(bs)
+        return m?.groupValues?.get(1)?.toIntOrNull(16) ?: 0
+    }
+    fun lastCounter(f: Fob): Long? = f.presses.lastOrNull()?.counter ?: numField(f.data, "counter")?.toLong()
+
+    /** Build the next press for a remote and button, or say why it cannot. Counter is stepped on by the caller. */
+    fun buildPress(f: Fob, button: Int, counter: Int): Build {
+        val serial = serialOf(f)
+        val model = f.model
+        if (Regex("princeton|pt2262|smc5326|holtek|came\\b|nice flo\\b|linear\\b|\\bfaac\\b|doorbell|gate tx|clemsa", RegexOption.IGNORE_CASE).containsMatchIn(model))
+            return Build.Ok("Princeton", PPEncode.princetonEncode(serial and 0xFFFFF, button and 0xF))
+        if (Regex("keeloq", RegexOption.IGNORE_CASE).containsMatchIn(model)) {
+            val man = field(f.data, "manufacturer", "mf").trim()
+            if (man.isEmpty() || man.contains("unknown", true)) return Build.Err("KeeLoq needs the manufacturer key, and this capture matched none")
+            val mc = com.rocketgod.mayhem.core.apps.ism.pirate.PPKeystore.mfcodes.find { it.name == man } ?: return Build.Err("the manufacturer key for this KeeLoq remote is not in the keystore")
+            if (mc.type != 1 && mc.type != 2) return Build.Err("this KeeLoq learning type is not supported for emulation yet")
+            val fix = ((button.toLong() and 0xF) shl 28) or (serial.toLong() and 0x0FFFFFFF)
+            val learned = PPEncode.keeloqLearnedKey(fix, mc.key, if (mc.type == 2) PPEncode.KeeloqLearn.NORMAL else PPEncode.KeeloqLearn.SIMPLE)
+            return Build.Ok("KeeLoq", PPEncode.keeloqEncode(serial and 0x0FFFFFFF, button and 0xF, counter and 0xFFFF, learned))
+        }
+        if (Regex("secplus.*1|security\\+.*1|secplus_?v1", RegexOption.IGNORE_CASE).containsMatchIn(model)) {
+            val fixed = numField(f.data, "fixed"); val rolling = numField(f.data, "rolling")
+            if (fixed == null || rolling == null) return Build.Err("Security+ 1.0 needs the fixed and rolling codes, not in this capture")
+            val nextState = ((PPEncode.reverse32(rolling.toLong() and 0xFFFFFFFFL) + 1) and 0xFFFFFFFFL).toInt()
+            return Build.Ok("Secplus_v1", PPEncode.secplusV1Encode(PPEncode.toBase3(nextState, 20), PPEncode.toBase3((fixed.toLong() and 0xFFFFFFFFL).toInt(), 20)))
+        }
+        if (Regex("secplus.*2|security\\+.*2|secplus_?v2", RegexOption.IGNORE_CASE).containsMatchIn(model)) {
+            val fixedStr = field(f.data, "fixed"); val rolling = numField(f.data, "rolling")
+            val fixed = fixedStr.toLongOrNull() ?: hexField(f.data, "fixed")
+            if (fixed == null || rolling == null) return Build.Err("Security+ 2.0 needs the fixed and rolling codes, not in this capture")
+            return Build.Ok("Secplus_v2", PPEncode.secplusV2Encode(fixed, ((rolling.toLong() + 1) and 0xFFFFFFFFL).toInt()))
+        }
+        if (f.family == "key" && model == "Star Line") {
+            val man = field(f.data, "mf", "manufacturer").trim()
+            if (man.isEmpty() || man.contains("unknown", true)) return Build.Err("Star Line needs the manufacturer key, and this capture matched none")
+            val mc = com.rocketgod.mayhem.core.apps.ism.pirate.PPKeystore.mfcodes.find { it.name == man } ?: return Build.Err("the manufacturer key for this Star Line remote is not in the keystore")
+            if (mc.type != 1 && mc.type != 2) return Build.Err("this Star Line learning type is not supported for emulation yet")
+            val fix = (((button.toLong() and 0xFF) shl 24) or (serial.toLong() and 0x00FFFFFF)) and 0xFFFFFFFFL
+            val learned = PPEncode.keeloqLearnedKey(fix, mc.key, if (mc.type == 2) PPEncode.KeeloqLearn.NORMAL else PPEncode.KeeloqLearn.SIMPLE)
+            return Build.Ok("Star Line", PPEncode.starLineEncode(serial and 0x00FFFFFF, button and 0xFF, counter and 0xFFFF, learned))
+        }
+        if (f.family == "key" && model == "Fiat V1")
+            return Build.Ok(model, PPEncode.fiatV1Encode(serial, button and 0x0F, counter and 0x3FF, hexField(f.data, "auth")))
+        if (f.family == "key" && model == "Renault V1")
+            return Build.Ok(model, PPEncode.renaultV1Encode(serial, button and 0x0F, counter and 0x3FF, hexField(f.data, "hop")))
+        if (f.family == "key" && model == "PSA") {
+            val type = hexField(f.data, "type")
+            if (type != 0x23L) return Build.Err("this PSA frame is a TEA (type 0x36) capture, whose serial and counter are not recovered, so a stepped press cannot be built")
+            val code = fmtValue(f.data["code"] ?: "0").removePrefix("0x").removePrefix("0X")
+            val key1High = ((code.toLongOrNull(16) ?: 0L) ushr 32).toInt()
+            return Build.Ok(model, PPEncode.psaEncode(serial and 0xFFFFFF, button and 0x0F, counter and 0xFFFF, ((hexField(f.data, "crc") ?: 0L) and 0xFF).toInt(), key1High, 0))
+        }
+        if (f.family == "key") {
+            val car = CAR_ENCODERS[model] ?: return Build.Err(carDisabledReason(model))
+            return Build.Ok(model, car.encode(serial, button and 0xFF, counter))
+        }
+        return Build.Err("this remote has no encoder yet (receive only)")
+    }
+
+    /** Whether a remote can be emulated, and if not, why - shown in the disabled button's caption. */
+    fun emulator(f: Fob): EmuInfo = when (val b = buildPress(f, lastButtonValue(f), ((lastCounter(f) ?: 0L) + 1).toInt())) {
+        is Build.Err -> EmuInfo(false, b.reason, "")
+        is Build.Ok -> EmuInfo(true, "", b.protocol)
+    }
+    /** Whether this remote rolls (a stepping counter), which alone earns the desync warning. */
+    fun isRolling(f: Fob): Boolean = when {
+        f.family == "key" -> true
+        Regex("keeloq|secplus|security\\+|hcs", RegexOption.IGNORE_CASE).containsMatchIn(f.model) -> true
+        else -> f.presses.any { it.counter != null && it.counter > 0 }
+    }
+    /** The buttons to offer: a car fob's own buttons, else the one it was heard sending. The heard button is default. */
+    fun buttonChoices(f: Fob): List<BtnChoice> {
+        val car = if (f.family == "key") CAR_ENCODERS[f.model] else null
+        if (car != null && car.buttons.isNotEmpty())
+            return listOf(Btn.LOCK, Btn.UNLOCK, Btn.TRUNK, Btn.PANIC).filter { car.buttons[it] != null }.map { BtnChoice(car.buttons[it]!!, it.word, it) }
+        val heard = lastButtonValue(f)
+        val txt = (f.data["button"]?.let { fmtValue(it) } ?: f.presses.lastOrNull()?.button ?: "").trim()
+        val label = if (txt.isNotEmpty() && !Regex("^0x?[0-9a-f]+$", RegexOption.IGNORE_CASE).matches(txt)) txt.uppercase() else "BUTTON $heard"
+        return listOf(BtnChoice(heard, label, btnOf(txt)))
+    }
+
+    /** Hand a built press to the Transmit app's SubGHz tab; nothing is sent until REPLAY is pressed there behind the gate. */
+    fun emulate(tx: PPTx, hz: Long, protocol: String) {
+        val sub = com.rocketgod.mayhem.core.analyzer.toSub(tx.pulses.toList(), hz.toDouble(), tx.fsk, tx.shiftHz.toDouble())
+        com.rocketgod.mayhem.core.Tx.handOff(com.rocketgod.mayhem.core.Tx.SubHandoff(sub, hz, "ProtoPirate emulate: $protocol"))
+    }
+
+    // ---- files -------------------------------------------------------------------------------------------
+    /** A Flipper SubGhz Key File for a remote, with the protocol fields and a Lat/Lon when a place is known. */
+    fun keySub(f: Fob, freqHz: Long): String {
+        val p = f.presses.lastOrNull()
+        val lines = arrayListOf("Filetype: Flipper SubGhz Key File", "Version: 1", "Frequency: ${if ((p?.hz ?: 0L) > 0) p!!.hz else freqHz}",
+            "Preset: FuriHalSubGhzPresetOok650Async", "Protocol: ${f.model}")
+        if ((p?.bits ?: 0) > 0) lines.add("Bit: ${p!!.bits}")
+        if (f.id.isNotEmpty()) lines.add("Serial: ${f.id}")
+        if (!p?.button.isNullOrEmpty()) lines.add("Btn: ${p!!.button}")
+        if (p?.counter != null) lines.add("Cnt: ${p.counter}")
+        if (!p?.code.isNullOrEmpty()) lines.add("Key: ${p!!.code}")
+        for ((k, v) in f.data) if (k !in setOf("model", "id", "button", "counter", "code", "bits", "key")) lines.add("$k: ${fmtValue(v)}")
+        f.places.lastOrNull()?.let { lines.add("Lat: %.6f".format(java.util.Locale.US, it.lat)); lines.add("Lon: %.6f".format(java.util.Locale.US, it.lon)) }
+        return lines.joinToString("\n") + "\n"
+    }
+    fun exportFileName(f: Fob): String = "${f.make.replace(Regex("\\W+"), "_")}_${f.id.ifEmpty { "remote" }}.sub"
+
+    /** Open a Flipper `.sub` (RAW pulses or a decoded key file), decoding it into the list. Returns a status line. */
+    @Synchronized fun openSub(text: String, name: String): String {
+        val raw = com.rocketgod.mayhem.core.analyzer.parseSub(text)
+        if (raw != null && raw.pulses.isNotEmpty()) {
+            var n = 0
+            val kd = com.rocketgod.mayhem.core.r433.KeyDecoders { r ->
+                if (r.family == "key" || r.family == "remote") {
+                    val data = LinkedHashMap<String, Any?>(); data["model"] = r.model; data["id"] = r.id; data["code"] = r.raw; data["bits"] = r.bits
+                    for ((k, v) in r.fields) data[k.lowercase().replace(Regex("[^a-z0-9]+"), "_")] = v
+                    ingest("file:$name/${r.family}/${r.model}/${r.id.ifEmpty { r.raw }}", r.model, r.family, data, System.currentTimeMillis(), raw.freqHz.toLong()); n++
+                }
+            }
+            kd.feedPulses(raw.pulses, raw.fsk)
+            return "$name decoded $n reading${if (n == 1) "" else "s"}"
+        }
+        return openKeySub(text, name)
+    }
+    private fun openKeySub(text: String, name: String): String {
+        val kv = HashMap<String, String>(); var lat: Double? = null; var lon: Double? = null; var freq = 433_920_000L
+        for (line in text.split(Regex("\\r?\\n"))) {
+            val i = line.indexOf(':'); if (i < 0) continue
+            val k = line.substring(0, i).trim(); val v = line.substring(i + 1).trim(); kv[k] = v
+            when (k) { "Lat" -> lat = v.toDoubleOrNull(); "Lon" -> lon = v.toDoubleOrNull(); "Frequency" -> freq = v.toLongOrNull() ?: freq }
+        }
+        val proto = kv["Protocol"] ?: "Unknown"
+        if (Regex("raw", RegexOption.IGNORE_CASE).containsMatchIn(proto)) return "$name is RAW but carried no pulses"
+        val family = if (Regex("ford|kia|hyundai|honda|subaru|mazda|chrysler|fiat|renault|psa|vag|star ?line|scher|suzuki|mitsubishi|land ?rover", RegexOption.IGNORE_CASE).containsMatchIn(proto)) "key" else "remote"
+        val data = LinkedHashMap<String, Any?>(); data["model"] = proto
+        kv["Serial"]?.let { data["id"] = it }; kv["Sn"]?.let { data["id"] = it }; kv["Btn"]?.let { data["button"] = it }
+        kv["Cnt"]?.let { data["counter"] = it.toIntOrNull(16) }; kv["Key"]?.let { data["code"] = it }; kv["Bit"]?.let { data["bits"] = it.toIntOrNull() }
+        val key = "file:$name/$family/$proto/${data["id"] ?: kv["Key"] ?: name}"
+        ingest(key, proto, family, data, System.currentTimeMillis(), freq)
+        if (lat != null && lon != null) { val f = fobs[key]; if (f != null) fobs[key] = f.copy(places = f.places + Place(lat, lon, System.currentTimeMillis())); publish() }
+        return "opened $proto from $name"
+    }
+
+    /** The brand mark for a make (brand color + SVG path), or null when none; drawn as a vector on the tag and pins. */
+    fun brandLogo(make: String) = com.rocketgod.mayhem.core.r433.BrandLogos.of(make)
 }

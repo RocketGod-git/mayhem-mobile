@@ -1,5 +1,7 @@
 package com.rocketgod.mayhem.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -30,16 +32,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,7 +72,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -84,11 +87,14 @@ import androidx.compose.ui.unit.sp
 import com.rocketgod.mayhem.core.Apps
 import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.SdrEngine
+import com.rocketgod.mayhem.core.Tx
+import com.rocketgod.mayhem.core.r433.BrandLogos
 import com.rocketgod.mayhem.core.r433.Devices
 import com.rocketgod.mayhem.core.r433.ProtoPirate
 import com.rocketgod.mayhem.core.r433.ProtoPirate.Btn
 import com.rocketgod.mayhem.core.r433.ProtoPirate.CheckState
 import com.rocketgod.mayhem.core.r433.ProtoPirate.Fob
+import com.rocketgod.mayhem.core.r433.ProtoPirate.Kind
 import com.rocketgod.mayhem.core.r433.ProtoPirate.Seg
 import com.rocketgod.mayhem.core.r433.fmtValue
 import kotlinx.coroutines.delay
@@ -96,14 +102,15 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * ProtoPirate: car key fobs heard by the Devices decoders, one key tag per fob. Receive only. The fob on the frequency
- * card lights the button each press used, an odometer shows the last counter, and the tell-tales show LISTENING, KEY
- * and REPLAY. LIVE: one tag per fob; VEHICLES: the fobs by make; SAVED and FILES are placeholders for the next phase.
- * A tag opens its readout: the key bit by bit with each field in its own color, every press with its counter step,
- * the rolling code timeline, and a warning when a counter repeats. Twin of the web app's protopirate-ui.ts.
+ * ProtoPirate: one list of every remote heard and decoded on the sub-GHz bands - car key fobs, Security+ 1.0/2.0
+ * garage remotes, KeeLoq gate/garage/alarm remotes, and the fixed-code remotes. No tabs: filters at the top only
+ * narrow the list (search, kind, saved, heard now). Each tag's emblem is the brand (a maker logo, lettered fallback)
+ * and its outline the kind. SAVE keeps a remote on this device (pinned at the top), EMULATE sends the next press with
+ * its counter stepped on, through the app's Transmit gate. Saved remotes export / import as Flipper .sub files, and
+ * OPEN FILE decodes a .sub (key or RAW) into the list. The map plots where each capture was heard. Twin of the web
+ * app's protopirate-ui.ts. Receive only unless the user emulates.
  */
 
-/** The dashboard tell-tale amber; red is kept for PANIC and REPLAY. */
 private val pp: Color get() = Palette.accent2
 private val ppRed: Color get() = Palette.danger
 private val ppOk: Color get() = Palette.ok
@@ -112,8 +119,6 @@ private fun segColor(k: Seg): Color = when (k) {
     Seg.SYNC -> Color(0xFF8FA3C7); Seg.SERIAL -> Color(0xFF4C9DFF); Seg.BUTTON -> Color(0xFFFFAF00); Seg.COUNTER -> Color(0xFF3DDC84)
     Seg.HOP -> Color(0xFFB28CFF); Seg.CRC -> Color(0xFFFF7AC6); Seg.DATA -> Color(0xFF5B6678)
 }
-
-private enum class PPTab(val label: String) { LIVE("LIVE"), VEHICLES("VEHICLES"), SAVED("SAVED"), FILES("FILES") }
 
 @Composable
 fun ProtoPirateScreen(accent: Color) {
@@ -124,43 +129,66 @@ fun ProtoPirateScreen(accent: Color) {
     val live by ProtoPirate.list.collectAsState()
     val rep by Devices.proc.report.collectAsState()
     val hop by ProtoPirate.hop.collectAsState()
+    val txOn by Tx.enabled.collectAsState()
     val connected = RadioStatus.connected
     var paused by remember { mutableStateOf<List<Fob>?>(null) }
     val fobs = paused ?: live
-    var tab by rememberSaveable { mutableStateOf(PPTab.LIVE) }
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
+    var emuKey by remember { mutableStateOf<String?>(null) }
     var full by remember { mutableStateOf(false) }
-    // ages and the live dots run on between presses
+    var mapOn by rememberSaveable { mutableStateOf(false) }
+    // filters
+    var query by rememberSaveable { mutableStateOf("") }
+    var fKind by rememberSaveable { mutableStateOf<Kind?>(null) }
+    var fSaved by rememberSaveable { mutableStateOf(false) }
+    var fLive by rememberSaveable { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }.value
 
-    // HOP: turns between 315 and 433.92, tuning through the normal path so the waterfall follows
     LaunchedEffect(hop) { while (hop) { delay(ProtoPirate.HOP_MS); ProtoPirate.hopNext() } }
+
+    val ctx = LocalContext.current
+    val opener = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) try {
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "file.sub"
+            val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            if (text != null) status = "ProtoPirate: " + ProtoPirate.openSub(text, name)
+        } catch (e: Exception) { status = "ProtoPirate: could not open file" }
+    }
+    fun exportSaved() {
+        val saved = fobs.filter { it.saved }
+        if (saved.isEmpty()) { status = "ProtoPirate: no saved remotes to export"; return }
+        try {
+            val dir = java.io.File(ctx.getExternalFilesDir(null), "protopirate"); dir.mkdirs()
+            for (f in saved) java.io.File(dir, ProtoPirate.exportFileName(f)).writeText(ProtoPirate.keySub(f, freq))
+            status = "ProtoPirate: exported ${saved.size} .sub to ${dir.absolutePath}"
+        } catch (e: Exception) { status = "ProtoPirate: export failed" }
+    }
 
     val onPreview: (Float?) -> Unit = { f -> Tuning.previewHz = f?.let { spanHz(freq, SdrEngine.currentRate(), it) } }
     val onTune: (Float) -> Unit = { frac -> SdrEngine.tune(spanHz(freq, SdrEngine.currentRate(), frac)) }
     val wf = waterfallOn(MayhemApp.PROTOPIRATE, phoneDefault = true)
     val onWaterfall = { Apps.setWaterfall(MayhemApp.PROTOPIRATE, !wf) }
 
-    /** LIVE, VEHICLES, SAVED, FILES, then PAUSE and CLEAR. */
     @Composable
-    fun tabs(modifier: Modifier) {
-        Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            val makes = fobs.map { it.make }.toSet().size
-            SegBar(PPTab.entries.map { t -> when (t) { PPTab.LIVE -> "LIVE ${fobs.size}"; PPTab.VEHICLES -> "VEHICLES $makes"; else -> t.label } },
-                tab.ordinal, pp, Modifier.weight(1f).fillMaxHeight()) { tab = PPTab.entries[it]; sel = null }
-            ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.fillMaxHeight()) { paused = if (paused == null) live else null }
-            IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { ProtoPirate.clear(); sel = null; if (paused != null) paused = emptyList() }
-        }
+    fun filters(modifier: Modifier) {
+        FilterRow(fobs, query, fKind, fSaved, fLive, modifier,
+            onQuery = { query = it }, onKind = { fKind = it }, onSaved = { fSaved = !fSaved }, onLive = { fLive = !fLive },
+            onOpen = { opener.launch(arrayOf("*/*")) }, onExport = { exportSaved() })
     }
     @Composable
-    fun stage(modifier: Modifier) { PPStage(fobs, tab, sel, now, modifier) { sel = it } }
+    fun stage(modifier: Modifier) {
+        PPStage(filtered(fobs, query, fKind, fSaved, fLive, now), fobs.isEmpty(), sel, emuKey, now, freq, txOn, mapOn, modifier,
+            onSel = { sel = it }, onSave = { ProtoPirate.toggleSave(it) }, onEmu = { emuKey = it; sel = it }, onEmuClose = { emuKey = null },
+            onMap = { mapOn = !mapOn }, onFull = { full = true }, onStatus = { status = it },
+            onSub = { f -> try { val dir = java.io.File(ctx.getExternalFilesDir(null), "protopirate"); dir.mkdirs(); java.io.File(dir, ProtoPirate.exportFileName(f)).writeText(ProtoPirate.keySub(f, freq)); status = "ProtoPirate: saved ${ProtoPirate.exportFileName(f)} to ${dir.absolutePath}" } catch (e: Exception) { status = "ProtoPirate: .sub failed" } })
+    }
 
     AdaptivePane(
         share = true, noVisual = !wf,
-        // a phone: the page scrolls as one, the waterfall a strip, so the tags (or the empty card) get the screen
         slimVisual = if (d.wide) null else d.dp(130f),
         face = {
-            FreqCard(accent, tag = "PROTOPIRATE", title = "CAR KEY FOBS · ROLLING CODES",
+            FreqCard(accent, tag = "PROTOPIRATE", title = "CAR FOBS · GARAGE · GATE · ROLLING CODES",
                 freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level), right = if (rep.span > 0) "${rep.followed} bursts followed" else "listening",
                 lamp = {
                     when {
@@ -185,24 +213,75 @@ fun ProtoPirateScreen(accent: Color) {
             if (d.wide) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { TileRow(tiles, accent, width = 84.dp) { ProtoPirate.pickFreq(ProtoPirate.BANDS[it].second) } }
                 ToggleBox("HOP", hop, accent, Modifier.fillMaxHeight()) { ProtoPirate.setHop(!hop) }
+                ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.fillMaxHeight()) { paused = if (paused == null) live else null }
             } else {
                 TileRow(tiles, accent, width = 84.dp) { ProtoPirate.pickFreq(ProtoPirate.BANDS[it].second) }
-                ToggleBox("HOP", hop, accent, Modifier.fillMaxWidth().heightIn(min = 44.dp)) { ProtoPirate.setHop(!hop) }
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                    ToggleBox("HOP", hop, accent, Modifier.weight(1f).heightIn(min = 44.dp)) { ProtoPirate.setHop(!hop) }
+                    ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.weight(1f).heightIn(min = 44.dp)) { paused = if (paused == null) live else null }
+                }
             }
-            tabs(Modifier.fillMaxWidth())
+            filters(Modifier.fillMaxWidth())
+            if (status.isNotEmpty()) Text(status, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.fillMaxWidth().clickable { status = "" })
         }
         FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
     }
-    // full screen: the title and its exit on top, the tabs under it, then the stage (no corner button of its own)
-    if (full) FullscreenPanel("PROTOPIRATE · ${fobs.size} FOB${if (fobs.size == 1) "" else "S"}", pp, onClose = { full = false }) {
-        tabs(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)))
+    if (full) FullscreenPanel("PROTOPIRATE · ${fobs.size} REMOTE${if (fobs.size == 1) "" else "S"}", pp, onClose = { full = false }) {
+        filters(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)))
         stage(Modifier.fillMaxWidth().weight(1f))
     }
 }
 
-// ------------------------------------------------------------------------------------------------ the fob cluster
+private fun filtered(all: List<Fob>, query: String, fKind: Kind?, fSaved: Boolean, fLive: Boolean, now: Long): List<Fob> {
+    val q = query.trim().lowercase()
+    var list = all
+    if (fKind != null) list = list.filter { it.kind == fKind }
+    if (fSaved) list = list.filter { it.saved }
+    if (fLive) list = list.filter { now - it.last < 15_000 }
+    if (q.isNotEmpty()) list = list.filter { ("${it.make} ${it.model} ${it.id} ${it.kind.word}").lowercase().contains(q) }
+    return list.sortedWith(compareByDescending<Fob> { it.saved }.thenByDescending { it.last })
+}
 
-/** A small line drawing of each button, the way a fob's own buttons are marked (24-unit box). */
+// ------------------------------------------------------------------------------------------------ the filters row
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilterRow(fobs: List<Fob>, query: String, fKind: Kind?, fSaved: Boolean, fLive: Boolean, modifier: Modifier,
+                      onQuery: (String) -> Unit, onKind: (Kind?) -> Unit, onSaved: () -> Unit, onLive: () -> Unit, onOpen: () -> Unit, onExport: () -> Unit) {
+    val d = rememberDims()
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        // search
+        val shape = RoundedCornerShape(d.dp(9f))
+        Box(Modifier.widthIn(min = d.dp(150f)).weight(1f).heightIn(min = d.dp(34f)).clip(shape).background(Color.Black.copy(alpha = 0.25f)).border(1.dp, Palette.line, shape)
+            .padding(horizontal = d.dp(9f)), contentAlignment = Alignment.CenterStart) {
+            BasicTextField(query, onQuery, textStyle = TextStyle(color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f)), singleLine = true,
+                cursorBrush = Brush.verticalGradient(listOf(pp, pp)), modifier = Modifier.fillMaxWidth())
+            if (query.isEmpty()) Text("search brand, serial, model", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+        }
+        // kind seg
+        val kinds: List<Pair<Kind?, String>> = listOf(null to "ALL", Kind.CAR to "CAR", Kind.GARAGE to "GARAGE", Kind.GATE to "GATE")
+        Row(Modifier.height(IntrinsicSize.Min).clip(shape).border(1.dp, Palette.line, shape)) {
+            for ((k, labl) in kinds) {
+                val on = fKind == k
+                Text(labl, color = if (on) Color.Black else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 0.8.sp, softWrap = false,
+                    modifier = Modifier.background(if (on) pp else Color.Transparent).clickable { onKind(k) }.padding(horizontal = d.dp(9f), vertical = d.dp(7f)))
+            }
+        }
+        Chip("SAVED", fSaved, onSaved); Chip("HEARD NOW", fLive, onLive)
+        Chip("OPEN FILE", false, onOpen); Chip("EXPORT", false, onExport)
+    }
+}
+
+@Composable
+private fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(d.dp(9f))
+    Text(label, color = if (on) Color.Black else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 0.8.sp, softWrap = false,
+        modifier = Modifier.clip(shape).background(if (on) pp else Color.Black.copy(alpha = 0.25f)).border(1.dp, if (on) pp else Palette.line, shape).clickable { onClick() }.padding(horizontal = d.dp(10f), vertical = d.dp(7f)))
+}
+
+// ------------------------------------------------------------------------------------------------ the fob cluster (face)
+
 private val BTN_PATH: Map<Btn, String> = mapOf(
     Btn.LOCK to "M7.5 10.5h9a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-9a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2zM8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3",
     Btn.UNLOCK to "M7.5 10.5h9a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-9a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2zM8.5 10.5V7.5a3.5 3.5 0 0 1 6.8 -1.2",
@@ -222,14 +301,29 @@ private fun BtnIcon(b: Btn, c: Color, size: Float) {
     }
 }
 
+private val KIND_PATH: Map<Kind, String> = mapOf(
+    Kind.CAR to "M3 13l1.6-4.2A2 2 0 0 1 6.5 7.5h11a2 2 0 0 1 1.9 1.3L21 13v4.5h-2.2M5.2 17.5H3V13h18M5.7 17.5a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0M14.7 17.5a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0",
+    Kind.GARAGE to "M3 20V9l9-5 9 5v11M6 20v-7h12v7M6 16h12",
+    Kind.GATE to "M3 20V8h18v12M3 12h18M7 8V5M11 8V5M15 8V5M19 8V5M7 20v-8M11 20v-8M15 20v-8",
+)
+private val kindPaths = HashMap<Kind, Path>()
+
+@Composable
+private fun KindIcon(k: Kind, c: Color, size: Float) {
+    val d = rememberDims()
+    Canvas(Modifier.size(d.dp(size))) {
+        val path = kindPaths.getOrPut(k) { PathParser().parsePathString(KIND_PATH.getValue(k)).toPath() }
+        val s = this.size.minDimension / 24f
+        scale(s, s, pivot = Offset.Zero) { drawPath(path, c, style = Stroke(width = 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+    }
+}
+
 private fun btnColor(b: Btn): Color = when (b) { Btn.PANIC -> ppRed; Btn.OTHER -> Palette.muted; else -> pp }
 
-/** The fob with its buttons, the odometer counter, KEYS HEARD and PRESSES, and the tell-tales, under the dial. */
 @Composable
 private fun FobCluster(fobs: List<Fob>, connected: Boolean) {
     val d = rememberDims()
     val last by ProtoPirate.lastPress.collectAsState()
-    // each press flashes the tell-tale and the button it used, then settles
     val flash = remember { Animatable(0f) }
     LaunchedEffect(last?.second) { if (last != null) { flash.snapTo(1f); flash.animateTo(0f, tween(1600)) } }
     val top = fobs.firstOrNull()
@@ -237,7 +331,6 @@ private fun FobCluster(fobs: List<Fob>, connected: Boolean) {
     Column(Modifier.fillMaxWidth().padding(top = d.dp(10f))) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
         Row(Modifier.fillMaxWidth().padding(top = d.dp(10f)), horizontalArrangement = Arrangement.spacedBy(d.dp(if (d.wide) 14f else 10f)), verticalAlignment = Alignment.CenterVertically) {
-            // the fob on its ring
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.size(d.dp(26f)).border(d.dp(3f), Palette.muted.copy(alpha = 0.7f), CircleShape))
                 val body = RoundedCornerShape(topStart = d.dp(26f), topEnd = d.dp(26f), bottomStart = d.dp(34f), bottomEnd = d.dp(34f))
@@ -258,13 +351,13 @@ private fun FobCluster(fobs: List<Fob>, connected: Boolean) {
                         color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(d.dp(18f))) {
-                    Stat("${fobs.size}", "KEYS HEARD")
+                    Stat("${fobs.size}", "REMOTES HEARD")
                     Stat("${fobs.sumOf { it.presses.size }}", "PRESSES")
                 }
                 @OptIn(ExperimentalLayoutApi::class)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                     TellTale("LISTENING", ppOk, connected)
-                    TellTale("KEY", pp, last != null, glow = flash.value)
+                    TellTale("PRESS", pp, last != null, glow = flash.value)
                     TellTale("REPLAY", ppRed, fobs.any { f -> f.presses.any { it.repeat } })
                 }
             }
@@ -303,7 +396,6 @@ private fun Stat(value: String, label: String) {
     }
 }
 
-/** A dashboard tell-tale: a lamp and its word, lit in its color. */
 @Composable
 private fun TellTale(label: String, c: Color, on: Boolean, glow: Float = 0f) {
     val d = rememberDims()
@@ -317,7 +409,6 @@ private fun TellTale(label: String, c: Color, on: Boolean, glow: Float = 0f) {
     }
 }
 
-/** The odometer: six drums that roll to the counter, the last one amber. */
 @Composable
 private fun Drums(n: Long?, small: Boolean) {
     val d = rememberDims()
@@ -347,50 +438,84 @@ private fun Drums(n: Long?, small: Boolean) {
 
 private fun agoText(ms: Long) = Devices.ago(ms)
 
-/** The list for the tab (or the empty card), with the open fob's readout over it. */
 @Composable
-private fun PPStage(fobs: List<Fob>, tab: PPTab, sel: String?, now: Long, modifier: Modifier, onSel: (String?) -> Unit) {
+private fun PPStage(fobs: List<Fob>, allEmpty: Boolean, sel: String?, emuKey: String?, now: Long, freq: Long, txOn: Boolean, mapOn: Boolean, modifier: Modifier,
+                    onSel: (String?) -> Unit, onSave: (String) -> Unit, onEmu: (String) -> Unit, onEmuClose: () -> Unit,
+                    onMap: () -> Unit, onFull: () -> Unit, onStatus: (String) -> Unit, onSub: (Fob) -> Unit) {
     val d = rememberDims()
     Box(modifier) {
-        when {
-            tab == PPTab.SAVED -> EmptyState("protopirate", Modifier.fillMaxSize().panel(), pp, title = "SAVED KEYS ARE COMING",
-                tips = listOf("Keep any fob from LIVE: every press, its counter history and the raw frames, kept on this device to compare later", "A saved key shows here with its make and when it was last heard, and opens to the same readout"))
-            tab == PPTab.FILES -> EmptyState("protopirate", Modifier.fillMaxSize().panel(), pp, title = "FILES ARE COMING",
-                tips = listOf("Open a .sub file from a Flipper Zero, or a capture made in this app, and every press in it is decoded here, the way ProtoPirate's Sub Decode reads them", "Each file lists its fobs as LIVE does"))
-            fobs.isEmpty() -> EmptyState("protopirate", Modifier.fillMaxSize().panel(), pp, note = ProtoPirate.ABOUT)
-            tab == PPTab.LIVE -> LazyVerticalGrid(GridCells.Adaptive(d.dp(260f)), Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-                item(span = { GridItemSpan(maxLineSpan) }) { Caption("${fobs.size} FOB${if (fobs.size == 1) "" else "S"} · NEWEST FIRST") }
-                items(fobs, key = { it.key }) { f -> KeyTag(f, now, sel == f.key) { onSel(if (sel == f.key) null else f.key) } }
+        if (mapOn && d.wide) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                Box(Modifier.weight(1f)) { FobList(fobs, allEmpty, sel, now, onSel, onSave, onEmu) }
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) { PPMap(fobs, sel, onSel) }
             }
-            else -> {
-                val by = fobs.groupBy { it.make }.entries.sortedWith(compareBy<Map.Entry<String, List<Fob>>>({ -it.value.size }, { it.key }))
-                LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-                    item { Caption("${by.size} MAKES · ${fobs.size} FOBS") }
-                    items(by, key = { it.key }) { (make, fs) -> VehicleBlock(make, fs, sel, now, onSel) }
-                }
-            }
+        } else if (mapOn) {
+            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) { PPMap(fobs, sel, onSel) }
+        } else {
+            FobList(fobs, allEmpty, sel, now, onSel, onSave, onEmu)
         }
+        // map toggle corner, left of the full-screen corner
+        MapCorner(mapOn, Modifier.align(Alignment.TopEnd).padding(top = d.dp(6f), end = d.dp(42f)), onMap)
+
         val picked = fobs.firstOrNull { it.key == sel }
-        if (picked != null && (tab == PPTab.LIVE || tab == PPTab.VEHICLES)) FobDetail(picked, now, Modifier.fillMaxWidth()) { onSel(null) }
+        if (picked != null && !mapOn) FobDetail(picked, now, freq, txOn, Modifier.fillMaxWidth(), onClose = { onSel(null) }, onSave = onSave, onEmu = onEmu, onSub = onSub)
+        val emu = fobs.firstOrNull { it.key == emuKey }
+        if (emu != null) EmulatePanel(emu, freq, txOn, onClose = onEmuClose, onStatus = onStatus)
+    }
+}
+
+@Composable
+private fun MapCorner(mapOn: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val d = rememberDims()
+    val cs = RoundedCornerShape(d.dp(8f))
+    Box(modifier.size(d.dp(30f)).clip(cs).background(Palette.surface.copy(alpha = 0.9f)).border(1.dp, Palette.line, cs).clickable { onClick() }, contentAlignment = Alignment.Center) {
+        Text(if (mapOn) "LIST" else "MAP", color = pp, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(7.5f), letterSpacing = 0.5.sp)
+    }
+}
+
+@Composable
+private fun FobList(fobs: List<Fob>, allEmpty: Boolean, sel: String?, now: Long, onSel: (String?) -> Unit, onSave: (String) -> Unit, onEmu: (String) -> Unit) {
+    val d = rememberDims()
+    when {
+        allEmpty -> EmptyState("protopirate", Modifier.fillMaxSize().panel(), pp, note = ProtoPirate.ABOUT)
+        fobs.isEmpty() -> EmptyState("protopirate", Modifier.fillMaxSize().panel(), pp, title = "Nothing matches these filters",
+            tips = listOf("Clear the search or widen the kind, or turn off SAVED / HEARD NOW"))
+        else -> LazyVerticalGrid(GridCells.Adaptive(d.dp(260f)), Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(10f))) {
+            item(span = { GridItemSpan(maxLineSpan) }) { Caption("${fobs.size} REMOTE${if (fobs.size == 1) "" else "S"} · ${if (fobs.any { it.saved }) "SAVED PINNED · " else ""}NEWEST FIRST") }
+            items(fobs, key = { it.key }) { f -> KeyTag(f, now, sel == f.key, { onSel(if (sel == f.key) null else f.key) }, { onSave(f.key) }, { onEmu(f.key) }) }
+        }
     }
 }
 
 @Composable
 private fun Caption(text: String) {
     val d = rememberDims()
-    Box(Modifier.fillMaxWidth().height(d.dp(36f)).padding(start = d.dp(4f), end = d.dp(44f)), contentAlignment = Alignment.CenterStart) {
-        Text(text, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(9f), letterSpacing = 1.8.sp)
+    Box(Modifier.fillMaxWidth().height(d.dp(36f)).padding(start = d.dp(4f), end = d.dp(80f)), contentAlignment = Alignment.CenterStart) {
+        Text(text, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(9f), letterSpacing = 1.8.sp, softWrap = false)
     }
 }
 
-/** An oval, as a car's badge is. */
 private val Oval: Shape = GenericShape { s, _ -> addOval(Rect(Offset.Zero, s)) }
+private val logoPaths = HashMap<String, Path>()
 
-/** The make's chrome emblem: an oval badge, its color from the make's name. */
+/** The brand emblem: the real maker logo (brand color) when we have one, else the lettered oval badge. */
 @Composable
 private fun Emblem(make: String, big: Boolean = false) {
     val d = rememberDims()
+    val logo = BrandLogos.of(make)
+    if (logo != null) {
+        val fill = Color(logo.hex.toInt())
+        val sz = d.dp(if (big) 34f else 24f)
+        Box(Modifier.size(sz), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(sz)) {
+                val path = logoPaths.getOrPut(logo.path) { PathParser().parsePathString(logo.path).toPath() }
+                val s = size.minDimension / 24f
+                scale(s, s, pivot = Offset.Zero) { drawPath(path, fill) }
+            }
+        }
+        return
+    }
     var h = 0L
     for (c in make) h = (h * 31 + c.code) and 0xFFFFFFFFL
     val hue = (h % 360).toFloat()
@@ -422,28 +547,40 @@ private fun LiveMark(live: Boolean, age: Long) {
     }
 }
 
-/** One fob as a key tag: the ring hole, its emblem, protocol and serial, the button, counter and check. */
 @Composable
-private fun KeyTag(f: Fob, now: Long, selected: Boolean, onClick: () -> Unit) {
+private fun ActButton(label: String, on: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(d.dp(9f))
+    val c = if (!enabled) Palette.muted.copy(alpha = 0.5f) else if (on) Color.Black else pp
+    Text(label, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), letterSpacing = 0.8.sp, softWrap = false,
+        modifier = Modifier.clip(shape).background(if (on) pp else Color.Black.copy(alpha = 0.25f)).border(1.dp, if (!enabled) Palette.line else pp.copy(alpha = 0.6f), shape)
+            .then(if (enabled) Modifier.clickable { onClick() } else Modifier).padding(horizontal = d.dp(10f), vertical = d.dp(7f)))
+}
+
+/** One remote as a key tag: the brand logo emblem, the kind outline, serial, button, counter, the SAVE / EMULATE acts. */
+@Composable
+private fun KeyTag(f: Fob, now: Long, selected: Boolean, onClick: () -> Unit, onSave: () -> Unit, onEmu: () -> Unit) {
     val d = rememberDims()
     val p = f.presses.last()
     val age = now - f.last
     val live = age < 15_000
     val flash = max(0f, 1 - age / 2500f)
     val rep = f.presses.any { it.repeat }
+    val emu = remember(f.key, f.presses.size, f.saved) { ProtoPirate.emulator(f) }
     val shape = RoundedCornerShape(topStart = d.dp(30f), bottomStart = d.dp(30f), topEnd = d.dp(12f), bottomEnd = d.dp(12f))
-    val edge = when { selected -> pp; rep -> ppRed.copy(alpha = 0.6f); else -> pp.copy(alpha = 0.18f + 0.7f * flash) }
+    val edge = when { selected -> pp; rep -> ppRed.copy(alpha = 0.6f); f.saved -> pp.copy(alpha = 0.5f); else -> pp.copy(alpha = 0.18f + 0.7f * flash) }
     Box(Modifier.fillMaxWidth().alpha(if (live) 1f else 0.85f).raised(shape, elevation = 4.dp)
         .background(Brush.horizontalGradient(0f to pp.copy(alpha = 0.08f + 0.18f * flash), 0.6f to Color.Transparent))
         .border(if (selected) 2.dp else 1.dp, edge, shape).clickable { onClick() }
         .padding(start = d.dp(40f), end = d.dp(12f), top = d.dp(10f), bottom = d.dp(10f))) {
-        // the valet tag's ring hole
         Box(Modifier.align(Alignment.CenterStart).offset(x = -d.dp(27f)).size(d.dp(16f)).background(Palette.paper, CircleShape)
             .border(2.dp, Palette.muted.copy(alpha = 0.55f), CircleShape))
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(d.dp(7f))) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 Emblem(f.make)
                 Text(f.model, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+                if (f.saved) Text("★", color = pp, fontFamily = Mono, fontSize = d.sp(12f))
+                KindIcon(f.kind, Palette.muted.copy(alpha = 0.8f), 18f)
                 LiveMark(live, age)
             }
             Column(verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
@@ -462,10 +599,15 @@ private fun KeyTag(f: Fob, now: Long, selected: Boolean, onClick: () -> Unit) {
                 }
                 CheckChip(p.check)
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                ActButton(if (f.saved) "★ SAVED" else "☆ SAVE", f.saved, true, onSave)
+                ActButton("⇈ EMULATE", false, emu.ok, onEmu)
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Row {
                     Text("${f.presses.size} press${if (f.presses.size == 1) "" else "es"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                     if (rep) Text(" · COUNTER REPEATED", color = ppRed, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f))
+                    if (f.places.isNotEmpty()) Text(" · ${f.places.size} place${if (f.places.size == 1) "" else "s"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                 }
                 if (p.hz > 0) Text(Devices.mhz(p.hz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
@@ -473,62 +615,28 @@ private fun KeyTag(f: Fob, now: Long, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** VEHICLES: a block per make, its emblem over its fobs. */
-@Composable
-private fun VehicleBlock(make: String, fs: List<Fob>, sel: String?, now: Long, onSel: (String?) -> Unit) {
-    val d = rememberDims()
-    val shape = RoundedCornerShape(d.dp(14f))
-    Column(Modifier.fillMaxWidth().raised(shape, elevation = 4.dp).border(1.dp, Palette.line, shape).padding(horizontal = d.dp(12f), vertical = d.dp(10f))) {
-        Row(Modifier.padding(bottom = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(12f))) {
-            Emblem(make, big = true)
-            Column {
-                Text("${fs.size} fob${if (fs.size == 1) "" else "s"}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
-                Text(fs.map { it.model }.distinct().joinToString(" · "), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
-            }
-        }
-        for (f in fs) {
-            val p = f.presses.last()
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line.copy(alpha = 0.7f)))
-            @OptIn(ExperimentalLayoutApi::class)
-            FlowRow(Modifier.fillMaxWidth().heightIn(min = d.dp(44f)).clip(RoundedCornerShape(d.dp(8f)))
-                .background(if (sel == f.key) pp.copy(alpha = 0.10f) else Color.Transparent)
-                .clickable { onSel(if (sel == f.key) null else f.key) }.padding(horizontal = d.dp(4f), vertical = d.dp(8f)),
-                horizontalArrangement = Arrangement.spacedBy(d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-                Box(Modifier.align(Alignment.CenterVertically)) { BtnIcon(p.btn, btnColor(p.btn), 16f) }
-                Text(f.id.ifEmpty { f.model }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 1.sp, modifier = Modifier.align(Alignment.CenterVertically))
-                Text("${f.model} · ${f.presses.size}× · counter ${p.counter ?: "-"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f),
-                    modifier = Modifier.weight(1f).widthIn(min = d.dp(120f)).align(Alignment.CenterVertically))
-                Box(Modifier.align(Alignment.CenterVertically)) { CheckChip(p.check) }
-                Text(agoText(now - f.last), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.align(Alignment.CenterVertically))
-            }
-        }
-    }
-}
-
 // ------------------------------------------------------------------------------------------------ the readout
 
-/** A dashboard tile's rounded oval: half the width across, a third of the height down. */
 private val DashShape: Shape = GenericShape { s, _ -> addRoundRect(RoundRect(Rect(Offset.Zero, s), CornerRadius(s.width * 0.5f, s.height * 0.34f))) }
 
-/** The readout over the list: everything the fob sent, its bits, every press and the counter over time. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FobDetail(f: Fob, now: Long, modifier: Modifier, onClose: () -> Unit) {
+private fun FobDetail(f: Fob, now: Long, freq: Long, txOn: Boolean, modifier: Modifier, onClose: () -> Unit, onSave: (String) -> Unit, onEmu: (String) -> Unit, onSub: (Fob) -> Unit) {
     val d = rememberDims()
     val p = f.presses.last()
     val reps = f.presses.filter { it.repeat }.mapNotNull { it.counter }.distinct()
+    val emu = remember(f.key, f.presses.size, f.saved) { ProtoPirate.emulator(f) }
     val shape = RoundedCornerShape(d.dp(16f))
     val scroll = rememberScrollState()
     LaunchedEffect(f.key) { scroll.scrollTo(0) }
     Column(modifier.clip(shape).background(Brush.verticalGradient(listOf(lerpC(Color(0xFF121826), pp, 0.06f), Color(0xFF090C13))))
         .border(1.5.dp, pp.copy(alpha = 0.7f), shape).verticalScroll(scroll).padding(start = d.dp(14f), end = d.dp(14f), top = d.dp(12f), bottom = d.dp(14f))) {
-        // the header: emblem, serial, protocol and age, the check, and the close button left of the full screen corner
         Row(Modifier.fillMaxWidth().padding(end = d.dp(36f)), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(d.dp(12f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 Box(Modifier.align(Alignment.CenterVertically)) { Emblem(f.make, big = true) }
                 Column(Modifier.widthIn(min = d.dp(120f)).align(Alignment.CenterVertically)) {
                     Text(f.id.ifEmpty { f.model }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), letterSpacing = 1.5.sp)
-                    Text("${f.model} · ${agoText(now - f.last)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+                    Text("${f.model} · ${f.kind.word} · ${agoText(now - f.last)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                 }
                 Box(Modifier.align(Alignment.CenterVertically)) { CheckChip(p.check) }
             }
@@ -537,7 +645,15 @@ private fun FobDetail(f: Fob, now: Long, modifier: Modifier, onClose: () -> Unit
                 Text("✕", color = Palette.ink, fontSize = d.sp(12f))
             }
         }
-        Spacer(Modifier.height(d.dp(10f)))
+        Spacer(Modifier.height(d.dp(8f)))
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            ActButton(if (f.saved) "★ SAVED" else "☆ SAVE", f.saved, true) { onSave(f.key) }
+            ActButton("⇈ EMULATE", false, emu.ok) { onEmu(f.key) }
+            ActButton("⇩ .SUB", false, true) { onSub(f) }
+        }
+        if (!emu.ok) Text("EMULATE off: ${emu.reason}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.padding(top = d.dp(4f)))
+        Spacer(Modifier.height(d.dp(8f)))
         if (reps.isNotEmpty()) {
             val ws = RoundedCornerShape(d.dp(10f))
             Column(Modifier.fillMaxWidth().padding(bottom = d.dp(10f)).clip(ws).background(ppRed.copy(alpha = 0.12f)).border(1.dp, ppRed.copy(alpha = 0.6f), ws)
@@ -547,7 +663,6 @@ private fun FobDetail(f: Fob, now: Long, modifier: Modifier, onClose: () -> Unit
                     color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(15f))
             }
         }
-        // the dash: button, counter drums, presses, bits (two by two on a phone)
         val tiles: List<Pair<String, @Composable () -> Unit>> = listOf(
             "BUTTON" to { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) { BtnIcon(p.btn, btnColor(p.btn), 20f)
                 Text(p.btn.word, color = btnColor(p.btn), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.2.sp) } },
@@ -568,7 +683,19 @@ private fun FobDetail(f: Fob, now: Long, modifier: Modifier, onClose: () -> Unit
         Section("THE KEY, BIT BY BIT") { BitTrace(p.code, f.data, p.bits) }
         Section("EVERY PRESS") { PressStrip(f) }
         Section("ROLLING CODE TIMELINE") { Timeline(f) }
+        if (f.places.isNotEmpty()) Section("HEARD AT") { Places(f) }
         Section("READOUT") { Readout(f) }
+    }
+}
+
+@Composable
+private fun Places(f: Fob) {
+    val d = rememberDims()
+    Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+        for (pl in f.places.asReversed()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("%.5f, %.5f".format(java.util.Locale.US, pl.lat, pl.lon), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10.5f))
+            Text(Devices.clock(pl.t), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
+        }
     }
 }
 
@@ -589,7 +716,6 @@ private fun NoneLine(text: String) {
     Text(text, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(vertical = d.dp(6f)))
 }
 
-/** The raw key as a level trace, one bit per step, each decoded field's bits in its own color. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BitTrace(code: String, data: Map<String, Any?>, decoded: Int) {
@@ -601,7 +727,6 @@ private fun BitTrace(code: String, data: Map<String, Any?>, decoded: Int) {
     val n = bits.size
     val runs = ArrayList<Triple<Seg, Int, Int>>()
     for ((i, k) in bk.withIndex()) { val r = runs.lastOrNull(); if (r != null && r.first == k) runs[runs.size - 1] = Triple(k, r.second, i + 1) else runs.add(Triple(k, i, i + 1)) }
-    // the trace draws itself left to right when a fob is opened
     val draw = remember(code) { Animatable(0f) }
     LaunchedEffect(code) { draw.animateTo(1f, tween(1300, easing = FastOutSlowInEasing)) }
     val measurer = rememberTextMeasurer()
@@ -640,7 +765,6 @@ private fun BitTrace(code: String, data: Map<String, Any?>, decoded: Int) {
         color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), lineHeight = d.sp(13.5f), modifier = Modifier.padding(top = d.dp(5f)))
 }
 
-/** Every press, newest first, with its counter step: +1 is a fob doing what it should, REPEAT is not. */
 @Composable
 private fun PressStrip(f: Fob) {
     val d = rememberDims()
@@ -664,7 +788,6 @@ private fun PressStrip(f: Fob) {
     }
 }
 
-/** The counter against time, one dot per press; a repeat is drawn red. */
 @Composable
 private fun Timeline(f: Fob) {
     val d = rememberDims()
@@ -702,13 +825,12 @@ private fun Timeline(f: Fob) {
     }
 }
 
-/** Every field, then where and when it was heard. */
 @Composable
 private fun Readout(f: Fob) {
     val d = rememberDims()
     val p = f.presses.last()
     val rows = ArrayList<Pair<String, String>>()
-    rows += "MAKE" to f.make; rows += "PROTOCOL" to f.model; rows += "SERIAL" to f.id.ifEmpty { "none sent" }
+    rows += "MAKE" to f.make; rows += "KIND" to f.kind.word; rows += "PROTOCOL" to f.model; rows += "SERIAL" to f.id.ifEmpty { "none sent" }
     rows += "BUTTON" to "${p.btn.word}${if (p.button.isNotEmpty()) " (${p.button})" else ""}"
     rows += "COUNTER" to (p.counter?.let { "$it (0x${it.toString(16).uppercase()})" } ?: "none sent")
     rows += "CHECK" to p.check.text; rows += "BITS" to "${p.bits}"; rows += "RAW KEY" to p.code
@@ -733,4 +855,95 @@ private fun Readout(f: Fob) {
             }
         }
     }
+}
+
+// ------------------------------------------------------------------------------------------------ EMULATE panel
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EmulatePanel(f: Fob, freq: Long, txOn: Boolean, onClose: () -> Unit, onStatus: (String) -> Unit) {
+    val d = rememberDims()
+    val emu = remember(f.key, f.presses.size) { ProtoPirate.emulator(f) }
+    val rolling = remember(f.key) { ProtoPirate.isRolling(f) }
+    val choices = remember(f.key, f.presses.size) { ProtoPirate.buttonChoices(f) }
+    val heard = remember(f.key, f.presses.size) { ProtoPirate.lastButtonValue(f) }
+    var picked by remember(f.key) { mutableStateOf(choices.firstOrNull { it.value == heard }?.value ?: choices.firstOrNull()?.value ?: 0) }
+    var localStatus by remember(f.key) { mutableStateOf("") }
+    val txReason = if (!txOn) "transmit is switched off in Settings" else ""
+    val canSend = emu.ok && txReason.isEmpty()
+    val shape = RoundedCornerShape(d.dp(16f))
+    // a dim scrim, then the panel centered
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)).clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { onClose() }, contentAlignment = Alignment.Center) {
+        Column(Modifier.fillMaxWidth(if (d.wide) 0.6f else 0.94f).clip(shape).background(Brush.verticalGradient(listOf(Color(0xFF141B2A), Color(0xFF0A0E16))))
+            .border(1.5.dp, pp.copy(alpha = 0.7f), shape).clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) {}
+            .padding(d.dp(14f)), verticalArrangement = Arrangement.spacedBy(d.dp(10f))) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("EMULATE ${f.make} ${f.model}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+                val cs = RoundedCornerShape(d.dp(10f))
+                Box(Modifier.size(d.dp(28f)).clip(cs).background(Palette.surface).border(1.dp, Palette.line, cs).clickable { onClose() }, contentAlignment = Alignment.Center) { Text("✕", color = Palette.ink, fontSize = d.sp(11f)) }
+            }
+            if (rolling) {
+                val ws = RoundedCornerShape(d.dp(10f))
+                Column(Modifier.fillMaxWidth().clip(ws).background(ppRed.copy(alpha = 0.12f)).border(1.dp, ppRed.copy(alpha = 0.6f), ws).padding(d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
+                    Text("⚠ ROLLING CODE, THIS MAY DESYNC THE REMOTE", color = ppRed, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10.5f), letterSpacing = 1.sp)
+                    Text("Sending the next press steps the counter on. If the real receiver does not hear this press, the real fob can be a step behind and may need several presses, or a re-sync, before it works again. Only do this with a receiver you own.",
+                        color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), lineHeight = d.sp(14f))
+                }
+            } else {
+                Text("A fixed-code remote repeats the same code, so emulating it is a replay.", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+            }
+            SmallLabel("WHICH BUTTON")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                for (c in choices) {
+                    val on = c.value == picked
+                    val bshape = RoundedCornerShape(d.dp(9f))
+                    Row(Modifier.clip(bshape).background(if (on) pp else Color.Black.copy(alpha = 0.25f)).border(1.dp, if (on) pp else Palette.line, bshape)
+                        .clickable { picked = c.value }.padding(horizontal = d.dp(10f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
+                        BtnIcon(c.btn, if (on) Color.Black else btnColor(c.btn), 16f)
+                        Text(c.label, color = if (on) Color.Black else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), softWrap = false)
+                    }
+                }
+            }
+            val statusText = when {
+                localStatus.isNotEmpty() -> localStatus
+                !emu.ok -> emu.reason
+                txReason.isNotEmpty() -> txReason
+                else -> "ready · ${emu.protocol} · ${Devices.mhz(freq)}"
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
+                Text(statusText, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(1f))
+                val sshape = RoundedCornerShape(d.dp(10f))
+                Text("SEND NEXT PRESS", color = if (canSend) Color.Black else Palette.muted.copy(alpha = 0.5f), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 0.8.sp, softWrap = false,
+                    modifier = Modifier.clip(sshape).background(if (canSend) pp else Color.Black.copy(alpha = 0.25f)).border(1.dp, if (canSend) pp else Palette.line, sshape)
+                        .then(if (canSend) Modifier.clickable {
+                            val counter = ((ProtoPirate.lastCounter(f) ?: 0L) + 1).toInt()
+                            when (val built = ProtoPirate.buildPress(f, picked, counter)) {
+                                is ProtoPirate.Build.Err -> localStatus = built.reason
+                                is ProtoPirate.Build.Ok -> {
+                                    ProtoPirate.emulate(built.tx, freq, built.protocol)
+                                    localStatus = "handed to Transmit · ${built.protocol} · press REPLAY there to send"
+                                    onStatus("ProtoPirate emulate: ${built.protocol} queued to Transmit (counter $counter)")
+                                }
+                            }
+                        } else Modifier).padding(horizontal = d.dp(12f), vertical = d.dp(8f)))
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ the map
+
+@Composable
+private fun PPMap(fobs: List<Fob>, sel: String?, onSel: (String?) -> Unit) {
+    val items = remember(fobs, sel) {
+        fobs.mapNotNull { f ->
+            val pl = f.places.lastOrNull() ?: return@mapNotNull null
+            val logo = BrandLogos.of(f.make)
+            GeoItem(f.key, pl.lat, pl.lon, f.make, GeoItem.Kind.DEVICE, color = logo?.hex?.toInt(), alpha = if (f.saved) 1f else 0.9f)
+        }
+    }
+    GeoMapView(items, pp, Modifier.fillMaxSize(), home = com.rocketgod.mayhem.core.Geo.lastKnownPos(), selected = sel,
+        start = mapStart(com.rocketgod.mayhem.core.Geo.lastKnownPos()), fitPins = true,
+        emptyTitle = if (fobs.isEmpty()) "No places yet" else "", emptySub = "Captures plot here when location is allowed.",
+        onPick = { onSel(it) })
 }

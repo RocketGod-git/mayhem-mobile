@@ -140,6 +140,8 @@ class MainActivity : ComponentActivity() {
         RtlTcp.onReleased = { runOnUiThread { if (!isDestroyed) { status.value = "network radio disconnected"; autoConnect() } } }
         com.rocketgod.mayhem.ui.Waterfalls.load(this)
         com.rocketgod.mayhem.core.Tx.load(this)
+        com.rocketgod.mayhem.core.r433.ProtoPirate.load(this)
+        com.rocketgod.mayhem.core.r433.BrandLogos.load(this)
         com.rocketgod.mayhem.core.NavBar.load(this)
         com.rocketgod.mayhem.core.Station.load(this)
         com.rocketgod.mayhem.core.js8.Js8.init(this)
