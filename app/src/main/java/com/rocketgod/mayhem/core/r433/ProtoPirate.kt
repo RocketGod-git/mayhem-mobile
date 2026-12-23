@@ -295,7 +295,13 @@ object ProtoPirate {
     fun lastCounter(f: Fob): Long? = f.presses.lastOrNull()?.counter ?: numField(f.data, "counter")?.toLong()
 
     /** Build the next press for a remote and button, or say why it cannot. Counter is stepped on by the caller. */
-    fun buildPress(f: Fob, button: Int, counter: Int): Build {
+    fun buildPress(f: Fob, button: Int, counter: Int): Build =
+        // An encoder that hits invalid or keyless input (a corrupt capture, a missing key) must leave EMULATE disabled,
+        // never crash: any throw becomes a no-press. VAG has no Kotlin encoder and stays disabled through the branch
+        // below; this guard keeps that true for every other protocol the same way.
+        try { buildPressOrThrow(f, button, counter) } catch (_: Throwable) { Build.Err("this capture cannot be re-encoded into a press") }
+
+    private fun buildPressOrThrow(f: Fob, button: Int, counter: Int): Build {
         val serial = serialOf(f)
         val model = f.model
         if (Regex("princeton|pt2262|smc5326|holtek|came\\b|nice flo\\b|linear\\b|\\bfaac\\b|doorbell|gate tx|clemsa", RegexOption.IGNORE_CASE).containsMatchIn(model))

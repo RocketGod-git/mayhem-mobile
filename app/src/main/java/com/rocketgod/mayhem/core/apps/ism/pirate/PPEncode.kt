@@ -129,7 +129,10 @@ object PPEncode {
 
     private fun secplusV2Half(fixed20: Int, roll: IntArray, isHalf2: Boolean): IntArray {
         val head = ((roll[0] and 3) shl 6) or ((roll[1] and 3) shl 4) or ((roll[2] and 3) shl 2) or (roll[3] and 3)
-        val inv = V2_INVERT_E[head and 0x0f]!!; val ord = V2_ORDER_E[head shr 4]!!
+        // Only nine indicator nibbles are valid; an invalid frame falls back to a no-op mapping instead of throwing, so
+        // a malformed capture leaves EMULATE disabled rather than crashing (a real Security+ 2.0 head is always valid).
+        val inv = V2_INVERT_E[head and 0x0f] ?: booleanArrayOf(false, false, false)
+        val ord = V2_ORDER_E[head shr 4] ?: intArrayOf(0, 1, 2)
         val fp0 = (fixed20 shr 10) and 0x3ff; val fp1 = fixed20 and 0x3ff
         val fp2 = ((roll[4] and 3) shl 8) or ((roll[5] and 3) shl 6) or ((roll[6] and 3) shl 4) or ((roll[7] and 3) shl 2) or (roll[8] and 3)
         val fin = intArrayOf(fp0, fp1, fp2)

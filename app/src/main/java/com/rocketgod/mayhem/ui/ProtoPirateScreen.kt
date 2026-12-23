@@ -859,6 +859,16 @@ private fun Readout(f: Fob) {
 
 // ------------------------------------------------------------------------------------------------ EMULATE panel
 
+private val ppAmber: Color = Color(0xFFE2A33C)
+
+/**
+ * The EMULATE card, built to read like the receiver's detail readout: a tag header (brand emblem, big serial or model,
+ * the "model · KIND · NEXT PRESS" subline and the check chip), the fob face itself as the button picker (the same fob
+ * graphic and lit glow the RX face uses, showing only the buttons that protocol supports; a keypad of lit tiles for
+ * remotes with no 4-button fob), the odometer drums rolling to the counter the next press will send, the rolling /
+ * fixed tell-tale with NEEDS RADIO, and SEND NEXT PRESS. Sending still hands off to Transmit's gate; nothing goes on
+ * air from here. Twin of the web app's openEmulate / emuFaceHtml.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmulatePanel(f: Fob, freq: Long, txOn: Boolean, onClose: () -> Unit, onStatus: (String) -> Unit) {
@@ -867,21 +877,43 @@ private fun EmulatePanel(f: Fob, freq: Long, txOn: Boolean, onClose: () -> Unit,
     val rolling = remember(f.key) { ProtoPirate.isRolling(f) }
     val choices = remember(f.key, f.presses.size) { ProtoPirate.buttonChoices(f) }
     val heard = remember(f.key, f.presses.size) { ProtoPirate.lastButtonValue(f) }
+    val isFob = f.kind == Kind.CAR && choices.size > 1
+    val cur = remember(f.key, f.presses.size) { ProtoPirate.lastCounter(f) }
+    val hasCounter = cur != null
+    val next = (cur ?: 0L) + 1
     var picked by remember(f.key) { mutableStateOf(choices.firstOrNull { it.value == heard }?.value ?: choices.firstOrNull()?.value ?: 0) }
     var localStatus by remember(f.key) { mutableStateOf("") }
+    val p = f.presses.lastOrNull()
     val txReason = if (!txOn) "transmit is switched off in Settings" else ""
     val canSend = emu.ok && txReason.isEmpty()
     val shape = RoundedCornerShape(d.dp(16f))
-    // a dim scrim, then the panel centered
+    // the picker lights the chosen button the way RX lights the last press: a one-shot glow on each pick
+    val pickFlash = remember { Animatable(0f) }
+    LaunchedEffect(picked) { pickFlash.snapTo(1f); pickFlash.animateTo(0f, tween(600)) }
+    // the drums roll from the current counter to the one the next press will send
+    var drumTarget by remember(f.key) { mutableStateOf(if (hasCounter) cur else null) }
+    LaunchedEffect(f.key) { if (rolling && hasCounter) drumTarget = next }
+    // a dim scrim, then the card centered; same gradient and accent border as the RX readout
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)).clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { onClose() }, contentAlignment = Alignment.Center) {
-        Column(Modifier.fillMaxWidth(if (d.wide) 0.6f else 0.94f).clip(shape).background(Brush.verticalGradient(listOf(Color(0xFF141B2A), Color(0xFF0A0E16))))
+        val scroll = rememberScrollState()
+        Column(Modifier.fillMaxWidth(if (d.wide) 0.62f else 0.94f).heightIn(max = d.dp(640f)).clip(shape)
+            .background(Brush.verticalGradient(listOf(lerpC(Color(0xFF121826), pp, 0.06f), Color(0xFF090C13))))
             .border(1.5.dp, pp.copy(alpha = 0.7f), shape).clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) {}
-            .padding(d.dp(14f)), verticalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("EMULATE ${f.make} ${f.model}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+            .verticalScroll(scroll).padding(d.dp(14f)), verticalArrangement = Arrangement.spacedBy(d.dp(10f))) {
+            // header: the tag readout
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
+                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(d.dp(12f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                    Box(Modifier.align(Alignment.CenterVertically)) { Emblem(f.make, big = true) }
+                    Column(Modifier.widthIn(min = d.dp(120f)).align(Alignment.CenterVertically)) {
+                        Text(f.id.ifEmpty { f.model }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(21f), letterSpacing = 1.5.sp)
+                        Text("${f.model} · ${f.kind.word} · NEXT PRESS", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+                    }
+                    if (p != null) Box(Modifier.align(Alignment.CenterVertically)) { CheckChip(p.check) }
+                }
                 val cs = RoundedCornerShape(d.dp(10f))
                 Box(Modifier.size(d.dp(28f)).clip(cs).background(Palette.surface).border(1.dp, Palette.line, cs).clickable { onClose() }, contentAlignment = Alignment.Center) { Text("✕", color = Palette.ink, fontSize = d.sp(11f)) }
             }
+            // rolling codes keep the desync warning; fixed codes get the replay note
             if (rolling) {
                 val ws = RoundedCornerShape(d.dp(10f))
                 Column(Modifier.fillMaxWidth().clip(ws).background(ppRed.copy(alpha = 0.12f)).border(1.dp, ppRed.copy(alpha = 0.6f), ws).padding(d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
@@ -890,17 +922,22 @@ private fun EmulatePanel(f: Fob, freq: Long, txOn: Boolean, onClose: () -> Unit,
                         color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), lineHeight = d.sp(14f))
                 }
             } else {
-                Text("A fixed-code remote repeats the same code, so emulating it is a replay.", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+                Text("A fixed-code remote repeats the same code, so emulating it is a replay, with no counter to step.", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
             }
-            SmallLabel("WHICH BUTTON")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                for (c in choices) {
-                    val on = c.value == picked
-                    val bshape = RoundedCornerShape(d.dp(9f))
-                    Row(Modifier.clip(bshape).background(if (on) pp else Color.Black.copy(alpha = 0.25f)).border(1.dp, if (on) pp else Palette.line, bshape)
-                        .clickable { picked = c.value }.padding(horizontal = d.dp(10f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
-                        BtnIcon(c.btn, if (on) Color.Black else btnColor(c.btn), 16f)
-                        Text(c.label, color = if (on) Color.Black else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), softWrap = false)
+            // the fob face: the picker on the left, the drums and tell-tales on the right
+            Row(Modifier.fillMaxWidth().padding(top = d.dp(2f)), horizontalArrangement = Arrangement.spacedBy(d.dp(if (d.wide) 14f else 10f)), verticalAlignment = Alignment.CenterVertically) {
+                if (isFob) EmuFobBody(choices, picked, pickFlash.value) { picked = it }
+                else EmuPad(choices, picked, pickFlash.value) { picked = it }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                    Column(verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
+                        SmallLabel(if (rolling && hasCounter) "NEXT COUNTER" else "COUNTER")
+                        Drums(drumTarget, small = false)
+                        Text(if (rolling && hasCounter) "steps $cur to $next" else if (hasCounter) "$cur, sent as heard" else "fixed code, no counter",
+                            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+                        TellTale(if (rolling) "ROLLING" else "FIXED", if (rolling) ppRed else ppAmber, true)
+                        TellTale("NEEDS RADIO", pp, false)
                     }
                 }
             }
@@ -908,12 +945,12 @@ private fun EmulatePanel(f: Fob, freq: Long, txOn: Boolean, onClose: () -> Unit,
                 localStatus.isNotEmpty() -> localStatus
                 !emu.ok -> emu.reason
                 txReason.isNotEmpty() -> txReason
-                else -> "ready · ${emu.protocol} · ${Devices.mhz(freq)}"
+                else -> "ready to hand to Transmit, ${emu.protocol} at ${Devices.mhz(freq)}, sending needs a HackRF or radio"
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
                 Text(statusText, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(1f))
                 val sshape = RoundedCornerShape(d.dp(10f))
-                Text("SEND NEXT PRESS", color = if (canSend) Color.Black else Palette.muted.copy(alpha = 0.5f), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 0.8.sp, softWrap = false,
+                Text("⇈ SEND NEXT PRESS", color = if (canSend) Color.Black else Palette.muted.copy(alpha = 0.5f), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 0.8.sp, softWrap = false,
                     modifier = Modifier.clip(sshape).background(if (canSend) pp else Color.Black.copy(alpha = 0.25f)).border(1.dp, if (canSend) pp else Palette.line, sshape)
                         .then(if (canSend) Modifier.clickable {
                             val counter = ((ProtoPirate.lastCounter(f) ?: 0L) + 1).toInt()
@@ -921,11 +958,69 @@ private fun EmulatePanel(f: Fob, freq: Long, txOn: Boolean, onClose: () -> Unit,
                                 is ProtoPirate.Build.Err -> localStatus = built.reason
                                 is ProtoPirate.Build.Ok -> {
                                     ProtoPirate.emulate(built.tx, freq, built.protocol)
-                                    localStatus = "handed to Transmit · ${built.protocol} · press REPLAY there to send"
+                                    localStatus = "handed to Transmit, ${built.protocol}, press REPLAY there to send"
                                     onStatus("ProtoPirate emulate: ${built.protocol} queued to Transmit (counter $counter)")
                                 }
                             }
                         } else Modifier).padding(horizontal = d.dp(12f), vertical = d.dp(8f)))
+            }
+        }
+    }
+}
+
+/** The fob graphic as the picker: the ring and body of the RX face, the supported buttons laid out in rows of two. */
+@Composable
+private fun EmuFobBody(choices: List<ProtoPirate.BtnChoice>, picked: Int, flash: Float, onPick: (Int) -> Unit) {
+    val d = rememberDims()
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(d.dp(26f)).border(d.dp(3f), Palette.muted.copy(alpha = 0.7f), CircleShape))
+        val body = RoundedCornerShape(topStart = d.dp(26f), topEnd = d.dp(26f), bottomStart = d.dp(34f), bottomEnd = d.dp(34f))
+        Column(Modifier.offset(y = -d.dp(6f)).width(d.dp(104f)).clip(body)
+            .background(Brush.linearGradient(listOf(Color(0xFF20283A), Color(0xFF0D121C))))
+            .border(1.dp, Palette.line, body).padding(horizontal = d.dp(8f), vertical = d.dp(10f)),
+            verticalArrangement = Arrangement.spacedBy(d.dp(7f))) {
+            for (row in choices.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(7f))) {
+                for (c in row) EmuFobButton(c, Modifier.weight(1f), c.value == picked, if (c.value == picked) flash else 0f) { onPick(c.value) }
+            }
+        }
+    }
+}
+
+/** One fob-face button, the RX FobButton look plus a tap and the picked glow. */
+@Composable
+private fun EmuFobButton(c: ProtoPirate.BtnChoice, modifier: Modifier, lit: Boolean, flash: Float, onClick: () -> Unit) {
+    val d = rememberDims()
+    val hue = if (c.btn == Btn.PANIC) ppRed else pp
+    val base = if (c.btn == Btn.PANIC) androidx.compose.ui.graphics.lerp(Palette.muted, ppRed, 0.55f) else Palette.muted
+    val col = androidx.compose.ui.graphics.lerp(if (lit) hue else base, Color.White, flash)
+    val shape = RoundedCornerShape(d.dp(12f))
+    Column(modifier.offset(y = (flash * 1f).dp).clip(shape).clickable { onClick() }
+        .background(Brush.verticalGradient(listOf(androidx.compose.ui.graphics.lerp(Color(0xFF252E42), hue, (if (lit) 0.45f else 0f) + 0.3f * flash), Color(0xFF161C2A))))
+        .border(1.dp, if (lit) hue.copy(alpha = 0.45f + 0.55f * flash) else Color.Black.copy(alpha = 0.5f), shape)
+        .padding(top = d.dp(6f), bottom = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
+        BtnIcon(c.btn, col, 18f)
+        Text(c.label, color = col, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(6.5f), letterSpacing = 0.8.sp, softWrap = false)
+    }
+}
+
+/** Garage, gate, Security+ and fixed remotes with no 4-button fob: their own buttons as a keypad of lit tiles. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EmuPad(choices: List<ProtoPirate.BtnChoice>, picked: Int, flash: Float, onPick: (Int) -> Unit) {
+    val d = rememberDims()
+    FlowRow(Modifier.widthIn(max = d.dp(150f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        for (c in choices) {
+            val lit = c.value == picked
+            val fl = if (lit) flash else 0f
+            val hue = if (c.btn == Btn.PANIC) ppRed else pp
+            val col = androidx.compose.ui.graphics.lerp(if (lit) hue else Palette.ink, Color.White, fl)
+            val shape = RoundedCornerShape(d.dp(10f))
+            Row(Modifier.clip(shape).clickable { onPick(c.value) }
+                .background(Brush.verticalGradient(listOf(androidx.compose.ui.graphics.lerp(Color(0xFF252E42), hue, (if (lit) 0.45f else 0f) + 0.3f * fl), Color(0xFF161C2A))))
+                .border(1.dp, if (lit) hue.copy(alpha = 0.45f + 0.55f * fl) else Palette.line, shape)
+                .padding(horizontal = d.dp(11f), vertical = d.dp(8f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
+                BtnIcon(c.btn, col, 16f)
+                Text(c.label, color = col, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), softWrap = false)
             }
         }
     }
