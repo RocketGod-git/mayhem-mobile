@@ -83,6 +83,8 @@ const PATHS: Record<string, { d: string; circles?: [number, number, number][]; d
   duplex: { d: 'M10 34 H84 M70 20 L84 34 L70 48 M90 66 H16 M30 52 L16 66 L30 80' },
   // echoes spreading from an antenna: the Doppler radar
   doppler: { d: 'M28 60 A28 28 0 0 1 72 60 M12 46 A46 46 0 0 1 88 46 M50 88 L50 68', dot: [50, 88, 5] },
+  // two antennas side by side, one taller: comparing them
+  compare: { d: 'M10 90 H90 M30 90 V34 M18 22 L30 34 L42 22 M70 90 V52 M58 40 L70 52 L82 40' },
   troll: { d: 'M20 76 H80 M24 76 L18 40 L34 58 L50 34 L66 58 L82 40 L76 76', circles: [[18, 40, 4], [50, 34, 4], [82, 40, 4]] },
   transmit: { d: 'M50 58 L50 92 M30 92 H70 ' + arc(50, 42, 16, -140, -40) + arc(50, 42, 28, -150, -30) + arc(50, 42, 40, -155, -25), dot: [50, 42, 4] },
   // a chip with its pins and a down arrow: firmware going onto the flash

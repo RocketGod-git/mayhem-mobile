@@ -15,6 +15,8 @@ import { deleteBackup, listBackups, storeBackup, type StoredBackup } from './fir
 export interface FirmwareHost {
   /** Stop the app's own radio and wait until it has let go of the USB device. */
   releaseRadio(): Promise<void>;
+  /** [d] is taken from wherever else the app has it (an extra radio in Compare), and only then handed over. */
+  takeDevice(d: USBDevice): Promise<void>;
   /** Send Mayhem's shell command `hackrf` to a PortaPack in serial mode. */
   switchPortaPack(d: USBDevice): Promise<boolean>;
   log(m: string): void;
@@ -52,6 +54,8 @@ export class FirmwareUi {
   private versions: LatestVersions | null = null;
   private versionsErr = '';
   private running = false;
+  /** Each CONNECT is one attempt: closing the tool ends the one under way, so a device handed over late is not used. */
+  private attempt = 0;
   private guardOn = false;
   private view: View = 'main';
   private stages = new Map<StageId, { state: StageState; pct: number }>();
@@ -94,6 +98,7 @@ export class FirmwareUi {
   /** Lets go of the device when the tool closes (never during a run). */
   async close(): Promise<void> {
     if (this.running) return;
+    this.attempt++;
     const d = this.dev;
     this.dev = null; this.flasher = null; this.ident = null; this.status = '';
     await d?.close().catch(() => undefined);
@@ -387,6 +392,9 @@ export class FirmwareUi {
       const granted = (await navigator.usb.getDevices()).filter(d => d.vendorId === HACKRF_VID && d.productId === HACKRF_PID);
       const d = granted.length === 1 && !fromDfu ? granted[0]
         : await navigator.usb.requestDevice({ filters: [{ vendorId: HACKRF_VID, productId: HACKRF_PID }, { vendorId: HACKRF_VID, productId: MAYHEM_SERIAL_PID }] });
+      const n = ++this.attempt;
+      await this.host.takeDevice(d);
+      if (n !== this.attempt) return;
       if (d.productId === MAYHEM_SERIAL_PID) { await this.fromPortaPack(d); return; }
       await this.attach(d);
     } catch (e) {

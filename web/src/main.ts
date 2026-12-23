@@ -44,6 +44,8 @@ import { AnalyzerUi } from './analyzer-ui.js';
 import { LiveEyeUi } from './liveeye-ui.js';
 import { ProtoPirateUi, PP_BANDS, type PPMapHandle, type PPMapItem } from './protopirate-ui.js';
 import { DuplexUi, type Host as DuplexHost } from './duplex-ui.js';
+import { CompareUi, type Host as CompareHost } from './compare-ui.js';
+import { Pool } from './multi.js';
 import { SWEEP_RATE, TONE_OFFSET } from './duplex.js';
 import { EYE_RATE } from './dsp/liveeye/engine.js';
 import { SpectrumUi } from './spectrum-ui.js';
@@ -144,7 +146,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'compare' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -185,6 +187,7 @@ const APPS: AppDef[] = [
   { id: 'liveeye', title: 'Live Eye', blurb: 'live eye diagram · I×Q', cat: 'Analyze' },
   { id: 'duplex', title: 'Antenna', blurb: 'SWR · filters · cables', cat: 'Analyze' },
   { id: 'doppler', title: 'Radar', blurb: 'motion · micro-Doppler', cat: 'Analyze' },
+  { id: 'compare', title: 'Compare', blurb: 'antennas side by side · 2–8 radios', cat: 'Analyze' },
   { id: 'lookingglass', title: 'Looking Glass', blurb: 'wideband sweep', cat: 'Analyze' },
   { id: 'search', title: 'Search', blurb: 'find active channels', cat: 'Analyze' },
   { id: 'capture', title: 'Capture', blurb: 'record raw IQ', cat: 'Tools' },
@@ -207,7 +210,7 @@ const FAMILY: Record<AppId, Family> = {
   ham: 'ham', hamplus: 'ham', aprs: 'ham', js8: 'ham', cb: 'ham', gmrs: 'ham',
   devices: 'iot', protopirate: 'iot', ert: 'iot', btle: 'iot', wlan: 'iot', cell: 'iot', lora: 'iot',
   sat: 'space', satcom: 'space', sondes: 'space',
-  spectrum: 'tool', analyzer: 'tool', liveeye: 'tool', lookingglass: 'tool', search: 'tool',
+  spectrum: 'tool', analyzer: 'tool', liveeye: 'tool', lookingglass: 'tool', search: 'tool', compare: 'tool',
   duplex: 'duplex', doppler: 'duplex',
   transmit: 'tx', troll: 'tx',
   capture: 'util', firmware: 'util', settings: 'util',
@@ -314,6 +317,8 @@ let radio: Radio | null = null;
 let radioDev: USBDevice | null = null;
 /** The last radio that opened, so USE can tell one that never did. */
 let radioOpened: USBDevice | null = null;
+/** The device CONNECT has chosen and is bringing up, before it is radioDev: not one an extra radio may take. */
+let radioClaimed: USBDevice | null = null;
 /** True from the start of connect() until its radio stops, so two bring-ups never race for one device. */
 let connecting = false;
 // Transmit needs a radio that can send: a HackRF (receive pauses while it does) or a Pluto (receive carries on). A
@@ -459,6 +464,8 @@ let silentTune = false;
 /** Set while Dispatch tunes to a frequency put in by hand, so tune() keeps it on the readout. */
 let fleetDialing = false;
 function tune(hz: number, hold = false): void {
+  // Compare tunes every radio together: the dial, the keypad and the step keys move its signal
+  if (state.app === 'compare') { compareUi.tuneTo(hz); return; }
   if (state.app === 'ham') { hamTune(hz); return; }
   if (state.app === 'js8') { js8Tune(hz); return; }
   if (state.app === 'hd') { if (hdUi.auto) hdSetAuto(false); hdTune(hz, false, true); return; }
@@ -783,7 +790,7 @@ function agcTargets(): [number, number] {
 const PAGER_HOLD_MS = 12_000;
 let pagerLevels: [number, number][] = [], pagerDown = 0;
 function agcStep(rms: number): void {
-  if (!state.agc || !radio || tx.active || state.app === 'transmit' || !Number.isFinite(rms)) return;
+  if (!state.agc || !radio || tx.active || state.app === 'transmit' || state.app === 'compare' || !Number.isFinite(rms)) return;
   const now = performance.now(); if (now - agcLast < 900) return; agcLast = now;
   const [lo, hi] = agcTargets();
   if (state.app === 'lora' && loraGain.level) {
@@ -996,6 +1003,7 @@ function configure(mode: Mode, freq: number, rate: number, lna: number, vga: num
  *  sweep's target tells the worker the reads still in flight are the last stale ones - it can stop discarding
  *  on a generous fixed timer and count those down instead. */
 function ackTune(s: string): void {
+  compareStatus?.(s);
   if (!radio || (state.app !== 'lookingglass' && state.app !== 'search' && state.app !== 'spectrum')) return;
   const m = /(\d+\.\d+) MHz/.exec(s); if (!m) return;
   if (Math.abs(Number(m[1]) * 1e6 - radio.targetFreqHz) < 600) worker?.postMessage({ type: 'tuned' });
@@ -1186,6 +1194,7 @@ function open(app: AppId | null): void {
   const prev = state.app;
   if (prev === 'duplex' && app !== 'duplex') duplexUi.close();   // the sweep's tone ends with the app
   if (prev === 'doppler' && app !== 'doppler') radarUi.close();       // and the radar's
+  if (prev === 'compare' && app !== 'compare') { compareUi.close(); compareRelease(); }     // the extra radios let go with the app
   // and whatever else: a Duplex or Radar tone is never left on behind another app
   if (duplexTone && app !== 'duplex' && app !== 'doppler') { duplexTone = false; tx.stop(); }
   // the dial follows you between the general-purpose apps; the ones tuned to a fixed purpose keep their frequency
@@ -1282,6 +1291,8 @@ function open(app: AppId | null): void {
     case 'duplex': configure('NONE', duplexUi.startHz, SWEEP_RATE, 24, 24, false, 'none'); break;
     // the Doppler radar: the waterfall at its rate, on the band it transmits on
     case 'doppler': configure('NONE', radarUi.radarMhz * 1e6, SWEEP_RATE, 24, 24, false, 'none'); break;
+    // Compare: the waterfall's worker idles; the screen sets every radio's frequency, rate and gain itself
+    case 'compare': configure('NONE', compareUi.dialHz || state.dial || state.freq, compareUi.openRate, 24, 20, false, 'none'); break;
     // the processor starts once the screen is up and has worked out its span (SpectrumUi.restart → spectrumStart)
     case 'spectrum': render(app); return;
     case 'lookingglass': render(app); startSweep(88e6, 108e6); return;
@@ -2287,6 +2298,7 @@ function render(app: AppId | null): void {
     case 'liveeye': renderLiveEye(view); break;
     case 'duplex': renderDuplex(view); break;
     case 'doppler': renderRadar(view); break;
+    case 'compare': renderCompare(view); break;
     case 'spectrum': renderSpectrum(view); break;
     case 'lookingglass': case 'search': renderSweep(view, app); break;
     case 'capture': renderCapture(view); break;
@@ -2384,6 +2396,7 @@ function applyRadioApps(): void {
   // the radar starts as soon as there is a radio that can run it
   if (state.app === 'doppler') radarUi.resume();
   if (state.app === 'duplex') duplexUi.resume();
+  if (state.app === 'compare') compareUi.resume();
 }
 
 /** Tell the worker how many spectrum bins this scope can show (it sizes the FFT to match). */
@@ -3944,6 +3957,77 @@ function renderDuplex(view: HTMLElement): void {
   // no receiver waterfall here: the radio hops to every step of the sweep, so the sweep's plot takes its place
   scope = null;
   duplexUi.mount(view);
+}
+/** The radios beside radio A (multi.ts), which Compare owns while it is open. */
+const extraRadios = new Pool({
+  reserved: async () => radioClaimed ?? radioDev ?? await preferredRadio(),
+  filters: radioFilters,
+  prepare: prepareRadio,
+  log,
+});
+/** Compare: its screen lives in compare-ui.ts; this is the radio CONNECT opened, lent to it while it is open. */
+let compareTap: ((b: Int8Array) => boolean) | null = null;
+let compareStatus: ((s: string) => void) | null = null;
+let compareGap: ((g: Gap) => void) | null = null;
+/** The main radio's own automatic gains and the app's gains, as they were before Compare held them. */
+let compareHeld: { radio: Radio | null; hwAgc?: boolean; tunerAgc?: boolean; rtlAgc?: boolean; agc: boolean; lna: number; vga: number; amp: boolean } | null = null;
+function compareHold(): void {
+  if (compareHeld && compareHeld.radio === radio) return;
+  const pl = plutoRadio(), rtl = rtlRadio();
+  // a radio connected while Compare is open keeps the app's settings from before Compare, not the ones it set
+  const app = compareHeld ?? { agc: state.agc, lna: state.lna, vga: state.vga, amp: state.amp };
+  compareHeld = { radio, hwAgc: pl?.hwAgc, tunerAgc: rtl?.tunerAgc, rtlAgc: rtl?.rtlAgc, agc: app.agc, lna: app.lna, vga: app.vga, amp: app.amp };
+}
+const compareHost: CompareHost = {
+  main: () => (radio?.running ? radio : null),
+  mainDev: () => radioDev,
+  tune: (hz, rate) => {
+    if (!radio) return;
+    compareHold();
+    const r = nearestRate(radio.limits, rate);
+    // the dial shows the signal being measured (LIVE keeps it a quarter span off the radio's LO, clear of its spike)
+    state.freq = compareUi.dialHz || hz; state.viewLo = hz;
+    radio.targetFreqHz = hz;
+    if (r !== state.rate || radio.targetRateHz !== r) { state.rate = r; radio.targetRateHz = r; worker?.postMessage({ type: 'config', mode: state.mode, rate: r, offsetHz: 0 }); }
+    setFreqDisplay(state.freq);
+  },
+  gain: (lna, vga) => {
+    if (!radio) return;
+    compareHold();
+    const pl = plutoRadio(), rtl = rtlRadio();
+    if (pl) pl.hwAgc = false;
+    if (rtl) { rtl.tunerAgc = false; rtl.rtlAgc = false; }
+    state.agc = false; state.lna = lna; state.vga = vga; state.amp = false;
+    radio.setGain(lna, vga, false);
+    refreshAgcChip();
+  },
+  // the crystal correction and the baseband filter too: either moves the level a radio reads
+  gainKey: () => { const pl = plutoRadio(), rtl = rtlRadio(); return `${state.agc}/${state.lna}/${state.vga}/${state.amp}/${pl?.hwAgc}/${pl?.targetGainDb}/${rtl?.tunerAgc}/${rtl?.rtlAgc}/${radio?.ppm}/${hackRadio()?.bbFilterHz}`; },
+  tap: (f, st, gap) => { compareTap = f; compareStatus = f ? st ?? null : null; compareGap = f ? gap ?? null : null; },
+  face: (lamp, tone, frac, caption) => { setLamp(lamp, tone); setMeter(frac, caption); },
+  shown: hz => { state.freq = hz; setFreqDisplay(hz); },
+  dial: () => state.dial || state.freq,
+  showing: () => state.app === 'compare',
+};
+const compareUi = new CompareUi(compareHost, extraRadios);
+/** The main radio's own automatic gains back as they were, and the app's gains on it again. */
+function compareRelease(): void {
+  const h = compareHeld; compareHeld = null;
+  if (!h) return;
+  // the radio's own automatic gains go back only to the radio they were read from
+  const pl = h.radio === radio ? plutoRadio() : null, rtl = h.radio === radio ? rtlRadio() : null;
+  if (pl && h.hwAgc !== undefined) pl.hwAgc = h.hwAgc;
+  if (rtl) { if (h.tunerAgc !== undefined) rtl.tunerAgc = h.tunerAgc; if (h.rtlAgc !== undefined) rtl.rtlAgc = h.rtlAgc; }
+  state.agc = h.agc;
+  setGains(h.lna, h.vga, h.amp);
+}
+function renderCompare(view: HTMLElement): void {
+  view.innerHTML = `
+    <section class="${visCls('compare')}">${readoutHtml()}<div class="panel short dx-wfp"><canvas id="cm-cv"></canvas></div></section>
+    <section class="controls cm-controls">${compareUi.html()}</section>`;
+  // no receiver waterfall: the radios' spectra over each other take its place
+  scope = null;
+  compareUi.mount(view);
 }
 function renderLiveEye(view: HTMLElement): void {
   view.innerHTML = `
@@ -12720,7 +12804,7 @@ function wireCommon(view: HTMLElement): void {
 }
 
 function refreshReadout(): void {
-  setFreqDisplay(state.app === 'fleet' ? fleetShownHz() : state.app === 'duplex' && duplexUi.stepHz ? duplexUi.stepHz : state.freq);
+  setFreqDisplay(state.app === 'fleet' ? fleetShownHz() : state.app === 'duplex' && duplexUi.stepHz ? duplexUi.stepHz : state.app === 'compare' && compareUi.dialHz ? compareUi.dialHz : state.freq);
   if (state.app === 'audio') { setFace(state.mode, audioTitle()); drawNfmId(); }
   scope?.setLabels(centredLabels(spanCenter(), state.rate));
   refreshSpanBar();
@@ -12734,7 +12818,7 @@ function refreshReadout(): void {
   if (!meterOwned()) setMeter(lastLevel / 40, `SIGNAL +${Math.max(0, Math.round(lastLevel))} dB`);
 }
 /** Apps that drive the card's meter themselves (Audio's channel over the noise, HAM's S-meter, sweeps' progress). */
-const meterOwned = () => (state.app === 'trains' && trainsBurst() !== null) || state.app === 'audio' || state.app === 'ham' || state.app === 'sat' || state.app === 'lookingglass' || state.app === 'search' || state.app === 'prowl' || state.app === 'transmit' || state.app === 'troll';
+const meterOwned = () => (state.app === 'trains' && trainsBurst() !== null) || state.app === 'compare' || state.app === 'audio' || state.app === 'ham' || state.app === 'sat' || state.app === 'lookingglass' || state.app === 'search' || state.app === 'prowl' || state.app === 'transmit' || state.app === 'troll';
 /** Screens held still by their PAUSE button. Decoding carries on underneath; the rows catch up on RESUME. */
 const paused = new Set<string>();
 function togglePause(id: string): void {
@@ -13743,6 +13827,8 @@ async function connect(dev?: USBDevice): Promise<void> {
     // A device this origin was already granted skips the chooser (and works without a click gesture).
     const d = dev ?? await preferredRadio()
       ?? await navigator.usb.requestDevice({ filters: radioFilters() });
+    if (extraRadios.holds(d)) throw new Error('that radio is open in Compare as an extra radio, pick another or remove it there');
+    radioClaimed = d;
     lastTried = d; if (isHackRf(d) || isRtlSdr(d) || isPluto(d)) radioSetPref(d);
     if (isMayhemSerial(d)) {
       log('That is a PortaPack in Mayhem serial mode.');
@@ -13753,9 +13839,9 @@ async function connect(dev?: USBDevice): Promise<void> {
     await ensureAudio();
     const w = ensureWorker();
     const events = {
-      onIq: (buf: Int8Array) => { duplexTap?.(buf); w.postMessage({ type: 'iq', buf: buf.buffer }, [buf.buffer]); },
+      onIq: (buf: Int8Array) => { if (compareTap?.(buf)) return; duplexTap?.(buf); w.postMessage({ type: 'iq', buf: buf.buffer }, [buf.buffer]); },
       // after the buffers around it, so the worker can place it
-      onGap: (g: Gap) => { duplexGap?.(); w.postMessage({ type: 'gap', ...g }); },
+      onGap: (g: Gap) => { compareGap?.(g); duplexGap?.(); w.postMessage({ type: 'gap', ...g }); },
       onLog: log,
     };
     if (isRtlSdr(d)) {
@@ -13788,7 +13874,7 @@ async function connect(dev?: USBDevice): Promise<void> {
       },
     });
     r.targetFreqHz = spanCenter(); r.targetRateHz = state.rate; r.setGain(state.lna, state.vga, state.amp);
-    r.ppm = savedPpm(d, false);
+    prepareRadio(r, d);
     state.biast = false;   // antenna power is off at every connect; keep the UI honest
     radio = r; radioDev = d;
     refreshLauncherLimits();
@@ -13805,9 +13891,12 @@ async function connect(dev?: USBDevice): Promise<void> {
     showHint(err);
   } finally {
     connecting = false;
+    radioClaimed = null;
     btn.textContent = 'CONNECT';
     setStatus(state.board ? `${state.board} disconnected` : 'disconnected', false);
     radio = null; radioDev = null;
+    // Compare held its own gains on the radio that went: the app's own come back
+    if (compareHeld) { compareRelease(); refreshAgcChip(); }
     refreshLauncherLimits();
     syncRadioPanel();
   }
@@ -13834,7 +13923,7 @@ async function connectRtl(d: USBDevice, events: { onIq: (b: Int8Array) => void; 
   r.targetFreqHz = spanCenter();
   r.targetRateHz = nearestRate(r.limits, state.rate);
   r.setGain(state.lna, state.vga, state.amp);
-  r.ppm = savedPpm(d, true);
+  prepareRadio(r, d);
   state.biast = false;   // the dongle powers up with the bias tee off; keep the UI honest
   radio = r; radioDev = d;
   refreshLauncherLimits();
@@ -13869,7 +13958,7 @@ async function connectPluto(d: USBDevice, events: { onIq: (b: Int8Array) => void
   r.targetFreqHz = spanCenter();
   r.targetRateHz = nearestRate(r.limits, state.rate);
   r.setGain(state.lna, state.vga, state.amp);
-  r.ppm = savedPpm(d, false);
+  prepareRadio(r, d);
   state.biast = false;
   radio = r; radioDev = d;
   refreshLauncherLimits();
@@ -14177,7 +14266,7 @@ const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
   hamplus: ['REPEATERS', 'EVERY CHANNEL · EVERY TALKER'], cb: ['CB RADIO', 'ALL 40 CHANNELS'], airband: ['AIRBAND', 'EVERY TOWER CHANNEL'], military: ['MILITARY', 'HFGCS · ALE · UHF AIR'], gmrs: ['GMRS', 'ALL 30 CHANNELS · MURS'], pager: ['PAGER', 'PAGER MESSAGES'], hd: ['HD RADIO', 'STATION DATA · ART · TRAFFIC'], vdl2: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], hfdl: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], acars: ['FLIGHT MSGS', 'AIRLINE MESSAGES'], trains: ['TRAINS', 'END OF TRAIN · TRAIN CONTROL'], fleet: ['DISPATCH', 'TRUNKED DISPATCH · CALLS'], cell: ['CELL', 'CELL TOWERS · ALERTS'], atsc: ['TV', 'DIGITAL TV'],
   ert: ['METERS', 'UTILITY METERS'], lora: ['MESH', 'MESH RADIO TEXT'], sondes: ['BALLOONS', 'WEATHER BALLOONS'], btle: ['BLUETOOTH', 'BLUETOOTH DEVICES'], wlan: ['WI-FI', 'NETWORKS · CLIENTS · ZIGBEE'], adsb: ['AIRCRAFT', 'AIRCRAFT OVERHEAD'], ais: ['SHIPS', 'SHIPS NEARBY'], aprs: ['HAM MAP', 'STATIONS ON THE MAP'], uat: ['FLIGHT UAT', 'FLIGHT WEATHER · SMALL PLANES'],
   devices: ['DEVICES', 'KEYS · REMOTES · SENSORS'], protopirate: ['PROTOPIRATE', 'CAR KEY FOBS · ROLLING CODES'], spectrum: ['SPECTRUM', 'ANALYZER · ZERO SPAN'], analyzer: ['ANALYZER', 'CAPTURE · DEMOD · COMPARE'], liveeye: ['LIVE EYE', 'EYE DIAGRAM · I×Q'], capture: ['CAPTURE', 'RAW IQ TO FILE'], prowl: ['PROWL', 'HUNTING FOR VOICE'], lookingglass: ['GLASS', 'WIDEBAND SWEEP'],
-  duplex: ['ANTENNA', 'SWR · FILTERS · CABLES'], doppler: ['RADAR', 'MOTION · MICRO-DOPPLER'],
+  duplex: ['ANTENNA', 'SWR · FILTERS · CABLES'], doppler: ['RADAR', 'MOTION · MICRO-DOPPLER'], compare: ['COMPARE', 'ANTENNAS SIDE BY SIDE'],
   search: ['SEARCH', 'ACTIVE FREQUENCIES'], transmit: ['TX', 'IDLE'], troll: ['TROLL', 'IDLE'],
 };
 /**
@@ -14227,6 +14316,8 @@ async function openFirmware(): Promise<void> {
   $('fwmodal').hidden = false;
   firmwareUi ??= new FirmwareUi($('fwview'), {
     releaseRadio: async () => { radioUserOff = true; await radioRelease(); },
+    // a radio Compare has, or is still closing, is let go first and not opened by it again
+    takeDevice: d => extraRadios.yieldDevice(d),
     switchPortaPack: d => portapackViaWebUsb(d),
     log,
   });
@@ -14312,7 +14403,8 @@ async function grantedRadios(): Promise<USBDevice[]> {
 }
 /** The radio to open on its own: the last one used if it is plugged in, otherwise the first HackRF, then RTL-SDR. */
 async function preferredRadio(): Promise<USBDevice | undefined> {
-  const ds = await grantedRadios();
+  // a radio Compare has open as an extra is not CONNECT's to take
+  const ds = (await grantedRadios()).filter(d => !extraRadios.holds(d));
   return ds.find(d => radioKey(d) === radioPrefKey()) ?? ds.find(isHackRf) ?? ds.find(isMayhemSerial) ?? ds.find(isPluto) ?? ds.find(d => RTLSDR_READY && isRtlSdr(d));
 }
 /** Stop the radio and wait for it to let go of the USB device. */
@@ -14323,6 +14415,7 @@ async function radioRelease(): Promise<void> {
 function disconnectRadio(): void { radioUserOff = true; radio?.stop(); log('radio disconnected'); }
 /** Switch to this radio: the one running stops first. */
 async function useRadio(d: USBDevice): Promise<void> {
+  if (extraRadios.holds(d)) return;
   radioUserOff = false;
   if (radioDev === d && radio?.running) return;
   const prev = radioDev !== d ? radioDev : null;
@@ -14343,10 +14436,10 @@ async function drawRadioList(): Promise<void> {
   let ds: USBDevice[] = [];
   try { ds = await grantedRadios(); } catch { /* no WebUSB */ }
   const rows = ds.map((d, i) => {
-    const on = d === radioDev && !!radio?.running;
+    const on = d === radioDev && !!radio?.running, extra = extraRadios.holds(d);
     const sn = d.serialNumber ? `serial …${d.serialNumber.slice(-8)}` : 'no serial number';
-    return `<div class="rp-dev ${on ? 'on' : ''}"><i></i><div><b>${esc(radioDevName(d))}</b><small>${esc(sn)}${on ? ' · running' : d.opened ? ' · busy' : ''}</small></div>`
-      + (on ? '<span class="rp-inuse">IN USE</span>' : `<button class="chip primary" data-rpuse="${i}">USE</button>`)
+    return `<div class="rp-dev ${on ? 'on' : ''}"><i></i><div><b>${esc(radioDevName(d))}</b><small>${esc(sn)}${on ? ' · running' : extra ? ' · an extra radio in Compare' : d.opened ? ' · busy' : ''}</small></div>`
+      + (on ? '<span class="rp-inuse">IN USE</span>' : extra ? '<span class="rp-inuse">IN COMPARE</span>' : `<button class="chip primary" data-rpuse="${i}">USE</button>`)
       + `<button class="chip" data-rpforget="${i}" title="this site forgets the radio; the chooser asks again next time">FORGET</button></div>`;
   }).join('');
   box.innerHTML = `<div class="rp-devs"><div class="rp-devh"><b>RADIOS</b><small>${ds.length ? 'plugged in and allowed on this site · USE switches with no chooser' : 'none allowed on this site yet'}</small><button class="chip" data-rpadd>ADD A RADIO</button></div>${rows}</div>`;
@@ -14433,7 +14526,8 @@ function drawRadioPanel(): void {
   let samp = srow('Sample rate', 'Each app opens at its own rate. A change here lasts until you open another app.', `<select id="rp-rate" class="txin">${rates.map(r => `<option value="${r}"${r === state.rate ? ' selected' : ''}>${msps(r)}</option>`).join('')}</select>`, 'bandwidth span');
   if (c.ppm) {
     samp += srow('Frequency correction', `This radio's crystal error in parts per million, saved for this radio. Most radios need 0 to 5.`, `<button id="rp-ppm-m" class="tog">−</button><input id="rp-ppm" class="txin num" type="number" step="1" min="-${PPM_MAX}" max="${PPM_MAX}" value="${radio.ppm}"><button id="rp-ppm-p" class="tog">+</button><button id="rp-ppm-0" class="tog">RESET</button>`, 'ppm offset crystal frequency correction');
-    samp += srow('Measure correction', val('rp-ppm-r', esc(ppmNote || 'Type the exact frequency of a steady carrier you can hear and press MEASURE. Takes about 3 seconds.')), `<input id="rp-ppm-k" class="txin num rp-known" inputmode="decimal" placeholder="MHz" value="${esc(ppmKnown)}"><button id="rp-ppm-go" class="tog">MEASURE</button>`, 'ppm measure calibrate');
+    // Compare takes radio A's samples for its own measuring, so MEASURE would hear nothing
+    samp += srow('Measure correction', val('rp-ppm-r', esc(state.app === 'compare' ? 'Not while Compare is open: it uses radio A\'s samples. Leave Compare to measure.' : ppmNote || 'Type the exact frequency of a steady carrier you can hear and press MEASURE. Takes about 3 seconds.')), `<input id="rp-ppm-k" class="txin num rp-known" inputmode="decimal" placeholder="MHz" value="${esc(ppmKnown)}"><button id="rp-ppm-go" class="tog" ${state.app === 'compare' ? 'disabled' : ''}>MEASURE</button>`, 'ppm measure calibrate');
   }
   if (c.directSampling && rtl) samp += srow('Direct sampling', 'HF below 24 MHz read straight off the ADC (Q branch). Off, the dongle stops at 24 MHz.', swHtml('rp-ds', rtl.directSamplingAllowed), 'hf direct');
   const missing = rtl ? 'No offset tuning: R82xx tuners have no offset mode (librtlsdr refuses it for them too).' : '';
@@ -14530,6 +14624,8 @@ function savedPpm(d: USBDevice, rtl: boolean): number {
     return v === null ? 0 : clampPpm(Number(v)) || 0;
   } catch { return 0; }
 }
+/** What every radio gets before it opens, CONNECT's and Compare's extras alike: its own saved correction. */
+function prepareRadio(r: Radio, d: USBDevice): void { r.ppm = savedPpm(d, isRtlSdr(d)); }
 function setRadioPpm(v: number): void {
   if (!radio || !Number.isFinite(v)) return;
   radio.ppm = clampPpm(v);

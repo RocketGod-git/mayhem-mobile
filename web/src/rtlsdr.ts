@@ -28,7 +28,7 @@
  */
 
 import { DeliveryMeter } from './delivery.js';
-import type { RadioCaps, Radio, RadioEvents, RadioLimits } from './radio.js';
+import { Backoff, type RadioCaps, type Radio, type RadioEvents, type RadioLimits } from './radio.js';
 
 /**
  * Whether to offer RTL-SDR support to users yet. Currently no.
@@ -307,6 +307,12 @@ export class RtlSdr implements Radio {
   private retuneAfter = 0;
   /** Control transfers the dongle did not accept (stalls resolve, they do not throw). */
   private ctlFails = 0;
+  /** The last tune's PLL locked. */
+  private pllLocked = true;
+  /** When a refused sample rate or AGC write is sent again. */
+  private rateRetry = new Backoff(); private agcRetry = new Backoff();
+  /** A retune failed part way: the direct-sampling and upconverter switches are set again on the next one. */
+  private pathUnknown = false;
   /** When the dongle was last reopened to land a retune; a burst of these means it has really failed. */
   private reopenTimes: number[] = [];
 
@@ -352,8 +358,6 @@ export class RtlSdr implements Radio {
   async run(): Promise<void> {
     if (this.running) return;
     this.running = true; this.stopFlag = false; this.dbgBuffers = 0;
-    this.appliedFreq = 0; this.appliedRate = 0; this.appliedGain = Number.MAX_SAFE_INTEGER;
-    this.appliedRtlAgc = -1; this.appliedPpm = Number.NaN;
     this.directSampling = false; this.upconvert = false;
     this.reopenTimes = []; this.quietRetune = false; this.retuneAfter = 0;
     try {
@@ -395,12 +399,25 @@ export class RtlSdr implements Radio {
   private async bringUp(): Promise<void> {
     // A dongle left running by another program halts its endpoint; clear it before touching anything.
     try { await this.dev.clearHalt('in', this.epIn); } catch { /* nothing was stalled */ }
+    // a reopen starts from nothing known: a write refused below must not find an old value recorded as applied
+    this.appliedFreq = 0; this.appliedRate = 0; this.appliedGain = Number.MAX_SAFE_INTEGER; this.appliedRtlAgc = -1;
+    this.rateRetry.took(); this.agcRetry.took(); this.pathUnknown = false;
     this.appliedPpm = this.ppm;   // everything below tunes against the corrected crystal
+    const initFails = this.ctlFails;
     await this.initBaseband();
     await this.initTuner();
-    await this.setSampleRate(this.targetRateHz); this.appliedRate = this.targetRateHz;
-    await this.setCenterFreq(this.targetFreqHz); this.appliedFreq = this.targetFreqHz;
-    await this.applyGain(this.wantGain()); this.appliedGain = this.wantGain();
+    const ppmTook = this.ctlFails === initFails;
+    // each value is read once, and recorded only when the dongle took its writes: the app may change the target
+    // while a write is under way, and one not taken is sent again by the stream
+    const rate = this.targetRateHz, freq = this.targetFreqHz, gain = this.wantGain();
+    let fails = this.ctlFails;
+    await this.setSampleRate(rate); if (this.ctlFails === fails) this.appliedRate = rate;
+    fails = this.ctlFails; this.pllLocked = true;
+    await this.setCenterFreq(freq); if (this.ctlFails === fails) this.appliedFreq = freq;
+    fails = this.ctlFails;
+    await this.applyGain(gain); if (this.ctlFails === fails) this.appliedGain = gain;
+    // the crystal correction is written during init: refused, it is written again with a retune by applyPending
+    if (!ppmTook) this.appliedPpm = Number.NaN;
     await this.applyRtlAgc();
     await this.resetBuffer();
     this.ev.onLog(`RTL-SDR: streaming ${(this.targetFreqHz / 1e6).toFixed(3)} MHz @ ${(this.targetRateHz / 1e6).toFixed(3)} Msps`);
@@ -422,8 +439,12 @@ export class RtlSdr implements Radio {
 
   // ---- streaming ------------------------------------------------------------------------------------------
 
+  /** Samples in the reads kept in flight while streaming. */
+  queuedSamples = 0;
+
   private async stream(): Promise<'stop' | 'reopen'> {
     const N = 16, SIZE = 65536;
+    this.queuedSamples = N * SIZE / 2;
     // Several reads are kept in flight so the dongle never waits on us, deep enough (16 x 64 KiB, ~0.2 s at
     // 2.4 Msps) that a brief host stall does not overflow the dongle and drop samples - the loss heard as pops.
     // Each carries its own catch: when one fails - the device unplugged, the endpoint gone - the others fail
@@ -436,7 +457,7 @@ export class RtlSdr implements Radio {
       });
     const inflight: Promise<USBInTransferResult>[] = [];
     for (let i = 0; i < N; i++) inflight.push(read());
-    const watch = (): void => this.delivery.restart(this.appliedRate, performance.now(), N * SIZE / 2, SIZE / 2);
+    const watch = (): void => this.delivery.restart(this.appliedRate || this.targetRateHz, performance.now(), N * SIZE / 2, SIZE / 2);
     watch();
     let lastStatus = 0, bad = 0;
     while (!this.stopFlag) {
@@ -473,21 +494,30 @@ export class RtlSdr implements Radio {
 
       this.ev.onIq(buf);
       if (gap) this.ev.onGap?.(gap);
-      if (this.targetRateHz !== this.appliedRate) {
+      if (this.targetRateHz !== this.appliedRate && this.rateRetry.due(String(this.targetRateHz), performance.now())) {
         // A sample-rate change resets the bulk FIFO (resetBuffer), which aborts any transferIn still in flight
         // ("transfer babble") and the stream never recovers — that is what froze an app switch from 2.4 to
         // 1.92 Msps. Drain the pending reads so the reset lands with nothing outstanding, then re-prime. Freq
         // and gain are I2C-only, touch no endpoint, and stay live in applyPending below.
         const rest = inflight.splice(0);
         await Promise.allSettled(rest);
-        try { await this.setSampleRate(this.targetRateHz); await this.resetBuffer(); this.appliedRate = this.targetRateHz; }
+        const rate = this.targetRateHz, fails = this.ctlFails;
+        let took = false;
+        try { await this.setSampleRate(rate); await this.resetBuffer(); took = this.ctlFails === fails; }
         catch (e) { this.ev.onLog(`RTL-SDR: rate change failed — ${(e as Error).message}`); }
+        // not taken: the rate it runs at is unknown (the rate may have landed and the FIFO reset not), and each retry
+        // drains the reads, so they back off and then stop
+        if (took) { this.appliedRate = rate; this.rateRetry.took(); }
+        else {
+          this.appliedRate = 0;
+          if (this.rateRetry.refused(String(rate), performance.now())) this.ev.onLog('RTL-SDR: the dongle refused the sample rate, trying again after 1, 2, 4, 8 and 16 s');
+        }
         try { await this.dev.clearHalt('in', this.epIn); } catch { /* nothing was stalled */ }
         if (!this.stopFlag) for (let i = 0; i < N; i++) inflight.push(read());
         bad = 0;
         watch();
       }
-      if (this.pending() && performance.now() >= this.retuneAfter) {
+      if (this.due(performance.now()) && performance.now() >= this.retuneAfter) {
         // Retune between buffers. Live first - with reads in flight it costs nothing - unless this machine has
         // already shown it needs a quiet bus. Some USB stacks fail control transfers sent while bulk reads are
         // outstanding; there every retune failed, the radio stayed where it was (stuck on broadcast FM, which
@@ -515,14 +545,23 @@ export class RtlSdr implements Radio {
       if (now - lastStatus > 1000) { lastStatus = now; this.ev.onStatus(`${this.label} · ${(this.appliedFreq / 1e6).toFixed(3)} MHz`); }
     }
     await Promise.allSettled(inflight);
+    this.queuedSamples = 0;
     return 'stop';
   }
+
+  /** Every setting asked for is written, and the last tune's PLL locked. */
+  settled(): boolean { return !this.pending() && this.targetRateHz === this.appliedRate && this.pllLocked; }
 
   /** Whether a frequency or gain change is waiting. Rate changes are not here: they reset the bulk FIFO and so
    *  are handled in stream(), which first drains the reads in flight. */
   private pending(): boolean {
     return this.targetFreqHz !== this.appliedFreq || this.wantGain() !== this.appliedGain
       || (this.rtlAgc ? 1 : 0) !== this.appliedRtlAgc || this.ppm !== this.appliedPpm;
+  }
+  /** What is pending and may be sent now: an AGC write waiting out its retry neither drains the reads nor retunes. */
+  private due(now: number): boolean {
+    return this.targetFreqHz !== this.appliedFreq || this.wantGain() !== this.appliedGain || this.ppm !== this.appliedPpm
+      || ((this.rtlAgc ? 1 : 0) !== this.appliedRtlAgc && this.agcRetry.due(String(this.rtlAgc), now));
   }
 
   /** Apply a pending frequency and gain. True when both landed; on a failure the applied value stays stale. */
@@ -531,25 +570,37 @@ export class RtlSdr implements Radio {
     // retune lands on top of a busy bus. Thrown out of here it would end stream() and close the device, which
     // is a disconnect the user has to undo by hand. Caught, the applied value stays stale and the next buffer
     // tries again; a dongle that really has gone still ends the loop through its failed bulk reads.
+    // the step under way: one that fails or throws leaves its value unknown, so the next pass repeats it
+    let stage: 'ppm' | 'freq' | 'gain' | '' = '';
     try {
-      const before = this.ctlFails;
+      let before = this.ctlFails;
       if (this.ppm !== this.appliedPpm) {
+        stage = 'ppm';
         // New crystal correction: the resampler's correction registers now, the tuner's synthesizer and the
         // demodulator's IF by retuning against the corrected reference.
         const p = this.ppm;
         this.appliedPpm = p;
+        this.appliedFreq = 0;
         await this.setPpmRegs();
         if (!this.directSampling) await this.setIfFreq(R82XX_IF_HZ);
-        this.appliedFreq = 0;
+        if (this.ctlFails !== before) throw new Error('the dongle refused a control transfer');
       }
-      if ((this.rtlAgc ? 1 : 0) !== this.appliedRtlAgc) await this.applyRtlAgc();
+      if ((this.rtlAgc ? 1 : 0) !== this.appliedRtlAgc && this.agcRetry.due(String(this.rtlAgc), performance.now())) {
+        await this.applyRtlAgc();
+        before = this.ctlFails;
+      }
       if (this.targetFreqHz !== this.appliedFreq) {
+        stage = 'freq';
         const f = this.targetFreqHz;
+        // a PLL that does not lock is logged and the frequency kept, as before; settled() says it did not lock
+        this.pllLocked = true;
         await this.setCenterFreq(f);
         if (this.ctlFails !== before) throw new Error('the dongle refused a control transfer');
         this.appliedFreq = f;
+        this.pathUnknown = false;
       }
       if (this.wantGain() !== this.appliedGain) {
+        stage = 'gain';
         const g = this.wantGain();
         await this.applyGain(g);
         if (this.ctlFails !== before) throw new Error('the dongle refused a control transfer');
@@ -558,6 +609,9 @@ export class RtlSdr implements Radio {
       this.retuneError = null;
       return true;
     } catch (e) {
+      if (stage === 'ppm') { this.appliedPpm = Number.NaN; this.appliedFreq = 0; }
+      if (stage === 'freq') { this.appliedFreq = 0; this.pathUnknown = true; }
+      if (stage === 'gain') this.appliedGain = Number.MAX_SAFE_INTEGER;
       const msg = (e as Error).message;
       if (msg !== this.retuneError) this.ev.onLog(`RTL-SDR: retune failed, retrying — ${msg}`);
       this.retuneError = msg;
@@ -606,8 +660,18 @@ export class RtlSdr implements Radio {
 
   /** The demodulator's digital AGC: register 0x19 of page 0, 0x25 on and 0x05 off (librtlsdr). */
   private async applyRtlAgc(): Promise<void> {
-    await this.demodWrite(0, 0x19, this.rtlAgc ? 0x25 : 0x05, 1);
-    this.appliedRtlAgc = this.rtlAgc ? 1 : 0;
+    const on = this.rtlAgc, fails = this.ctlFails;
+    // The write can land even when the following confirmation read fails.
+    this.appliedRtlAgc = -1;
+    try {
+      await this.demodWrite(0, 0x19, on ? 0x25 : 0x05, 1);
+      if (this.ctlFails === fails) {
+        this.appliedRtlAgc = on ? 1 : 0;
+        this.agcRetry.took();
+        return;
+      }
+    } catch { /* A USB exception follows the same retry path as a stalled transfer. */ }
+    if (this.agcRetry.refused(String(on), performance.now())) this.ev.onLog('RTL-SDR: the dongle refused the AGC setting, trying again after 1, 2, 4, 8 and 16 s');
   }
 
   /** A crystal frequency with the current correction applied (librtlsdr's corrected rtl_xtal / tun_xtal). */
@@ -692,28 +756,30 @@ export class RtlSdr implements Radio {
    * Another R828D or an unknown stick has neither, so a sub-24 MHz ask there simply will not lock.
    */
   private async setCenterFreq(freqHz: number): Promise<void> {
+    // after a retune that failed part way, each switch is set again whatever it was recorded as
+    const unk = this.pathUnknown;
     if (freqHz < RTL_UPCONVERT_HZ && this.blogV4) {
-      if (!this.upconvert) { await this.setGpio(5, false); this.upconvert = true; }
+      if (!this.upconvert || unk) { await this.setGpio(5, false); this.upconvert = true; }
       await this.setI2cRepeater(true);
       await this.r82xxSetFreq(freqHz + RTL_UPCONVERT_HZ, true);
       await this.setI2cRepeater(false);
       return;
     }
     if (freqHz < RTL_HF_MAX_HZ && this.tuner === 'R820T/R820T2' && this.directSamplingAllowed) {
-      if (!this.directSampling) await this.enterDirectSampling();
+      if (!this.directSampling || unk) await this.enterDirectSampling();
       await this.setIfFreq(freqHz);
       return;
     }
     if (freqHz < RTL_HF_MAX_HZ && this.tuner === 'R828S') {
-      if (this.directSampling) await this.leaveDirectSampling();
-      if (!this.upconvert) { await this.setGpio(5, false); this.upconvert = true; }
+      if (this.directSampling || unk) await this.leaveDirectSampling();
+      if (!this.upconvert || unk) { await this.setGpio(5, false); this.upconvert = true; }
       await this.setI2cRepeater(true);
       await this.r82xxSetFreq(freqHz + RTL_UPCONVERT_HZ, true);
       await this.setI2cRepeater(false);
       return;
     }
-    if (this.directSampling) await this.leaveDirectSampling();
-    if (this.upconvert) { await this.setGpio(5, true); this.upconvert = false; }
+    if (this.directSampling || (unk && this.directSamplingAllowed)) await this.leaveDirectSampling();
+    if (this.upconvert || (unk && (this.blogV4 || this.tuner === 'R828S'))) { await this.setGpio(5, true); this.upconvert = false; }
     await this.setI2cRepeater(true);
     await this.r82xxSetFreq(freqHz);
     await this.setI2cRepeater(false);
@@ -988,6 +1054,7 @@ export class RtlSdr implements Radio {
     if (this.tuner === 'R828S') await this.tunerWriteMask(0x05, hf ? 0x40 : 0x00, 0x60);
     if (this.blogV4) await this.v4Input(rfHz, hf);
     if (!(await this.r82xxSetPll(lo))) {
+      this.pllLocked = false;
       this.ev.onLog(`RTL-SDR: PLL did not lock at ${(rfHz / 1e6).toFixed(3)} MHz`);
     }
   }
