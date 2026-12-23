@@ -37,6 +37,9 @@ import kotlinx.coroutines.flow.asStateFlow
  * Twin of web/src/dsp/hfdl/decoder.ts (same names, same constants, same self-limiting budget).
  */
 
+/** Samples a channel's burst watch holds between bursts (about 1.1 s; a power of two). */
+private const val RX_ROOM = 8192
+
 /** The channel rate the receiver works at: 4 samples a symbol. */
 const val HFDL_FS = 7200
 private const val SPS = 4
@@ -255,11 +258,13 @@ private class BurstDemod(private val y: FloatArray, private val nSamp: Int) {
  * or it was cut short) and the absolute sample where its A1 starts.
  */
 class HfdlReceiver(private val onBurst: (HfdlBurst?, Long) -> Unit) {
-    private var y = FloatArray(2 * 65536)
-    private var amp = FloatArray(65536)
-    private var dRe = FloatArray(65536); private var dIm = FloatArray(65536)
-    private var mRe = FloatArray(65536); private var mIm = FloatArray(65536); private var mAbs = FloatArray(65536)
-    private var psum = DoubleArray(65536)
+    // Room for RX_ROOM samples (about a second), grown while a burst is taken (a double-slot burst is 32 304 samples)
+    // and back to RX_ROOM after it. 65536 a channel from the start held 2.5 MB a channel, 80 MB for 32 channels.
+    private var y = FloatArray(2 * RX_ROOM)
+    private var amp = FloatArray(RX_ROOM)
+    private var dRe = FloatArray(RX_ROOM); private var dIm = FloatArray(RX_ROOM)
+    private var mRe = FloatArray(RX_ROOM); private var mIm = FloatArray(RX_ROOM); private var mAbs = FloatArray(RX_ROOM)
+    private var psum = DoubleArray(RX_ROOM)
     private var n = 0
     /** Samples dropped off the front (absolute index of y[0]). */
     private var base = 0L
@@ -278,23 +283,40 @@ class HfdlReceiver(private val onBurst: (HfdlBurst?, Long) -> Unit) {
         mRe = mRe.copyOf(c); mIm = mIm.copyOf(c); mAbs = mAbs.copyOf(c); psum = psum.copyOf(c)
     }
 
-    /** Keeps the last [keep] samples, dropping the rest. */
-    private fun compact(keep: Int) {
-        val drop = n - keep; if (drop <= 0) return
-        for (a in arrayOf(amp, dRe, dIm, mRe, mIm, mAbs)) System.arraycopy(a, drop, a, 0, keep)
-        System.arraycopy(psum, drop, psum, 0, keep)
-        System.arraycopy(y, 2 * drop, y, 0, 2 * keep)
+    /**
+     * Keeps the last [keep] samples (more while a preamble peak is being waited on: from its A1 on), dropping the rest,
+     * in arrays of [RX_ROOM] again once a burst has grown them. An even number is dropped, so the preamble watch stays
+     * on the same samples (it runs on every other one). False when nothing could be dropped.
+     */
+    private fun compact(keep0: Int): Boolean {
+        var keep = keep0
+        if (peakFirst >= 0) keep = max(keep, n - peakFirst + SPS * 2 * A_LEN + 32)
+        var drop = n - keep
+        if (drop and 1 != 0) { drop--; keep++ }
+        if (drop <= 0) return false
+        if (amp.size > RX_ROOM && keep <= RX_ROOM / 2) {
+            fun f(a: FloatArray): FloatArray { val b = FloatArray(RX_ROOM); System.arraycopy(a, drop, b, 0, keep); return b }
+            val y2 = FloatArray(2 * RX_ROOM); System.arraycopy(y, 2 * drop, y2, 0, 2 * keep); y = y2
+            amp = f(amp); dRe = f(dRe); dIm = f(dIm); mRe = f(mRe); mIm = f(mIm); mAbs = f(mAbs)
+            val p2 = DoubleArray(RX_ROOM); System.arraycopy(psum, drop, p2, 0, keep); psum = p2
+        } else {
+            for (a in arrayOf(amp, dRe, dIm, mRe, mIm, mAbs)) System.arraycopy(a, drop, a, 0, keep)
+            System.arraycopy(psum, drop, psum, 0, keep)
+            System.arraycopy(y, 2 * drop, y, 0, 2 * keep)
+        }
         n = keep; base += drop
         if (peakAt >= 0) { peakAt -= drop; peakFirst -= drop }
         pending?.let { it.s0 -= drop }
+        return true
     }
 
     /** Matched-filter samples in (interleaved re/im, [count] of them). */
     fun push(x: FloatArray, count: Int) {
         val step = SPS; val l = A_LEN - 1; val span = SPS * l; val gap = SPS * A_LEN; val hold = SPS * (PREKEY_LEN + 2 * A_LEN)
         for (j in 0 until count) {
-            if (n >= amp.size) {
-                if (pending == null && n > 4 * span + 2 * gap) compact(span + 2 * gap + 16) else grow()
+            // full, or grown for a burst that is over: drop all but the watch's own history
+            if (n >= amp.size || (amp.size > RX_ROOM && pending == null && n > 4 * span + 2 * gap)) {
+                if (!(pending == null && n > 4 * span + 2 * gap && compact(span + 2 * gap + 16)) && n >= amp.size) grow()
             }
             val n = this.n; val re = x[2 * j]; val im = x[2 * j + 1]
             y[2 * n] = re; y[2 * n + 1] = im; amp[n] = sqrt(re.toDouble() * re + im.toDouble() * im).toFloat()
@@ -502,7 +524,9 @@ private class HfdlGroup(offsetHz: Double, rate: Int, halfHz: Double, build: (fs1
     /** Offset-128 interleaved I/Q bytes, [len] valid. */
     fun process(iq: ByteArray, len: Int) {
         val n = len shr 1
-        if (mixed.size < 2 * n) mixed = FloatArray(2 * n)
+        // with the first decimation by 8 only an eighth of the buffer comes out of it (a whole buffer's worth was 1 MB a group)
+        val need = if (pre) 2 * (n / CIC1 + 1) else 2 * n
+        if (mixed.size < need) mixed = FloatArray(need)
         val m = mixed; val st = step; val mask = OSC_LEN - 1
         var ph = ph; var o: Int
         if (!pre) {
@@ -593,6 +617,8 @@ class HfdlDecoder(private val log: PacketLog) : IqProcessor {
     /** The frequencies (kHz) to decode, best first (the plan's list); those inside the span are decoded. */
     fun setChannels(khz: List<Int>) { want = khz.distinct(); key = "" }
     override fun reset(rate: Int) { key = ""; groups = emptyList(); chans = emptyList(); icao.clear() }
+    /** The app was left: the channels go (about 12 MB for 32 at 11 MS/s); they are built again on the next buffer. */
+    override fun release() { key = ""; groups = emptyList(); chans = emptyList() }
     /** The frequencies (kHz) being decoded, lowest first. */
     fun channels(): List<Int> = chans.map { it.khz }
     /** Each decoded channel's state now (the DSP thread's view; the UI reads [statsFlow]). */
@@ -613,7 +639,6 @@ class HfdlDecoder(private val log: PacketLog) : IqProcessor {
     }
 
     private fun layout(k: String, rate: Int, center: Long, want: List<Int>) {
-        key = k
         val half = rate * 0.45
         // carrier offsets of the channels inside the span, clear of the DC
         class C(val khz: Int, val off: Double)
@@ -634,6 +659,8 @@ class HfdlDecoder(private val log: PacketLog) : IqProcessor {
         }
         groups = gs
         chans = gs.flatMap { it.chans }.sortedBy { it.khz }
+        // only once the channels are built: a build that throws is tried again on the next buffer
+        key = k
         onNote?.invoke(if (chans.isNotEmpty()) "HFDL: decoding ${chans.joinToString(", ") { mhzOf(it.khz) }} MHz" else "HFDL: no HFDL channel inside this span")
     }
 

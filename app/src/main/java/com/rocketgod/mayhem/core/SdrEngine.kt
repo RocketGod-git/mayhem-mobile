@@ -656,6 +656,8 @@ object SdrEngine {
         // seconds, before the code is warm) would leave the waterfall and the decoders that far behind
         val cap = if (deepQueue) (QUEUE_SECONDS * sampleRate * 2 / maxOf(len, 1)).toInt().coerceIn(8, 512) else 8
         while (queue.size >= cap) { val old = queue.poll() ?: break; dropped(old) }
+        // spare buffers past what the queue can hold now go (LoRa's deep queue left up to 30 of 256 KiB in the pool)
+        while (pool.size > cap + 2) pool.poll() ?: break
         if (!queue.offer(dst)) {
             queue.poll()?.let { dropped(it) }
             queue.offer(dst)
@@ -1274,6 +1276,9 @@ object SdrEngine {
                     hdMix?.let { it.setSurround(want6); it.muted = muteNow }
                     val wantCh = if (want6) 6 else 2
                     track?.let { if (trackCh != wantCh) { runCatching { it.release() }; track = null; lastTrackTry = 0L; written = 0 } }
+                    // the processor left behind lets its working buffers go (a decoder the user left kept them for good:
+                    // HFDL's 32 channels held over 100 MB, VDL2's 12 held 30 MB)
+                    lastProc?.let { lp -> if (lp !== p) { runCatching { lp.release() }; lastProc = null } }
                     if (p != null && (p !== lastProc || rate != lastProcRate)) {
                         runCatching { p.reset(rate) }.onFailure { Diag.log("processor reset failed: ${it.message}") }
                         lastProc = p; lastProcRate = rate
