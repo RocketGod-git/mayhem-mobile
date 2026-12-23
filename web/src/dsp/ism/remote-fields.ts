@@ -4,6 +4,7 @@
  * every assignment truncates the same way here; cnt is the 32-bit value reinterpreted as a signed int (as in Kotlin).
  */
 import { FG, S } from './base.js';
+import { keeloqScan, starLineScan } from './keeloq-keystore.js';
 
 /**
  * One decoded remote frame. `serial` is Mayhem's uint32 serial (0 when the protocol has none); `btn` / `cnt` are null when
@@ -145,12 +146,21 @@ export function parseRemote(type: number, data: bigint, bits: number): RemoteInf
       } else { serial = 0n; cnt = 0; btn = 0; }
       break;
     case S.KEELOQ: case S.SUPERROLLO: {
-      // No manufacturer keystore here: raw fix/hop split only, cnt stays absent and manufacturer is unknown.
+      // Raw fix/hop split, then the manufacturer scan (keeloq.c: 4-bit button, 10-bit serial check). When a key is
+      // embedded and matches, the counter and manufacturer are recovered; otherwise cnt stays absent and the
+      // manufacturer is Unknown, exactly as before.
       const rev = FG.reverseKey(data, 64);
       btn = Number(rev >> 60n);
       serial = (rev >> 32n) & 0xFFFFFFFn;
       const fix = u32(rev >> 32n); const encrypted = u32(rev);
-      extra.push('Fix: ' + hex8(fix), 'Encrypted: ' + hex8(encrypted), 'Manufacturer: Unknown');
+      extra.push('Fix: ' + hex8(fix), 'Encrypted: ' + hex8(encrypted));
+      const match = keeloqScan(fix, encrypted);
+      if (match) {
+        cnt = i32(match.cnt);
+        extra.push('Decrypted: ' + hex8(match.decrypt), 'Manufacturer: ' + match.name);
+      } else {
+        extra.push('Manufacturer: Unknown');
+      }
       break;
     }
     case S.KINGGATES_STYLO_4K: {
@@ -187,8 +197,13 @@ export function parseRemote(type: number, data: bigint, bits: number): RemoteInf
       break;
     }
     case S.STARLINE: {
-      const keyFix = u32(FG.reverseKey(data, bits) >> 32n);
+      const rev = FG.reverseKey(data, bits);
+      const keyFix = u32(rev >> 32n);
       serial = keyFix & 0x00FFFFFFn; btn = Number(keyFix >> 24n);
+      // star_line.c selector (8-bit button, 8-bit serial check): recover the counter and manufacturer when a key
+      // is embedded and matches; otherwise leave them as before.
+      const match = starLineScan(keyFix, u32(rev));
+      if (match) { cnt = i32(match.cnt); extra.push('Manufacturer: ' + match.name); }
       break;
     }
     case S.X10:

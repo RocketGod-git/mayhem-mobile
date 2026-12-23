@@ -46,6 +46,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -91,11 +93,13 @@ fun Chip(label: String, selected: Boolean, accent: Color, modifier: Modifier = M
             .pressable(look = Modifier.control(accent, selected)) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }.padding(vertical = d.dp(9f), horizontal = d.dp(6f)),
         contentAlignment = Alignment.Center
     ) {
-        // A label never wraps (FRS/GMRS used to break at the slash); one that does not fit steps its size down until it does.
+        // A label that does not fit steps its size down a little first (FRS/GMRS used to break at the slash); past that
+        // it wraps and the chip grows, never cut.
         var fit by remember(label) { mutableFloatStateOf(1f) }
+        val shrinking = fit > 0.75f
         Text(label, color = if (selected) (if (Palette.glass) Glass.litInk else inkOn(accent)) else Palette.ink, fontFamily = Mono, fontSize = d.sp(12f) * fit,
-            fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
-            onTextLayout = { r -> if (r.didOverflowWidth && fit > 0.6f) fit *= 0.9f })
+            fontWeight = FontWeight.Bold, softWrap = !shrinking,
+            onTextLayout = { r -> if (shrinking && r.didOverflowWidth) fit *= 0.9f })
     }
 }
 
@@ -107,6 +111,32 @@ fun ReceiveOnlyNote(accent: Color) {
         Text("${com.rocketgod.mayhem.core.Radio.name.uppercase()} RECEIVES ONLY", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 2.sp)
         Text("Transmitting needs a HackRF. Everything that listens works on this radio.", color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(top = d.dp(6f)))
     }
+}
+
+/**
+ * Once ever, the first time a Pluto is set past its clean rate: what the wide view is and why audio breaks up there.
+ * Audio is not muted; the note only says why.
+ */
+@Composable
+internal fun PlutoWideDialog() {
+    val show by com.rocketgod.mayhem.core.SdrEngine.plutoWideNote.collectAsState()
+    if (!show) return
+    val done = { com.rocketgod.mayhem.core.SdrEngine.plutoWideNoteSeen() }
+    AlertDialog(
+        onDismissRequest = done,
+        containerColor = Palette.surface,
+        titleContentColor = Palette.accent,
+        textContentColor = Palette.ink,
+        title = { Text("Wide view on the Pluto", fontFamily = Mono, fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text("The Pluto's USB 2.0 link carries about 6 MHz of samples at a time. Past that, the view shows short full-width snapshots, many a second, so you see the whole span at once.",
+                    fontFamily = Mono, modifier = Modifier.padding(bottom = 8.dp))
+                Text("Audio needs every sample, so it breaks up here. Step back to 6 MHz to listen.", fontFamily = Mono)
+            }
+        },
+        confirmButton = { TextButton(onClick = done) { Text("GOT IT", color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold) } },
+    )
 }
 
 /** First-enable warning for a bias tee (RTL-SDR 4.5 V, HackRF antenna power 3.3 V): DC on the antenna port can damage the wrong gear. */
@@ -387,7 +417,7 @@ fun NewestPill(f: FollowNewest, grid: LazyGridState, fresh: Int, accent: Color, 
     val away by remember(grid) { derivedStateOf { grid.firstVisibleItemIndex > 0 } }
     if (f.follow || !away) return
     Text(if (fresh > 0) "↑ $fresh NEW" else "↑ NEWEST", color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Bold,
-        fontSize = d.sp(11f), maxLines = 1,
+        fontSize = d.sp(11f), 
         modifier = modifier.padding(top = d.dp(6f)).clip(RoundedCornerShape(50)).background(accent)
             .clickable { f.follow = true; scope.launch { grid.animateScrollToItem(0) } }
             .padding(horizontal = d.dp(12f), vertical = d.dp(4f)))
@@ -401,7 +431,7 @@ fun NewestPill(f: FollowNewest, list: LazyListState, fresh: Int, accent: Color, 
     val away by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     if (f.follow || !away) return
     Text(if (fresh > 0) "↑ $fresh NEW" else "↑ NEWEST", color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Bold,
-        fontSize = d.sp(11f), maxLines = 1,
+        fontSize = d.sp(11f), 
         modifier = modifier.padding(top = d.dp(6f)).clip(RoundedCornerShape(50)).background(accent)
             .clickable { f.follow = true; scope.launch { list.animateScrollToItem(0) } }
             .padding(horizontal = d.dp(12f), vertical = d.dp(4f)))
@@ -421,12 +451,38 @@ fun FullscreenPanel(title: String, accent: Color, onClose: () -> Unit, actions: 
             Row(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                 Text(title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 2.sp,
-                    maxLines = 1, modifier = Modifier.weight(1f))
+                    modifier = Modifier.weight(1f))
                 actions()
                 IconChip(FullscreenExitIcon, "Exit full screen", accent) { onClose() }
             }
             content()
         }
+    }
+}
+
+/**
+ * The full screen button a message window carries on its own top right corner, the way the waterfall carries its
+ * corner controls, so it sits on the thing it opens.
+ */
+@Composable
+fun FullCorner(onFull: () -> Unit, modifier: Modifier = Modifier) {
+    val d = rememberDims()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val shape = RoundedCornerShape(d.dp(8f))
+    Box(modifier.clip(shape).background(Palette.paper.copy(alpha = 0.72f)).border(1.dp, Palette.line, shape)
+        .clickable { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove); onFull() }
+        .padding(d.dp(7f))) {
+        androidx.compose.material3.Icon(FullscreenIcon, contentDescription = "Full screen", tint = Palette.ink, modifier = Modifier.size(d.dp(16f)))
+    }
+}
+
+/** A message window with its [FullCorner] on the top right; [onFull] null leaves the window bare (already full screen). */
+@Composable
+fun FullWindow(onFull: (() -> Unit)?, modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+    val d = rememberDims()
+    Box(modifier) {
+        content()
+        if (onFull != null) FullCorner(onFull, Modifier.align(Alignment.TopEnd).padding(d.dp(6f)))
     }
 }
 
@@ -460,11 +516,22 @@ fun AdaptivePane(
     controls: @Composable ColumnScope.() -> Unit
 ) {
     val d = rememberDims()
-    if (slimVisual != null) {
-        Column(Modifier.fillMaxSize()) {
+    if (slimVisual != null) BoxWithConstraints(Modifier.fillMaxSize()) {
+        // On a phone the card and the strip can leave the controls and their window only a sliver: then the page
+        // scrolls and the controls get [roomy] of the screen, so their window keeps real room under the tiles.
+        val total = maxHeight
+        val roomy = total * 0.85f
+        val density = LocalDensity.current
+        var room by remember(total) { mutableStateOf<Dp?>(null) }
+        val scroll = rememberScrollState()
+        val fixed = room
+        Column(if (fixed != null) Modifier.fillMaxWidth().scrollGlow(scroll).verticalScroll(scroll) else Modifier.fillMaxSize()) {
             if (face != null) Box(Modifier.fillMaxWidth().padding(bottom = d.dp(6f))) { face() }
             if (!noVisual) visual(Modifier.fillMaxWidth().height(slimVisual))
-            Column(Modifier.fillMaxWidth().weight(1f)) { controls() }
+            Column(if (fixed != null) Modifier.fillMaxWidth().height(fixed) else Modifier.fillMaxWidth().weight(1f).onSizeChanged { px ->
+                val h = with(density) { px.height.toDp() }
+                if (!d.wide && h < roomy) room = roomy
+            }) { controls() }
         }
     } else if (FoldState.hinged && (d.fold != FoldPose.FLAT || (d.wide && !stacked))) {
         // A foldable: the wide layout, the book pose and the tabletop pose are one layout, so the readout, the
@@ -500,12 +567,39 @@ fun AdaptivePane(
     } else {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val total = maxHeight
-            Column(Modifier.fillMaxSize()) {
+            if (share) {
+                // Under the card and the controls a phone can leave the waterfall and the list only a strip (more so with a
+                // big display or font size). Then the page scrolls instead: the waterfall keeps the height it had (never
+                // under [visFloor]) and the list below it gets [listRoom], so scrolled down the messages have most of the
+                // screen. A phone that gives the list [cramped] or more lays out as it always has.
+                val density = LocalDensity.current
+                val cramped = maxOf(160.dp, total * 0.25f)
+                val listRoom = maxOf(260.dp, total * 0.6f)
+                val visFloor = 120.dp
+                var room by remember(total) { mutableStateOf(total) }
+                // the waterfall's height once the page scrolls (null: the usual even split, not scrolling)
+                var visH by remember(total) { mutableStateOf<Dp?>(null) }
+                val scroll = rememberScrollState()
+                val outer = if (room > total) Modifier.fillMaxWidth().scrollGlow(scroll).verticalScroll(scroll) else Modifier.fillMaxSize()
+                Column(outer) {
+                    Column(Modifier.fillMaxWidth().height(room)) {
+                        if (face != null) Box(Modifier.fillMaxWidth().padding(bottom = d.dp(6f))) { face() }
+                        val fixed = visH
+                        if (!noVisual) visual(if (fixed != null) Modifier.fillMaxWidth().height(fixed) else Modifier.fillMaxWidth().weight(1f).onSizeChanged { px ->
+                            // the list's share of the leftover is about the waterfall's (they split it evenly)
+                            val n = with(density) { px.height.toDp() }
+                            if (n < cramped) {
+                                val v = maxOf(n, visFloor)
+                                visH = v
+                                room = total + (listRoom - n) + (v - n)
+                            }
+                        })
+                        controls()
+                    }
+                }
+            } else Column(Modifier.fillMaxSize()) {
                 if (face != null) Box(Modifier.fillMaxWidth().padding(bottom = d.dp(6f))) { face() }
-                if (share) {
-                    if (!noVisual) visual(Modifier.fillMaxWidth().weight(1f))
-                    controls()
-                } else {
+                run {
                     // an upright tablet has the height for a real waterfall: at least a third of the screen
                     val floor = (visualHeightNarrow ?: total * 0.4f).let { if (d.cls != ScreenClass.COMPACT) maxOf(it, (d.heightDp * 0.32f).dp) else it }
                     visual(Modifier.fillMaxWidth().weight(1f))
@@ -585,9 +679,9 @@ fun SectionChips(labels: List<String>, counts: List<Int>, active: Int, accent: C
                     else Modifier.then(if (on) Modifier.shadow(d.dp(8f), shape, ambientColor = accent, spotColor = accent) else Modifier).clip(shape)
                         .background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape)) { onPick(i) }
                 .padding(horizontal = d.dp(12f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                Text(label, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+                Text(label, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
                 val n = counts.getOrElse(i) { 0 }
-                if (n > 0) Text(if (n > 999) "999+" else "$n", color = if (on) accent else Palette.paper, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1,
+                if (n > 0) Text(if (n > 999) "999+" else "$n", color = if (on) accent else Palette.paper, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), 
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) ink else Glass.muted).padding(horizontal = d.dp(5f), vertical = d.dp(1f)))
             }
         }

@@ -17,23 +17,19 @@
  * payload — so the cipher is deliberately not ported, and the payload goes out as hex exactly as upstream does
  * in that case. Both of its checksums are ported, including the unusual packed twelve-bit one.
  *
- * Silver Spring is a mesh endpoint whose payload is scrambled with a per-hop seed that is also not
- * transmitted. That one is recoverable: the decoder tries all 255 seeds and keeps whichever descrambles to a
- * payload matching its trailing CRC-32. That is a real check — on a constructed frame exactly one seed passes,
- * and after flipping a single bit no seed passes at all. Its link layer and TLV structure are ported; its
- * route-advertisement and IPv6 interpretation are not, because that part rests on candidate meanings its own
- * author flags as unconfirmed and there is no published frame to test any of it against. The whole payload is
- * always reported as hex, so nothing is lost by declining to name those fields.
+ * Silver Spring is not ported: it is our own decoder (../ssn.ts), worked out from recordings of the network, and
+ * is only registered here so it keeps its place in the list.
  *
- * Ported from rtl_433 (GPL-2.0-or-later): `directv.c`, `vivint.c`, `silver_spring_mesh.c`.
+ * Ported from rtl_433 (GPL-2.0-or-later): `directv.c`, `vivint.c`.
  */
 
 import { BitBuffer, bitAt } from '../bitbuffer.js';
 import {
   DECODE_ABORT_EARLY, DECODE_ABORT_LENGTH, DECODE_FAIL_MIC, DECODE_FAIL_SANITY,
-  Modulation, register, type DecodeCtx, type R433Data, type RDevice,
+  Modulation, register, type DecodeCtx, type RDevice,
 } from '../device.js';
 import { crc16 } from '../util.js';
+import { ssnData, ssnFrames } from '../ssn.js';
 
 const BAND_345 = [345000000];
 const BAND_433 = [433920000];
@@ -236,164 +232,13 @@ export const vivint: RDevice = register({
 });
 
 // ---------------------------------------------------------------------------
-// Silver Spring Networks mesh endpoint (383)
+// Silver Spring Networks mesh (383): our own decoder in ../ssn.ts, worked out from recordings
 // ---------------------------------------------------------------------------
-
-/** CRC-32/MPEG-2: all ones in, no final inversion, most significant bit first. */
-function crc32Mpeg2(d: Uint8Array, len: number, from = 0): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < len; i++) {
-    c = (c ^ (d[from + i] << 24)) >>> 0;
-    for (let b = 0; b < 8; b++) c = (c & 0x80000000) ? (((c << 1) ^ 0x04c11db7) >>> 0) : ((c << 1) >>> 0);
-  }
-  return c >>> 0;
-}
-
-/** The payload scrambler: an additive shift register, so the same routine also undoes it. */
-function ssnDescramble(buf: Uint8Array, len: number, seed: number): void {
-  let reg = seed & 0xff;
-  for (let i = 0; i < len; i++) {
-    let k = 0;
-    for (let b = 0; b < 8; b++) {
-      k = ((k << 1) | ((reg >> 7) & 1)) & 0xff;
-      let t = reg & 0x8e;
-      t ^= t >> 4; t ^= t >> 2; t ^= t >> 1;
-      reg = ((reg << 1) | (t & 1)) & 0xff;
-    }
-    buf[i] ^= k;
-  }
-}
-
-interface SsnExtras {
-  seenDll2: boolean; seenDll4: boolean; seenDll9: boolean; seenMpdu: boolean;
-  seq?: { retry: number; fragMore: number; fragNum: number; seqNum: number };
-  fet?: number;
-  rssi?: number;
-  cli?: { txPri: number; txTime: number; rxPri: number; rxTime: number };
-  syncChannel?: number;
-}
-
-/**
- * One record of the type/length/value stream, and how many bytes it took.
- *
- * The top bit of the first byte picks between two layouts with different field widths, which is why the type
- * and length are pulled out differently for each. Only one record kind nests another.
- *
- * The small fields read here are upstream's, and it marks several of them as candidates rather than
- * established meanings — the sequence control and epoch tick are confident, the link-info packing and the
- * signed reception strength less so. They are reported under upstream's own names so the two agree.
- */
-function ssnTlv(psdu: Uint8Array, len: number, i: number, parts: string[], extras: SsnExtras | null):
-  { used: number; type: number; isDll: boolean } {
-  if (i + 2 > len) return { used: 0, type: 0, isDll: false };
-
-  const h0 = psdu[i], h1 = psdu[i + 1];
-  const isMpdu = (h0 & 0x80) !== 0;
-  const type = isMpdu ? (h0 >> 3) : (((h0 << 1) | (h1 >> 7)) & 0x1ff);
-  const vlen = isMpdu ? (((h0 & 0x07) << 8) | h1) : (h1 & 0x7f);
-  if (i + 2 + vlen > len) return { used: 0, type: 0, isDll: false };
-
-  parts.push(`${isMpdu ? 'M' : 'D'}${type}/${vlen}`);
-
-  if (isMpdu && type === 17 && vlen > 0) {
-    const nested: string[] = [];
-    ssnTlv(psdu, i + 2 + vlen, i + 2, nested, null);
-    parts[parts.length - 1] += `{${nested.join(' ')}}`;
-  }
-
-  if (extras) {
-    const val = i + 2;
-    if (isMpdu) {
-      extras.seenMpdu = true;
-      // Record type 16 carries routing and datagram payloads whose field meanings upstream calls
-      // unconfirmed; the record is reported by type and length, and its contents left in the payload hex.
-    }
-    else if (type === 2) {
-      extras.seenDll2 = true;
-      if (vlen === 3) {
-        const raw = (psdu[val] << 16) | (psdu[val + 1] << 8) | psdu[val + 2];
-        extras.cli = {
-          txPri: (raw >> 21) & 0x7, txTime: (raw >> 12) & 0x1ff,
-          rxPri: (raw >> 9) & 0x7, rxTime: raw & 0x1ff,
-        };
-      }
-    }
-    else if (type === 4) {
-      extras.seenDll4 = true;
-      if (vlen === 2) {
-        const raw = (psdu[val] << 8) | psdu[val + 1];
-        extras.seq = {
-          retry: (raw >> 15) & 1, fragMore: (raw >> 14) & 1,
-          fragNum: (raw >> 10) & 0xf, seqNum: raw & 0x3ff,
-        };
-      }
-    }
-    else if (type === 9) {
-      extras.seenDll9 = true;
-      if (vlen === 1) extras.rssi = psdu[val] >= 128 ? psdu[val] - 256 : psdu[val];
-    }
-    else if (type === 1) {
-      if (vlen === 2) extras.fet = (psdu[val] << 8) | psdu[val + 1];
-    }
-    else if (type === 8) {
-      if (vlen === 5) extras.syncChannel = psdu[val + 4];
-    }
-  }
-
-  return { used: 2 + vlen, type, isDll: !isMpdu };
-}
-
-/**
- * Walks the whole record stream.
- *
- * Two record types change the walk rather than carrying data. One marks that the last four bytes of the
- * payload are a checksum over everything before them, but does not end the stream. The other does end it,
- * ahead of a fragment this decoder does not reassemble — whatever remains is reported as a byte count, and
- * the bytes themselves are always in the payload hex.
- */
-function ssnTlvs(psdu: Uint8Array, psduLen: number, start: number, extras: SsnExtras): string {
-  const parts: string[] = [];
-  let i = start;
-  let sawCrcMarker = false;
-
-  while (i < psduLen) {
-    const { used, type, isDll } = ssnTlv(psdu, psduLen, i, parts, extras);
-    if (!used) break;
-    i += used;
-
-    if (isDll && type === 6) { sawCrcMarker = true; continue; }
-    if (isDll && type === 5) {
-      if (i < psduLen) parts.push(`+${psduLen - i}B`);
-      return parts.join(' ');
-    }
-  }
-
-  if (sawCrcMarker && i + 4 === psduLen) {
-    const want = (((psdu[i] << 24) >>> 0) | (psdu[i + 1] << 16) | (psdu[i + 2] << 8) | psdu[i + 3]) >>> 0;
-    parts.push(crc32Mpeg2(psdu, i) === want ? ':ok' : ':bad');
-  }
-  else if (i < psduLen) {
-    parts.push(`+${psduLen - i}B`);
-  }
-  return parts.join(' ');
-}
-
-/** The role a frame plays, from the control byte and which record types turned up. */
-function ssnLink(fctrl: number, e: SsnExtras): string {
-  if (fctrl === 2) return 'broadcast';
-  if (fctrl === 3) return 'poll';
-  if (fctrl === 1) {
-    if (e.seenDll4 || e.seenMpdu) return 'data';
-    if (e.seenDll2) return 'poll_ack';
-    if (e.seenDll9) return 'data_ack';
-  }
-  return '';
-}
 
 export const silverSpringMesh: RDevice = register({
   num: 383,
-  name: 'Silver Spring Networks mesh endpoint (-s 1600k)',
-  what: 'utility mesh endpoint',
+  name: 'Silver Spring Networks utility mesh',
+  what: 'utility mesh node',
   modulation: Modulation.FSK_PCM,
   shortWidth: 10,
   longWidth: 10,
@@ -401,87 +246,11 @@ export const silverSpringMesh: RDevice = register({
   bands: BAND_915,
   decode(_dev, bits: BitBuffer, ctx: DecodeCtx): number {
     if (bits.numRows !== 1) return DECODE_ABORT_EARLY;
-
-    const sync = new Uint8Array([0xaa, 0xaa, 0x18, 0xbf]);
-    let pos = bits.search(0, 0, sync, 32);
-    if (pos >= bits.bitsPerRow[0]) {
-      bits.invert();                               // both keying polarities turn up in the wild
-      pos = bits.search(0, 0, sync, 32);
-      if (pos >= bits.bitsPerRow[0]) return DECODE_ABORT_EARLY;
-    }
-
-    // The frame proper begins on the last bit of the matched sync, and is the complement of what matched.
-    const frameStart = pos + 32 - 1;
-    const availBits = bits.bitsPerRow[0] - frameStart;
-    if (availBits < (3 + 4) * 8) return DECODE_ABORT_LENGTH;
-
-    let availBytes = (availBits / 8) | 0;
-    if (availBytes > 512) availBytes = 512;
-
-    bits.invert();                                 // so the extraction below yields the frame the right way up
-    const frame = bits.bytes(0, frameStart, availBytes * 8);
-
-    if (frame[1] & 0xf8) return DECODE_FAIL_SANITY; // reserved bits, always clear on a real frame
-
-    const channel = frame[0];
-    const psduLen = ((frame[1] & 0x07) << 8) | frame[2];
-    if (psduLen < 1 || 3 + psduLen + 4 > availBytes) return DECODE_ABORT_LENGTH;
-
-    // The per-hop seed is not transmitted, so it is recovered by trying every value against the checksum.
-    // A wrong seed passing is vanishingly unlikely: on a constructed frame exactly one seed works, and a
-    // single flipped bit leaves none.
-    const scrLen = psduLen + 4;
-    const psdu = new Uint8Array(scrLen);
-    let seedFound = -1;
-    for (let seed = 1; seed < 256; seed++) {
-      psdu.set(frame.subarray(3, 3 + scrLen));
-      ssnDescramble(psdu, scrLen, seed);
-      const fcs = (((psdu[psduLen] << 24) >>> 0) | (psdu[psduLen + 1] << 16)
-        | (psdu[psduLen + 2] << 8) | psdu[psduLen + 3]) >>> 0;
-      if (crc32Mpeg2(psdu, psduLen) === fcs) { seedFound = seed; break; }
-    }
-    if (seedFound < 0) return DECODE_FAIL_MIC;
-
-    const fctrl = psdu[0];
-    let at = 1;
-    let dst = '', src = '';
-    if ((fctrl & 0x01) && at + 8 <= psduLen) { dst = hexOf(psdu, at, 8); at += 8; }
-    if ((fctrl & 0x02) && at + 8 <= psduLen) { src = hexOf(psdu, at, 8); at += 8; }
-
-    const extras: SsnExtras = { seenDll2: false, seenDll4: false, seenDll9: false, seenMpdu: false };
-    const tlvs = ssnTlvs(psdu, psduLen, at, extras);
-    const link = ssnLink(fctrl, extras);
-
-    const out: R433Data = {
-      model: 'SilverSpring-Mesh',
-      type: 'Meter',
-      channel,
-      seed: seedFound,
-      len: psduLen,
-      data: hexOf(psdu, 0, psduLen),               // the whole payload, so nothing is lost to omitted parsing
-      mic: 'CRC',
-    };
-    if (dst) out.dst_id = dst;
-    if (src) out.src_id = src;
-    if (link) out.link = link;
-    if (tlvs) out.tlvs = tlvs;
-    if (extras.seq) {
-      out.seq_num = extras.seq.seqNum;
-      out.frag_num = extras.seq.fragNum;
-      out.frag_more = extras.seq.fragMore;
-      out.retry = extras.seq.retry;
-    }
-    if (extras.fet !== undefined) out.fet = extras.fet;
-    if (extras.rssi !== undefined) out.rssi = extras.rssi;
-    if (extras.cli) {
-      out.cli_tx_pri = extras.cli.txPri;
-      out.cli_tx_time = extras.cli.txTime;
-      out.cli_rx_pri = extras.cli.rxPri;
-      out.cli_rx_time = extras.cli.rxTime;
-    }
-    if (extras.syncChannel !== undefined) out.sync_channel = extras.syncChannel;
-
-    ctx.emit(out);
-    return 1;
+    const row = bits.bb[0], n = bits.bitsPerRow[0];
+    if (n < 64) return DECODE_ABORT_LENGTH;
+    const frames = ssnFrames(i => bitAt(row, i), n);
+    if (!frames.length) return DECODE_ABORT_EARLY;
+    for (const f of frames) ctx.emit(ssnData(f));
+    return frames.length;
   },
 });

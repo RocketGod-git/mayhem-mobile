@@ -112,9 +112,10 @@ object AutoPick {
 
     /**
      * Show the whole listening band the dial is in (as the band chips do), so the pick is the strongest station
-     * anywhere in the band, not just in the span around the dial. The app sets it (the bands are UI data).
+     * anywhere in the band, not just in the span around the dial. The app sets it (the bands are UI data). Its argument
+     * says whether a hunt follows: false only opens the view (Audio opening), true also lines up the band's hops.
      */
-    @Volatile var viewWholeBand: (() -> Unit)? = null
+    @Volatile var viewWholeBand: ((Boolean) -> Unit)? = null
 
     @Volatile private var gen = 0
 
@@ -134,7 +135,7 @@ object AutoPick {
                 Thread.sleep(250); waited += 250
             }
             if (g != gen || SdrEngine.channelHz() != ch) return@Thread
-            viewWholeBand?.invoke()
+            viewWholeBand?.invoke(true)
             arm()
         }, "band-pick").apply { isDaemon = true; start() }
     }

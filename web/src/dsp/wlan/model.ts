@@ -6,14 +6,24 @@
 import { isGroupMac, isRandomMac, parseMac, parseWps, rates, security, phyGen, ssidOf, vendorIeName, type MacFrame } from './mac.js';
 import { zbParseMac, zbUpper, type ZbMac } from './zigbee.js';
 
-/** Wi-Fi channel number of a 2.4 GHz center frequency (1..14), or 0. */
+/** Wi-Fi channel number of a center frequency: 2.4 GHz (1..14) or 5 GHz (32..177), else 0. */
 export function wifiChannel(hz: number): number {
   const mhz = Math.round(hz / 1e6);
   if (mhz === 2484) return 14;
-  const c = (mhz - 2407) / 5;
-  return Number.isInteger(c) && c >= 1 && c <= 13 ? c : 0;
+  if (mhz >= 2412 && mhz <= 2472) {
+    const c = (mhz - 2407) / 5;
+    return Number.isInteger(c) && c >= 1 && c <= 13 ? c : 0;
+  }
+  // 5 GHz: channel = (center - 5000) / 5 (ch 36 = 5180, ch 165 = 5825)
+  if (mhz >= 5160 && mhz <= 5885) {
+    const c = (mhz - 5000) / 5;
+    return Number.isInteger(c) ? c : 0;
+  }
+  return 0;
 }
-export const wifiCenter = (ch: number): number => (ch === 14 ? 2484e6 : (2407 + 5 * ch) * 1e6);
+/** Center frequency of a Wi-Fi channel: 2.4 GHz for 1..14, 5 GHz for 32 and up. */
+export const wifiCenter = (ch: number): number =>
+  ch === 14 ? 2484e6 : ch <= 14 ? (2407 + 5 * ch) * 1e6 : (5000 + 5 * ch) * 1e6;
 export const zbCenter = (ch: number): number => (2405 + 5 * (ch - 11)) * 1e6;
 
 export interface WifiNet {

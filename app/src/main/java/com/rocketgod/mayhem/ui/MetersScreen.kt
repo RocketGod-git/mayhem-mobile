@@ -112,11 +112,10 @@ fun MetersScreen(accent: Color) {
 
     val wf = waterfallOn(MayhemApp.ERT, phoneDefault = true)
     @Composable
-    fun switcher(withFull: Boolean, modifier: Modifier = Modifier) {
+    fun switcher(modifier: Modifier = Modifier) {
         Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
             // DEVICES, MAP and the decode LOG: one switcher, the same inline and full screen
             SegBar(listOf("DEVICES · ${devices.size}", "MAP · ${mapItems.size}", "LOG · ${logSnap.total}"), view, accent, Modifier.weight(1f).fillMaxHeight()) { view = it }
-            if (withFull) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             PauseClear(held != null, accent, onPause = { held = if (held == null) live to logSnap.lines else null }) {
                 Apps.mesh.clear(); Apps.metersLog.clear(); sel = null; if (held != null) held = emptyList<MeshDevice>() to emptyList()
             }
@@ -205,14 +204,14 @@ fun MetersScreen(accent: Color) {
                 if (ertCount > 0) Text("METERS · ${meterCounts(devices)}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
                 if (fnCount > 0) Text("FLEXNET · $fnCount base station${if (fnCount == 1) "" else "s"}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
             }
-            switcher(true, Modifier.fillMaxWidth())
+            switcher(Modifier.fillMaxWidth())
             if (view == 0) netTabs()
-            stage(Modifier.fillMaxWidth().weight(1f))
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
         }
     })
     // full screen: the title and its exit on top (the switcher crowded the exit off a phone's edge), the tabs below
     if (full) FullscreenPanel(listOf("METERS · ${devices.size} DEVICES", "METERS · MAP", "METERS · LOG")[view], accent, onClose = { full = false }) {
-        switcher(false, Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
+        switcher(Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
         if (view == 0) Box(Modifier.padding(bottom = d.dp(8f))) { netTabs() }
         stage(Modifier.fillMaxWidth().weight(1f))
     }
@@ -258,7 +257,7 @@ private fun NetTab(label: String, color: Color, on: Boolean, dot: Boolean, onCli
         .clickable { onClick() }.padding(horizontal = d.dp(10f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         if (dot) Box(Modifier.size(d.dp(7f)).background(color, CircleShape))
-        Text(label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 0.5.sp, maxLines = 1)
+        Text(label, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 0.5.sp)
     }
 }
 
@@ -276,7 +275,7 @@ private fun NetLine(n: MeshNet, accent: Color) {
     val name = when (n.sync) { MeshDecoder.GRIDSTREAM -> "GRIDSTREAM"; MeshDecoder.SUN -> "802.15.4g SUN"; else -> "NETWORK ${MeshDecoder.syncName(n.sync)}" }
     val who = if (n.utilities.isNotEmpty()) " · " + n.utilities.joinToString(", ") else ""
     Text("$name$who · ${n.frames} frames · ${n.channels.size} channels · $span", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold,
-        fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        fontSize = d.sp(10f), letterSpacing = 1.sp)
 }
 
 /** Everything decoded from one device, field by field, with MAP when it has a position. */
@@ -292,8 +291,7 @@ private fun MeshDetail(dev: MeshDevice, who: MeterWho, accent: Color, modifier: 
         verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             Text(dev.label, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-            Text(kind, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 2.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(kind, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
             if (onMap != null) ToggleBox("MAP", false, accent, Modifier.fillMaxHeight()) { onMap() }
             if (onCards != null) ToggleBox("CARDS", false, accent, Modifier.fillMaxHeight()) { onCards() }
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { onClose() }
@@ -362,10 +360,10 @@ private fun MeshDeviceCard(dev: MeshDevice, who: MeterWho, accent: Color, center
         // who and what
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(who.owner, color = Palette.ink, fontWeight = FontWeight.Bold, fontFamily = Mono, fontSize = d.sp(15f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(who.owner, color = Palette.ink, fontWeight = FontWeight.Bold, fontFamily = Mono, fontSize = d.sp(15f))
                 Row {
-                    Text("${who.what} · ", color = Palette.ink.copy(alpha = 0.8f), fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
-                    Text(dev.label, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${who.what} · ", color = Palette.ink.copy(alpha = 0.8f), fontFamily = Mono, fontSize = d.sp(10f))
+                    Text(dev.label, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
                 }
             }
             Row(Modifier.padding(top = d.dp(3f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
@@ -378,7 +376,7 @@ private fun MeshDeviceCard(dev: MeshDevice, who: MeterWho, accent: Color, center
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             Text(big, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
             if (unit.isNotEmpty()) Text(unit, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.padding(bottom = d.dp(3f)))
-            Text(small, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 2,
+            Text(small, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, 
                 modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
         }
         if (!ert) HopTrail(dev, accent, centerHz, rate, now, Modifier.fillMaxWidth().height(d.dp(46f)))
@@ -390,7 +388,7 @@ private fun MeshDeviceCard(dev: MeshDevice, who: MeterWho, accent: Color, center
             Row(Modifier.weight(1f, fill = false).clip(RoundedCornerShape(50)).background(accent.copy(alpha = 0.14f)).padding(horizontal = d.dp(8f), vertical = d.dp(3f)),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
                 Box(Modifier.size(d.dp(6f)).background(accent, CircleShape))
-                Text(who.netLabel.uppercase(), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(who.netLabel.uppercase(), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
             }
             if (dev.lat != null) Text("ON THE MAP", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
         }

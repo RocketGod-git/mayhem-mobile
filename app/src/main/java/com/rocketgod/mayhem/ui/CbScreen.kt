@@ -141,6 +141,7 @@ fun CbScreen(accent: Color) {
     var view by rememberSaveable { mutableIntStateOf(HP_V_TALK) }
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var full by remember { mutableStateOf(false) }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
     LaunchedEffect(Unit) { while (true) { delay(500); if (Apps.playing() == MayhemApp.CB) Cb.tick(System.currentTimeMillis()) } }
     DisposableEffect(Unit) { onDispose { Cb.saveKnown() } }
@@ -178,6 +179,76 @@ fun CbScreen(accent: Color) {
         }
     }
 
+    /** The phone's page, inline and again full screen (each with its own scroll and section chips). */
+    @Composable
+    fun page(modifier: Modifier, withFull: Boolean) {
+        // the phone: one page that scrolls; the section chips and the live bar stay pinned on top
+        val list = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        val starts = remember { IntArray(HP_SECTIONS.size) }
+        val th = with(LocalDensity.current) { d.dp(24f).roundToPx() }
+        val active by remember { derivedStateOf {
+            val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > th }
+            val k = (first?.key as? String)?.substringBefore(':') ?: "ch"
+            if (!list.canScrollForward && list.canScrollBackward) HP_SECTIONS.size - 1 else HP_SECTIONS.indexOfFirst { it.first == k }.coerceAtLeast(0)
+        } }
+        LaunchedEffect(sel) { if (sel != null) list.animateScrollToItem(3) }
+        val counts = listOf(tiles.size, s?.rows?.count { now - it.startMs < HP_TL_MS || it.live } ?: 0, s?.convs?.size ?: 0, 0, s?.rows?.size ?: 0)
+        LazyColumn(modifier, state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            var idx = 0
+            // nothing on the page sticks: the section chips (wrapping) and the live bar scroll with the rest, so they never
+            // cover what sits under them (as on the web)
+            // the chips leave room for the full screen button on the window's top right corner
+            item(key = "top:0") {
+                Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                    Box(Modifier.weight(1f)) { HpJump(counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }
+                    // room for the full screen button on the window's top right corner
+                    if (withFull) Spacer(Modifier.width(d.dp(36f)))
+                }
+            }; idx++
+            item(key = "top:1") { HpLiveBar(s, now, audioOn, prefs.hold, accent, acts) }; idx++
+            item(key = "ch:top") {
+                Column(Modifier.fillMaxWidth().padding(top = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                    CbHead(s, accent)
+                    HpListenRow(prefs.hold, mode, accent, acts)
+                    HpAudioRow(audioOn, gain, accent, acts)
+                }
+            }; idx++
+            item(key = "ch:card") { detail(Modifier.fillMaxWidth()) }; idx++
+            starts[0] = idx; item(key = "ch:head") { HpSecHead("CHANNELS") }; idx++
+            item(key = "ch:grid") { channels() }; idx++
+            starts[1] = idx; item(key = "tl:head") { HpSecHead("TIMELINE · TAP A TRANSMISSION TO HEAR IT, ANYWHERE ELSE TO REPLAY FROM THERE") }; idx++
+            item(key = "tl:tl") { HpTimeline(s, now, accent, acts, Modifier.fillMaxWidth(), lanesMax = 8) }; idx++
+            starts[2] = idx; item(key = "talk:head") { HpSecHead("CONVERSATIONS") }; idx++
+            idx += hpTalkItems(s, now, accent, acts, max = 12)
+            starts[3] = idx; item(key = "act:head") { HpSecHead("ACTIVITY · 24 HOURS A CHANNEL") }; idx++
+            item(key = "act:map") { HpHeatmap(s, now, Modifier.fillMaxWidth(), cbHeatRows(s), CB_HEAT_EMPTY) }; idx++
+            starts[4] = idx; item(key = "log:head") { HpSecHead("LOG") }; idx++
+            hpLogItems(s, now, CB_NAMER)
+        }
+    }
+
+    /** The wide layout's tab row, and the tab's list under it: in the region beside the timeline, and again full screen. */
+    @Composable
+    fun tabs(modifier: Modifier = Modifier) {
+        Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+            HpSeg(HP_WIDE_TABS, view, accent, Modifier.weight(1f)) { view = it }
+        }
+    }
+
+    @Composable
+    fun tabList(modifier: Modifier) {
+        val list = rememberLazyListState()
+        LaunchedEffect(view) { list.scrollToItem(0) }
+        LazyColumn(modifier, state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+            when (view) {
+                HP_V_TALK -> hpTalkItems(s, now, accent, acts, max = 20)
+                HP_V_ACT -> item(key = "act:map") { HpHeatmap(s, now, Modifier.fillMaxWidth(), cbHeatRows(s), CB_HEAT_EMPTY) }
+                else -> hpLogItems(s, now, CB_NAMER)
+            }
+        }
+    }
+
     PacketFrame(accent, Cb.log, tag = "CB RADIO", title = "ALL 40 CHANNELS", roomy = true, titleRow = true, waterfall = wf, right = hpCountText(tiles),
         widePane = { m -> Column(m.padding(top = d.dp(4f))) { HpTimeline(s, now, accent, acts, Modifier.fillMaxSize(), lanesMax = 14, fill = true) } }, paneWaterfall = bottomH,
         onWaterfall = { Apps.setWaterfall(MayhemApp.CB, !wf) },
@@ -189,45 +260,8 @@ fun CbScreen(accent: Color) {
         },
         controls = {}, body = {
             if (!wide) {
-                // the phone: one page that scrolls; the section chips and the live bar stay pinned on top
-                val list = rememberLazyListState()
-                val scope = rememberCoroutineScope()
-                val starts = remember { IntArray(HP_SECTIONS.size) }
-                val th = with(LocalDensity.current) { d.dp(24f).roundToPx() }
-                val active by remember { derivedStateOf {
-                    val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > th }
-                    val k = (first?.key as? String)?.substringBefore(':') ?: "ch"
-                    if (!list.canScrollForward && list.canScrollBackward) HP_SECTIONS.size - 1 else HP_SECTIONS.indexOfFirst { it.first == k }.coerceAtLeast(0)
-                } }
-                LaunchedEffect(sel) { if (sel != null) list.animateScrollToItem(3) }
-                val counts = listOf(tiles.size, s?.rows?.count { now - it.startMs < HP_TL_MS || it.live } ?: 0, s?.convs?.size ?: 0, 0, s?.rows?.size ?: 0)
-                Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f))) {
-                    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        var idx = 0
-                        // nothing on the page sticks: the section chips (wrapping) and the live bar scroll with the rest, so they never
-                        // cover what sits under them (as on the web)
-                        item(key = "top:0") { HpJump(counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }; idx++
-                        item(key = "top:1") { HpLiveBar(s, now, audioOn, prefs.hold, accent, acts) }; idx++
-                        item(key = "ch:top") {
-                            Column(Modifier.fillMaxWidth().padding(top = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                                CbHead(s, accent)
-                                HpListenRow(prefs.hold, mode, accent, acts)
-                                HpAudioRow(audioOn, gain, accent, acts)
-                            }
-                        }; idx++
-                        item(key = "ch:card") { detail(Modifier.fillMaxWidth()) }; idx++
-                        starts[0] = idx; item(key = "ch:head") { HpSecHead("CHANNELS") }; idx++
-                        item(key = "ch:grid") { channels() }; idx++
-                        starts[1] = idx; item(key = "tl:head") { HpSecHead("TIMELINE · TAP A TRANSMISSION TO HEAR IT, ANYWHERE ELSE TO REPLAY FROM THERE") }; idx++
-                        item(key = "tl:tl") { HpTimeline(s, now, accent, acts, Modifier.fillMaxWidth(), lanesMax = 8) }; idx++
-                        starts[2] = idx; item(key = "talk:head") { HpSecHead("CONVERSATIONS") }; idx++
-                        idx += hpTalkItems(s, now, accent, acts, max = 12)
-                        starts[3] = idx; item(key = "act:head") { HpSecHead("ACTIVITY · 24 HOURS A CHANNEL") }; idx++
-                        item(key = "act:map") { HpHeatmap(s, now, Modifier.fillMaxWidth(), cbHeatRows(s), CB_HEAT_EMPTY) }; idx++
-                        starts[4] = idx; item(key = "log:head") { HpSecHead("LOG") }; idx++
-                        hpLogItems(s, now, CB_NAMER)
-                    }
-                }
+                // the phone: one page that scrolls, with a full screen button on its top right corner
+                Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f))) { FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { page(Modifier.fillMaxSize(), withFull = true) } }
             } else Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 // HAM+'s steady grid: the controls never move, the board and the channels scroll in their own space,
                 // and the tabs sit in a region as tall as the waterfall
@@ -241,16 +275,8 @@ fun CbScreen(accent: Color) {
                             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { channels() }
                         }
                         Column(Modifier.fillMaxWidth().height(d.dp(bottomH)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                            HpSeg(HP_WIDE_TABS, view, accent, Modifier.fillMaxWidth()) { view = it }
-                            val list = rememberLazyListState()
-                            LaunchedEffect(view) { list.scrollToItem(0) }
-                            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                                when (view) {
-                                    HP_V_TALK -> hpTalkItems(s, now, accent, acts, max = 20)
-                                    HP_V_ACT -> item(key = "act:map") { HpHeatmap(s, now, Modifier.fillMaxWidth(), cbHeatRows(s), CB_HEAT_EMPTY) }
-                                    else -> hpLogItems(s, now, CB_NAMER)
-                                }
-                            }
+                            tabs()
+                            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { tabList(Modifier.fillMaxSize()) }
                         }
                     }
                     // a channel's card opens over the board and the tabs, in a scroll of its own
@@ -258,6 +284,14 @@ fun CbScreen(accent: Color) {
                 }
             }
         })
+    // full screen: the phone's whole page at full height; a wide screen's tabs (the conversations and the log) the same
+    if (full) FullscreenPanel(if (wide) "CB RADIO · ${HP_WIDE_TABS.getOrElse(view) { "" }}" else "CB RADIO", accent, onClose = { full = false }) {
+        if (!wide) page(Modifier.fillMaxWidth().weight(1f), withFull = false)
+        else {
+            tabs(Modifier.padding(bottom = d.dp(8f)))
+            tabList(Modifier.fillMaxWidth().weight(1f))
+        }
+    }
 }
 
 /** The band and how much of it is in the span, the counters, and the demodulators in use against what the device keeps up with. */
@@ -269,9 +303,9 @@ private fun CbHead(s: CbSnap?, accent: Color) {
     val inSpan = s?.chans?.count { it.inSpan } ?: 0
     Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
-            Text("CB RADIO", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+            Text("CB RADIO", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
             Text("26.965–27.405 MHz${if (s != null && s.rate > 0 && inSpan < 40) " · $inSpan of 40 channels in the span" else " · all 40 channels"}",
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             val onAir = s?.stats?.onAir ?: 0
@@ -280,13 +314,13 @@ private fun CbHead(s: CbSnap?, accent: Color) {
             for ((n, l) in listOf("${tiles.size}" to "HEARD", "$onAir" to "ON AIR", "${s?.stats?.stations ?: 0}" to "TALKERS", "${s?.convs?.size ?: 0}" to "CONVOS", "$steady" to "CARRIERS", "$mins" to "MIN KEPT")) {
                 val air = l == "ON AIR" && onAir > 0
                 Column(Modifier.weight(1f).panel(if (air) Palette.ok else Palette.line).padding(horizontal = d.dp(3f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(n, color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1, softWrap = false)
-                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 0.5.sp, maxLines = 1, softWrap = false)
+                    Text(n, color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f))
+                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 0.5.sp)
                 }
             }
         }
         if (s != null) Text("demodulating ${s.stats.probes} now · this device keeps up with ${s.stats.cap} at once${if (s.stats.costMs > 0) " (%.0f ms a channel a second)".format(java.util.Locale.US, s.stats.costMs) else ""} · time machine ${s.stats.clipMB} of ${s.stats.capMB} MB",
-            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 2)
+            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
     }
 }
 
@@ -314,7 +348,7 @@ private fun CbBoard(s: CbSnap?, now: Long, hold: String, sel: String?, accent: C
             }
         }
         val foot = cbFootText(chans.count { it.steady })
-        if (foot.isNotEmpty()) Text(foot, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 3, modifier = Modifier.padding(horizontal = d.dp(2f)))
+        if (foot.isNotEmpty()) Text(foot, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.padding(horizontal = d.dp(2f)))
     }
 }
 
@@ -336,12 +370,12 @@ private fun CbCell(modifier: Modifier, c: CbChan, t: HpTile?, playing: Boolean, 
     Column(modifier.alpha(if (!c.inSpan) 0.4f else if (c.steady) 0.75f else 1f).clip(shape).background(bg).border(if (selected) 2.dp else 1.dp, border, shape)
         .clickable { onTap() }.padding(horizontal = d.dp(4f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(2f))) {
-            Text("${c.ch}", color = if (c.open) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f), maxLines = 1, softWrap = false)
+            Text("${c.ch}", color = if (c.open) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f))
             if (playing) Text("♪", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(10f))
         }
-        Text(cbMhz(c.hz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), maxLines = 1, softWrap = false)
-        Text(status.ifEmpty { " " }, color = sc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(7.5f), letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (mark != null) Text(mark.first, color = mark.second, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(6.5f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+        Text(cbMhz(c.hz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f))
+        Text(status.ifEmpty { " " }, color = sc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(7.5f), letterSpacing = 0.5.sp)
+        if (mark != null) Text(mark.first, color = mark.second, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(6.5f), letterSpacing = 1.sp)
     }
 }
 
@@ -383,16 +417,16 @@ private fun CbTileBox(modifier: Modifier, t: HpTile, c: CbChan?, playing: Boolea
         .border(1.dp, border, shape).drawBehind { drawRect(edge, size = Size(3.dp.toPx(), size.height)) }.clickable { acts.follow(t.key) }) {
         Column(Modifier.fillMaxWidth().padding(start = d.dp(11f), end = d.dp(8f), top = d.dp(7f), bottom = d.dp(7f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f)), modifier = Modifier.padding(end = d.dp(20f))) {
-                Text(cbTitle(t.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f), maxLines = 1, softWrap = false)
+                Text(cbTitle(t.hz), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(15f))
                 if (playing) Text("♪", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(12f))
             }
-            Text(cbSub(t.hz), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(cbSub(t.hz), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp)
             val mode = if (c == null) "" else c.manual?.let { "${it.name} (SET)" } ?: c.mode.name
-            if (mode.isNotEmpty()) Text(mode, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (mode.isNotEmpty()) Text(mode, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f))
             if (t.live) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                Text("ON AIR ${hpDur(t.openMs)}", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), maxLines = 1, softWrap = false)
+                Text("ON AIR ${hpDur(t.openMs)}", color = Palette.ok, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
                 HpBar((t.snrDb.toFloat() / 40f).coerceIn(0.05f, 1f), Palette.ok, Modifier.weight(1f).height(d.dp(5f)))
-            } else Text(hpTileLine(t, now.toDouble()), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else Text(hpTileLine(t, now.toDouble()), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             HpSpark(t.spark, if (t.live) Palette.ok else accent, Modifier.fillMaxWidth().height(d.dp(14f)))
             val badges = buildList {
                 if (ch == 9) add("EMERGENCY" to Palette.danger)
@@ -423,8 +457,8 @@ private fun CbCard(c: CbChan, s: CbSnap, now: Long, prefs: HpPrefs, accent: Colo
     val key = c.key
     Column(modifier.padding(vertical = d.dp(4f)).clip(shape).background(Palette.surface).border(1.dp, accent.copy(alpha = 0.7f), shape).padding(d.dp(10f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text("CH ${c.ch}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(20f), maxLines = 1, softWrap = false)
-            Text(cbSub(c.hz), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text("CH ${c.ch}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(20f))
+            Text(cbSub(c.hz), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.weight(1f))
             ToggleBox("CLOSE", false, accent) { onClose() }
         }
         val kv = buildList {
@@ -440,7 +474,7 @@ private fun CbCard(c: CbChan, s: CbSnap, now: Long, prefs: HpPrefs, accent: Colo
             }
         }
         for ((k, v) in kv) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(k, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp, modifier = Modifier.width(d.dp(86f)), maxLines = 1)
+            Text(k, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), letterSpacing = 1.sp, modifier = Modifier.width(d.dp(86f)))
             Text(v, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
@@ -452,7 +486,7 @@ private fun CbCard(c: CbChan, s: CbSnap, now: Long, prefs: HpPrefs, accent: Colo
         if (ssb) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             RowLabel("CLARIFIER")
             ToggleBox("−", false, accent) { Cb.clarify(key, -Cb.CLAR_STEP) }
-            Text("${if (c.clarHz > 0) "+" else ""}${c.clarHz} Hz", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, softWrap = false)
+            Text("${if (c.clarHz > 0) "+" else ""}${c.clarHz} Hz", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
             ToggleBox("+", false, accent) { Cb.clarify(key, Cb.CLAR_STEP) }
             if (c.clarHz != 0) ToggleBox("CENTER", false, accent) { Cb.clarify(key, 0) }
         }
@@ -472,8 +506,8 @@ private fun CbCard(c: CbChan, s: CbSnap, now: Long, prefs: HpPrefs, accent: Colo
                     val sc = hpColor(st.color); val sh = RoundedCornerShape(d.dp(8f))
                     Row(Modifier.clip(sh).background(sc.copy(alpha = 0.14f)).border(1.dp, sc.copy(alpha = 0.6f), sh).clickable { acts.rename(st.key, st.label.takeIf { it != st.letter } ?: "") }
                         .padding(horizontal = d.dp(8f), vertical = d.dp(4f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        Text(st.label, color = sc, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f), maxLines = 1, softWrap = false)
-                        Text("${st.txs} tx · %+d Hz".format(java.util.Locale.US, st.offsetHz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
+                        Text(st.label, color = sc, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f))
+                        Text("${st.txs} tx · %+d Hz".format(java.util.Locale.US, st.offsetHz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                     }
                 }
             }

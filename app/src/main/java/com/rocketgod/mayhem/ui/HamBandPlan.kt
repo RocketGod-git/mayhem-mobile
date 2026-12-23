@@ -65,7 +65,7 @@ internal fun HamBandPlan(accent: Color) {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text(b.name, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 1.sp)
             Text("${mhz(b.lo)}–${mhz(b.hi)} MHz · ${b.mode.name}" + (b.offset?.takeIf { it != 0L }?.let { " · repeaters ${if (it > 0) "+" else "−"}${offsetText(it)}" } ?: ""),
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 1.sp)
         }
         val span = (b.hi - b.lo).toFloat().coerceAtLeast(1f)
         fun at(v: Long) = ((v - b.lo) / span).coerceIn(0f, 1f)
@@ -98,7 +98,7 @@ internal fun HamBandPlan(accent: Color) {
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                     Box(Modifier.size(d.dp(10f)).background(colors[i % 4], RoundedCornerShape(3.dp)))
                     Text(if (seg.first == seg.second) mhz(seg.first) else "${mhz(seg.first)}–${mhz(seg.second)}", color = Palette.muted, fontFamily = Mono,
-                        fontSize = d.sp(10f), maxLines = 1, modifier = Modifier.width(d.dp(130f)))
+                        fontSize = d.sp(10f), modifier = Modifier.width(d.dp(130f)))
                     Text(seg.third, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.SemiBold, fontSize = d.sp(11f), modifier = Modifier.weight(1f))
                 }
             }

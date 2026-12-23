@@ -35,7 +35,7 @@ function parity32(v0: number): number {
   return v & 1;
 }
 /** [data, key2] */
-function buildKey(serial: bigint, button: number, counter: number): [bigint, bigint] {
+export function renaultV0BuildKey(serial: bigint, button: number, counter: number): [bigint, bigint] {
   const vars = new Array<number>(7).fill(0);
   vars[0] = button === 0x0A ? 1 : 0;
   for (let bit = 0; bit < 6; bit++) vars[bit + 1] = (counter >>> bit) & 1;
@@ -124,7 +124,7 @@ export class PPRenaultV0 extends PPDecoder {
     const cs = checksum(d, k2);
     this.checkC1 = (cs & 0x3F) === 0x13 ? 0 : 1;
     this.checkC2 = Number(k2 & 0x03n) === cs >>> 6 ? 0 : 1;
-    const rebuilt = buildKey(fs, fb, fc);
+    const rebuilt = renaultV0BuildKey(fs, fb, fc);
     this.checkIc = rebuilt[0] === d && rebuilt[1] === k2 ? 0 : 1;
     this.emit();
   }

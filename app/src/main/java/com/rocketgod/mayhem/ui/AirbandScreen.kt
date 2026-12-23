@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -137,6 +138,7 @@ fun AirbandScreen(accent: Color) {
     val scanView by Airband.uhfScanView.collectAsState()
     val fix by Geo.fix.collectAsState()
     @Suppress("UNUSED_VARIABLE") val atlas by Atlas.data.collectAsState()
+    var full by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var openRow by rememberSaveable { mutableStateOf("") }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
@@ -156,6 +158,32 @@ fun AirbandScreen(accent: Color) {
         if (solo.isNotEmpty()) return
         val r = rows.filter { it.lastMs > 0 || it.open }.sortedWith(compareByDescending<AirRow> { it.open }.thenByDescending { it.lastMs }).firstOrNull() ?: rows.firstOrNull()
         if (r != null) Airband.soloOn(r.key) else AIR_HOST.note("Airband: pick a channel to SOLO")
+    }
+
+    /** The list (the live bar, the channels and the log), inline and again full screen. */
+    @Composable
+    fun page(modifier: Modifier) {
+        LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+            // the live bar scrolls with the channels, never pinned over them (as on the web)
+            item(key = "live") { HpLiveBar(s, now, audioOn, solo, accent, acts) }
+            item(key = "ch:head") { HpSecHead("CHANNELS") }
+            if (rows.isEmpty()) item(key = "ch:none") {
+                if (uhf) {
+                    val n = Airband.uhfWindowCount()
+                    EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing heard on UHF yet" else "Nothing on the air yet",
+                        tips = listOf(if (scan) "The span steps through 225 to 400 MHz, $n ${if (n == 1) "window" else "windows"} on this radio, and lists every channel heard" else "Every channel this field publishes in the span is heard at once",
+                            "243.000 MHz is GUARD, the international military aviation emergency channel", "Military aircraft use AM on 25 kHz channels, and often encrypted or digital modes that AM does not decode"))
+                } else EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing on the air yet" else null)
+            }
+            items(rows, key = { "ch:${it.key}" }) { r ->
+                AirRowLine(r, now.toDouble(), r.key in prefs.mute, solo == r.key, s?.playing?.contains(r.key) == true, openRow == r.key, accent,
+                    onTap = { openRow = if (openRow == r.key) "" else r.key })
+            }
+            val miss = airMissingText(view.outside)
+            if (miss.isNotEmpty()) item(key = "ch:miss") { Text(miss, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(d.dp(6f))) }
+            item(key = "log:head") { HpSecHead("LOG") }
+            hpLogItems(logSnap, now, AIR_NAMER)
+        }
     }
 
     PacketFrame(accent, Airband.log, tag = "AIRBAND", title = "EVERY TOWER CHANNEL", roomy = true, titleRow = true, waterfall = wf, right = hpCountText(s?.tiles.orEmpty()),
@@ -197,28 +225,10 @@ fun AirbandScreen(accent: Color) {
                 Text("${(dragging ?: (gain * 100).toFloat()).toInt()}%", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
         }, body = {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-                // the live bar scrolls with the channels, never pinned over them (as on the web)
-                item(key = "live") { HpLiveBar(s, now, audioOn, solo, accent, acts) }
-                item(key = "ch:head") { HpSecHead("CHANNELS") }
-                if (rows.isEmpty()) item(key = "ch:none") {
-                    if (uhf) {
-                        val n = Airband.uhfWindowCount()
-                        EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing heard on UHF yet" else "Nothing on the air yet",
-                            tips = listOf(if (scan) "The span steps through 225 to 400 MHz, $n ${if (n == 1) "window" else "windows"} on this radio, and lists every channel heard" else "Every channel this field publishes in the span is heard at once",
-                                "243.000 MHz is GUARD, the international military aviation emergency channel", "Military aircraft use AM on 25 kHz channels, and often encrypted or digital modes that AM does not decode"))
-                    } else EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing on the air yet" else null)
-                }
-                items(rows, key = { "ch:${it.key}" }) { r ->
-                    AirRowLine(r, now.toDouble(), r.key in prefs.mute, solo == r.key, s?.playing?.contains(r.key) == true, openRow == r.key, accent,
-                        onTap = { openRow = if (openRow == r.key) "" else r.key })
-                }
-                val miss = airMissingText(view.outside)
-                if (miss.isNotEmpty()) item(key = "ch:miss") { Text(miss, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(d.dp(6f))) }
-                item(key = "log:head") { HpSecHead("LOG") }
-                hpLogItems(logSnap, now, AIR_NAMER)
-            }
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { page(Modifier.fillMaxSize()) }
         })
+    // full screen: the same list at full height
+    if (full) FullscreenPanel(if (uhf) "MILITARY UHF" else "AIRBAND", accent, onClose = { full = false }) { page(Modifier.fillMaxWidth().weight(1f)) }
 }
 
 /** The AIRPORT chip: the airport picked (its code and name) or SCAN BAND. */
@@ -230,8 +240,8 @@ private fun AirportChip(ap: AtlasAirport?, open: Boolean, accent: Color, onClick
             else Modifier.clip(shape).background(if (open) accent.copy(alpha = 0.16f) else Palette.surface).border(1.dp, if (open) accent else Palette.line, shape)) { onClick() }
         .padding(horizontal = d.dp(9f), vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Text("AIRPORT", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp)
-        Text(ap?.icao ?: "SCAN BAND", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-        if (ap != null) Text(ap.name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthCap(d.dp(110f)))
+        Text(ap?.icao ?: "SCAN BAND", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+        if (ap != null) Text(ap.name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.widthCap(d.dp(110f)))
         Text(if (open) "⌃" else "⌄", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))
     }
 }
@@ -247,9 +257,9 @@ private fun AirportPicker(aps: List<AtlasAirport>, cur: String, accent: Color, n
         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).pressable(look = if (Palette.glass) tileLook(on, accent, shape)
                 else Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.12f) else Palette.panel).border(if (on) 2.dp else 1.dp, if (on) accent else Palette.line, shape)) { pick(id) }
             .padding(horizontal = d.dp(10f), vertical = d.dp(7f)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text(title, color = if (on) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
+            Text(title, color = if (on) accent else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
             Text(name, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
-            if (sub.isNotEmpty()) Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+            if (sub.isNotEmpty()) Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
@@ -275,8 +285,8 @@ private fun AirRowLine(r: AirRow, now: Double, muted: Boolean, soloed: Boolean, 
         verticalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                Text(r.name.ifEmpty { airMhz(r.hz) }, color = if (muted) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-                if (r.name.isNotEmpty()) Text(airMhz(r.hz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+                Text(r.name.ifEmpty { airMhz(r.hz) }, color = if (muted) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                if (r.name.isNotEmpty()) Text(airMhz(r.hz), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                 if (playing) Text("♪", color = Palette.ok, fontFamily = Mono, fontSize = d.sp(11f))
                 if (soloed) Text("SOLO", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp)
             }
@@ -286,7 +296,7 @@ private fun AirRowLine(r: AirRow, now: Double, muted: Boolean, soloed: Boolean, 
                 Box(Modifier.fillMaxHeight().fillMaxWidth(lvl).background(Palette.ok))
             }
             val last = if (r.open) "ON AIR ${hpDur(r.openMs)}" else if (r.lastMs > 0) hpHeard(now, r.lastMs) else if (r.steady) "carrier, no voice" else "not heard yet"
-            Text(last, color = if (r.open) Palette.ok else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, modifier = Modifier.width(d.dp(84f)))
+            Text(last, color = if (r.open) Palette.ok else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.width(d.dp(84f)))
             ToggleBox(if (muted) "MUTED" else "MUTE", muted, accent) { Airband.mute(r.key) }
         }
         if (opened) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {

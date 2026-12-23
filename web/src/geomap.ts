@@ -10,7 +10,7 @@ declare const L: any;
 export type GeoKind = 'plane' | 'ship' | 'aton' | 'station' | 'object' | 'sat' | 'qso' | 'sonde' | 'landing' | 'burst' | 'airport' | 'tower';
 /** [color] overrides the skin's accent for this marker (airports by flight category). */
 /** [cls]: extra classes on the marker (Dispatch's 'talk' pulses a unit while it is on the air). */
-export interface GeoItem { id: string; lat: number; lon: number; heading?: number; label: string; kind: GeoKind; color?: string; cls?: string }
+export interface GeoItem { id: string; lat: number; lon: number; heading?: number; label: string; kind: GeoKind; color?: string; cls?: string; logo?: { path: string; hex: string } }
 /** A radar block: south-west corner, size in degrees, and its bins (cols across, rows from the north), 0 = clear. */
 export interface RadarCell { lat: number; lon: number; dLat: number; dLon: number; cols: number; rows: number; bins: Uint8Array; colors?: string[] }
 /** A hazard drawn on the map: an area or a line, colored, clickable (its id goes to onPick). */
@@ -247,6 +247,12 @@ export class GeoMap {
   private icon(html: string): any { return L.divIcon({ className: 'geo-wrap', iconSize: [60, 60], iconAnchor: [30, 30], html }); }
   private iconHtml(it: GeoItem, sel: boolean): string {
     const accent = currentSkin().accent;
+    // A brand mark (ProtoPirate car fobs): a white badge with the maker's logo in its brand color; the ring takes the
+    // item color so a saved pin stays marked. Falls back below to the kind-shaped pin when no logo is given.
+    if (it.logo) {
+      const ring = it.color ?? '#0b1416';
+      return `<div class="geo ${it.kind} logo ${sel ? 'sel' : ''} ${it.cls ?? ''}"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11.2" fill="#f4f6f7" stroke="${ring}" stroke-width="1.5"/><path d="${it.logo.path}" fill="${it.logo.hex}"/></svg><span>${esc(it.label)}</span></div>`;
+    }
     const rot = it.kind === 'plane' || it.kind === 'ship' ? it.heading ?? 0 : 0;
     return `<div class="geo ${it.kind} ${sel ? 'sel' : ''} ${it.cls ?? ''}"><svg viewBox="-1.4 -1.4 2.8 2.8" style="transform:rotate(${rot}deg)" fill="${it.color ?? accent}" stroke="#0b1416" stroke-width="0.12" stroke-linejoin="round">${SHAPES[it.kind](it.heading)}</svg><span>${esc(it.label)}</span></div>`;
   }

@@ -37,6 +37,7 @@ import com.rocketgod.mayhem.usb.HackRfOne
 import com.rocketgod.mayhem.usb.HackRfUsb
 import com.rocketgod.mayhem.usb.RadioChoice
 import com.rocketgod.mayhem.usb.RtlSdr
+import com.rocketgod.mayhem.usb.PlutoSdr
 import com.rocketgod.mayhem.net.RtlTcp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -48,7 +49,7 @@ import kotlinx.coroutines.launch
  * thread. Everything after "IQ is flowing" is [com.rocketgod.mayhem.core.SdrEngine] + the Compose screen.
  */
 class MainActivity : ComponentActivity() {
-    private val status = MutableStateFlow("no radio, plug in a HackRF or an RTL-SDR via USB-OTG, or connect one on your network in RADIO")
+    private val status = MutableStateFlow("no radio, plug in a HackRF, an RTL-SDR or a PlutoSDR via USB-OTG, or connect one on your network in RADIO")
     private val connected = MutableStateFlow(false)
     private var rxThread: Thread? = null
 
@@ -87,9 +88,9 @@ class MainActivity : ComponentActivity() {
                     if (run != null && run != d.deviceName) return
                     // the network radio is in use: a USB radio leaving changes nothing
                     if (RtlTcp.wanted || RtlTcp.active) return
-                    HackRfOne.abort(); RtlSdr.abort()
+                    HackRfOne.abort(); RtlSdr.abort(); PlutoSdr.abort()
                     connected.value = false
-                    status.value = "${if (RtlSdr.isRtlSdr(d)) "RTL-SDR" else "HackRF"} detached"
+                    status.value = "${HackRfUsb.kindName(d)} detached"
                 }
             }
         }
@@ -103,21 +104,24 @@ class MainActivity : ComponentActivity() {
         hideStatusBar()
         // the auto-pick shows the whole listening band the dial is in, as wide as the band chips show it on this
         // screen, before it picks
-        com.rocketgod.mayhem.core.AutoPick.viewWholeBand = viewWholeBand@{
+        com.rocketgod.mayhem.core.AutoPick.viewWholeBand = viewWholeBand@{ look ->
             val b = com.rocketgod.mayhem.ui.bandAt(SdrEngine.channelHz()) ?: return@viewWholeBand
             // a span the user set by hand stays as it is: the pick looks across what they chose to see
             if (SdrEngine.spanByHand) return@viewWholeBand
-            // A radio that sees most of the band in one span (a HackRF: 19.2 of FM's 20 MHz) shows it, as wide as
-            // the band chips show it on this screen. A much narrower one (an RTL-SDR) opens on the dial at 2.4 Msps
-            // and looks across the rest of the band a view at a time.
-            val widest = SdrEngine.RX_RATES.filter { com.rocketgod.mayhem.core.Radio.canSample(com.rocketgod.mayhem.core.Radio.limits, it) }.maxOrNull() ?: SdrEngine.RX_RATE
+            // A radio that sees most of the band in one clean span (a HackRF: 19.2 of FM's 20 MHz) shows it, as wide as
+            // the band chips show it on this screen. A much narrower one (an RTL-SDR at 2.4 Msps, a Pluto at the 6 Msps
+            // its USB 2.0 link carries cleanly) opens on the dial as wide as it goes cleanly and looks across the rest
+            // of the band a view at a time.
+            val radio = com.rocketgod.mayhem.core.Radio
+            val widest = radio.cleanWidest()
             if (widest.toLong() * 2 >= b.hi - b.lo) {
                 val cap = if (resources.configuration.screenWidthDp >= 600) 19_200_000 else 7_680_000
                 SdrEngine.viewBand(b.lo, b.hi, b.mode, cap, keepDial = true)
             } else {
-                // the hunt looks at 2.4 MHz at a time, the view at the dial first, then across the rest of the band
-                SdrEngine.setWideScan(true); SdrEngine.recentre()
-                if (b.mode == SdrEngine.Mode.WFM) com.rocketgod.mayhem.core.AutoPick.armThenSweep(b.lo, b.hi)
+                // the hunt looks one view at a time, the view at the dial first, then across the rest of the band
+                if (radio.kind.value == com.rocketgod.mayhem.core.Radio.Kind.RTLSDR) SdrEngine.setWideScan(true) else SdrEngine.setRate(widest)
+                SdrEngine.recentre()
+                if (look && b.mode == SdrEngine.Mode.WFM) com.rocketgod.mayhem.core.AutoPick.armThenSweep(b.lo, b.hi)
             }
         }
         Apps.init(this)
@@ -129,13 +133,15 @@ class MainActivity : ComponentActivity() {
         RtlTcp.releaseUsb = {
             if (radioUsbRunning() || rxThread?.isAlive == true) {
                 Diag.log("rtl_tcp picked: stopping the USB radio")
-                HackRfOne.abort(); RtlSdr.abort()
+                HackRfOne.abort(); RtlSdr.abort(); PlutoSdr.abort()
                 runCatching { rxThread?.join(3000) }
             }
         }
         RtlTcp.onReleased = { runOnUiThread { if (!isDestroyed) { status.value = "network radio disconnected"; autoConnect() } } }
         com.rocketgod.mayhem.ui.Waterfalls.load(this)
         com.rocketgod.mayhem.core.Tx.load(this)
+        com.rocketgod.mayhem.core.r433.ProtoPirate.load(this)
+        com.rocketgod.mayhem.core.r433.BrandLogos.load(this)
         com.rocketgod.mayhem.core.NavBar.load(this)
         com.rocketgod.mayhem.core.Station.load(this)
         com.rocketgod.mayhem.core.js8.Js8.init(this)
@@ -222,7 +228,7 @@ class MainActivity : ComponentActivity() {
         RadioChoice.onDisconnect = {
             RadioChoice.userOff = true
             Diag.log("radio disconnected")
-            HackRfOne.abort(); RtlSdr.abort()
+            HackRfOne.abort(); RtlSdr.abort(); PlutoSdr.abort()
         }
         RadioChoice.onConnect = { runOnUiThread { RadioChoice.userOff = false; autoConnect() } }
         RadioChoice.onUse = { d -> useRadio(d) }
@@ -333,6 +339,34 @@ class MainActivity : ComponentActivity() {
             val data = com.rocketgod.mayhem.core.r433.R433Data().apply { put("model", "Auriol-HG02832"); put("id", "186"); put("temperature", "19.1 °C"); put("humidity", "41%"); put("channel", "1"); put("battery", "OK") }
             com.rocketgod.mayhem.core.r433.Devices.proc.injectForTest(com.rocketgod.mayhem.core.r433.HeardDevice("weather:Auriol-HG02832:186", "Auriol-HG02832", 0, "weather sensors", 3,
                 now - 60_000, now, data, false, family = "weather", hz = 433_920_000L, history = listOf(com.rocketgod.mayhem.core.r433.HeardReading(now, data, 0, 433_920_000L))))
+        }
+        // `--ez ppdemo true` replays the web demo's car-key readings (protopirate-demo.json, debug resources only) into
+        // ProtoPirate and Devices: one Ford fob pressed eleven times over nine minutes, newest three seconds ago, and
+        // eight other makes once each
+        if (i.getBooleanExtra("ppdemo", false)) {
+            val txt = MainActivity::class.java.classLoader?.getResourceAsStream("protopirate-demo.json")?.bufferedReader()?.use { it.readText() }
+            if (txt != null) {
+                val root = org.json.JSONObject(txt)
+                val now = System.currentTimeMillis()
+                val r433 = com.rocketgod.mayhem.core.r433.Devices.proc
+                val counts = HashMap<String, Int>()
+                fun feed(o: org.json.JSONObject, t: Long, off: Int) {
+                    val data = com.rocketgod.mayhem.core.r433.R433Data()
+                    for (k in o.keys()) data[k] = o.get(k)
+                    val model = o.getString("model")
+                    val key = "key/$model/${o.optString("id").ifEmpty { o.optString("code") }}"
+                    val n = (counts[key] ?: 0) + 1; counts[key] = n
+                    val hz = 433_920_000L + off
+                    val h = com.rocketgod.mayhem.core.r433.HeardDevice(key, model, 0, "car key", n, t, t, data, false, family = "key", offsetHz = off, hz = hz,
+                        history = listOf(com.rocketgod.mayhem.core.r433.HeardReading(t, data, off, hz)))
+                    r433.injectForTest(h)
+                    com.rocketgod.mayhem.core.r433.ProtoPirate.note(h)
+                }
+                val others = root.getJSONArray("others")
+                for (k in 0 until others.length()) feed(others.getJSONObject(k), now - 400_000 + k * 45_000L, 20_000 + k * 3_000)
+                val ford = root.getJSONArray("ford")
+                for (k in 0 until ford.length()) { val p = ford.getJSONObject(k); feed(p.getJSONObject("data"), now - 540_000 + k * (537_000L / (ford.length() - 1)), p.getInt("off")) }
+            }
         }
         // `--es units METRIC` or `IMPERIAL` picks the units, as the Settings choice does
         i.getStringExtra("units")?.let { u -> runCatching { com.rocketgod.mayhem.core.Units.setUnits(com.rocketgod.mayhem.core.UnitSystem.valueOf(u)) } }
@@ -495,17 +529,22 @@ class MainActivity : ComponentActivity() {
         if (radioRunning() || rxThread?.isAlive == true) { Diag.log("engage: a radio is already running, ignoring"); return }
         if (RtlTcp.wanted || RtlTcp.active) { Diag.log("engage: the network radio is in use, leaving USB alone"); return }
         val rtl = RtlSdr.isRtlSdr(d)
+        val pluto = PlutoSdr.isPluto(d)
         RadioChoice.remember(this, d); RadioChoice.running = d.deviceName
-        SdrEngine.onRadio(if (rtl) com.rocketgod.mayhem.core.Radio.Kind.RTLSDR else com.rocketgod.mayhem.core.Radio.Kind.HACKRF)
+        SdrEngine.onRadio(when { rtl -> com.rocketgod.mayhem.core.Radio.Kind.RTLSDR; pluto -> com.rocketgod.mayhem.core.Radio.Kind.PLUTO; else -> com.rocketgod.mayhem.core.Radio.Kind.HACKRF })
         SdrEngine.loadPpm(RadioChoice.keyOf(d), rtl)
-        status.value = "${if (rtl) "RTL-SDR" else "HackRF"} · opening ${HackRfUsb.describe(d)}"
+        status.value = "${HackRfUsb.kindName(d)} · opening ${HackRfUsb.describe(d)}"
         connected.value = true
         val appCtx = applicationContext
         rxThread = Thread({
             // the USB reads come first: a late one is a lost buffer, whatever the decoders are doing
             runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val starts = SdrEngine.streamStarts
-            if (rtl) RtlSdr.run(appCtx, d) { s -> status.value = s } else HackRfOne.run(appCtx, d) { s -> status.value = s }
+            when {
+                rtl -> RtlSdr.run(appCtx, d) { s -> status.value = s }
+                pluto -> PlutoSdr.run(appCtx, d) { s -> status.value = s }
+                else -> HackRfOne.run(appCtx, d) { s -> status.value = s }
+            }
             SdrEngine.onRadio(com.rocketgod.mayhem.core.Radio.Kind.NONE)
             connected.value = false
             RadioChoice.running = null
@@ -533,7 +572,7 @@ class MainActivity : ComponentActivity() {
         val app = applicationContext
         val prev = RadioChoice.running?.takeIf { it != d.deviceName }?.let { n -> RadioChoice.attached(this).firstOrNull { it.deviceName == n } }
         Thread({
-            if (radioUsbRunning() || rxThread?.isAlive == true) { HackRfOne.abort(); RtlSdr.abort(); runCatching { rxThread?.join(3000) } }
+            if (radioUsbRunning() || rxThread?.isAlive == true) { HackRfOne.abort(); RtlSdr.abort(); PlutoSdr.abort(); runCatching { rxThread?.join(3000) } }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 when {
@@ -566,10 +605,10 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         runCatching { unregisterReceiver(receiver) }
-        if (isFinishing) { HackRfOne.abort(); RtlSdr.abort(); RtlTcp.shutdown() }
+        if (isFinishing) { HackRfOne.abort(); RtlSdr.abort(); PlutoSdr.abort(); RtlTcp.shutdown() }
     }
 
-    private fun radioUsbRunning() = HackRfOne.running || RtlSdr.running
+    private fun radioUsbRunning() = HackRfOne.running || RtlSdr.running || PlutoSdr.running
     private fun radioRunning() = radioUsbRunning() || RtlTcp.wanted || RtlTcp.active
     /** The permission dialog is up; asking again from onResume would stack a second one. */
     private var askingPermission = false

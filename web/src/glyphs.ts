@@ -28,6 +28,8 @@ const PATHS: Record<string, { d: string; circles?: [number, number, number][]; d
   audio: { d: wave(5, 95, 50, 38, 40, 0.9) },
   // a broadcast mast with the digital sidebands as two blocks either side of its carrier
   hd: { d: 'M50 30 L36 92 M50 30 L64 92 M41 70 H59 M8 22 H28 V44 H8 Z M72 22 H92 V44 H72 Z ' + arc(50, 30, 12, 200, 340, 14), circles: [[50, 30, 4]] },
+  // ProtoPirate: a key fob on its ring, four buttons
+  protopirate: { d: 'M36 30 H64 Q74 30 74 40 V82 Q74 92 64 92 H36 Q26 92 26 82 V40 Q26 30 36 30 Z M50 30 V23', circles: [[50, 15, 8], [41, 50, 5], [59, 50, 5], [41, 70, 5], [59, 70, 5]] },
   devices: { d: 'M22 88 L22 54 L50 32 L78 54 L78 88 Z M44 88 L44 70 L56 70 L56 88 ' + arc(50, 32, 12, -150, -30) + arc(50, 32, 22, -150, -30) },
   sat: { d: 'M40 40 L60 40 L60 60 L40 60 Z M10 44 L32 44 L32 56 L10 56 Z M68 44 L90 44 L90 56 L68 56 Z M32 50 L40 50 M60 50 L68 50 M50 60 L50 70 ' + arc(50, 90, 20, 200, 340) },
   // a dish with its feed, looking up at a geostationary satellite
@@ -77,6 +79,10 @@ const PATHS: Record<string, { d: string; circles?: [number, number, number][]; d
   lookingglass: { d: 'M61 61 L90 90 ' + wave(28, 56, 42, -12, 10, 1.1), circles: [[42, 42, 26]] },
   search: { d: 'M50 8 L50 30 M50 70 L50 92 M8 50 L30 50 M70 50 L92 50', circles: [[50, 50, 30]], dot: [50, 50, 5] },
   capture: { d: '', circles: [[50, 50, 36]], dot: [50, 50, 20] },
+  // two arrows passing each other: sending and receiving at once
+  duplex: { d: 'M10 34 H84 M70 20 L84 34 L70 48 M90 66 H16 M30 52 L16 66 L30 80' },
+  // echoes spreading from an antenna: the Doppler radar
+  doppler: { d: 'M28 60 A28 28 0 0 1 72 60 M12 46 A46 46 0 0 1 88 46 M50 88 L50 68', dot: [50, 88, 5] },
   troll: { d: 'M20 76 H80 M24 76 L18 40 L34 58 L50 34 L66 58 L82 40 L76 76', circles: [[18, 40, 4], [50, 34, 4], [82, 40, 4]] },
   transmit: { d: 'M50 58 L50 92 M30 92 H70 ' + arc(50, 42, 16, -140, -40) + arc(50, 42, 28, -150, -30) + arc(50, 42, 40, -155, -25), dot: [50, 42, 4] },
   // a chip with its pins and a down arrow: firmware going onto the flash

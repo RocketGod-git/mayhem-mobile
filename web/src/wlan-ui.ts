@@ -9,11 +9,25 @@ import { matchDevice, devIdReady, DEV_CAT, type DevHit } from './devid.js';
 import { escapeHtml as esc } from './util/html.js';
 
 
-/** The sweep: Wi-Fi channels 1 to 13, then 2480 MHz for 802.15.4 channels 25 and 26. */
-export const WLAN_STOPS: { label: string; hz: number }[] = [
+type WlStop = { label: string; hz: number };
+/** 2.4 GHz: Wi-Fi channels 1 to 13, then 2480 MHz for 802.15.4 channels 25 and 26. */
+const STOPS_24: WlStop[] = [
   ...Array.from({ length: 13 }, (_, i) => ({ label: String(i + 1), hz: wifiCenter(i + 1) })),
   { label: '2480', hz: 2480e6 },
 ];
+/** 5 GHz: the UNII-1/2A/2C/3 20 MHz channels. Only a radio that tunes past 5 GHz (a HackRF or a Pluto, not a
+ *  dongle) can reach these, so [wlanStopsFor] drops them on a radio whose top is below them. */
+const CH_5 = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
+const STOPS_5: WlStop[] = CH_5.map(ch => ({ label: String(ch), hz: wifiCenter(ch) }));
+/** Every stop the Wi-Fi sweep knows, 2.4 GHz then 5 GHz; a radio takes the subset it can tune via [wlanStopsFor]. */
+export const WLAN_STOPS: WlStop[] = [...STOPS_24, ...STOPS_5];
+/** The stops a radio whose highest tunable frequency is `maxHz` can actually reach. */
+export function wlanStopsFor(maxHz: number): WlStop[] {
+  const reach = WLAN_STOPS.filter(s => s.hz <= maxHz);
+  // a radio that reaches none of them (a dongle tops out at 1.766 GHz) still gets the 2.4 GHz list, so the screen has
+  // a channel to sit on while it says the radio cannot receive this
+  return reach.length ? reach : STOPS_24;
+}
 export const WLAN_DWELL_MS = 400;
 
 // ---- vendors ---------------------------------------------------------------------------------------------------
@@ -173,9 +187,12 @@ function nodeRow(n: ZbNode, now: number): string {
 
 // ---- sort and filter: the cards hold still unless asked to move ------------------------------------------------
 export type WlSort = 'new' | 'az' | 'sig' | 'busy';
-export type WlList = 'nets' | 'clients' | 'zb';
+export type WlList = 'all' | 'nets' | 'clients' | 'zb';
+/** One card in the ALL list: a network, a client or an 802.15.4 network, mixed in one order. */
+export type WlAny = { k: 'net'; n: WifiNet } | { k: 'cli'; c: WifiClient } | { k: 'pan'; p: ZbPan };
 export const WL_SORTS: [WlSort, string][] = [['new', 'NEWEST'], ['az', 'A-Z'], ['sig', 'SIGNAL'], ['busy', 'BUSIEST']];
 export const WL_FILTERS: Record<WlList, [string, string][]> = {
+  all: [['all', 'ALL'], ['notable', 'NOTABLE']],
   nets: [['all', 'ALL'], ['notable', 'NOTABLE'], ['named', 'NAMED'], ['hidden', 'HIDDEN'], ['open', 'OPEN'], ['wps', 'WPS']],
   clients: [['all', 'ALL'], ['notable', 'NOTABLE'], ['on', 'CONNECTED'], ['probe', 'PROBING'], ['rand', 'RANDOM MAC']],
   zb: [['all', 'ALL'], ['zigbee', 'ZIGBEE'], ['thread', 'THREAD'], ['other', 'OTHER']],
@@ -190,6 +207,11 @@ const netRow = (n: WifiNet): WlRow => { const h = netNotable(n); return { key: n
 const cliRow = (c: WifiClient): WlRow => { const h = cliNotable(c); return { key: c.mac, name: (c.random ? `\uffff${c.mac}` : `${vendorOf(c.mac) || '\ufffe'} ${c.mac}`).toLowerCase(), first: c.first, snr: c.snr,
   busy: Object.values(c.frames).reduce((a, b) => a + b, 0), tags: [h ? 'notable' : '', c.bssid ? 'on' : '', c.probes.length ? 'probe' : '', c.random ? 'rand' : ''], rank: rankOf(h) }; };
 const panRow = (p: ZbPan): WlRow => ({ key: p.key, name: p.pan >= 0 ? hex4(p.pan) : `\uffff${p.key}`, first: p.first, snr: p.snr, busy: p.frames, tags: [stackTag(p).toLowerCase()], rank: 0 });
+/** A card in ALL keeps its own sort keys; only NOTABLE filters there, so the other tags are dropped. */
+const anyRow = (a: WlAny): WlRow => {
+  const r = a.k === 'net' ? netRow(a.n) : a.k === 'cli' ? cliRow(a.c) : panRow(a.p);
+  return { ...r, key: `${a.k}:${r.key}`, tags: r.tags.filter(t => t === 'notable') };
+};
 const num = (v: number) => Number.isFinite(v) ? v : -1e9;
 const cmp: Record<WlSort, (a: WlRow, b: WlRow) => number> = {
   new: (a, b) => b.first - a.first || (a.key < b.key ? -1 : 1),
@@ -198,7 +220,7 @@ const cmp: Record<WlSort, (a: WlRow, b: WlRow) => number> = {
   busy: (a, b) => b.busy - a.busy || b.first - a.first,
 };
 const ranks: Record<WlList, { sort: WlSort | ''; at: number; rank: Map<string, number> }> = {
-  nets: { sort: '', at: 0, rank: new Map() }, clients: { sort: '', at: 0, rank: new Map() }, zb: { sort: '', at: 0, rank: new Map() },
+  all: { sort: '', at: 0, rank: new Map() }, nets: { sort: '', at: 0, rank: new Map() }, clients: { sort: '', at: 0, rank: new Map() }, zb: { sort: '', at: 0, rank: new Map() },
 };
 /**
  * The cards to show, filtered and in order, with how many each filter holds. NEWEST and A-Z never reorder what is
@@ -206,7 +228,7 @@ const ranks: Record<WlList, { sort: WlSort | ''; at: number; rank: Map<string, n
  * first under every sort, strongest category first.
  */
 export function wlArrange<T>(list: WlList, items: T[], sort: WlSort, filter: string, now: number): { shown: T[]; counts: Record<string, number> } {
-  const rowOf = (list === 'nets' ? netRow : list === 'clients' ? cliRow : panRow) as (x: T) => WlRow;
+  const rowOf = (list === 'all' ? anyRow : list === 'nets' ? netRow : list === 'clients' ? cliRow : panRow) as (x: T) => WlRow;
   const rows = items.map(x => ({ x, r: rowOf(x) }));
   const counts: Record<string, number> = { all: rows.length };
   for (const { r } of rows) for (const t of r.tags) if (t) counts[t] = (counts[t] ?? 0) + 1;

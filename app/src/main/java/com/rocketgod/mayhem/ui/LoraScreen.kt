@@ -477,11 +477,13 @@ fun LoraScreen(accent: Color) {
                 else -> LogList(logLines, Modifier.fillMaxSize(), empty = "listening for LoRa frames…", total = if (held == null) logSnap.total else null, accent = accent)
             }
             if (picked != null) {
+                // inline on a wide screen the card opens top right, under the window's full screen button
+                val under = if (!phone && !big) d.dp(36f) else 0.dp
                 var dx by remember(picked.key) { mutableFloatStateOf(0f) }; var dy by remember(picked.key) { mutableFloatStateOf(0f) }
                 LoraDetail(picked, accent, home,
                     Modifier.align(if (phone) Alignment.BottomCenter else Alignment.TopEnd).offset { IntOffset(dx.roundToInt(), dy.roundToInt()) }
                         .then(if (phone) Modifier.fillMaxWidth() else Modifier.widthIn(max = d.dp(420f)).fillMaxWidth(0.5f))
-                        .padding(d.dp(6f)).onGloballyPositioned { panelRect = it.boundsInParent() },
+                        .padding(top = under).padding(d.dp(6f)).onGloballyPositioned { panelRect = it.boundsInParent() },
                     onDrag = { x, y -> dx += x; dy += y },
                     onMap = if (mapItems.any { it.id == picked.key }) ({ setView("map"); focusKey++ }) else null,
                     onCards = if (view != "nodes") ({ setView("nodes") }) else null) { sel = null }
@@ -496,7 +498,7 @@ fun LoraScreen(accent: Color) {
 
     PacketFrame(accent, Apps.loraLog, tag = "MESH", title = "MESH RADIO TEXT", roomy = true, waterfall = wf, marks = marks, slimWaterfall = 88f,
         onWaterfall = { Apps.setWaterfall(MayhemApp.LORA, !wf) }, controls = {
-        // A. the network chips, PAUSE, CLEAR, SEND, the cog and full screen; on a phone the chips get a row of their own
+        // A. the network chips, PAUSE, CLEAR, SEND and the cog; on a phone the chips get a row of their own
         val chips: @Composable () -> Unit = {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
                 for (k in LORA_NETS) {
@@ -510,7 +512,6 @@ fun LoraScreen(accent: Color) {
                 PauseClear(held != null, accent, onPause = { held = if (held == null) Triple(histNodes, histMsgs, logSnap.lines) else null }) { clearAll() }
                 IconBox(SendIcon, "Send a message from your own node", Modifier.fillMaxHeight()) { setView("messages"); runCatching { txFocus.requestFocus() } }
                 IconBox(GearIcon, "Listening settings", Modifier.fillMaxHeight()) { settingsToNode = false; settingsOpen = true }
-                IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             }
         }
         if (phone) { chips(); Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { buttons() } }
@@ -554,7 +555,7 @@ fun LoraScreen(accent: Color) {
     }, body = {
         Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             tabs()
-            stage(Modifier.fillMaxWidth().weight(1f), big = false)
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize(), big = false) }
             if (view == "messages") composeBar()
             LoraFooter(states, all, rate, freq, bursts, frames, narrowed, losing, now, accent) { setView("channels") }
         }
@@ -576,8 +577,8 @@ private fun LoraNetChip(label: String, count: Int, c: Color?, on: Boolean, accen
         .clickable { onClick() }.padding(horizontal = d.dp(10f), vertical = d.dp(8f)), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         if (c != null) Box(Modifier.size(d.dp(8f)).background(c, CircleShape))
-        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, softWrap = false)
-        Text("$count", color = if (on) tint else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), softWrap = false)
+        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
+        Text("$count", color = if (on) tint else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
     }
 }
 
@@ -587,7 +588,7 @@ private fun LoraChip(label: String, on: Boolean, accent: Color, enabled: Boolean
     val d = rememberDims()
     val shape = RoundedCornerShape(d.dp(8f))
     Text(label, color = if (!enabled) Palette.muted.copy(alpha = 0.5f) else if (on) Palette.ink else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f),
-        softWrap = false, modifier = Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.22f) else Palette.surface)
+        modifier = Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.22f) else Palette.surface)
             .border(1.dp, if (on) accent else accent.copy(alpha = if (enabled) 0.5f else 0.2f), shape).clickable(enabled = enabled) { onClick() }
             .padding(horizontal = d.dp(10f), vertical = d.dp(8f)))
 }
@@ -604,8 +605,8 @@ private fun LoraChannelPill(label: String, value: String, c: Color, on: Boolean,
         }.clip(RoundedCornerShape(r)).clickable { onClick() }.padding(horizontal = d.dp(10f), vertical = d.dp(6f)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Box(Modifier.size(d.dp(7f)).then(if (on) Modifier.background(c, CircleShape) else Modifier.border(1.dp, c, CircleShape)))
-        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f), softWrap = false)
-        Text(value, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10.5f), softWrap = false)
+        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f))
+        Text(value, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10.5f))
     }
 }
 
@@ -707,8 +708,8 @@ private fun LoraRow(n: LoraNode, now: Long, selected: Boolean, mine: Boolean, on
             Text(what.filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { n.proto }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         }
         Column(horizontalAlignment = Alignment.End) {
-            if (v != null) Text("${if (v >= 0) "+" else ""}$v dB", color = snrColor(v), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), softWrap = false)
-            Text((if (n.lat != null) "◉ " else "") + agoText(n.lastMs, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), softWrap = false)
+            if (v != null) Text("${if (v >= 0) "+" else ""}$v dB", color = snrColor(v), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+            Text((if (n.lat != null) "◉ " else "") + agoText(n.lastMs, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
         }
     }
 }
@@ -816,10 +817,10 @@ private fun LoraNodeCard(n: LoraNode, now: Long, selected: Boolean, home: Pair<D
                 if (nm != null && !whole) withStyle(SpanStyle(color = Palette.ink)) { append("  $nm") }
             }, fontFamily = Mono, fontSize = d.sp(12.5f), modifier = Modifier.weight(1f))
             if (v != null) Text(buildAnnotatedString { append("${if (v >= 0) "+" else ""}$v"); withStyle(SpanStyle(fontSize = d.sp(8.5f))) { append("dB") } },
-                color = snrColor(v), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), softWrap = false)
+                color = snrColor(v), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                 Box(Modifier.padding(top = d.dp(1f)).size(d.dp(7f) * (1 + 0.5f * flash)).background(if (live) Palette.ok else Palette.muted, CircleShape))
-                Text(agoText(n.lastMs, now), color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), softWrap = false)
+                Text(agoText(n.lastMs, now), color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
             }
         }
         if (tag.isNotEmpty()) Text(tag, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(13f))

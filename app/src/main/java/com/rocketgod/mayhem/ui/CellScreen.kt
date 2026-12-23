@@ -229,7 +229,7 @@ fun CellScreen(accent: Color) {
     }
 
     @Composable
-    fun switcher(withFull: Boolean, modifier: Modifier = Modifier) {
+    fun switcher(modifier: Modifier = Modifier) {
         val counts = listOf(if (groups.isNotEmpty()) "· ${groups.size} ALERT${if (groups.size == 1) "" else "S"}" else "${s?.feed?.size ?: 0}", "${(s?.cells?.size ?: 0) + (s?.nr?.size ?: 0)}", "$nbCount", "${s?.paging?.total ?: 0}", "")
         Row(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.Top) {
             ClSeg(tabs.map { "${CL_VIEWS[it]} ${counts[it]}".trim() }, tabs.indexOf(view), accent, Modifier.weight(1f)) { view = tabs[it] }
@@ -237,7 +237,6 @@ fun CellScreen(accent: Color) {
             PauseClear(paused, accent, Modifier, onPause = { paused = !paused; heldSnap = liveSnap; heldLog = logSnap.lines }) {
                 scope.launch(Dispatchers.Default) { Apps.cell.clear() }; sel = null; heldSnap = null; heldLog = emptyList()
             }
-            if (withFull && !wide) IconBox(FullscreenIcon, "Full screen") { full = true }
         }
     }
 
@@ -349,14 +348,14 @@ fun CellScreen(accent: Color) {
         }, body = {
             Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 CellHead(s, scan, freq, kind, groups.size, now, accent, if (!wide && view != 0) banner else "") { view = 0; banner = "" }
-                switcher(true, Modifier.fillMaxWidth())
+                switcher(Modifier.fillMaxWidth())
                 // a wide screen docks the details above the cards
                 if (wide) detailPanel(Modifier.fillMaxWidth())
-                stage(Modifier.fillMaxWidth().weight(1f))
+                FullWindow(if (wide) null else ({ full = true }), Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
             }
         })
     if (full) FullscreenPanel("CELL · ${CL_VIEWS[view]}", accent, onClose = { full = false }) {
-        switcher(false, Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
+        switcher(Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
         stage(Modifier.fillMaxWidth().weight(1f))
     }
 }
@@ -381,13 +380,13 @@ private fun CellHead(s: CellSnap?, scan: Apps.CellScan, freq: Long, kind: Radio.
         if (banner.isNotEmpty()) Text("$banner · VIEW", color = Color.White, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f), letterSpacing = 1.5.sp,
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(d.dp(10f))).background(Palette.danger).clickable { onBanner() }.padding(horizontal = d.dp(10f), vertical = d.dp(8f)))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text("${if (band != null) "${band.label} · " else ""}${clMhz(freq)} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 2.sp, maxLines = 1)
+            Text("${if (band != null) "${band.label} · " else ""}${clMhz(freq)} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 2.sp)
             Text((if (here.isNotEmpty()) here.joinToString(" · ") { "PCI ${it.pci}" } else if (s?.lte == true) "LTE heard, reading the MIB" else "no LTE cell on this center") +
                 (if (nrHere.isNotEmpty()) " · 5G " + nrHere.joinToString(", ") { "n${it.band} PCI ${it.pci}" } else "") +
                 (if ((s?.cpuMs ?: 0) > 0) " · ${s!!.cpuMs} ms per block" else ""),
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(1f))
             val pc = if (on) Palette.ok else Palette.muted
-            Text(status, color = pc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp, maxLines = 1,
+            Text(status, color = pc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp, 
                 modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, pc.copy(alpha = if (on) 1f else 0.4f), RoundedCornerShape(50)).padding(horizontal = d.dp(8f), vertical = d.dp(3f)))
         }
         val tc = when (tone) { 2 -> Palette.ok; 1 -> Palette.accent2; else -> Palette.muted }
@@ -398,8 +397,8 @@ private fun CellHead(s: CellSnap?, scan: Apps.CellScan, freq: Long, kind: Radio.
                 val al = l == "ALERTS" && alerts > 0
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(d.dp(10f))).background(if (al) Palette.danger.copy(alpha = 0.12f) else Palette.surface)
                     .border(1.dp, if (al) Palette.danger else accent.copy(alpha = 0.25f), RoundedCornerShape(d.dp(10f))).padding(vertical = d.dp(5f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), maxLines = 1)
-                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp, maxLines = 1)
+                    Text(n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
+                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp)
                 }
             }
         }
@@ -499,7 +498,7 @@ private fun PagerCard(edge: Color, alert: Boolean, modifier: Modifier = Modifier
 @Composable
 private fun PagerBadge(text: String, edge: Color, alert: Boolean) {
     val d = rememberDims()
-    Text(text, color = if (alert) Color.White else edge, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1,
+    Text(text, color = if (alert) Color.White else edge, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(10f), letterSpacing = 1.sp, 
         modifier = Modifier.background(if (alert) Palette.danger else edge.copy(alpha = 0.2f), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
 }
 
@@ -528,7 +527,7 @@ private fun FeedCard(r: FeedRow, s: CellSnap, now: Long, accent: Color, onTap: (
 @Composable
 private fun ClPill(text: String, c: Color) {
     val d = rememberDims()
-    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1,
+    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, c.copy(alpha = 0.7f), RoundedCornerShape(50)).background(c.copy(alpha = 0.10f))
             .padding(horizontal = d.dp(7f), vertical = d.dp(2f)))
 }
@@ -550,7 +549,7 @@ private fun CellCard(c: CellRow, s: CellSnap, now: Long, selected: Boolean, acce
                     modifier = Modifier.clip(RoundedCornerShape(d.dp(6f))).background(accent).padding(horizontal = d.dp(7f), vertical = d.dp(4f)))
                 Column(Modifier.weight(1f)) {
                     // a carrier wider than this radio samples never sends its SIB1 here, so say what reads it rather than "yet"
-                    Text(ops.ifEmpty { if (!c.fullBand && c.mib != null && c.nrb > s.maxRb && Apps.cellRtl()) "operator needs a HackRF" else "operator not read yet" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 2)
+                    Text(ops.ifEmpty { if (!c.fullBand && c.mib != null && c.nrb > s.maxRb && Apps.cellRtl()) "operator needs a HackRF" else "operator not read yet" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
                     Text("${clMhz(c.hz)} MHz${if (c.earfcn != null) " · EARFCN ${c.earfcn}" else ""} · ${CL_BW[c.nrb]?.let { "$it MHz" } ?: "-"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
@@ -607,7 +606,7 @@ private fun NrCard(c: NrRow, now: Long, accent: Color) {
                 Text("n${c.band} 5G", color = Color(0xFF05080A), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(10f), letterSpacing = 1.2.sp,
                     modifier = Modifier.clip(RoundedCornerShape(d.dp(6f))).background(accent).padding(horizontal = d.dp(7f), vertical = d.dp(4f)))
                 Column(Modifier.weight(1f)) {
-                    Text("5G NR · PCI ${c.pci}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 2)
+                    Text("5G NR · PCI ${c.pci}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
                     Text("%.2f MHz · GSCN %d · %d kHz SSB".format(Locale.US, c.hz / 1e6, c.gscn, c.scs / 1000), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(5f))) {
@@ -643,7 +642,7 @@ private fun NrCard(c: NrRow, now: Long, accent: Color) {
 private fun ClTable(head: List<String>, rows: List<List<String>>, weights: List<Float>, lit: (Int, Int) -> Boolean = { _, _ -> false }) {
     val d = rememberDims()
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth()) { head.forEachIndexed { i, h -> Text(h, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, maxLines = 1, modifier = Modifier.weight(weights[i])) } }
+        Row(Modifier.fillMaxWidth()) { head.forEachIndexed { i, h -> Text(h, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8f), letterSpacing = 1.sp, modifier = Modifier.weight(weights[i])) } }
         rows.forEachIndexed { r, row ->
             Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line.copy(alpha = 0.7f)))
             Row(Modifier.fillMaxWidth().padding(vertical = d.dp(3f))) {
@@ -761,7 +760,7 @@ private fun CellDetailPanel(c: CellRow, s: CellSnap, det: CellDetail?, scan: App
         verticalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             Text("PCI ${c.pci}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
-            Text(cellLabel(c, false), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 2, modifier = Modifier.weight(1f))
+            Text(cellLabel(c, false), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, modifier = Modifier.weight(1f))
             ToggleBox(if (stay) "SCAN AGAIN" else "STAY HERE", stay, accent, Modifier.fillMaxHeight()) { Apps.cellStay(c.hz) }
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { onClose() }
         }
@@ -865,7 +864,7 @@ private fun ClSeg(labels: List<String>, selected: Int, accent: Color, modifier: 
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         labels.forEachIndexed { i, label ->
             val on = i == selected
-            Text(label, color = if (on) inkOn(accent) else tint(i) ?: Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+            Text(label, color = if (on) inkOn(accent) else tint(i) ?: Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, 
                 modifier = Modifier.clip(shape).background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape).clickable { onPick(i) }
                     .padding(horizontal = d.dp(10f), vertical = d.dp(7f)))
         }

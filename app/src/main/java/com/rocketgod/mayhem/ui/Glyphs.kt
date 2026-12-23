@@ -65,6 +65,14 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 var a = 200.0; var first = true
                 while (a <= 340.0) { val x = 0.5f + 0.2f * cos(Math.toRadians(a)).toFloat(); val y = 0.9f + 0.2f * sin(Math.toRadians(a)).toFloat(); if (first) { path.m(x, y); first = false } else path.l(x, y); a += 10.0 }
             }
+            MayhemApp.PROTOPIRATE -> {
+                // ProtoPirate: a key fob on its ring, four buttons
+                path.m(0.36f, 0.30f); path.l(0.64f, 0.30f); path.q(0.74f, 0.30f, 0.74f, 0.40f); path.l(0.74f, 0.82f); path.q(0.74f, 0.92f, 0.64f, 0.92f)
+                path.l(0.36f, 0.92f); path.q(0.26f, 0.92f, 0.26f, 0.82f); path.l(0.26f, 0.40f); path.q(0.26f, 0.30f, 0.36f, 0.30f); path.close()
+                path.m(0.50f, 0.30f); path.l(0.50f, 0.23f)
+                circles.add(Triple(0.50f, 0.15f, 0.08f))
+                for ((x, y) in listOf(0.41f to 0.50f, 0.59f to 0.50f, 0.41f to 0.70f, 0.59f to 0.70f)) circles.add(Triple(x, y, 0.05f))
+            }
             MayhemApp.DEVICES -> {
                 // a house, and what it says about itself on the air
                 path.m(0.22f, 0.88f); path.l(0.22f, 0.54f); path.l(0.50f, 0.32f); path.l(0.78f, 0.54f); path.l(0.78f, 0.88f); path.close()
@@ -299,6 +307,27 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 path.m(0.96f, 0.24f); path.q(0.88f, 0.24f, 0.82f, 0.5f)
                 path.m(0.96f, 0.76f); path.q(0.88f, 0.76f, 0.82f, 0.5f)
                 dot = Triple(0.5f, 0.5f, 0.05f)
+            }
+            MayhemApp.DUPLEX -> {
+                // two arrows passing each other: sending and receiving at once
+                path.m(0.10f, 0.34f); path.l(0.84f, 0.34f); path.m(0.70f, 0.20f); path.l(0.84f, 0.34f); path.l(0.70f, 0.48f)
+                path.m(0.90f, 0.66f); path.l(0.16f, 0.66f); path.m(0.30f, 0.52f); path.l(0.16f, 0.66f); path.l(0.30f, 0.80f)
+            }
+            MayhemApp.DOPPLER -> {
+                // echoes spreading from an antenna: the Doppler radar
+                for ((c, r) in listOf(0.773f to 0.28f, 0.719f to 0.46f)) {
+                    val half = Math.toDegrees(kotlin.math.asin(((if (r < 0.3f) 0.22f else 0.38f) / r).toDouble()))
+                    var a = -90.0 - half; var first = true
+                    while (a <= -90.0 + half + 1e-6) {
+                        val x = 0.5f + r * cos(Math.toRadians(a)).toFloat(); val y = c + r * sin(Math.toRadians(a)).toFloat()
+                        if (first) { path.m(x, y); first = false } else path.l(x, y)
+                        a += 4.0
+                    }
+                    val e = -90.0 + half
+                    path.l(0.5f + r * cos(Math.toRadians(e)).toFloat(), c + r * sin(Math.toRadians(e)).toFloat())
+                }
+                path.m(0.5f, 0.88f); path.l(0.5f, 0.68f)
+                dot = Triple(0.5f, 0.88f, 0.05f)
             }
             MayhemApp.CAPTURE -> {
                 circles.add(Triple(0.5f, 0.5f, 0.36f))

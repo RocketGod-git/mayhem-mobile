@@ -183,7 +183,6 @@ fun SondesScreen(accent: Color) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
                 verticalAlignment = Alignment.CenterVertically) {
                 switcher(true, Modifier.weight(1f).fillMaxHeight())
-                IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
                 // an icon, not a word: on a phone the word squeezed the tabs
                 IconBox(if (held != null) PlayIcon else PauseIcon, if (held != null) "Resume" else "Pause", Modifier.fillMaxHeight()) {
                     if (held == null) { held = live; heldLog = logSnap.lines } else { held = null; heldLog = null }
@@ -193,9 +192,11 @@ fun SondesScreen(accent: Color) {
                     if (held != null) { held = emptyList(); heldLog = emptyList() }
                 }
             }
-            if (view == 2) LogList(heldLog ?: logSnap.lines, Modifier.fillMaxWidth().weight(1f), total = if (heldLog == null) logSnap.total else null,
-                accent = accent, empty = "listening for sondes…")
-            else stage(Modifier.fillMaxWidth().weight(1f))
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) {
+                if (view == 2) LogList(heldLog ?: logSnap.lines, Modifier.fillMaxSize(), total = if (heldLog == null) logSnap.total else null,
+                    accent = accent, empty = "listening for sondes…")
+                else stage(Modifier.fillMaxSize())
+            }
             // the about panel is for an empty screen; once a balloon shows up it folds behind the info button
             if (live.isEmpty() || about) SondeAbout(accent)
         })
@@ -220,8 +221,7 @@ private fun SondeSummary(snap: SondeSnap?, bandId: String, accent: Color) {
     val ch = snap?.channels?.size ?: 0
     val text = if (n > 0) "$n SONDE${if (n == 1) "" else "S"} · $hunt"
         else hunt + if (ch > 0) " · trying $ch carrier${if (ch == 1) "" else "s"}" else ""
-    Text(text, color = if (n > 0) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp,
-        maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(text, color = if (n > 0) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
 }
 
 /** Each carrier with a channel: its frequency, lit with the type while it decodes, and its frame count. */
@@ -236,7 +236,7 @@ private fun SondeChannels(snap: SondeSnap?, accent: Color) {
             val on = c.decoding.isNotEmpty()
             val shape = RoundedCornerShape(d.dp(6f))
             Text("%.3f".format(Locale.US, c.hz / 1e6) + (if (on) " · ${c.decoding}" else "") + (if (c.frames > 0) " · ${c.frames}" else ""),
-                color = if (on) inkOn(accent) else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1,
+                color = if (on) inkOn(accent) else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), 
                 modifier = Modifier.clip(shape).background(if (on) accent else Palette.panel).border(1.dp, if (on) accent else Palette.line, shape)
                     .padding(horizontal = d.dp(7f), vertical = d.dp(3f)))
         }
@@ -335,12 +335,12 @@ private fun SondeSites(sites: List<Pair<HubSite, Pair<Double, Double>>>, accent:
             Row(Modifier.fillMaxWidth().padding(vertical = d.dp(6f)), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
                 Column(Modifier.weight(1f)) {
-                    Text(x.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(x.name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
                     Text("${Units.fmtDist(db.first)} ${compass(db.second)} · ${x.types.joinToString(", ").ifEmpty { "sonde" }}", color = Palette.muted,
-                        fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        fontFamily = Mono, fontSize = d.sp(10f))
                 }
                 Text(whenText, color = if (up) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = if (up) FontWeight.Bold else FontWeight.Normal,
-                    fontSize = d.sp(10f), maxLines = 1)
+                    fontSize = d.sp(10f))
             }
         }
     }
@@ -371,11 +371,10 @@ private fun SondeCard(s: SondeRow, accent: Color, now: Long, selected: Boolean, 
         .border(if (selected) 2.5.dp else (1 + 1.4f * flash).dp, accent.copy(alpha = if (selected) 1f else 0.22f + 0.7f * flash), shape)
         .clickable { onClick() }.padding(d.dp(11f)), verticalArrangement = Arrangement.spacedBy(d.dp(5f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(s.serial, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(if (s.serial.length > 8) 16f else 20f), maxLines = 1)
+            Text(s.serial, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(if (s.serial.length > 8) 16f else 20f))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(1f))) {
-                Text(s.model ?: s.type, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp, maxLines = 1)
-                Text(s.phase.label + if (s.burst != null) " · BURST" else "", color = if (s.lat != null) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(s.model ?: s.type, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp)
+                Text(s.phase.label + if (s.burst != null) " · BURST" else "", color = if (s.lat != null) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
             Box(Modifier.size(d.dp(9f) * (1 + 0.5f * flash)).background(if (live) Palette.ok else Palette.muted, CircleShape))
             Text(ago, color = if (live) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
@@ -383,15 +382,15 @@ private fun SondeCard(s: SondeRow, accent: Color, now: Long, selected: Boolean, 
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text(s.alt?.let { Units.altNumber(it) } ?: "—", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
             Text(Units.altWord(), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, modifier = Modifier.padding(bottom = d.dp(4f)))
-            Text(climb, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1,
+            Text(climb, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), 
                 modifier = Modifier.weight(1f).padding(bottom = d.dp(3f)))
         }
         val vh = s.vH
         Text("%.3f MHz · %d %s".format(Locale.US, s.hz / 1e6, s.frames, if (s.frames == 1) "frame" else "frames") +
             (if (vh != null) " · ${Units.fmtSpeedMs(vh)} ${s.heading?.let { compass(it) } ?: ""}" else ""),
-            color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (ptu.isNotEmpty()) Text(ptu, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (land.isNotEmpty()) Text(land, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f))
+        if (ptu.isNotEmpty()) Text(ptu, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
+        if (land.isNotEmpty()) Text(land, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
     }
 }
 
@@ -406,9 +405,9 @@ private fun SondeDetail(s: SondeRow, accent: Color, me: Pair<Double, Double>?, m
         .border(1.5.dp, accent.copy(alpha = 0.8f), shape).scrollGlow(scroll).verticalScroll(scroll).padding(d.dp(11f)),
         verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            Text(s.serial, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f), maxLines = 1)
+            Text(s.serial, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(22f))
             Text("${s.model ?: s.type} · ${s.phase.label}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f),
-                letterSpacing = 2.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                letterSpacing = 2.sp, modifier = Modifier.weight(1f))
             if (onMap != null) ToggleBox("MAP", false, accent, Modifier.fillMaxHeight()) { onMap() }
             if (onCards != null) ToggleBox("CARDS", false, accent, Modifier.fillMaxHeight()) { onCards() }
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { onClose() }

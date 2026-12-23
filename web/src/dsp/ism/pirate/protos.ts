@@ -3,6 +3,7 @@
  * FM (2-FSK). Protocols ProtoPirate routes by the preset's modulation run behind both, one instance each. Twin of
  * pirate/PPProtos.kt.
  */
+import '../keeloq-keystore.js';   // loads the manufacturer keystore and installs the KIA keys into PPKeys (app path)
 import type { PPDecoder } from './pp-base.js';
 import { PPChryslerV0 } from './chrysler-v0.js';
 import { PPFiatV0 } from './fiat-v0.js';

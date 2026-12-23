@@ -205,11 +205,12 @@ internal fun PacketFrame(accent: Color, log: PacketLog, tag: String, title: Stri
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
             verticalAlignment = Alignment.CenterVertically) {
             Text("${snap.total} DECODED", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
-            IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             logActions()
         }
         if (list != null) { if (listWeight != null) Box(Modifier.fillMaxWidth().weight(listWeight)) { list() } else list() }
-        LogList(held ?: snap.lines, Modifier.fillMaxWidth().weight(1f), total = if (held == null) snap.total else null, accent = accent, emptyKey = emptyKey)
+        FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) {
+            LogList(held ?: snap.lines, Modifier.fillMaxSize(), total = if (held == null) snap.total else null, accent = accent, emptyKey = emptyKey)
+        }
         if (full) FullscreenPanel("${snap.total} DECODED", accent, onClose = { full = false }, actions = { Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) { logActions() } }) {
             LogList(held ?: snap.lines, Modifier.fillMaxWidth().weight(1f), total = if (held == null) snap.total else null, accent = accent, emptyKey = emptyKey)
         }
@@ -340,9 +341,9 @@ private fun StatTile(value: String, label: String, c: Color, modifier: Modifier)
     val d = rememberDims()
     val shape = RoundedCornerShape(d.dp(10f))
     Column(modifier.clip(shape).background(Palette.paper.copy(alpha = 0.6f)).border(1.dp, Palette.line, shape).padding(horizontal = d.dp(7f), vertical = d.dp(4f))) {
-        Text(value, color = if (c == Palette.danger) c else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(16f), maxLines = 1,
-            style = TextStyle(shadow = Shadow(c.copy(alpha = 0.55f), blurRadius = 14f)), softWrap = false)
-        Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+        Text(value, color = if (c == Palette.danger) c else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(16f), 
+            style = TextStyle(shadow = Shadow(c.copy(alpha = 0.55f), blurRadius = 14f)))
+        Text(label, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8f), letterSpacing = 1.sp)
     }
 }
 
@@ -444,8 +445,8 @@ private fun foldPages(newestFirst: List<PagerMessage>, fold: Boolean): List<Page
 }
 
 /**
- * The MULTI feed: what to show (ALL · TEXT · CALL-OUTS) with full screen and clear beside it, the protocol and fold
- * toggles, then page cards newest first. At the top it follows new pages; scrolled away it holds still and a pill
+ * The MULTI feed: what to show (ALL · TEXT · CALL-OUTS) with clear beside it, the protocol and fold toggles, then page
+ * cards newest first, with the full screen button on their top right corner. At the top it follows new pages; scrolled away it holds still and a pill
  * counts what has arrived. Tap a card to copy its text; tap its CAP or MHz to narrow the feed to that pager or that
  * channel, and tap the chip in the toggle row to let it go.
  */
@@ -459,7 +460,6 @@ private fun PagerFeed(messages: List<PagerMessage>, f: PagerFilter, accent: Colo
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             SegBar(listOf("ALL ${messages.size}", "TEXT", "CALL-OUTS $alerts"), f.kind, accent, Modifier.weight(1f).fillMaxHeight(),
                 tints = listOf(null, null, Palette.danger)) { f.kind = it }
-            if (onFull != null) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { onFull() }
             IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { PagerEngine.clear(); f.capcode = null; f.hz = null }
         }
         // a lit toggle is shown; tapping the only one lit can't hide everything, so it lights the other again
@@ -474,15 +474,15 @@ private fun PagerFeed(messages: List<PagerMessage>, f: PagerFilter, accent: Colo
             f.hz?.let { hz -> OnlyChip("%.4f MHz".format(hz / 1e6), accent) { f.hz = null } }
         }
         val rows = remember(messages, f.kind, f.protocol, f.capcode, f.hz, f.fold, PagerUi.noise) { foldPages(messages.filter(f::keeps), f.fold) }
-        if (rows.isEmpty() && messages.isEmpty()) {
-            Box(Modifier.fillMaxWidth().weight(1f).panel()) { EmptyState("pager", Modifier.fillMaxSize(), accent) }
-        } else if (rows.isEmpty()) {
-            EmptyFeed(if (messages.isEmpty()) "hunting the span for pager carriers…\npages land here the moment one decodes"
-                      else "nothing matches these filters yet", hunting = messages.isEmpty(), Modifier.fillMaxWidth().weight(1f))
-        } else {
-            val list = rememberLazyListState()
-            val follow = rememberFollowNewest(list, rows.first().m.id)
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+        FullWindow(onFull, Modifier.fillMaxWidth().weight(1f)) {
+            if (rows.isEmpty() && messages.isEmpty()) {
+                Box(Modifier.fillMaxSize().panel()) { EmptyState("pager", Modifier.fillMaxSize(), accent) }
+            } else if (rows.isEmpty()) {
+                EmptyFeed(if (messages.isEmpty()) "hunting the span for pager carriers…\npages land here the moment one decodes"
+                          else "nothing matches these filters yet", hunting = messages.isEmpty(), Modifier.fillMaxSize())
+            } else {
+                val list = rememberLazyListState()
+                val follow = rememberFollowNewest(list, rows.first().m.id)
                 LazyColumn(Modifier.fillMaxSize().scrollGlow(list), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                     items(rows, key = { it.m.id }) { r -> PageCard(r, accent, f) }
                 }
@@ -538,7 +538,7 @@ private fun PageCard(r: PageRow, accent: Color, f: PagerFilter) {
                 // some of its words were lost on the air: the text stops where the damage began
                 if (p.errors > 0 && p.text.isNotBlank()) Box(Modifier.padding(start = d.dp(6f))) { Pill("PARTIAL", Palette.accent2) }
                 Spacer(Modifier.weight(1f))
-                Text("${p.protocol} ${p.rate}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+                Text("${p.protocol} ${p.rate}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = d.dp(5f))) {
                 if (p.capcode >= 0) {
@@ -575,7 +575,7 @@ private fun PageCard(r: PageRow, accent: Color, f: PagerFilter) {
 private fun TogglePill(label: String, on: Boolean, accent: Color, onClick: () -> Unit) {
     val d = rememberDims()
     val shape = RoundedCornerShape(50)
-    Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1,
+    Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(shape).background(if (on) accent.copy(alpha = 0.2f) else Color.Transparent)
             .border(1.dp, if (on) accent else Palette.line, shape).clickable { onClick() }
             .padding(horizontal = d.dp(10f), vertical = d.dp(4f)))
@@ -585,7 +585,7 @@ private fun TogglePill(label: String, on: Boolean, accent: Color, onClick: () ->
 @Composable
 private fun OnlyChip(label: String, accent: Color, onClear: () -> Unit) {
     val d = rememberDims()
-    Text("$label  ✕", color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1,
+    Text("$label  ✕", color = inkOn(accent), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(RoundedCornerShape(50)).background(accent).clickable { onClear() }
             .padding(horizontal = d.dp(10f), vertical = d.dp(4f)))
 }
@@ -625,8 +625,8 @@ private fun ChannelTiles(accent: Color, channels: List<PagerEngine.Chan>, status
             val fg = if (auto) inkOn(Palette.accent2) else Palette.ink
             RadarGlyph(fg, auto, Modifier.size(d.dp(20f)))
             Column(Modifier.padding(start = d.dp(7f))) {
-                Text("AUTO", color = fg, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
-                Text(if (auto) "hunting" else "off · tap to hunt", color = fg.copy(alpha = 0.7f), fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                Text("AUTO", color = fg, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
+                Text(if (auto) "hunting" else "off · tap to hunt", color = fg.copy(alpha = 0.7f), fontFamily = Mono, fontSize = d.sp(9f))
             }
         }
         for (c in channels) {
@@ -653,9 +653,9 @@ private fun ChannelTiles(accent: Color, channels: List<PagerEngine.Chan>, status
                 .padding(horizontal = d.dp(9f), vertical = d.dp(6f))) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (live) Box(Modifier.padding(end = 5.dp).size(6.dp).alpha(pulse).drawBehind { drawCircle(ok.copy(alpha = 0.35f), radius = size.minDimension) }.background(ok, CircleShape))
-                    Text("%.4f".format(c.hz / 1e6), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
+                    Text("%.4f".format(c.hz / 1e6), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
                 }
-                Text(sub, color = if (live) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, softWrap = false)
+                Text(sub, color = if (live) accent else Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                 Canvas(Modifier.padding(top = d.dp(4f)).width(d.dp(55f)).height(3.dp)) {
                     val gap = 2.dp.toPx(); val w = (size.width - gap * 4) / 5
                     for (i in 0 until 5) drawRoundRect(if (i < bars) accent else line, Offset(i * (w + gap), 0f), Size(w, size.height), CornerRadius(1.dp.toPx()))
