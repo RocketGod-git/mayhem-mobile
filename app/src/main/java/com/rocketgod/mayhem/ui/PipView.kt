@@ -96,6 +96,10 @@ private fun pipLine(app: MayhemApp?): String = when (app) {
         val heard by Devices.proc.devices.collectAsState()
         heard.maxByOrNull { it.lastSeen }?.let { "${it.model} · ${Devices.summary(it.data)}" } ?: "${heard.size} devices"
     }
+    MayhemApp.PROTOPIRATE -> {
+        val fobs by com.rocketgod.mayhem.core.r433.ProtoPirate.list.collectAsState()
+        fobs.firstOrNull()?.let { f -> val p = f.presses.last(); "${f.make} · ${f.id.ifEmpty { f.model }} · ${p.btn.word} · counter ${p.counter ?: "-"}" } ?: "${fobs.size} fobs"
+    }
     MayhemApp.HD -> lastLine(com.rocketgod.mayhem.core.hd.HdApp.log)
     MayhemApp.PAGER -> lastLine(Apps.pagerLog)
     MayhemApp.ERT -> lastLine(Apps.metersLog)

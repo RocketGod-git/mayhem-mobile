@@ -135,6 +135,10 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           VERSION_CODE: ${{ steps.ver.outputs.code }}
+          # Manufacturer keys for the KeeLoq / car-key decoders. Required on this Play build: the generator
+          # (tools/pp_keys_gen.py, run by the generatePpKeys Gradle task) fails the build if they are missing or short.
+          PP_KEYS: ${{ secrets.PP_KEYS }}
+          PP_KEYS_REQUIRE: "1"
         run: |
           set -e
           ./gradlew bundleRelease --no-daemon --stacktrace
