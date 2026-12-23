@@ -70,7 +70,8 @@ internal val EMPTY: Map<String, Triple<MayhemApp, String, List<String>>> = mapOf
  * title in capitals, the tips each after an accent arrow. A key with no entry shows [title] (or "listening…") alone.
  */
 @Composable
-fun EmptyState(key: String, modifier: Modifier = Modifier, accent: Color = Palette.accent, title: String? = null, tips: List<String>? = null) {
+fun EmptyState(key: String, modifier: Modifier = Modifier, accent: Color = Palette.accent, title: String? = null, tips: List<String>? = null,
+               note: String? = null) {
     val d = rememberDims()
     val e = EMPTY[key]
     // centered in the area it is given; an area too short for it scrolls rather than cutting the tips off
@@ -93,6 +94,9 @@ fun EmptyState(key: String, modifier: Modifier = Modifier, accent: Color = Palet
                 }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), lineHeight = d.sp(16f), textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth())
             }
+            // the app's longer note goes inside the card, so the card stays put and only its text scrolls
+            if (note != null) Text(note, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(14f),
+                modifier = Modifier.widthIn(max = d.dp(420f)).padding(top = d.dp(10f)))
         }
     }
 }

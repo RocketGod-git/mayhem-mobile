@@ -109,13 +109,12 @@ fun DevicesScreen(accent: Color) {
             ToggleBox("HOP", hop, accent, Modifier.fillMaxHeight()) { Devices.setHop(!hop) }
         }
     }
-    /** DEVICES or PROTOCOLS, the full screen button (inline only), then PAUSE and CLEAR. */
+    /** DEVICES or PROTOCOLS, then PAUSE and CLEAR. */
     @Composable
-    fun switcher(withFull: Boolean, modifier: Modifier) {
+    fun switcher(modifier: Modifier) {
         Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             SegBar(listOf("${heard.size} DEVICE${if (heard.size == 1) "" else "S"}", "${Devices.protocols.size} PROTOCOLS"), if (showProtocols) 1 else 0, accent,
                 Modifier.weight(1f).fillMaxHeight()) { showProtocols = it == 1 }
-            if (withFull) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.fillMaxHeight()) { paused = if (paused == null) live else null }
             IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Devices.proc.clear(); sel = null; if (paused != null) paused = emptyList() }
         }
@@ -160,14 +159,14 @@ fun DevicesScreen(accent: Color) {
                 Text("${rep.followed} bursts followed · ${rep.decoded} decoded · ${rep.protocols} sensor protocols and every car key and remote run on each" +
                     (if (rep.badChecksum > 0) " · ${rep.badChecksum} near misses" else ""), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             } else Text("listening…", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
-            switcher(true, Modifier.fillMaxWidth())
+            switcher(Modifier.fillMaxWidth())
         }
-        stage(Modifier.fillMaxWidth().weight(1f))
+        FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
     }
     // full screen: the title and its exit on top, the kinds and the switcher under them, then the cards
     if (full) FullscreenPanel(if (showProtocols) "DEVICES · ${Devices.protocols.size} PROTOCOLS" else "DEVICES · ${heard.size} HEARD", accent, onClose = { full = false }) {
         filterRow(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)))
-        switcher(false, Modifier.fillMaxWidth().padding(bottom = d.dp(6f)))
+        switcher(Modifier.fillMaxWidth().padding(bottom = d.dp(6f)))
         stage(Modifier.fillMaxWidth().weight(1f))
     }
 }

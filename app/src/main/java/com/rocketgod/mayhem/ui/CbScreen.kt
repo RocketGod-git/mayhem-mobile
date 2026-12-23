@@ -198,11 +198,12 @@ fun CbScreen(accent: Color) {
             var idx = 0
             // nothing on the page sticks: the section chips (wrapping) and the live bar scroll with the rest, so they never
             // cover what sits under them (as on the web)
-            // the full screen button sits beside the chips, at the top of the page
+            // the chips leave room for the full screen button on the window's top right corner
             item(key = "top:0") {
                 Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                     Box(Modifier.weight(1f)) { HpJump(counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }
-                    if (withFull) IconBox(FullscreenIcon, "Full screen", Modifier.padding(vertical = d.dp(4f))) { full = true }
+                    // room for the full screen button on the window's top right corner
+                    if (withFull) Spacer(Modifier.width(d.dp(36f)))
                 }
             }; idx++
             item(key = "top:1") { HpLiveBar(s, now, audioOn, prefs.hold, accent, acts) }; idx++
@@ -229,10 +230,9 @@ fun CbScreen(accent: Color) {
 
     /** The wide layout's tab row, and the tab's list under it: in the region beside the timeline, and again full screen. */
     @Composable
-    fun tabs(withFull: Boolean, modifier: Modifier = Modifier) {
+    fun tabs(modifier: Modifier = Modifier) {
         Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             HpSeg(HP_WIDE_TABS, view, accent, Modifier.weight(1f)) { view = it }
-            if (withFull) IconBox(FullscreenIcon, "Full screen") { full = true }
         }
     }
 
@@ -260,8 +260,8 @@ fun CbScreen(accent: Color) {
         },
         controls = {}, body = {
             if (!wide) {
-                // the phone: one page that scrolls, with a full screen button beside its section chips
-                Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f))) { page(Modifier.fillMaxWidth().weight(1f), withFull = true) }
+                // the phone: one page that scrolls, with a full screen button on its top right corner
+                Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f))) { FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { page(Modifier.fillMaxSize(), withFull = true) } }
             } else Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 // HAM+'s steady grid: the controls never move, the board and the channels scroll in their own space,
                 // and the tabs sit in a region as tall as the waterfall
@@ -275,8 +275,8 @@ fun CbScreen(accent: Color) {
                             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { channels() }
                         }
                         Column(Modifier.fillMaxWidth().height(d.dp(bottomH)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                            tabs(withFull = true)
-                            tabList(Modifier.fillMaxWidth().weight(1f))
+                            tabs()
+                            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { tabList(Modifier.fillMaxSize()) }
                         }
                     }
                     // a channel's card opens over the board and the tabs, in a scroll of its own
@@ -288,7 +288,7 @@ fun CbScreen(accent: Color) {
     if (full) FullscreenPanel(if (wide) "CB RADIO · ${HP_WIDE_TABS.getOrElse(view) { "" }}" else "CB RADIO", accent, onClose = { full = false }) {
         if (!wide) page(Modifier.fillMaxWidth().weight(1f), withFull = false)
         else {
-            tabs(withFull = false, Modifier.padding(bottom = d.dp(8f)))
+            tabs(Modifier.padding(bottom = d.dp(8f)))
             tabList(Modifier.fillMaxWidth().weight(1f))
         }
     }

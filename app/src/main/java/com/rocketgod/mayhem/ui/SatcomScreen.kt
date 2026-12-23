@@ -66,15 +66,14 @@ fun SatcomScreen(accent: Color) {
             }
         }
     }
-    // EGC's cards take the log's place; Aero keeps the log. The row over the cards is the log's own: the count, then full screen
+    // EGC's cards take the log's place; Aero keeps the log. The row over the cards is the log's own count; full screen sits on the cards' top right corner
     val egcBody: @Composable ColumnScope.() -> Unit = {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
             verticalAlignment = Alignment.CenterVertically) {
             Text("${msgs.size} MESSAGE${if (msgs.size == 1) "" else "S"}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp,
                 modifier = Modifier.weight(1f))
-            IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
         }
-        egcCards(Modifier.fillMaxWidth().weight(1f))
+        FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { egcCards(Modifier.fillMaxSize()) }
         AppNote("EGC: SafetyNET and FleetNET broadcasts on the region's NCS carrier, with their priority and area. Encrypted ones are flagged, not decoded. AERO's ACARS also shows in Flight Msgs, marked SATCOM. Needs an L-band patch antenna and an LNA.")
     }
     PacketFrame(accent, Apps.satcomLog, tag = "SATCOM", title = "INMARSAT · L-BAND", roomy = true, emptyKey = "satcom", waterfall = wf,
