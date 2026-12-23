@@ -98,6 +98,8 @@ object Devices {
     enum class Kind(val label: String, val group: Filter) {
         CAR_KEY("CAR KEY", Filter.KEY), REMOTE("REMOTE", Filter.REMOTE), TIRE("TIRE SENSOR", Filter.SENSOR), WEATHER("WEATHER", Filter.SENSOR),
         SECURITY("SECURITY", Filter.SENSOR), METER("METER", Filter.SENSOR), SENSOR("SENSOR", Filter.SENSOR), ZWAVE("Z-WAVE", Filter.SENSOR),
+        /** The Silver Spring utility mesh: one card for every node heard. */
+        METER_MESH("METER MESH", Filter.SENSOR),
         /** A DMR two-way radio system: under ALL only, since it is neither a key, a remote nor a sensor. */
         RADIO("RADIO", Filter.ALL),
     }
@@ -112,7 +114,7 @@ object Devices {
 
     /** What a card calls the thing, from who decoded it and what its protocol says it is. */
     fun kind(h: HeardDevice): Kind {
-        when (h.family) { "key" -> return Kind.CAR_KEY; "remote" -> return Kind.REMOTE; "weather" -> return Kind.WEATHER; "zwave" -> return Kind.ZWAVE; "radio" -> return Kind.RADIO }
+        when (h.family) { "key" -> return Kind.CAR_KEY; "remote" -> return Kind.REMOTE; "weather" -> return Kind.WEATHER; "zwave" -> return Kind.ZWAVE; "ssn" -> return Kind.METER_MESH; "radio" -> return Kind.RADIO }
         val t = "${h.model} ${h.what} ${h.data["type"]?.let { fmtValue(it) } ?: ""}".lowercase()
         return when {
             TIRE.containsMatchIn(t) -> Kind.TIRE
@@ -140,6 +142,7 @@ object Devices {
     fun headline(h: HeardDevice, k: Kind = kind(h)): Pair<String, String> {
         val v = h.data
         if (k == Kind.ZWAVE) { val n = (v["nodes"] as? List<*>)?.size ?: 0; return "$n node${if (n == 1) "" else "s"}" to "${v["from"]} → ${v["to"]} ${v["said"]}" }
+        if (k == Kind.METER_MESH) return ssnHeadline(v)
         if (k == Kind.RADIO) return "CC ${fmtValue(v["color_code"])}" to "${fmtValue(v["burst"])} from ${fmtValue(v["from"])}"
         if (k == Kind.CAR_KEY || k == Kind.REMOTE) {
             val big = (v["button"] ?: v["btn"] ?: v["cmd"] ?: v["state"])?.let { fmtValue(it) } ?: "PRESS"
@@ -153,9 +156,55 @@ object Devices {
 
     /** One line per reading, for the history in the detail panel. */
     fun historyLine(h: HeardDevice, data: R433Data): String {
+        if (h.family == "ssn") return ssnHistLine(data)
         if (h.family == "zwave") return "${data["from"]} → ${data["to"]} ${data["said"]} · ${"%.1f".format(java.util.Locale.US, (data["snr"] as? Number)?.toDouble() ?: 0.0)} dB · ${data["raw"]}"
         val (a, b) = headline(h.copy(data = data))
         return listOf(a, b).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { summary(data) }
+    }
+
+    /** The Silver Spring mesh card's two lines: how many nodes, then the collectors and the last frame. */
+    fun ssnHeadline(v: R433Data): Pair<String, String> {
+        val n = (v["nodes"] as? List<*>)?.size ?: 0; val c = (v["collectors"] as? List<*>)?.size ?: 0
+        return "$n node${if (n == 1) "" else "s"}" to "$c collector${if (c == 1) "" else "s"} · ${ssnHistLine(v)}"
+    }
+    /** One frame in a few words: what it was, from whom to whom. */
+    fun ssnHistLine(v: R433Data): String {
+        val from = v["from"]?.toString().orEmpty(); val to = v["to"]?.toString().orEmpty()
+        val ends = if (from.isNotEmpty() && to.isNotEmpty()) "$from → $to" else if (from.isNotEmpty()) "from $from" else if (to.isNotEmpty()) "to $to" else ""
+        val mhz = (v["mhz"] as? Number)?.toDouble() ?: 0.0
+        return listOf(v["kind"]?.toString().orEmpty(), ends, v["level_dBm"]?.let { "${fmtValue(it)} dBm" } ?: "",
+            if (mhz > 0) "%.1f MHz".format(java.util.Locale.US, mhz) else "").filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+    fun ssnChannelsText(c: Any?): String {
+        val ch = (c as? List<*>).orEmpty().filterIsInstance<Int>()
+        if (ch.isEmpty()) return ""
+        val lo = 902.3 + 0.3 * ch.first(); val hi = 902.3 + 0.3 * ch.last()
+        return "${ch.size} channel${if (ch.size == 1) "" else "s"} · ${"%.1f".format(java.util.Locale.US, lo)}${if (ch.size > 1) "-" + "%.1f".format(java.util.Locale.US, hi) else ""} MHz"
+    }
+    /** The rest of the mesh card's detail: every node, who talks to whom, the last frame. Label, value, meaning. */
+    fun ssnDetailFields(h: HeardDevice): List<Triple<String, String, String>> {
+        val v = h.data
+        val nodes = (v["nodes"] as? List<*>).orEmpty().filterIsInstance<SsnNode>()
+        val links = (v["links"] as? List<*>).orEmpty().filterIsInstance<SsnLink>()
+        val kinds = (v["kinds"] as? Map<*, *>).orEmpty()
+        val f = ArrayList<Triple<String, String, String>>()
+        f.add(Triple("NETWORK", "Silver Spring Networks utility mesh · OUI 00:13:50 · 100 kb/s 2-FSK · 300 kHz channels", "addresses are shown without the 001350 every one of them starts with"))
+        f.add(Triple("FRAMES", "${v["frames"]} · ${kinds.entries.joinToString(" · ") { "${it.key} ${it.value}" }}", "REQUEST, CLEAR, DATA and ACK make one exchange; ROUTES is a node\u2019s route advert"))
+        f.add(Triple("CHANNELS", ssnChannelsText(v["channels"]), ""))
+        for (n in nodes) {
+            val parts = arrayListOf(if (n.role == "COLLECTOR") "collector" else if (n.role == "RELAY") "relays for ${n.carries}" else "", "family ${n.family}",
+                if (n.sent != 0 || n.got != 0) "sent ${n.sent} · received ${n.got}" else "")
+            for (r in n.routes) parts.add("${r.hops} hop${if (r.hops == 1) "" else "s"} to ${ssnShort(r.collector)} via ${ssnShort(r.via)}")
+            parts.add(if (n.lastSeen != 0L) "last ${clock(n.lastSeen)}" else "only named in routes, not heard itself")
+            f.add(Triple("${n.role} ${ssnShort(n.eui)}", parts.filter { it.isNotEmpty() }.joinToString(" · "), ""))
+        }
+        for (l in links.take(40)) f.add(Triple("${ssnShort(l.from)} → ${ssnShort(l.to)}", "${l.frames} frame${if (l.frames == 1) "" else "s"} · last ${l.last}", "frames with both addresses"))
+        if (links.size > 40) f.add(Triple("MORE LINKS", "${links.size - 40} more", ""))
+        f.add(Triple("LAST FRAME", ssnHistLine(v), ""))
+        f.add(Triple("RAW", "${v["raw"]}", "the last frame\u2019s payload after descrambling, its CRC-32 checked and left off"))
+        f.add(Triple("DECODER", "Silver Spring mesh, our own decoder from recordings, kept only when the CRC-32 checks", ""))
+        f.add(Triple("HEARD", "${h.count} frame${if (h.count == 1) "" else "s"} · first ${clock(h.firstSeen)} · last ${clock(h.lastSeen)}", ""))
+        return f
     }
 
     private val ZW_RATE = mapOf("R1" to "R1 9.6 kb/s", "R2" to "R2 40 kb/s", "R3" to "R3 100 kb/s")

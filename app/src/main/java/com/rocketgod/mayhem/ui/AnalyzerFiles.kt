@@ -693,8 +693,7 @@ private fun FileBlock(f: OpenFile, accent: Color, onRate: () -> Unit, onFreq: ()
                 withStyle(SpanStyle(color = accent, fontWeight = FontWeight.Bold)) { append(f.name) }
                 withStyle(SpanStyle(color = if (f.error.isNotEmpty()) Palette.danger else Palette.muted)) { append(" · $status") }
                 if (guess && !f.open) withStyle(SpanStyle(color = Palette.accent2, fontWeight = FontWeight.Bold)) { append(" · RATE GUESSED") }
-            }, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).clickable { f.open = !f.open }.padding(vertical = d.dp(4f)))
+            }, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f).clickable { f.open = !f.open }.padding(vertical = d.dp(4f)))
             ToggleBox("VIEW", false, accent, Modifier.fillMaxHeight(), dim = i == null) { if (i != null) AnFiles.openView(f.fid) }
             if (f.scan.on || f.conv.on) ToggleBox("STOP", false, accent, Modifier.fillMaxHeight()) { AnFiles.stop(f) }
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { AnFiles.close(f) }
@@ -762,7 +761,7 @@ internal fun FileViewDialog(accent: Color) {
                 Column(Modifier.weight(1f)) {
                     Text("FILE", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
                     Text("${f.name} · ${i.container} · ${rateText(i.rate)}${if (i.centerHz != 0.0) " · ${hzText(i.centerHz)}" else ""} · ${fmtTime(i.nSamples / i.rate)}",
-                        color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                 }
                 ToggleBox("ANALYZE", AnFiles.sel != null, accent, Modifier.fillMaxHeight(), dim = AnFiles.sel == null) { if (AnFiles.sel != null) AnFiles.analyze(ctx) }
                 ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { AnFiles.closeView() }
@@ -792,7 +791,7 @@ internal fun FileViewDialog(accent: Color) {
                 }
             }
             FvCanvas(i, accent, false, Modifier.fillMaxWidth().height(d.dp(130f)).clip(RoundedCornerShape(8.dp)).border(1.dp, Palette.line, RoundedCornerShape(8.dp)))
-            Text(readoutText(i), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 3)
+            Text(readoutText(i), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f))
             if (i.annotations.isNotEmpty()) {
                 Text("MARKED IN THE FILE · TAP ONE TO SELECT IT", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {

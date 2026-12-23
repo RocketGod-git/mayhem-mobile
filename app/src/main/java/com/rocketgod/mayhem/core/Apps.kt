@@ -42,6 +42,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     AIS("Ships", "AIS · 162 MHz", "Receive"),
     CELL("Cell", "LTE alerts · cell info", "Receive"),
     DEVICES("Devices", "keys · remotes · TPMS", "Receive"),
+    PROTOPIRATE("ProtoPirate", "car key fobs · rolling codes", "Receive"),
     JS8("JS8", "HF chat · groups", "Receive"),
     HAM("Ham Radio", "SSB · CW · repeaters", "Receive"),
     APRS("Ham Map", "APRS · FT8 · JS8", "Receive"),
@@ -58,6 +59,9 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     SPECTRUM("Spectrum", "analyzer, zero span", "Analyze"),
     ANALYZER("Analyzer", "bursts to bits", "Analyze"),
     LIVE_EYE("Live Eye", "live eye diagram · I×Q", "Analyze"),
+    // the full-duplex pair (a Pluto): the id DOPPLER, not RADAR, as the web's 'doppler', so saved bars and last apps match
+    DUPLEX("Antenna", "SWR · filters · cables", "Analyze"),
+    DOPPLER("Radar", "motion · micro-Doppler", "Analyze"),
     LOOKING_GLASS("Looking Glass", "wideband sweep", "Analyze"),
     SEARCH("Search", "find active channels", "Analyze"),
     CAPTURE("Capture", "record raw IQ", "Tools"),
@@ -93,6 +97,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         AIS -> "AIS · 161.975 / 162.025 MHZ"
         CELL -> "LTE · SIB · WEA · ETWS"
         DEVICES -> "OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ"
+        PROTOPIRATE -> "OOK · 2-FSK · 315 · 433.92 · 434.25 · 434.42 MHZ"
         JS8 -> "JS8 · 8-FSK · HF USB"
         HAM -> "SSB · CW · FM · FT8 · SSTV"
         HAMPLUS -> "FM · DMR · D-STAR · FUSION · P25 · NXDN · M17"
@@ -101,7 +106,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         APRS -> "APRS · AX.25 · 144.390 MHZ"
         ERT -> "ERT · R900 · ORION · M-BUS · GRIDSTREAM"
         BTLE -> "BLE · ADVERTISING · 2.4 GHZ"
-        WLAN -> "802.11B/G · 802.15.4 · 2.4 GHZ"
+        WLAN -> "802.11A/G/N · 802.15.4 · 2.4 + 5 GHZ"
         SAT -> "SGP4 · DOPPLER · APT · LRPT · AX.25"
         SATCOM -> "INMARSAT · STD-C EGC · AERO · L-BAND"
         SONDES -> "RS41 · DFM · M10 · 400–406 MHZ"
@@ -110,6 +115,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         SPECTRUM -> ""
         ANALYZER -> "OOK · FSK · BURST DEMOD"
         LIVE_EYE -> "OOK · ASK · FSK · CLOCK RECOVERY"
+        DUPLEX, DOPPLER -> ""
         LOOKING_GLASS -> "WIDEBAND FFT SWEEP"
         SEARCH -> "SQUELCH SCAN · ACTIVITY SEARCH"
         CAPTURE -> "RAW IQ · SIGNED 8-BIT .C8"
@@ -658,7 +664,15 @@ object Apps {
         // the start-up pick belongs to the receiver: another app taking the radio calls it off
         if (app != MayhemApp.AUDIO) AutoPick.stop()
         // one tap in the bar now switches app; a transmission never outlives the app that started it
-        if (app != MayhemApp.TRANSMIT && app != MayhemApp.TROLL) Tx.stop()
+        val prev = _current.value
+        // the sweep's tone ends with Duplex, the radar's with Radar
+        if (prev == MayhemApp.DUPLEX && app != MayhemApp.DUPLEX) com.rocketgod.mayhem.core.duplex.DuplexApps.duplex.close()
+        if (prev == MayhemApp.DOPPLER && app != MayhemApp.DOPPLER) com.rocketgod.mayhem.core.duplex.DuplexApps.radar.close()
+        // and whatever else: a Duplex or Radar tone is never left on behind another app (opening one of the two keeps
+        // its own tone; the visit it belongs to ends it)
+        val duplexApp = app == MayhemApp.DUPLEX || app == MayhemApp.DOPPLER
+        if (com.rocketgod.mayhem.core.duplex.DuplexApps.toneOnNow && !duplexApp) com.rocketgod.mayhem.core.duplex.DuplexApps.toneOff()
+        if (app != MayhemApp.TRANSMIT && app != MayhemApp.TROLL && !(duplexApp && com.rocketgod.mayhem.core.duplex.DuplexApps.toneOnNow)) Tx.stop()
         if (app != MayhemApp.LOOKING_GLASS && app != MayhemApp.SEARCH) _sweep.value = null
         if (app != MayhemApp.AUDIO) Scanner.stop()
         if (app != MayhemApp.HAM) com.rocketgod.mayhem.core.ham.Ham.stopPtt()
@@ -685,13 +699,20 @@ object Apps {
             MayhemApp.JS8 -> com.rocketgod.mayhem.core.js8.Js8.open()
             MayhemApp.SAT -> com.rocketgod.mayhem.core.sat.Sats.open()
             MayhemApp.DEVICES -> com.rocketgod.mayhem.core.r433.Devices.open()
+            // the Devices decoders, car keys only: the same front end, rate and gains, opening on 433.92
+            MayhemApp.PROTOPIRATE -> com.rocketgod.mayhem.core.r433.ProtoPirate.open()
             // already listening (from the launcher, or back from Settings): carry on exactly where it is
             MayhemApp.AUDIO -> when {
                 // (a channel the launcher left on the radio's spike goes beside it)
                 SdrEngine.listening() -> if (!AutoPick.picking()) SdrEngine.unSpike()
                 SdrEngine.plain() -> SdrEngine.setMode(SdrEngine.radioMode, silent = true)
                 // another app had the radio (ADS-B, AIS...): back on the dial, and onto the strongest station in view
-                else -> { SdrEngine.configure(SdrEngine.radioMode, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null); SdrEngine.placeDial(); AutoPick.armBand() }
+                else -> {
+                    SdrEngine.configure(SdrEngine.radioMode, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null); SdrEngine.placeDial()
+                    // the view opens as wide as the radio shows cleanly from the start, not only once the hunt begins
+                    if (Radio.kind.value != Radio.Kind.NONE) AutoPick.viewWholeBand?.invoke(false)
+                    AutoPick.armBand()
+                }
             }
             MayhemApp.HD -> com.rocketgod.mayhem.core.hd.HdApp.start()
             MayhemApp.UAT -> SdrEngine.configure(SdrEngine.Mode.NONE, 978_000_000L, 2_000_000, 32, 32, true, uat)
@@ -806,6 +827,10 @@ object Apps {
             }
             // the processor starts on the span and plan the settings call for (Spectrum.restart)
             MayhemApp.SPECTRUM -> com.rocketgod.mayhem.core.spectrum.Spectrum.open()
+            // the network analyzer: the waterfall at the sweep's rate, on the band it sweeps
+            MayhemApp.DUPLEX -> SdrEngine.configure(SdrEngine.Mode.NONE, com.rocketgod.mayhem.core.duplex.DuplexApps.duplex.startHz, com.rocketgod.mayhem.core.duplex.SWEEP_RATE, 24, 24, false, null)
+            // the Doppler radar: the waterfall at its rate, on the band it transmits on
+            MayhemApp.DOPPLER -> SdrEngine.configure(SdrEngine.Mode.NONE, com.rocketgod.mayhem.core.duplex.DuplexApps.radar.radarMhz * 1_000_000L, com.rocketgod.mayhem.core.duplex.SWEEP_RATE, 24, 24, false, null)
             MayhemApp.CAPTURE -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, recorder)
             MayhemApp.TRANSMIT -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
             MayhemApp.TROLL -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
@@ -835,6 +860,10 @@ object Apps {
     fun home() {
         under = null
         recorder?.stop()
+        // Duplex's and Radar's visits end with them, and their tones
+        com.rocketgod.mayhem.core.duplex.DuplexApps.duplex.close()
+        com.rocketgod.mayhem.core.duplex.DuplexApps.radar.close()
+        com.rocketgod.mayhem.core.duplex.DuplexApps.toneOff()
         Tx.stop()
         Scanner.stop()
         Prowl.stop()

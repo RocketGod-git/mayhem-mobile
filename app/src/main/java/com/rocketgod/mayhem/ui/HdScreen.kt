@@ -397,12 +397,11 @@ fun HdScreen(accent: Color) {
                 ToggleBox("EXPORT", false, accent, Modifier.fillMaxHeight()) { export() }
                 ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent, Modifier.fillMaxHeight()) { held = if (held == null) live to liveObjs else null }
                 IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { HdApp.clear(); HdBitmaps.clear(); held = null; sel = null }
-                if (!wide) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             }
         }, body = {
             Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 switcher(Modifier.fillMaxWidth())
-                stage(Modifier.fillMaxWidth().weight(1f))
+                FullWindow(if (wide) null else ({ full = true }), Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
             }
         })
     if (full) FullscreenPanel("HD RADIO · ${HD_VIEWS[view]}", accent, onClose = { full = false }) {
@@ -420,7 +419,7 @@ private fun HdSeg(labels: List<String>, selected: Int, accent: Color, modifier: 
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(4f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         labels.forEachIndexed { i, label ->
             val on = i == selected
-            Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, maxLines = 1, softWrap = false,
+            Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp, 
                 modifier = Modifier.clip(shape).background(if (on) accent else Palette.surface).border(1.dp, if (on) accent else Palette.line, shape).clickable { onPick(i) }
                     .padding(horizontal = d.dp(10f), vertical = d.dp(7f)))
         }
@@ -436,7 +435,7 @@ private fun HdDim(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun HdPill(text: String, c: Color) {
     val d = rememberDims()
-    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, maxLines = 1,
+    Text(text, color = c, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, c.copy(alpha = 0.7f), RoundedCornerShape(50)).background(c.copy(alpha = 0.10f))
             .padding(horizontal = d.dp(7f), vertical = d.dp(2f)))
 }
@@ -470,10 +469,10 @@ private fun HdHead(m: HdSnap?, tuned: Long, call: String, rec: HdStationRec?, sc
     val st = m?.station
     Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Text("${hdMhz(tuned)} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 1.sp, maxLines = 1)
-            if (call.isNotEmpty()) Text(call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
+            Text("${hdMhz(tuned)} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 1.sp)
+            if (call.isNotEmpty()) Text(call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
             Text(st?.sis?.slogan?.ifEmpty { null } ?: rec?.slogan?.ifEmpty { null } ?: (if ((st?.frames ?: 0) > 0) "" else "no digital data yet"),
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(1f))
             HdPill(lock, tone ?: Palette.muted)
         }
         val alert = st?.sis?.alert
@@ -482,7 +481,7 @@ private fun HdHead(m: HdSnap?, tuned: Long, call: String, rec: HdStationRec?, sc
             Row(Modifier.fillMaxWidth().clip(ash).background(Palette.danger.copy(alpha = 0.14f)).border(1.dp, Palette.danger, ash)
                 .drawBehind { drawRect(Palette.danger, size = Size(6.dp.toPx(), size.height)) }.padding(start = d.dp(14f), end = d.dp(10f), top = d.dp(8f), bottom = d.dp(8f)),
                 horizontalArrangement = Arrangement.spacedBy(d.dp(10f)), verticalAlignment = Alignment.CenterVertically) {
-                Text("EMERGENCY ALERT", color = Color.White, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9.5f), letterSpacing = 2.sp, maxLines = 1,
+                Text("EMERGENCY ALERT", color = Color.White, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9.5f), letterSpacing = 2.sp, 
                     modifier = Modifier.background(Palette.danger, RoundedCornerShape(4.dp)).padding(horizontal = d.dp(7f), vertical = d.dp(3f)))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
                     Text(alert.text.ifEmpty { "no text" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
@@ -494,20 +493,20 @@ private fun HdHead(m: HdSnap?, tuned: Long, call: String, rec: HdStationRec?, sc
         if (msg.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             Box(Modifier.width(2.dp).height(d.dp(14f)).background(if (st!!.sis.messagePriority) Palette.accent2 else accent))
             if (st!!.sis.messagePriority) HdPill("PRIORITY", Palette.accent2)
-            Text(msg, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, softWrap = false, modifier = Modifier.weight(1f).basicMarquee(iterations = Int.MAX_VALUE))
+            Text(msg, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f).basicMarquee(iterations = Int.MAX_VALUE))
         }
         if (scan.auto) {
             val text = if (scan.phase == "rest") "AUTO · NO HD HEARD · LOOKING AGAIN SOON" else if (scan.phase != "dwell") "AUTO · FINDING STATIONS ${hdMhz(HdScanPlan.BAND_LO)}–${(HdScanPlan.BAND_HI / 1e6).roundToInt()}"
                 else "AUTO · ${if (scan.locked != 0L) "FILLING IN" else "CHECKING"} ${max(0L, (scan.until - now + 999) / 1000)} s · ${scan.queue.size} NEXT"
-            Text(text, color = if (scan.locked != 0L) Palette.ok else Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+            Text(text, color = if (scan.locked != 0L) Palette.ok else Palette.accent2, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             val progs = st?.programs?.count { it.lastMs > 0 } ?: rec?.programs?.size ?: 0
             val ber = if (st != null && st.frames > 0) "%.2f%%".format(java.util.Locale.US, st.ber * 100) else "-"
             for ((n, l) in listOf("$progs" to "PROGRAMS", "$nStations" to "STATIONS", "$nObjects" to "OBJECTS", "${st?.frames ?: 0}" to "FRAMES", ber to "RAW BER")) {
                 Column(Modifier.weight(1f).panel().padding(horizontal = d.dp(6f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), maxLines = 1)
-                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp, maxLines = 1)
+                    Text(n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f))
+                    Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp)
                 }
             }
         }
@@ -556,7 +555,7 @@ private fun HdMode(text: String, c: Color?) {
     val d = rememberDims()
     val col = c ?: Palette.muted
     val sh = RoundedCornerShape(50)
-    Text(text, color = col, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(10f), letterSpacing = 1.8.sp, maxLines = 1,
+    Text(text, color = col, fontFamily = Mono, fontWeight = FontWeight.ExtraBold, fontSize = d.sp(10f), letterSpacing = 1.8.sp, 
         modifier = Modifier.clip(sh).background(col.copy(alpha = if (c == Palette.ok) 0.14f else 0.08f)).border(1.dp, if (c != null) col else col.copy(alpha = 0.45f), sh)
             .padding(horizontal = d.dp(10f), vertical = d.dp(4f)))
 }
@@ -571,7 +570,7 @@ private fun HdQuality(st: StationSnap?) {
             val bw = 4.dp.toPx(); val gap = (size.width - 5 * bw) / 4
             for (k in 1..5) { val h = size.height * k / 5f; drawRoundRect(if (k <= bars) on else off, topLeft = Offset((k - 1) * (bw + gap), size.height - h), size = Size(bw, h), cornerRadius = CornerRadius(1.dp.toPx())) }
         }
-        Text(if (st != null && st.frames > 0) "BER %.2f%%".format(java.util.Locale.US, st.ber * 100) else "NO DIGITAL", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+        Text(if (st != null && st.frames > 0) "BER %.2f%%".format(java.util.Locale.US, st.ber * 100) else "NO DIGITAL", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
     }
 }
 
@@ -594,7 +593,7 @@ private fun HdSideband(label: String, snr: Double?, sb: Double?, ref: Double?) {
         HdBar(v, if (v > 0.4f) Palette.ok else Palette.accent2, Modifier.weight(1f).height(d.dp(7f)))
         Text((if (snr == null || snr < -50) "-" else "%.1f dB SNR".format(java.util.Locale.US, snr)) +
             (if (sb != null && ref != null) " · %.0f dB over noise".format(java.util.Locale.US, sb - ref) else ""),
-            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
     }
 }
 
@@ -626,7 +625,7 @@ private fun HdHero(m: HdSnap?, now: Long, tuned: Long, call: String, rec: HdStat
                         if (art != null) HdPicture(art.first, Modifier.fillMaxSize().padding(if (art.second) 0.dp else d.dp(14f)), crop = art.second)
                         else Column(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(accent.copy(alpha = 0.3f), Color.Transparent))), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             AppGlyph(MayhemApp.HD, accent, Modifier.size(d.dp(54f)))
-                            Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), letterSpacing = 2.sp, maxLines = 2, modifier = Modifier.padding(horizontal = d.dp(6f)))
+                            Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), letterSpacing = 2.sp, modifier = Modifier.padding(horizontal = d.dp(6f)))
                         }
                         Text("HD${n + 1}", color = Color.White, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(11f), letterSpacing = 1.5.sp,
                             modifier = Modifier.align(Alignment.TopStart).padding(d.dp(8f)).background(accent, RoundedCornerShape(6.dp)).padding(horizontal = d.dp(7f), vertical = d.dp(3f)))
@@ -637,7 +636,7 @@ private fun HdHero(m: HdSnap?, now: Long, tuned: Long, call: String, rec: HdStat
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
                             if (logo != null) Box(Modifier.size(d.dp(42f)).clip(RoundedCornerShape(d.dp(8f))).background(Color.White)) { HdPicture(logo, Modifier.fillMaxSize()) }
                             Column {
-                                Text(name, color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(16f), letterSpacing = 3.sp, maxLines = 2)
+                                Text(name, color = accent, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(16f), letterSpacing = 3.sp)
                                 val typeName = sel?.typeName?.ifEmpty { null } ?: rec?.programs?.firstOrNull { it.n == n }?.typeName?.ifEmpty { null }
                                 Text("${hdMhz(tuned)} MHz${typeName?.let { " · $it" } ?: ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), letterSpacing = 1.sp)
                             }
@@ -701,7 +700,7 @@ private fun HdHero(m: HdSnap?, now: Long, tuned: Long, call: String, rec: HdStat
             if (sel != null && sel.songs.size > 1) HdCard("EARLIER ON HD${sel.n + 1}", accent) {
                 for (song in sel.songs.drop(1).take(7)) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                     Text(hdClock(song.ms), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f))
-                    Text("${song.title}${if (song.artist.isNotEmpty()) " · ${song.artist}" else ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${song.title}${if (song.artist.isNotEmpty()) " · ${song.artist}" else ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
                 }
             }
         }
@@ -728,7 +727,7 @@ private fun HdProgTile(p: ProgramRow, on: Boolean, now: Long, m: HdSnap?, pic: P
             }
             Text(p.typeName.ifEmpty { "program" }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
             Text(if (p.title.isNotEmpty()) "${p.title}${if (p.artist.isNotEmpty()) " · ${p.artist}" else ""}" else if (p.lastMs > 0) "on air" else "listed in SIS",
-                color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(13f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(13f))
             if (on) { val (at, ac) = hdAudioText(m, p.n); Box(Modifier.padding(top = d.dp(3f))) { HdPill(at, ac ?: Palette.muted) } }
         }
     }
@@ -768,16 +767,16 @@ private fun HdStationCard(r: HdStationRec, here: Boolean, now: Long, objs: List<
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                Text(r.call.ifEmpty { "name not heard yet" }, color = if (r.call.isNotEmpty()) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
-                Text("${hdMhz(r.hz)} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, modifier = Modifier.weight(1f))
-                Text(if (liveR) "LIVE" else hdAgo(now - r.lastMs), color = if (liveR) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp, maxLines = 1)
+                Text(r.call.ifEmpty { "name not heard yet" }, color = if (r.call.isNotEmpty()) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
+                Text("${hdMhz(r.hz)} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.weight(1f))
+                Text(if (liveR) "LIVE" else hdAgo(now - r.lastMs), color = if (liveR) Palette.ok else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.sp)
             }
             val sub = r.slogan.ifEmpty { r.longName }
-            if (sub.isNotEmpty()) Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (sub.isNotEmpty()) Text(sub, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
             if (r.programs.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
                 for (p in r.programs) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                     Text("HD${p.n + 1}", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
-                    Text(p.typeName + if (p.title.isNotEmpty()) " ${p.title}${if (p.artist.isNotEmpty()) " · ${p.artist}" else ""}" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(p.typeName + if (p.title.isNotEmpty()) " ${p.title}${if (p.artist.isNotEmpty()) " · ${p.artist}" else ""}" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                 }
             }
             HdKv(listOfNotNull(
@@ -798,7 +797,7 @@ private fun HdLegend(tiles: Int, traffic: HdLot.TrafficInfo?, radar: Pair<HdLot.
     Column(Modifier.fillMaxWidth().panel().padding(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
         if (tiles > 0) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("TRAFFIC", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f))
-            Text("$tiles tiles${traffic?.copyright?.ifEmpty { null }?.let { " · $it" } ?: ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 2)
+            Text("$tiles tiles${traffic?.copyright?.ifEmpty { null }?.let { " · $it" } ?: ""}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         val info = radar?.first
         if (info != null) {
@@ -809,7 +808,7 @@ private fun HdLegend(tiles: Int, traffic: HdLot.TrafficInfo?, radar: Pair<HdLot.
                     for ((_, c) in l.colors) Box(Modifier.size(d.dp(10f), d.dp(8f)).background(Color(c[0], c[1], c[2])))
                 }
             }
-            if (info.copyright.isNotEmpty()) Text(info.copyright, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 2)
+            if (info.copyright.isNotEmpty()) Text(info.copyright, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
         }
     }
 }
@@ -876,8 +875,8 @@ private fun HdData(m: HdSnap?, all: List<HdObj>, now: Long, sel: String?, accent
                         Text(if (o.mime.startsWith("text/")) "TXT" else "BIN", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f))
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(o.name.ifEmpty { "object ${hdHex(o.id)}" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${HD_KIND[o.kind] ?: o.kind} · port ${hdHex(o.port)} · ${hdSize(o.size)} · ${o.mime} · ${hdAgo(now - o.ms)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 2)
+                        Text(o.name.ifEmpty { "object ${hdHex(o.id)}" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10.5f))
+                        Text("${HD_KIND[o.kind] ?: o.kind} · port ${hdHex(o.port)} · ${hdSize(o.size)} · ${o.mime} · ${hdAgo(now - o.ms)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
                     }
                     ToggleBox("SAVE", false, accent) { onSave(o) }
                 }
@@ -886,9 +885,9 @@ private fun HdData(m: HdSnap?, all: List<HdObj>, now: Long, sel: String?, accent
             if (pend.isNotEmpty()) item(key = "pend") {
                 HdSection("COMING IN", accent) {
                     for (p in pend) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-                        Text(p.name.ifEmpty { "object ${hdHex(p.id)}" }, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(p.name.ifEmpty { "object ${hdHex(p.id)}" }, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(1f))
                         HdBar(p.have.toFloat() / p.need, accent, Modifier.width(d.dp(70f)).height(d.dp(6f)))
-                        Text("${p.have}/${p.need} · port ${hdHex(p.port)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 1)
+                        Text("${p.have}/${p.need} · port ${hdHex(p.port)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
                     }
                 }
             }
@@ -974,7 +973,7 @@ private fun hdTech(st: StationSnap?, home: Pair<Double, Double>?, accent: Color)
             @Composable
             fun row(cells: List<String>, head: Boolean) = Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                 cells.forEachIndexed { i, c -> Text(c, color = if (head) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = if (head) FontWeight.Bold else FontWeight.Normal,
-                    fontSize = d.sp(if (head) 8f else 9f), maxLines = if (i == 2) 3 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(cols[i])) }
+                    fontSize = d.sp(if (head) 8f else 9f), modifier = Modifier.weight(cols[i])) }
             }
             row(listOf("PORT", "WHAT", "CONTENT", "PACKETS", "BYTES", "LAST"), true)
             for (p in st.ports) {
@@ -1016,7 +1015,7 @@ private fun HdDetail(o: HdObj, row: ObjectRow?, now: Long, accent: Color, modifi
         .border(1.5.dp, accent.copy(alpha = 0.8f), shape).scrollGlow(scroll).verticalScroll(scroll).padding(d.dp(11f)),
         verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            Text(HD_KIND[o.kind] ?: "FILE", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), letterSpacing = 1.sp, modifier = Modifier.weight(1f), maxLines = 1)
+            Text(HD_KIND[o.kind] ?: "FILE", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f), letterSpacing = 1.sp, modifier = Modifier.weight(1f))
             ToggleBox("SAVE", false, accent, Modifier.fillMaxHeight()) { onSave() }
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { onClose() }
         }

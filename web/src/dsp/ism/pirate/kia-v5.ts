@@ -32,6 +32,53 @@ export function kiaV5MixerDecode(encrypted: bigint): number {
   return s0 | (s1 << 8);
 }
 
+/** mixer_encode (kia_v5.c): the inverse-direction keyed mixer that produces the 32-bit encrypted counter word. */
+export function kiaV5MixerEncode(serial: number, counter: number, button: number): number {
+  const mf = PPKeys.kiaV5 ?? 0n;
+  const ks: number[] = [];
+  for (let i = 0; i < 8; i++) ks.push(Number((mf >> BigInt((7 - i) * 8)) & 0xFFn));
+  let stateA = ((serial >>> 8) & 0x0F) | ((button & 0x0F) << 4);
+  let stateB = (counter >>> 8) & 0xFF;
+  let stateC = serial & 0xFF;
+  let stateD = counter & 0xFF;
+  let ksIdx = 0;
+  for (let roundI = 0; roundI < 18; roundI++) {
+    let r = ks[ksIdx]; ksIdx = (ksIdx + 1) & 0x07;
+    let runningD = stateD;
+    for (let step = 0; step < 8; step++) {
+      let base = (stateA & 0x80) === 0 ? ((stateA & 0x04) === 0 ? 0x74 : 0x2E) : ((stateA & 0x04) === 0 ? 0x3A : 0x5C);
+      if (stateC & 0x10) base = ((base >>> 4) & 0x0F) | ((base & 0x0F) << 4);
+      if (stateB & 0x02) base = (base & 0x3F) << 2;
+      base &= 0xFF;
+      let baseFinal = base;
+      if (runningD & 0x02) baseFinal = ((base & 0x7F) << 1) & 0xFF;
+      const carryB = (stateB & 0x01) !== 0, carryC = (stateC & 0x01) !== 0, carryA = (stateA & 0x01) !== 0;
+      let newD = runningD >>> 1; if (carryB) newD |= 0x80;
+      runningD ^= stateC;
+      stateB = stateB >>> 1; if (carryC) stateB |= 0x80;
+      stateC = stateC >>> 1; if (carryA) stateC |= 0x80;
+      const feedback = (((runningD ^ r) << 7) ^ baseFinal) & 0xFF;
+      stateA = stateA >>> 1; if (feedback & 0x80) stateA |= 0x80;
+      r = r >>> 1;
+      runningD = newD;
+    }
+    stateD = runningD;
+  }
+  return (((stateA << 24) | (stateC << 16) | (stateB << 8) | stateD) >>> 0);
+}
+
+/** kia_v5_calculate_crc: the 2-bit CRC the encoder appends (unused by the decoder). */
+export function kiaV5Crc(data: bigint): number {
+  let crc = 0;
+  for (let i = 63; i >= 0; i--) {
+    const bit = Number((data >> BigInt(i)) & 1n);
+    const shiftedOut = (crc >>> 1) & 1;
+    crc = ((crc & 1) << 1) | bit;
+    if (shiftedOut) crc ^= 3;
+  }
+  return crc & 3;
+}
+
 /**
  * Kia V5: FM, Manchester at 400 / 800 us (events mapped the other way round from pp_manchester_event) after a
  * short-pair preamble. 64 key bits plus a 3-bit CRC; the bit-reversed key ("Yek") holds the button, a 28-bit serial

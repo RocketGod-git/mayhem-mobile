@@ -39,7 +39,7 @@ internal val EMPTY: Map<String, Triple<MayhemApp, String, List<String>>> = mapOf
     "hfdl" to Triple(MayhemApp.HFDL, "Waiting for HFDL messages", listOf("Every HFDL frequency inside the span is decoded at once, picked for where you are and the time of day", "Each ground station sends a squitter about every 32 s on every frequency it uses, and aircraft answer from thousands of kilometers away", "HF wants an antenna outdoors, a long wire or a loop, away from the house wiring")),
     "acars" to Triple(MayhemApp.ACARS, "Waiting for ACARS messages", listOf("Aircraft send them every few minutes; 131.550 is the busiest US channel", "Near an airport, or with an antenna that sees the sky, you hear aircraft up to 200 miles out")),
     "btle" to Triple(MayhemApp.BTLE, "Waiting for BLE advertisements", listOf("Phones, earbuds and watches advertise several times a second: start on CH 37", "BLE is low power: hold the radio within a few meters of a device")),
-    "wlan" to Triple(MayhemApp.WLAN, "Nothing heard yet", listOf("SWEEP visits Wi-Fi channels 1 to 13 and 2480 MHz, less than half a second each: routers beacon ten times a second", "Only frames centered on the tuned channel decode, so each network shows up on its own channel", "Zigbee and Thread nodes talk less often than routers: leave it running")),
+    "wlan" to Triple(MayhemApp.WLAN, "Nothing heard yet", listOf("SWEEP visits the 2.4 GHz channels and 2480 MHz, plus the 5 GHz channels on a radio that reaches past 5 GHz, under half a second each; routers beacon ten times a second", "Only frames centered on the tuned channel decode, so each network shows up on its own channel", "Zigbee and Thread nodes talk less often than routers, leave it running")),
     "cell" to Triple(MayhemApp.CELL, "No alerts yet", listOf("Wireless Emergency Alerts and ETWS warnings ride in SIB12 and SIB10/11: carriers send them only while an alert is active", "Every alert heard is kept here, newest first, until you clear it", "Alerts need the whole carrier in the span: a HackRF")),
     "cellcards" to Triple(MayhemApp.CELL, "No cells yet", listOf("AUTO sweeps the LTE downlink bands and stops on each carrier it finds", "A cell appears within a second of its carrier being tuned; SIB1 and the other SIBs follow over a few seconds", "5G NR cells show their PCI and MIB as the sweep passes their sync block (a HackRF)")),
     "lora" to Triple(MayhemApp.LORA, "No nodes yet", listOf("Meshtastic nodes beacon about every 15 minutes: leave it running", "AREA picks where you are; a HackRF hears 10 MHz of its channels at once, and steps down by itself if the radio drops samples")),
@@ -61,6 +61,7 @@ internal val EMPTY: Map<String, Triple<MayhemApp, String, List<String>>> = mapOf
     "adsb" to Triple(MayhemApp.ADSB, "No aircraft yet", listOf("Aircraft send on 1090 MHz several times a second: a window with a view of the sky helps", "A 1090 MHz antenna (about 6.9 cm) reaches 100+ miles")),
     "ais" to Triple(MayhemApp.AIS, "No vessels yet", listOf("Ships under way report every 2–10 s, at anchor every 3 minutes", "AIS is VHF: you need a line of sight to the water")),
     "aprs" to Triple(MayhemApp.APRS, "No stations yet", listOf("North America uses 144.390 MHz: cars and digipeaters beacon every few minutes", "An antenna up high hears much farther")),
+    "protopirate" to Triple(MayhemApp.PROTOPIRATE, "No key fobs heard yet", listOf("Press a key fob near the antenna: lock, unlock, trunk or panic", "433.92 also hears Ford on 434.25 and VAG on 434.42; most US cars use 315", "HOP takes turns between 315 and 433.92")),
     "analyzer" to Triple(MayhemApp.ANALYZER, "No bursts yet", listOf("Press a key fob or a remote near the antenna", "Or IMPORT an I/Q, WAV, SigMF or sound recording, a .sub, or a session (.mmanalyzer)")),
     "pager" to Triple(MayhemApp.PAGER, "No pages yet", listOf("US FLEX networks sit around 929–932 MHz: try the presets", "POCSAG is common on 152–158 and 466 MHz")),
 )
@@ -70,7 +71,8 @@ internal val EMPTY: Map<String, Triple<MayhemApp, String, List<String>>> = mapOf
  * title in capitals, the tips each after an accent arrow. A key with no entry shows [title] (or "listening…") alone.
  */
 @Composable
-fun EmptyState(key: String, modifier: Modifier = Modifier, accent: Color = Palette.accent, title: String? = null, tips: List<String>? = null) {
+fun EmptyState(key: String, modifier: Modifier = Modifier, accent: Color = Palette.accent, title: String? = null, tips: List<String>? = null,
+               note: String? = null) {
     val d = rememberDims()
     val e = EMPTY[key]
     // centered in the area it is given; an area too short for it scrolls rather than cutting the tips off
@@ -93,6 +95,9 @@ fun EmptyState(key: String, modifier: Modifier = Modifier, accent: Color = Palet
                 }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), lineHeight = d.sp(16f), textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth())
             }
+            // the app's longer note goes inside the card, so the card stays put and only its text scrolls
+            if (note != null) Text(note, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(14f),
+                modifier = Modifier.widthIn(max = d.dp(420f)).padding(top = d.dp(10f)))
         }
     }
 }

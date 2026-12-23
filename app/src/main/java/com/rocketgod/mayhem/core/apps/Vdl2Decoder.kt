@@ -57,10 +57,14 @@ class Vdl2Decoder(private val log: PacketLog) : IqProcessor {
     @Volatile var fixedOctets = 0; private set
     private var key = ""
     private var rx: List<Channel> = emptyList()
+    /** The mixer's output, one slice of one channel at a time: shared by the channels (all on the DSP thread). */
+    private var mixed = FloatArray(0)
 
     fun channels(): List<Long> = rx.map { it.hz }
 
     override fun reset(rate: Int) { key = ""; rx = emptyList(); bursts = 0; badFrames = 0; fixedOctets = 0 }
+    /** The app was left: the channels' filters and buffers go (they are built again on the next buffer). */
+    override fun release() { key = ""; rx = emptyList(); mixed = FloatArray(0) }
 
     override fun onIq(iq: ByteArray, len: Int, rate: Int) {
         val center = centerOf()
@@ -157,22 +161,34 @@ class Vdl2Decoder(private val log: PacketLog) : IqProcessor {
         val fs: Double = rate.toDouble() / chan.total
         private var floor = 0.0; private var on = false; private var quiet = 0; private var seen = 0L
         private var buf = FloatArray(2 * 8192); private var n = 0; private var peak = 0.0
-        private var mixed = FloatArray(0); private var mid = FloatArray(0); private var flt = FloatArray(0)
+        private var mid = FloatArray(0); private var flt = FloatArray(0)
 
         init {
             val w = -2 * PI * offsetHz / rate; dr = cos(w); di = sin(w)
             lp = ComplexFirDecimator(lowpassTaps(10_000 / fs, 41), 1)
         }
 
+        /**
+         * The buffer a slice at a time: every stage keeps its state from slice to slice, so the result is the same as
+         * the whole buffer at once, and no channel holds a buffer's worth of mixed samples (1 MB a channel at 256 KiB).
+         */
         fun onIq(iq: ByteArray, len: Int) {
-            val m = len / 2
+            val total = len / 2
+            var at = 0
+            while (at < total) { val m = min(SLICE, total - at); slice(iq, at, m); at += m }
+        }
+
+        private fun slice(iq: ByteArray, from: Int, m: Int) {
             if (mixed.size < 2 * m) mixed = FloatArray(2 * m)
+            val mixed = mixed
             var r = cr; var s = ci
             for (k in 0 until m) {
-                val xi = (iq[2 * k].toInt() and 0xFF) - 128.0; val xq = (iq[2 * k + 1].toInt() and 0xFF) - 128.0
+                val j = from + k
+                val xi = (iq[2 * j].toInt() and 0xFF) - 128.0; val xq = (iq[2 * j + 1].toInt() and 0xFF) - 128.0
                 mixed[2 * k] = (xi * r - xq * s).toFloat(); mixed[2 * k + 1] = (xi * s + xq * r).toFloat()
                 val t = r * dr - s * di; s = r * di + s * dr; r = t
-                if (k and 1023 == 0) { val g = 1 / sqrt(r * r + s * s); r *= g; s *= g }
+                // kept on the unit circle at the same samples of the buffer as before it was sliced (SLICE is a multiple of 1024)
+                if (j and 1023 == 0) { val g = 1 / sqrt(r * r + s * s); r *= g; s *= g }
             }
             cr = r; ci = s
             if (mid.size < chan.outSize(m)) mid = FloatArray(chan.outSize(m))
@@ -268,6 +284,8 @@ class Vdl2Decoder(private val log: PacketLog) : IqProcessor {
         const val SPAN_HZ = 136_550_000L
         const val SYMBOL_RATE = 10_500
         private const val MAX_CHANNELS = 12
+        /** Samples a channel works on at once (a multiple of 1024). */
+        private const val SLICE = 16384
         /** The unique word as phase steps (π/4 each). */
         private val UW = intArrayOf(0, 3, 2, 4, 0, 1, 6, 4, 1, 7, 2, 5, 6, 5, 7, 3)
         /** A phase step (π/4 units) → its three bits, in the order sent. */

@@ -130,13 +130,21 @@ private fun TrafficFrame(
         if (!waterfall && onWaterfall != null) WaterfallCorner(false, Modifier.fillMaxWidth().padding(top = d.dp(6f)), onWaterfall)
         Column(Modifier.fillMaxWidth().padding(top = d.dp(6f), bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             extra()
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                SegBar(views.map { it.name }, views.indexOf(view), accent, Modifier.weight(1f).fillMaxHeight()) { onView(views[it]) }
-                ToggleBox(if (paused) "RESUME" else "PAUSE", paused, accent, Modifier.fillMaxHeight()) { onPause() }
-                IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { onClear() }
-            }
+            TrafficSwitcher(accent, views, view, onView, paused, onPause, onClear, Modifier.fillMaxWidth())
         }
         body()
+    }
+}
+
+/** MAP / LIST / LOG, then PAUSE and CLEAR: the same inline and full screen. */
+@Composable
+private fun TrafficSwitcher(accent: Color, views: List<View>, view: View, onView: (View) -> Unit, paused: Boolean, onPause: () -> Unit, onClear: () -> Unit,
+                            modifier: Modifier = Modifier) {
+    val d = rememberDims()
+    Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        SegBar(views.map { it.name }, views.indexOf(view), accent, Modifier.weight(1f).fillMaxHeight()) { onView(views[it]) }
+        ToggleBox(if (paused) "RESUME" else "PAUSE", paused, accent, Modifier.fillMaxHeight()) { onPause() }
+        IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { onClear() }
     }
 }
 
@@ -161,8 +169,8 @@ private fun <T> TwoLineList(items: List<T>, key: (T) -> String, selected: String
                 val on = key(it) == selected
                 Column(Modifier.fillMaxWidth().background(if (i % 2 == 1) Palette.panel.copy(alpha = 0.5f) else Color.Transparent, RoundedCornerShape(3.dp))
                     .clickable { onPick(it) }.padding(vertical = d.dp(5f), horizontal = d.dp(4f))) {
-                    Text(top(it), color = if (on) Palette.accent2 else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(bottom(it), color = if (on) Palette.accent2.copy(alpha = 0.85f) else Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(top(it), color = if (on) Palette.accent2 else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                    Text(bottom(it), color = if (on) Palette.accent2.copy(alpha = 0.85f) else Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f))
                 }
             }
         }
@@ -221,6 +229,8 @@ fun AdsbScreen(accent: Color) {
             emptySub = mapEmptySub("aircraft appear here once each one sends its position", home),
             full = full, onFull = { full = !full }) { sel = it }
     }
+    // a journal row picks its aircraft, and one with a position opens on the map
+    val pickJournal: (String) -> Unit = { icao -> sel = icao; planes.firstOrNull { it.icao == icao }?.let { if (it.lat != null) { view = View.MAP; focusKey++ } } }
     // 1090 MHz pulses hardly show on a waterfall: a phone gives its room to the map
     val wf = waterfallOn(MayhemApp.ADSB, phoneDefault = false)
     TrafficFrame(accent, tunable = false, tag = "AIRCRAFT", title = "$frames FRAMES", count = planes.size, unit = "AIRCRAFT",
@@ -229,17 +239,25 @@ fun AdsbScreen(accent: Color) {
         paused = frozen != null, onPause = { frozen = if (frozen == null) live else null }, onClear = { AdsbStore.clear(); sel = null; if (frozen != null) frozen = emptyList() }) {
         banner?.let { s -> NotableBanner(s, onDismiss = { banner = null }) { sel = s.icao; if (s.lat != null) { view = View.MAP; focusKey++ }; banner = null } }
         if (a != null) AircraftCard(a, home, now, onMap = if (a.lat != null) ({ view = View.MAP; focusKey++ }) else null) { sel = null }
-        val m = Modifier.fillMaxWidth().weight(1f)
-        when (view) {
-            View.MAP -> if (full) EmptyPanel("the map is open full screen", m) else mapPane(m)
-            View.JOURNAL -> AircraftJournal(now, m) { icao -> sel = icao; planes.firstOrNull { it.icao == icao }?.let { if (it.lat != null) { view = View.MAP; focusKey++ } } }
-            else -> AircraftList(notableSorted(planes), sel, home, m) { p ->
-                sel = p.icao; if (p.lat != null) { view = View.MAP; focusKey++ }
+        // the list and the journal carry the full screen button on their top right corner; the map has its own
+        FullWindow(if (view == View.MAP) null else ({ full = true }), Modifier.fillMaxWidth().weight(1f)) {
+            val m = Modifier.fillMaxSize()
+            when (view) {
+                View.MAP -> if (full) EmptyPanel("the map is open full screen", m) else mapPane(m)
+                View.JOURNAL -> AircraftJournal(now, m, pickJournal)
+                else -> AircraftList(notableSorted(planes), sel, home, m) { p ->
+                    sel = p.icao; if (p.lat != null) { view = View.MAP; focusKey++ }
+                }
             }
         }
     }
+    // the journal over the whole window, the selected aircraft over it; a flight with a position turns it into the map
+    if (full && view == View.JOURNAL) FullscreenPanel("FLIGHTS · JOURNAL", accent, onClose = { full = false }) {
+        if (a != null) AircraftCard(a, home, now, onMap = if (a.lat != null) ({ view = View.MAP; focusKey++ }) else null) { sel = null }
+        AircraftJournal(now, Modifier.fillMaxWidth().weight(1f), pickJournal)
+    }
     // the map over the whole window, the selected aircraft and the list with it
-    if (full) FullscreenPanel("FLIGHTS · ${planes.size} AIRCRAFT", accent, onClose = { full = false }) {
+    else if (full) FullscreenPanel("FLIGHTS · ${planes.size} AIRCRAFT", accent, onClose = { full = false }) {
         val pick: (Aircraft) -> Unit = { p -> sel = p.icao; if (p.lat != null) focusKey++ }
         if (d.wide) Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             mapPane(Modifier.weight(1f).fillMaxHeight())
@@ -286,30 +304,30 @@ private fun AircraftList(planes: List<Aircraft>, selected: String?, home: Pair<D
                     }
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                            Text(call.ifEmpty { p.icao.uppercase() }, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-                            if (call.isNotEmpty()) Text(p.icao.uppercase(), color = sub, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+                            Text(call.ifEmpty { p.icao.uppercase() }, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                            if (call.isNotEmpty()) Text(p.icao.uppercase(), color = sub, fontFamily = Mono, fontSize = d.sp(10f))
                             p.squawk?.let { sq ->
                                 val why = squawkMeaning(sq)
                                 Text("SQ $sq" + if (why.isNotEmpty()) " $why" else "", color = if (why.isNotEmpty()) Palette.danger else sub, fontFamily = Mono,
-                                    fontWeight = if (why.isNotEmpty()) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(10f), maxLines = 1)
+                                    fontWeight = if (why.isNotEmpty()) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(10f))
                             }
                             hit?.let { NotableChip(it.cat) }
                         }
                         val id = listOfNotNull(info?.reg, info?.typeIcao).joinToString(" · ").ifEmpty { if (info != null && !info.done) "looking up…" else "" }
-                        if (id.isNotEmpty()) Text(id, color = sub, fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (id.isNotEmpty()) Text(id, color = sub, fontFamily = Mono, fontSize = d.sp(10.5f))
                         val op = info?.owner ?: listOfNotNull(info?.maker, info?.type).joinToString(" ")
-                        if (op.isNotEmpty()) Text(op, color = sub, fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (op.isNotEmpty()) Text(op, color = sub, fontFamily = Mono, fontSize = d.sp(10.5f))
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         val climb = p.vertRate?.let { if (it > 300) " ▲" else if (it < -300) " ▼" else "" } ?: ""
-                        Text((p.altBaro?.let { "%,d ft".format(it) } ?: "— ft") + climb, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1)
-                        Text(p.gs?.let { "$it kt" } ?: "— kt", color = sub, fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1)
+                        Text((p.altBaro?.let { "%,d ft".format(it) } ?: "— ft") + climb, color = ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
+                        Text(p.gs?.let { "$it kt" } ?: "— kt", color = sub, fontFamily = Mono, fontSize = d.sp(10.5f))
                         val la = p.lat; val lo = p.lon
                         val far = if (la == null || lo == null) "no position" else home?.let { h ->
                             val (km, deg) = com.rocketgod.mayhem.core.ham.distanceBearing(h.first, h.second, la, lo)
                             "%.0f nmi · %d°".format(km * 0.539957, Math.round(deg).toInt())
                         } ?: ""
-                        if (far.isNotEmpty()) Text(far, color = sub, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1)
+                        if (far.isNotEmpty()) Text(far, color = sub, fontFamily = Mono, fontSize = d.sp(10f))
                     }
                 }
             }
@@ -351,7 +369,7 @@ private fun AircraftCard(a: Aircraft, home: Pair<Double, Double>?, now: Long, on
             {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
                     NotableChip(h.cat)
-                    Text(h.reason, color = Color(h.cat.colorArgb), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(h.reason, color = Color(h.cat.colorArgb), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.weight(1f))
                 }
             }
         },
@@ -363,7 +381,7 @@ private fun AircraftCard(a: Aircraft, home: Pair<Double, Double>?, now: Long, on
 private fun NotableChip(cat: AircraftNotableCat) {
     val d = rememberDims()
     val col = Color(cat.colorArgb)
-    Text(cat.label, color = inkOn(col), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), maxLines = 1,
+    Text(cat.label, color = inkOn(col), fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(8f), 
         modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(col).padding(horizontal = d.dp(5f), vertical = d.dp(1f)))
 }
 
@@ -378,17 +396,19 @@ private fun NotableBanner(s: NotableSighting, onDismiss: () -> Unit, onOpen: () 
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
         AppGlyph(MayhemApp.ADSB, col, Modifier.size(d.dp(18f)))
         NotableChip(s.hit.cat)
-        Text(s.call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f), maxLines = 1)
-        Text(s.hit.reason, color = Palette.ink.copy(alpha = 0.8f), fontFamily = Mono, fontSize = d.sp(10.5f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(s.call, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(13f))
+        Text(s.hit.reason, color = Palette.ink.copy(alpha = 0.8f), fontFamily = Mono, fontSize = d.sp(10.5f), modifier = Modifier.weight(1f))
         Text("✕", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(12f), modifier = Modifier.clickable { onDismiss() }.padding(d.dp(2f)))
     }
 }
 
 /** Notable aircraft ride at the top of the list, strongest category first; everything else by most-recently-heard. */
 private fun notableSorted(planes: List<Aircraft>): List<Aircraft> =
-    planes.sortedWith(
-        compareByDescending<Aircraft> { NotableAircraft.classify(it.icao, it.flight, it.squawk, AircraftInfo.get(it.icao)?.owner, AircraftInfo.get(it.icao)?.reg)?.cat?.priority ?: 0 }
-            .thenByDescending { it.seenAtMs })
+    // the decoder thread keeps updating these planes, so each key is read once before sorting (a key that changes mid-sort crashes TimSort)
+    planes.map { p -> val info = AircraftInfo.get(p.icao)
+        Triple(NotableAircraft.classify(p.icao, p.flight, p.squawk, info?.owner, info?.reg)?.cat?.priority ?: 0, p.seenAtMs, p) }
+        .sortedWith(compareByDescending<Triple<Int, Long, Aircraft>> { it.first }.thenByDescending { it.second })
+        .map { it.third }
 
 /** The journal view: filter chips (all / notable / each category, with counts) over the logged flights, newest first. */
 @Composable
@@ -423,15 +443,15 @@ private fun AircraftJournal(now: Long, modifier: Modifier, onPick: (String) -> U
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                                Text(j.call.ifEmpty { j.icao.uppercase() }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), maxLines = 1)
-                                if (j.call.isNotEmpty()) Text(j.icao.uppercase(), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                                Text(j.call.ifEmpty { j.icao.uppercase() }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f))
+                                if (j.call.isNotEmpty()) Text(j.icao.uppercase(), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                                 j.cat?.let { NotableChip(it) }
                             }
-                            Text(j.reason.ifEmpty { if (j.squawk.isNotEmpty()) "squawk ${j.squawk}" else "ordinary traffic" }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(j.reason.ifEmpty { if (j.squawk.isNotEmpty()) "squawk ${j.squawk}" else "ordinary traffic" }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(ageText(now - j.lastMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), maxLines = 1)
-                            Text("first ${clockOf(j.firstMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                            Text(ageText(now - j.lastMs), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
+                            Text("first ${clockOf(j.firstMs)}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                         }
                     }
                 }
@@ -447,8 +467,8 @@ private fun JournalFilterChip(label: String, count: Int, on: Boolean, col: Color
     val shape = RoundedCornerShape(6.dp)
     Row(Modifier.clip(shape).background(if (on) tint.copy(alpha = 0.16f) else Palette.surface).border(1.dp, if (on) tint else Palette.line, shape)
         .clickable { onClick() }.padding(horizontal = d.dp(7f), vertical = d.dp(4f)), horizontalArrangement = Arrangement.spacedBy(d.dp(3f))) {
-        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), maxLines = 1)
-        Text("$count", color = if (on) tint else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f), maxLines = 1)
+        Text(label, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f))
+        Text("$count", color = if (on) tint else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(8.5f))
     }
 }
 
@@ -468,36 +488,51 @@ fun AisScreen(accent: Color) {
     val vessels = frozen ?: live
     val now = ticker()
     val v = live.firstOrNull { it.mmsi == sel } ?: vessels.firstOrNull { it.mmsi == sel }
+    var full by remember { mutableStateOf(false) }
+    val views = listOf(View.MAP, View.LIST, View.LOG)
+    val onPause: () -> Unit = { frozen = if (frozen == null) live else null }
+    val onClear: () -> Unit = { Apps.ais.clear(); Apps.aisLog.clear(); sel = 0; if (frozen != null) frozen = emptyList() }
+    /** The selected vessel's card and the chosen view: the same inline and full screen. */
+    @Composable
+    fun ColumnScope.stage(onFull: (() -> Unit)?) {
+        if (v != null) VesselCard(v, home, now, onMap = if (v.lat != null) ({ view = View.MAP; focusKey++ }) else null) { sel = 0 }
+        FullWindow(onFull, Modifier.fillMaxWidth().weight(1f)) {
+            val m = Modifier.fillMaxSize()
+            when (view) {
+                View.MAP -> GeoMapView(
+                    vessels.mapNotNull { x -> val la = x.lat; val lo = x.lon; if (la == null || lo == null) null else
+                        GeoItem(x.mmsi.toString(), la, lo, x.name?.takeIf { it.isNotEmpty() } ?: x.mmsi.toString(),
+                            when (x.cls) { "AtoN" -> GeoItem.Kind.ATON; "base" -> GeoItem.Kind.OBJECT; else -> GeoItem.Kind.SHIP },
+                            heading = (x.hdg?.toDouble() ?: x.cog)?.takeIf { (x.sog ?: 0.0) > 0.3 || x.hdg != null }) },
+                    accent, m.panel(), home = home, selected = sel.toString(), start = remember { mapStart(home) },
+                    emptyTitle = if (vessels.any { it.lat != null }) "" else "NOTHING HEARD YET",
+                    emptySub = mapEmptySub("ships and buoys appear here as their AIS position reports come in", home),
+                    focus = v?.let { x -> x.lat?.let { la -> x.lon?.let { la to it } } }, focusKey = focusKey) { sel = it.toIntOrNull() ?: 0 }
+                View.LIST -> TwoLineList(vessels, { it.mmsi.toString() }, sel.toString(), m, "ais",
+                    top = { it.name?.takeIf { n -> n.isNotEmpty() } ?: it.mmsi.toString() },
+                    bottom = { x -> listOfNotNull(if (!x.name.isNullOrEmpty()) "${x.mmsi}" else null,
+                        if (x.lat != null && x.lon != null) "%.3f,%.3f".format(x.lat, x.lon) else "no fix", x.sog?.let { "%.1f kn".format(it) },
+                        shipTypeName(x.shipType).takeIf { it.isNotEmpty() }).joinToString(" · ") }) { x ->
+                    sel = x.mmsi; if (x.lat != null) view = View.MAP
+                }
+                View.LOG -> FrozenLog(Apps.aisLog, frozen != null, m, "listening on the AIS channel…", "ais") { l ->
+                    Regex("MMSI (\\d+)").find(l)?.groupValues?.get(1)?.toIntOrNull()?.let { sel = it }
+                }
+                View.JOURNAL -> {}
+            }
+        }
+    }
     TrafficFrame(accent, tunable = true, tag = "SHIPS", title = "$count PACKETS", count = vessels.size, unit = "VESSELS",
-        views = listOf(View.MAP, View.LIST, View.LOG), view = view, onView = { view = it },
-        paused = frozen != null, onPause = { frozen = if (frozen == null) live else null },
-        onClear = { Apps.ais.clear(); Apps.aisLog.clear(); sel = 0; if (frozen != null) frozen = emptyList() },
+        views = views, view = view, onView = { view = it },
+        paused = frozen != null, onPause = onPause, onClear = onClear,
         shift = Apps.NARROW_SHIFT,
         extra = { PresetTiles(accent, listOf(Preset("161.975", "AIS A", 161_975_000L), Preset("162.025", "AIS B", 162_025_000L)), shift = Apps.NARROW_SHIFT) }) {
-        if (v != null) VesselCard(v, home, now, onMap = if (v.lat != null) ({ view = View.MAP; focusKey++ }) else null) { sel = 0 }
-        val m = Modifier.fillMaxWidth().weight(1f)
-        when (view) {
-            View.MAP -> GeoMapView(
-                vessels.mapNotNull { x -> val la = x.lat; val lo = x.lon; if (la == null || lo == null) null else
-                    GeoItem(x.mmsi.toString(), la, lo, x.name?.takeIf { it.isNotEmpty() } ?: x.mmsi.toString(),
-                        when (x.cls) { "AtoN" -> GeoItem.Kind.ATON; "base" -> GeoItem.Kind.OBJECT; else -> GeoItem.Kind.SHIP },
-                        heading = (x.hdg?.toDouble() ?: x.cog)?.takeIf { (x.sog ?: 0.0) > 0.3 || x.hdg != null }) },
-                accent, m.panel(), home = home, selected = sel.toString(), start = remember { mapStart(home) },
-                emptyTitle = if (vessels.any { it.lat != null }) "" else "NOTHING HEARD YET",
-                emptySub = mapEmptySub("ships and buoys appear here as their AIS position reports come in", home),
-                focus = v?.let { x -> x.lat?.let { la -> x.lon?.let { la to it } } }, focusKey = focusKey) { sel = it.toIntOrNull() ?: 0 }
-            View.LIST -> TwoLineList(vessels, { it.mmsi.toString() }, sel.toString(), m, "ais",
-                top = { it.name?.takeIf { n -> n.isNotEmpty() } ?: it.mmsi.toString() },
-                bottom = { x -> listOfNotNull(if (!x.name.isNullOrEmpty()) "${x.mmsi}" else null,
-                    if (x.lat != null && x.lon != null) "%.3f,%.3f".format(x.lat, x.lon) else "no fix", x.sog?.let { "%.1f kn".format(it) },
-                    shipTypeName(x.shipType).takeIf { it.isNotEmpty() }).joinToString(" · ") }) { x ->
-                sel = x.mmsi; if (x.lat != null) view = View.MAP
-            }
-            View.LOG -> FrozenLog(Apps.aisLog, frozen != null, m, "listening on the AIS channel…", "ais") { l ->
-                Regex("MMSI (\\d+)").find(l)?.groupValues?.get(1)?.toIntOrNull()?.let { sel = it }
-            }
-            View.JOURNAL -> {}
-        }
+        stage { full = true }
+    }
+    // full screen: the title and its exit on top, the views with PAUSE and CLEAR under them, then the card and the view
+    if (full) FullscreenPanel(when (view) { View.LIST -> "SHIPS · ${vessels.size} VESSELS"; View.LOG -> "SHIPS · LOG"; else -> "SHIPS · MAP" }, accent, onClose = { full = false }) {
+        TrafficSwitcher(accent, views, view, { view = it }, frozen != null, onPause, onClear, Modifier.fillMaxWidth().padding(bottom = rememberDims().dp(6f)))
+        stage(null)
     }
 }
 
@@ -581,57 +616,78 @@ fun AprsScreen(accent: Color) {
     // distances from your position, else from the grid in Settings
     val ref = home ?: com.rocketgod.mayhem.core.ham.gridToLatLon(com.rocketgod.mayhem.core.Station.grid())
     val gap = rememberDims().dp(6f)
-    TrafficFrame(accent, tunable = true, tag = "HAM MAP", title = "$count PACKETS" + if (spots.isNotEmpty()) " · ${spots.size} GRIDS" else "",
-        count = stations.size + spots.size, unit = "STATIONS",
-        views = listOf(View.MAP, View.LIST, View.LOG), view = view, onView = { view = it },
-        paused = frozen != null, onPause = { if (frozen == null) { frozen = live; frozenSpots = spotsAll } else { frozen = null; frozenSpots = null } },
-        onClear = { Apps.aprs.clear(); Apps.aprsLog.clear(); HamSpots.clear(); sel = ""; if (frozen != null) { frozen = emptyList(); frozenSpots = emptyList() } },
-        shift = Apps.NARROW_SHIFT,
-        extra = {
-            PresetTiles(accent, listOf(Preset("144.390", "N. America", 144_390_000L), Preset("144.800", "Europe", 144_800_000L),
-                Preset("145.175", "Australia", 145_175_000L), Preset("144.640", "Japan", 144_640_000L)), shift = Apps.NARROW_SHIFT)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                Chip("APRS", layers.aprs, accent, Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(aprs = !layers.aprs)) }
-                Chip("FT8", layers.ft8, Color(SPOT_ARGB.getValue(SpotMode.FT8)), Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(ft8 = !layers.ft8)) }
-                Chip("JS8", layers.js8, Color(SPOT_ARGB.getValue(SpotMode.JS8)), Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(js8 = !layers.js8)) }
-            }
-        }) {
+    var full by remember { mutableStateOf(false) }
+    val views = listOf(View.MAP, View.LIST, View.LOG)
+    val onPause: () -> Unit = { if (frozen == null) { frozen = live; frozenSpots = spotsAll } else { frozen = null; frozenSpots = null } }
+    val onClear: () -> Unit = { Apps.aprs.clear(); Apps.aprsLog.clear(); HamSpots.clear(); sel = ""; if (frozen != null) { frozen = emptyList(); frozenSpots = emptyList() } }
+    /** APRS, FT8 and JS8: which layers show, the same inline and full screen. */
+    @Composable
+    fun layerChips(modifier: Modifier = Modifier) {
+        Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            Chip("APRS", layers.aprs, accent, Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(aprs = !layers.aprs)) }
+            Chip("FT8", layers.ft8, Color(SPOT_ARGB.getValue(SpotMode.FT8)), Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(ft8 = !layers.ft8)) }
+            Chip("JS8", layers.js8, Color(SPOT_ARGB.getValue(SpotMode.JS8)), Modifier.weight(1f)) { HamSpots.setLayers(layers.copy(js8 = !layers.js8)) }
+        }
+    }
+    /** The selected station's card and the chosen view: the same inline and full screen. */
+    @Composable
+    fun ColumnScope.stage(onFull: (() -> Unit)?) {
         // the card takes at most half of what is left and scrolls inside it, so the map or list keeps the other half
         val half = Modifier.weight(1f, fill = false)
         if (s != null && layers.aprs) StationCard(s, home, now, onMap = if (s.lat != null) ({ view = View.MAP; focusKey++ }) else null, modifier = half) { sel = "" }
         else if (sp != null && layers.shows(sp.mode)) SpotCard(sp, ref, now, onMap = { view = View.MAP; focusKey++ }, modifier = half) { sel = "" }
-        val m = Modifier.fillMaxWidth().weight(1f)
-        when (view) {
-            View.MAP -> {
-                val items = stations.mapNotNull { x -> val la = x.lat; val lo = x.lon; if (la == null || lo == null) null else
-                    GeoItem(x.call, la, lo, x.call, if (x.kind == "station") GeoItem.Kind.STATION else GeoItem.Kind.OBJECT, heading = x.course?.toDouble()) } +
-                    spots.map { x -> GeoItem(x.id, x.lat, x.lon, x.call, GeoItem.Kind.QSO, color = SPOT_ARGB[x.mode]) }
-                // labels claim room newest first (the selected one before all), and one that would overlap is left off
-                val heard = stations.associate { it.call to it.lastMs } + spots.associate { it.id to it.lastMs }
-                val ordered = items.sortedByDescending { heard[it.id] ?: 0L }
-                val shapes = spots.map { x -> GeoShape(x.id, HamGrid.ring(x.grid), line = false, color = SPOT_ARGB.getValue(x.mode), sel = x.id == sel) }
-                val line = if (sp != null && ref != null && layers.shows(sp.mode)) listOf(ref to (sp.lat to sp.lon)) else emptyList()
-                val focus = s?.let { x -> x.lat?.let { la -> x.lon?.let { la to it } } } ?: sp?.let { it.lat to it.lon }
-                GeoMapView(ordered, accent, m.panel(), home = home, selected = sel, layers = GeoLayers(lines = line, shapes = shapes), withHome = true, start = remember { mapStart(home) }, declutter = true,
-                    emptyTitle = if (items.isNotEmpty()) "" else "NOTHING HEARD YET",
-                    emptySub = mapEmptySub("APRS stations, and FT8 and JS8 stations that send a grid, appear here as they are heard", home),
-                    focus = focus, focusKey = focusKey) { sel = it }
+        FullWindow(onFull, Modifier.fillMaxWidth().weight(1f)) {
+            val m = Modifier.fillMaxSize()
+            when (view) {
+                View.MAP -> {
+                    val items = stations.mapNotNull { x -> val la = x.lat; val lo = x.lon; if (la == null || lo == null) null else
+                        GeoItem(x.call, la, lo, x.call, if (x.kind == "station") GeoItem.Kind.STATION else GeoItem.Kind.OBJECT, heading = x.course?.toDouble()) } +
+                        spots.map { x -> GeoItem(x.id, x.lat, x.lon, x.call, GeoItem.Kind.QSO, color = SPOT_ARGB[x.mode]) }
+                    // labels claim room newest first (the selected one before all), and one that would overlap is left off
+                    val heard = stations.associate { it.call to it.lastMs } + spots.associate { it.id to it.lastMs }
+                    val ordered = items.sortedByDescending { heard[it.id] ?: 0L }
+                    val shapes = spots.map { x -> GeoShape(x.id, HamGrid.ring(x.grid), line = false, color = SPOT_ARGB.getValue(x.mode), sel = x.id == sel) }
+                    val line = if (sp != null && ref != null && layers.shows(sp.mode)) listOf(ref to (sp.lat to sp.lon)) else emptyList()
+                    val focus = s?.let { x -> x.lat?.let { la -> x.lon?.let { la to it } } } ?: sp?.let { it.lat to it.lon }
+                    GeoMapView(ordered, accent, m.panel(), home = home, selected = sel, layers = GeoLayers(lines = line, shapes = shapes), withHome = true, start = remember { mapStart(home) }, declutter = true,
+                        emptyTitle = if (items.isNotEmpty()) "" else "NOTHING HEARD YET",
+                        emptySub = mapEmptySub("APRS stations, and FT8 and JS8 stations that send a grid, appear here as they are heard", home),
+                        focus = focus, focusKey = focusKey) { sel = it }
+                }
+                View.LIST -> {
+                    val rows = (stations.map { x ->
+                        HamRow(x.call, "APRS " + x.call + if (x.kind != "station") "  ${x.kind} by ${x.owner ?: "?"}" else "",
+                            listOfNotNull(aprsSymbolName(x.table, x.symbol).takeIf { it.isNotEmpty() },
+                                if (x.lat != null && x.lon != null) "%.3f,%.3f".format(x.lat, x.lon) else null,
+                                x.speed?.takeIf { it > 0 }?.let { "%.0f kn".format(it) }).joinToString(" · "), x.lastMs, x.lat != null)
+                    } + spots.map { x ->
+                        HamRow(x.id, "${x.mode.name.padEnd(5)}${x.call}",
+                            listOf(x.grid, HamGrid.bandLabel(x.dial), HamGrid.snrText(x.snr), ageText(now - x.lastMs)).filter { it.isNotEmpty() }.joinToString(" · "), x.lastMs, true)
+                    }).sortedByDescending { it.ms }
+                    TwoLineList(rows, { it.key }, sel, m, "aprs", top = { it.top }, bottom = { it.bottom }) { x -> sel = x.key; if (x.onMap) view = View.MAP }
+                }
+                View.LOG -> HamLog(layers, frozen != null, m) { sel = it }
+                View.JOURNAL -> {}
             }
-            View.LIST -> {
-                val rows = (stations.map { x ->
-                    HamRow(x.call, "APRS " + x.call + if (x.kind != "station") "  ${x.kind} by ${x.owner ?: "?"}" else "",
-                        listOfNotNull(aprsSymbolName(x.table, x.symbol).takeIf { it.isNotEmpty() },
-                            if (x.lat != null && x.lon != null) "%.3f,%.3f".format(x.lat, x.lon) else null,
-                            x.speed?.takeIf { it > 0 }?.let { "%.0f kn".format(it) }).joinToString(" · "), x.lastMs, x.lat != null)
-                } + spots.map { x ->
-                    HamRow(x.id, "${x.mode.name.padEnd(5)}${x.call}",
-                        listOf(x.grid, HamGrid.bandLabel(x.dial), HamGrid.snrText(x.snr), ageText(now - x.lastMs)).filter { it.isNotEmpty() }.joinToString(" · "), x.lastMs, true)
-                }).sortedByDescending { it.ms }
-                TwoLineList(rows, { it.key }, sel, m, "aprs", top = { it.top }, bottom = { it.bottom }) { x -> sel = x.key; if (x.onMap) view = View.MAP }
-            }
-            View.LOG -> HamLog(layers, frozen != null, m) { sel = it }
-            View.JOURNAL -> {}
         }
+    }
+    TrafficFrame(accent, tunable = true, tag = "HAM MAP", title = "$count PACKETS" + if (spots.isNotEmpty()) " · ${spots.size} GRIDS" else "",
+        count = stations.size + spots.size, unit = "STATIONS",
+        views = views, view = view, onView = { view = it },
+        paused = frozen != null, onPause = onPause, onClear = onClear,
+        shift = Apps.NARROW_SHIFT,
+        extra = {
+            PresetTiles(accent, listOf(Preset("144.390", "N. America", 144_390_000L), Preset("144.800", "Europe", 144_800_000L),
+                Preset("145.175", "Australia", 145_175_000L), Preset("144.640", "Japan", 144_640_000L)), shift = Apps.NARROW_SHIFT)
+            layerChips()
+        }) {
+        stage { full = true }
+    }
+    // full screen: the title and its exit on top, the layers and the views under them, then the card and the view
+    if (full) FullscreenPanel(when (view) { View.LIST -> "HAM MAP · ${stations.size + spots.size} STATIONS"; View.LOG -> "HAM MAP · LOG"; else -> "HAM MAP · MAP" }, accent, onClose = { full = false }) {
+        layerChips(Modifier.padding(bottom = gap))
+        TrafficSwitcher(accent, views, view, { view = it }, frozen != null, onPause, onClear, Modifier.fillMaxWidth().padding(bottom = gap))
+        stage(null)
     }
 }
 

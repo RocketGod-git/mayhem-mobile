@@ -247,7 +247,7 @@ private fun StationStrip(r: RdsState?, accent: Color) {
         verticalAlignment = Alignment.CenterVertically) {
         val ps = r?.ps?.trim().orEmpty()
         Text(ps.ifEmpty { "RDS" }, color = if (ps.isEmpty()) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black,
-            fontSize = d.sp(19f), letterSpacing = 3.sp, maxLines = 1)
+            fontSize = d.sp(19f), letterSpacing = 3.sp)
         Column(Modifier.weight(1f).padding(start = d.dp(10f))) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Pill(if (locked) "LOCKED" else "LISTENING", if (locked) Palette.ok else Palette.muted)
@@ -257,7 +257,7 @@ private fun StationStrip(r: RdsState?, accent: Color) {
             }
             val rt = r?.rt?.trim().orEmpty()
             Text(rt.ifEmpty { if (locked) "no radiotext from this station" else "reading the station's data…" }, color = Palette.muted, fontFamily = Mono,
-                fontSize = d.sp(11f), maxLines = 1, modifier = Modifier.padding(top = 3.dp).basicMarquee(iterations = Int.MAX_VALUE))
+                fontSize = d.sp(11f), modifier = Modifier.padding(top = 3.dp).basicMarquee(iterations = Int.MAX_VALUE))
         }
     }
 }
@@ -270,14 +270,14 @@ private fun IdStrip(n: SdrEngine.NfmId, accent: Color) {
     val id = n.id; val mdc = id.kind == "MDC-1200"
     Row(Modifier.fillMaxWidth().background(Palette.surface, shape).border(1.dp, if (id.emergency) Palette.danger else Palette.line, shape)
         .padding(horizontal = d.dp(10f), vertical = d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-        Text(id.unit.uppercase(), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(19f), letterSpacing = 3.sp, maxLines = 1)
+        Text(id.unit.uppercase(), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(19f), letterSpacing = 3.sp)
         Column(Modifier.weight(1f).padding(start = d.dp(10f))) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Pill(if (mdc) "MDC-1200" else "FLEETSYNC ${id.what}", accent)
                 if (mdc) Pill(id.what, if (id.emergency) Palette.danger else Palette.muted)
             }
             Text((if (mdc) "unit ${id.unit}" else "fleet and unit ${id.unit} to ${id.to}") + " · " + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(n.ms)),
-                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), maxLines = 1, modifier = Modifier.padding(top = 3.dp))
+                color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(top = 3.dp))
         }
     }
 }
@@ -313,7 +313,7 @@ private fun HdBadge(r: HdReport?, modifier: Modifier) {
         else -> "HD · none (%.0f dB · lock %.2f)".format(r.snrDb, r.lock)
     }
     val c = if (r?.present == true) Palette.ok else Palette.muted
-    Text(label, color = c, fontFamily = Mono, fontSize = d.sp(10f), maxLines = 1,
+    Text(label, color = c, fontFamily = Mono, fontSize = d.sp(10f), 
         modifier = modifier.background(Palette.surface.copy(alpha = 0.82f), RoundedCornerShape(4.dp)).border(1.dp, c, RoundedCornerShape(4.dp))
             .padding(horizontal = d.dp(6f), vertical = d.dp(2f)))
 }

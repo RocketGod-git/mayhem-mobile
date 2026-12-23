@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -139,6 +140,7 @@ fun UatScreen(accent: Color) {
     var view by rememberSaveable { mutableIntStateOf(0) }
     var sel by rememberSaveable { mutableStateOf("") }
     var focusKey by remember { mutableIntStateOf(0) }
+    var full by remember { mutableStateOf(false) }
     var layers by rememberSaveable { mutableStateOf(setOf("radar", "national", "lightning", "gairmet", "traffic", "airports")) }
     var altFt by rememberSaveable { mutableIntStateOf(8000) }
     fun on(k: String) = k in layers
@@ -214,7 +216,7 @@ fun UatScreen(accent: Color) {
                 (if (snap.radarTime.isNotEmpty()) " · RADAR ${snap.radarTime}" else "")
         else "listening on 978 MHz for FIS-B towers and aircraft"
         Text(text, color = if (snap.up > 0 || snap.down > 0) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
-            fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            fontSize = d.sp(10f), letterSpacing = 1.sp)
     }
 
     @Composable
@@ -284,7 +286,8 @@ fun UatScreen(accent: Color) {
                 legend()
             }
         } else Column(modifier, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            layerRow()
+            // inline, the layer row stops short of the window's full screen button
+            Box(Modifier.padding(end = if (full) 0.dp else d.dp(36f))) { layerRow() }
             legend()
             map(Modifier.fillMaxWidth().weight(1f))
         }
@@ -308,6 +311,40 @@ fun UatScreen(accent: Color) {
         }
     }
 
+    // the tabs with PAUSE and CLEAR: one switcher, the same inline and full screen
+    @Composable
+    fun bar() {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
+            verticalAlignment = Alignment.CenterVertically) {
+            val tabs = if (wideUat) listOf(1, 2, 3, 4) else listOf(0, 1, 2, 3, 4)
+            ScrollSeg(tabs.map { listOf("MAP", "WEATHER", "NOTICES", "PLANES", "LOG")[it] }, tabs.indexOf(view), accent, Modifier.weight(1f)) { view = tabs[it] }
+            PauseClear(held != null, accent, onPause = { held = if (held == null) liveSnap to logSnap.lines else null }) {
+                Apps.uat.clear(); sel = ""; if (held != null) held = Apps.uat.snapshot() to emptyList()
+            }
+        }
+    }
+
+    /** The selected tab: the map, the cards or the log; the wide layout docks the selection's details above it. */
+    @Composable
+    fun ColumnScope.views(onFull: (() -> Unit)?) {
+        // the wide layout docks the selection's details above the cards; the map beside them shows where it is
+        if (wideUat && sel.isNotEmpty())
+            UatDetail(sel, snap, now, me, accent, altFt, Modifier.fillMaxWidth().heightIn(max = d.dp(320f)).padding(bottom = d.dp(6f)), onMap = null) { sel = "" }
+        FullWindow(onFull, Modifier.fillMaxWidth().weight(1f)) {
+            if (view == 4) LogList(held?.second ?: logSnap.lines, Modifier.fillMaxSize(), total = if (held == null) logSnap.total else null, accent = accent, empty = "listening for FIS-B…") { line ->
+                // a log line opens what it was about
+                val rest = line.substringAfter("AIRCRAFT ", "")
+                when {
+                    rest.isNotEmpty() -> snap.planes.values.firstOrNull { p -> rest.startsWith(p.t.callsign ?: p.t.address) || rest.startsWith(p.t.address) }?.let { sel = "ac:${it.t.address}"; view = 3 }
+                    line.contains("METAR ") -> Regex("METAR (\\w{3,4})").find(line)?.groupValues?.get(1)?.takeIf { snap.metars.containsKey(it) }?.let { sel = "wx:$it"; view = 1 }
+                    line.contains("TOWER") -> snap.towers.keys.firstOrNull()?.let { sel = "tw:$it"; if (!wideUat) view = 0 else focusKey++ }
+                    line.contains("FISB") -> view = 2
+                }
+            }
+            else stage(Modifier.fillMaxSize())
+        }
+    }
+
     val uatPane: (@Composable (Modifier) -> Unit)? = if (wideUat) ({ m -> mapPane(m, true) }) else null
     PacketFrame(accent, Apps.uatLog, tag = "FLIGHT UAT", title = "FLIGHT WEATHER · SMALL PLANES", tunable = false, emptyKey = "uat", waterfall = wf,
         onWaterfall = { Apps.setWaterfall(MayhemApp.UAT, !wf) },
@@ -318,29 +355,14 @@ fun UatScreen(accent: Color) {
         },
         controls = { summary() },
         body = {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
-                verticalAlignment = Alignment.CenterVertically) {
-                val tabs = if (wideUat) listOf(1, 2, 3, 4) else listOf(0, 1, 2, 3, 4)
-                ScrollSeg(tabs.map { listOf("MAP", "WEATHER", "NOTICES", "PLANES", "LOG")[it] }, tabs.indexOf(view), accent, Modifier.weight(1f)) { view = tabs[it] }
-                PauseClear(held != null, accent, onPause = { held = if (held == null) liveSnap to logSnap.lines else null }) {
-                    Apps.uat.clear(); sel = ""; if (held != null) held = Apps.uat.snapshot() to emptyList()
-                }
-            }
-            // the wide layout docks the selection's details above the cards; the map beside them shows where it is
-            if (wideUat && sel.isNotEmpty())
-                UatDetail(sel, snap, now, me, accent, altFt, Modifier.fillMaxWidth().heightIn(max = d.dp(320f)).padding(bottom = d.dp(6f)), onMap = null) { sel = "" }
-            if (view == 4) LogList(held?.second ?: logSnap.lines, Modifier.fillMaxWidth().weight(1f), total = if (held == null) logSnap.total else null, accent = accent, empty = "listening for FIS-B…") { line ->
-                // a log line opens what it was about
-                val rest = line.substringAfter("AIRCRAFT ", "")
-                when {
-                    rest.isNotEmpty() -> snap.planes.values.firstOrNull { p -> rest.startsWith(p.t.callsign ?: p.t.address) || rest.startsWith(p.t.address) }?.let { sel = "ac:${it.t.address}"; view = 3 }
-                    line.contains("METAR ") -> Regex("METAR (\\w{3,4})").find(line)?.groupValues?.get(1)?.takeIf { snap.metars.containsKey(it) }?.let { sel = "wx:$it"; view = 1 }
-                    line.contains("TOWER") -> snap.towers.keys.firstOrNull()?.let { sel = "tw:$it"; if (!wideUat) view = 0 else focusKey++ }
-                    line.contains("FISB") -> view = 2
-                }
-            }
-            else stage(Modifier.fillMaxWidth().weight(1f))
+            bar()
+            views { full = true }
         })
+    // full screen: the same tabs and the selected one at full height
+    if (full) FullscreenPanel("FLIGHT UAT · " + listOf("MAP", "WEATHER", "NOTICES", "PLANES", "LOG").getOrElse(view) { "" }, accent, onClose = { full = false }) {
+        bar()
+        views(null)
+    }
 }
 
 /** Tabs that keep their full labels: as wide as the row when they fit, scrolling sideways when they do not. */
@@ -360,7 +382,7 @@ private fun ScrollSeg(labels: List<String>, selected: Int, accent: Color, modifi
                 Box(Modifier.widthIn(min = minW).clip(inner).background(if (on) accent else Color.Transparent).clickable { onPick(i) }
                     .padding(horizontal = d.dp(10f), vertical = d.dp(8f)), contentAlignment = Alignment.Center) {
                     Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f),
-                        letterSpacing = 1.2.sp, maxLines = 1, softWrap = false)
+                        letterSpacing = 1.2.sp)
                 }
             }
         }
@@ -372,7 +394,7 @@ private fun ScrollSeg(labels: List<String>, selected: Int, accent: Color, modifi
 private fun LayerPill(label: String, on: Boolean, accent: Color, onClick: () -> Unit) {
     val d = rememberDims()
     val shape = RoundedCornerShape(50)
-    Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1,
+    Text(label, color = if (on) inkOn(accent) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, 
         modifier = Modifier.clip(shape).background(if (on) accent else Color.Transparent).border(1.dp, if (on) accent else Palette.line, shape)
             .clickable { onClick() }.padding(horizontal = d.dp(11f), vertical = d.dp(5f)))
 }
@@ -384,7 +406,7 @@ private fun AltPill(altFt: Int, accent: Color, onPick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(50)
     Box {
-        Text("%,d FT ▾".format(Locale.US, altFt), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1,
+        Text("%,d FT ▾".format(Locale.US, altFt), color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, 
             modifier = Modifier.clip(shape).border(1.dp, accent, shape).clickable { open = true }.padding(horizontal = d.dp(11f), vertical = d.dp(5f)))
         DropdownMenu(open, { open = false }, containerColor = Palette.surface) {
             for (a in 2000..24000 step 2000) DropdownMenuItem(text = { Text("%,d ft".format(Locale.US, a), color = if (a == altFt) accent else Palette.ink, fontFamily = Mono, fontSize = d.sp(12f)) },
@@ -403,10 +425,10 @@ private fun ShapeCard(s: UatProcessor.Shape, now: Long, selected: Boolean, me: P
     val live = ts(s.o.start) <= now && now < ts(s.o.end)
     CardBox(selected, color, onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(if (s.o.product == 14) "G-AIRMET" else "AREA", color = color, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
+            Text(if (s.o.product == 14) "G-AIRMET" else "AREA", color = color, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
             Column(Modifier.weight(1f)) {
-                Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(validText(s.o) + if (live) " · NOW" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), maxLines = 1)
+                Text(name, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
+                Text(validText(s.o) + if (live) " · NOW" else "", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
         }
         Text(altText(s.o), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
@@ -422,7 +444,7 @@ private fun SuaCard(t: UatProcessor.Text, now: Long) {
     CardBox(false, Palette.accent, onClick = null) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
             Text("SUA", color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
-            Text(s.name.ifEmpty { "special use airspace" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f), maxLines = 1)
+            Text(s.name.ifEmpty { "special use airspace" }, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             Text(ago(t.at, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         Text(listOf(ft(s.bottomFt), ft(s.topFt)).filter { it.isNotEmpty() }.joinToString(" to "), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
@@ -476,11 +498,11 @@ private fun WxCard(id: String, m: Metar, at: Long, now: Long, selected: Boolean,
     val from = ap?.let { fromHere(me, it.lat, it.lon) } ?: ""
     CardBox(selected, cat, onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(id, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1)
+            Text(id, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f))
             Column(Modifier.weight(1f)) {
-                Text(ap?.name ?: "", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(ap?.name ?: "", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
                 Text(listOf(hhmm(m.hh, m.mm), ago(at, now), from).filter { it.isNotEmpty() }.joinToString(" · "), color = Palette.muted, fontFamily = Mono,
-                    fontSize = d.sp(9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontSize = d.sp(9f))
             }
             if (m.category != null) Text(m.category, color = Color(0xFF05080A), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f),
                 modifier = Modifier.clip(RoundedCornerShape(50)).background(cat).padding(horizontal = d.dp(8f), vertical = d.dp(2f)))
@@ -491,8 +513,8 @@ private fun WxCard(id: String, m: Metar, at: Long, now: Long, selected: Boolean,
                 fontSize = d.sp(9f), modifier = Modifier.weight(1f).padding(bottom = d.dp(4f)))
             m.altimInHg?.let { Text("%.2f inHg".format(Locale.US, it), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(4f))) }
         }
-        Text(plainWx(m), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(m.raw, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(plainWx(m), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f))
+        Text(m.raw, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
     }
 }
 
@@ -501,8 +523,8 @@ private fun TextCard(t: UatProcessor.Text, now: Long) {
     val d = rememberDims()
     CardBox(false, Palette.accent, onClick = null) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(t.kind, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), maxLines = 1)
-            Text(t.station, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f), maxLines = 1)
+            Text(t.kind, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f))
+            Text(t.station, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             Text(ago(t.at, now), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
         }
         SelectionContainer { Text(t.text.replace('\n', ' '), color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10.5f), lineHeight = d.sp(15f)) }
@@ -517,7 +539,7 @@ private fun PlaneCard(p: UatProcessor.Plane, now: Long, selected: Boolean, me: P
     val from = if (t.lat != null && t.lon != null) fromHere(me, t.lat, t.lon) else ""
     CardBox(selected, Palette.accent, dim = !live, onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
-            Text(t.callsign ?: t.address, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f), maxLines = 1)
+            Text(t.callsign ?: t.address, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(18f))
             Column(Modifier.weight(1f)) {
                 Text(UatProcessor.source(t.qualifier), color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 2.sp)
                 Text(t.address, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
@@ -619,8 +641,8 @@ private fun UatDetail(sel: String, snap: UatProcessor.Snapshot, now: Long, me: P
     Column(modifier.fillMaxWidth().heightIn(max = d.dp(440f)).clip(shape).background(Palette.paper).background(Brush.linearGradient(listOf(accent.copy(alpha = 0.16f), Palette.panel)))
         .border(1.5.dp, accent.copy(alpha = 0.8f), shape).verticalScroll(scroll).padding(d.dp(11f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            Text(title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(20f), maxLines = 1)
-            Text(sub, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(title, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(20f))
+            Text(sub, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
             if (onMap != null && kind != "tw" && kind != "pt") ToggleBox("MAP", false, accent, Modifier.fillMaxHeight()) { onMap() }
             ToggleBox("✕", false, accent, Modifier.fillMaxHeight()) { onClose() }
         }

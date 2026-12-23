@@ -6,7 +6,7 @@ const WIRE_BITS = 104, WIRE_BYTES = 13, WIRE_CELLS = 208, LOGICAL_BITS = 102;
 const BOUNDARY_MIN_US = 800, DEFAULT_TAIL_BITS = 2;
 const VARIANT_A = 0, VARIANT_B = 1;
 const CONSTS = [ppConst(250, 500, 100, 102), ppConst(100, 200, 50, 102)];
-const knownKeys = [
+export const knownKeys = [
   [0xB7, 0x92, 0x80, 0xAE, 0xCC, 0x37],
   [0xD4, 0x24, 0x28, 0xF7, 0xD9, 0x66],
   [0x4D, 0x34, 0x3F, 0xD4, 0xE7, 0xB6],

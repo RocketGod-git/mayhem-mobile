@@ -46,15 +46,16 @@ object RadioChoice {
         return all.sortedWith(compareByDescending<UsbDevice> { keyOf(it) == pref }.thenByDescending { HackRfUsb.isHackRf(it) })
     }
 
-    /** The radio to open on its own: the last one used if it is plugged in, otherwise the first HackRF, then RTL-SDR. */
+    /** The radio to open on its own: the last one used if it is plugged in, otherwise the first HackRF, then Pluto, then RTL-SDR. */
     fun preferred(ctx: Context): UsbDevice? {
         val all = attached(ctx).filter { HackRfUsb.isRadio(it) }
         val pref = prefKey(ctx)
-        return all.firstOrNull { pref.isNotEmpty() && keyOf(it) == pref } ?: all.firstOrNull { HackRfUsb.isHackRf(it) } ?: all.firstOrNull { RtlSdr.isRtlSdr(it) }
+        return all.firstOrNull { pref.isNotEmpty() && keyOf(it) == pref } ?: all.firstOrNull { HackRfUsb.isHackRf(it) } ?: all.firstOrNull { PlutoSdr.isPluto(it) } ?: all.firstOrNull { RtlSdr.isRtlSdr(it) }
     }
 
     fun name(d: UsbDevice): String = when {
         HackRfUsb.isMayhemSerial(d) -> "PortaPack (Mayhem mode)"
+        PlutoSdr.isPluto(d) -> "PlutoSDR"
         RtlSdr.isRtlSdr(d) -> d.productName?.takeIf { !it.startsWith("RTL", ignoreCase = true) }?.let { "RTL-SDR · $it" } ?: "RTL-SDR"
         else -> d.productName?.takeIf { it.isNotBlank() } ?: "HackRF"
     }
