@@ -4994,6 +4994,13 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
   box-shadow: 0 0 0 1px rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.35) inset, 0 2px 6px rgba(0,0,0,.5); }
 .pp-emb span { font-size: 9px; font-weight: 800; letter-spacing: 1.6px; color: #eef2f8; text-shadow: 0 1px 0 rgba(0,0,0,.6); white-space: nowrap; }
 .pp-emb.big { height: 34px; min-width: 96px; padding: 0 14px; } .pp-emb.big span { font-size: 11px; letter-spacing: 2px; }
+/* Brand logo badge: the real mark (simple-icons, CC0) on a fixed light chip so the brand-color logo reads in both themes. */
+.pp-emb.logo { min-width: 0; width: 42px; height: 24px; padding: 0 6px; border-radius: 9px;
+  background: linear-gradient(180deg, #ffffff, #e7ebf2); border: 1.5px solid #c9d2e0;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 1px 0 rgba(255,255,255,.6) inset, 0 2px 6px rgba(0,0,0,.4); }
+.pp-emb.logo svg { width: 18px; height: 18px; display: block; }
+.pp-emb.logo.big { width: 56px; height: 34px; border-radius: 12px; padding: 0 8px; }
+.pp-emb.logo.big svg { width: 26px; height: 26px; }
 .pp-sn { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .pp-sn small, .pp-cn small { font-size: 8px; font-weight: 700; letter-spacing: 1.6px; color: var(--muted); }
 .pp-sn b { font-size: 21px; letter-spacing: 1.5px; color: var(--ink); overflow-wrap: anywhere; }

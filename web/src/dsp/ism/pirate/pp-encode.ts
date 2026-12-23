@@ -10,7 +10,9 @@
  * remotes (Princeton and the like) are sent as heard. A protocol with no encoder here has its EMULATE button
  * disabled with the reason shown, never hidden.
  */
-import { KeeLoq, MASK64, M32, PPMath } from './pp-base.js';
+import { KeeLoq, MASK64, M32, PPMath, PPKeys } from './pp-base.js';
+import { kiaV5MixerEncode, kiaV5Crc } from './kia-v5.js';
+import { kiaV6EncryptPayload } from './kia-v6.js';
 
 /** CRC-8 with the Kia poly 0x7F (lib/subghz/blocks/math.c crc8). */
 const crc8poly = (bytes: number[]): number => PPMath.crc8(bytes, 0x7F, 0x00);
@@ -332,4 +334,344 @@ export function secplusV2Encode(fixed: bigint, rolling: number, te = 250): PPTx 
   return { pulses, fsk: false, shiftHz: 0, fields: { Protocol: 'Security+ 2.0', Bit: '40', Preset: 'FuriHalSubGhzPresetOok650Async' } };
 }
 
-export const ppEncodeVersion = 4;
+// ---------------------------------------------------------------------------
+// Kia V3/V4, V5, V6, V7 (keyed rolling codes, protocols/kia_v3_v4.c, kia_v5.c, kia_v6.c, kia_v7.c)
+//
+// These re-encrypt the next press with the manufacturer key the keystore installs into PPKeys, then lay the exact
+// LevelDuration upload the C encoder builds (feedPulses merges adjacent same-level pulses, as the radio would). Each
+// round-trips through its own decoder: encode then decode with the same key gives the counter stepped on. On-air
+// validity depends on the key-to-protocol mapping, which is unverified against real captures.
+// ---------------------------------------------------------------------------
+
+/**
+ * Kia V3/V4: FM, PWM at 400 / 800 us. A KeeLoq hop of {btn, serial[9:0], counter} re-encrypted with the manufacturer
+ * key, a 28-bit serial and button appended, all bit-reversed per byte. V4 (default) sends a high sync; V3 inverts
+ * every level and the stored bytes. Round-trips through PPKiaV3V4.
+ */
+export function kiaV3V4Encode(serial: number, button: number, counter: number, v3 = false, repeats = 3): PPTx {
+  const plain = (BigInt(counter & 0xFFFF) | (BigInt(serial & 0x3FF) << 16n) | (BigInt(button & 0x0F) << 28n)) & M32;
+  const encrypted = KeeLoq.encrypt(plain, PPKeys.kiaMf ?? 0n) & M32;
+  const serialBtn = (BigInt(serial & 0x0FFFFFFF) | (BigInt(button & 0x0F) << 28n)) & M32;
+  const txKey = PPMath.reverseKey((serialBtn << 32n) | encrypted, 64);
+  const rb = [
+    PPMath.reverseBits8(Number(encrypted & 0xFFn)), PPMath.reverseBits8(Number((encrypted >> 8n) & 0xFFn)),
+    PPMath.reverseBits8(Number((encrypted >> 16n) & 0xFFn)), PPMath.reverseBits8(Number((encrypted >> 24n) & 0xFFn)),
+    PPMath.reverseBits8(Number(serialBtn & 0xFFn)), PPMath.reverseBits8(Number((serialBtn >> 8n) & 0xFFn)),
+    PPMath.reverseBits8(Number((serialBtn >> 16n) & 0xFFn)), PPMath.reverseBits8(Number((serialBtn >> 24n) & 0xFFn)),
+  ];
+  const data = PPMath.bytesToU64BE(rb);
+  const teShort = 400, teLong = 800, SYNC = 1200, END = 800, pulses: number[] = [];
+  // one PWM bit: V4 lays (low first)(high second), V3 lays (high first)(low second); first=short|long by the bit
+  const emitBit = (bit: number) => { const first = bit ? teShort : teLong, second = bit ? teLong : teShort; pulses.push(v3 ? first : -first, v3 ? -second : second); };
+  for (let r = 0; r < Math.max(1, repeats); r++) {
+    for (let i = 0; i < 12; i++) pulses.push(v3 ? teShort : -teShort, v3 ? -teShort : teShort);
+    pulses.push(v3 ? teShort : -teShort, v3 ? -SYNC : SYNC);
+    for (let i = 63; i >= 0; i--) emitBit(Number((txKey >> BigInt(i)) & 1n));
+    for (let b = 3; b >= 0; b--) emitBit(0);   // crc_iter starts 0; the decoder does not check the CRC nibble
+    pulses.push(v3 ? END : -END, v3 ? -END : END);
+  }
+  return { pulses, fsk: true, shiftHz: 23_800, fields: { Protocol: v3 ? 'Kia V3' : 'Kia V4', Bit: '68', Key: hex16(data), Serial: String(serial >>> 0), Btn: (button & 0xF).toString(16).toUpperCase(), Cnt: (counter & 0xFFFF).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPreset2FSKDev238Async' } };
+}
+
+/**
+ * Kia V5: FM, Manchester at 400 us (short pulses that merge on the wire) after a long short-pair preamble and a
+ * long sync. 64 key bits (bit-reversed, holding button, serial and a keyed-mixer counter) plus a 3-bit CRC.
+ * Round-trips through PPKiaV5.
+ */
+export function kiaV5Encode(serial: number, button: number, counter: number, repeats = 2): PPTx {
+  const mixer = kiaV5MixerEncode(serial & 0x0FFFFFFF, counter & 0xFFFF, button & 0x0F) >>> 0;
+  const yekNew = (BigInt(button & 0x0F) << 60n) | (BigInt(serial & 0x0FFFFFFF) << 32n) | BigInt(mixer);
+  let data = 0n;
+  for (let i = 0; i < 8; i++) { const b = Number((yekNew >> BigInt(i * 8)) & 0xFFn); data |= BigInt(PPMath.reverseBits8(b)) << BigInt((7 - i) * 8); }
+  data &= MASK64;
+  const crc = kiaV5Crc(data);
+  const te = 400, teLong = 800, pulses: number[] = [];
+  const manBit = (bit: number) => pulses.push(bit ? -te : te, bit ? te : -te);   // kia_v5_emit_manchester_bit
+  for (let r = 0; r < Math.max(1, repeats); r++) {
+    for (let p = 0; p < 200; p++) pulses.push(te, -te);       // preamble pairs (high, low)
+    pulses.push(-te, teLong, -te, te);                        // sync: low short, high long, low short, high short
+    for (let b = 63; b >= 0; b--) manBit(Number((data >> BigInt(b)) & 1n));
+    manBit(0); manBit((crc >> 1) & 1); manBit(crc & 1);
+    pulses.push(-te, te);
+  }
+  return { pulses, fsk: true, shiftHz: 23_800, fields: { Protocol: 'Kia V5', Bit: '64', Key: hex16(data), Serial: String(serial >>> 0), Btn: (button & 0xF).toString(16).toUpperCase(), Cnt: (counter & 0xFFFF).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPreset2FSKDev238Async' } };
+}
+
+/**
+ * Kia V6: FM, Manchester at 200 us after a 640-pair preamble and a long sync. 144 bits (inverted on the wire): a
+ * header nibble then AES-128 ciphertext of {serial, button, 32-bit counter, CRC}, keyed by two manufacturer
+ * keystores. Round-trips through PPKiaV6. Counter is 32-bit.
+ */
+export function kiaV6Encode(serial: number, button: number, counter: number, fxField = 0): PPTx {
+  const parts = kiaV6EncryptPayload(fxField, serial >>> 0, button & 0x0F, counter >>> 0);
+  const te = 200, teLong = 400, pulses: number[] = [];
+  const manBit = (bit: number) => pulses.push(bit ? -te : te, bit ? te : -te);   // kia_v6_encode_manchester_bit
+  const message = (preamblePairs: number) => {
+    for (let i = 0; i < preamblePairs; i++) pulses.push(te, -te);
+    pulses.push(-te, teLong, -te);                              // low short, high long, low short
+    for (let b = 60; b >= 0; b--) { const word = b >= 32 ? parts.p1High : parts.p1Low; const sh = b >= 32 ? b - 32 : b; manBit(((~word) >>> sh) & 1); }
+    for (let b = 63; b >= 0; b--) { const word = b >= 32 ? parts.p2High : parts.p2Low; const sh = b >= 32 ? b - 32 : b; manBit(((~word) >>> sh) & 1); }
+    for (let b = 15; b >= 0; b--) manBit(((~parts.p3) >>> b) & 1);
+  };
+  message(640); pulses.push(-teLong); message(38); pulses.push(-teLong);
+  const key = hex16((BigInt(parts.p1High >>> 0) << 32n) | BigInt(parts.p1Low >>> 0));
+  return { pulses, fsk: true, shiftHz: 23_800, fields: { Protocol: 'Kia V6', Bit: '144', Key: key, Serial: String(serial >>> 0), Btn: (button & 0xF).toString(16).toUpperCase(), Cnt: (counter >>> 0).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPreset2FSKDev238Async' } };
+}
+
+/**
+ * Kia V7: FM, Manchester at 250 us after a short-pair preamble. 64 bits: a 0x4C header, 16-bit counter, 28-bit
+ * serial, button nibble and a CRC-8 (poly 0x7F, init 0x4C). No manufacturer key. Round-trips through PPKiaV7.
+ */
+export function kiaV7Encode(serial: number, button: number, counter: number, repeats = 3): PPTx {
+  const s = serial & 0x0FFFFFFF, btn = button & 0x0F, cnt = counter & 0xFFFF;
+  const bytes = [0x4C, (cnt >> 8) & 0xFF, cnt & 0xFF, (s >>> 20) & 0xFF, (s >>> 12) & 0xFF, (s >>> 4) & 0xFF, ((s & 0x0F) << 4) | btn, 0];
+  bytes[7] = PPMath.crc8(bytes.slice(0, 7), 0x7F, 0x4C);
+  const data = PPMath.bytesToU64BE(bytes);
+  const te = 250, tail = 0x7D0, pulses: number[] = [];
+  const frame = (pairs: number) => {
+    for (let i = 0; i < pairs; i++) pulses.push(te, -te);      // preamble (high short, low short)
+    pulses.push(te);                                           // lone high short (merges into the sync)
+    for (let bit = 63; bit >= 0; bit--) { const v = Number((data >> BigInt(bit)) & 1n); pulses.push(v ? te : -te, v ? -te : te); }
+    pulses.push(te, -tail);                                    // high short, low tail gap
+  };
+  for (let r = 0; r < Math.max(1, repeats); r++) { frame(0x13F); frame(0x0F); }
+  return { pulses, fsk: true, shiftHz: 23_800, fields: { Protocol: 'Kia V7', Bit: '64', Key: hex16(data), Serial: String(serial >>> 0), Btn: btn.toString(16).toUpperCase(), Cnt: cnt.toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPreset2FSKDev238Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Subaru (protocols/subaru.c): AM, PWM at 800 / 1600 us. 64-bit key with a keyed counter scramble.
+// ---------------------------------------------------------------------------
+
+/** subaru_encode_count: fold the 16-bit counter into KB[4..7] with the serial-driven rotation (inverse of the decoder). */
+function subaruEncodeCount(KB: number[], count: number): void {
+  const lo = count & 0xFF, hi = (count >> 8) & 0xFF;
+  KB[4] &= ~0xC0 & 0xFF; KB[5] &= ~0xC3 & 0xFF; KB[6] &= ~0x03 & 0xFF;
+  if ((lo & 0x01) === 0) KB[4] |= 0x40;
+  if ((lo & 0x02) === 0) KB[4] |= 0x80;
+  if ((lo & 0x04) === 0) KB[5] |= 0x01;
+  if ((lo & 0x08) === 0) KB[5] |= 0x02;
+  if ((lo & 0x10) === 0) KB[6] |= 0x01;
+  if ((lo & 0x20) === 0) KB[6] |= 0x02;
+  if ((lo & 0x40) === 0) KB[5] |= 0x40;
+  if ((lo & 0x80) === 0) KB[5] |= 0x80;
+  let SER0 = KB[3], SER1 = KB[1], SER2 = KB[2];
+  const totalRot = (4 + lo) & 0xFF;
+  for (let i = 0; i < totalRot; i++) {
+    const tBit = (SER0 >> 7) & 1;
+    SER0 = ((SER0 << 1) & 0xFE) | ((SER1 >> 7) & 1);
+    SER1 = ((SER1 << 1) & 0xFE) | ((SER2 >> 7) & 1);
+    SER2 = ((SER2 << 1) & 0xFE) | tBit;
+  }
+  const rel = (SER0 ^ KB[0]) & 0xFF;
+  KB[4] = (KB[4] & 0xC0) | ((rel >> 2) & 0x3F);
+  KB[5] = (KB[5] & 0xCF) | ((rel << 4) & 0x30);
+  let T1 = 0xFF, T2 = 0xFF;
+  if (hi & 0x04) T1 &= ~0x10 & 0xFF;
+  if (hi & 0x08) T1 &= ~0x20 & 0xFF;
+  if (hi & 0x02) T2 &= ~0x80 & 0xFF;
+  if (hi & 0x01) T2 &= ~0x40 & 0xFF;
+  if (hi & 0x40) T1 &= ~0x01 & 0xFF;
+  if (hi & 0x80) T1 &= ~0x02 & 0xFF;
+  if (hi & 0x20) T2 &= ~0x08 & 0xFF;
+  if (hi & 0x10) T2 &= ~0x04 & 0xFF;
+  const newSh1 = T1 ^ SER1, newSh2 = T2 ^ SER2;   // T1/T2 XOR the rotated serial registers
+  KB[5] &= ~0x0C & 0xFF; KB[6] &= ~0xC0 & 0xFF;
+  KB[7] = (KB[7] & 0xF0) | ((newSh1 >> 4) & 0x0F);
+  if (newSh1 & 0x04) KB[5] |= 0x04;
+  if (newSh1 & 0x08) KB[5] |= 0x08;
+  if (newSh1 & 0x02) KB[6] |= 0x80;
+  if (newSh1 & 0x01) KB[6] |= 0x40;
+  KB[6] = (KB[6] & 0xC3) | ((newSh2 >> 2) & 0x3C);
+  KB[7] = (KB[7] & 0x0F) | ((newSh2 << 4) & 0xF0);
+}
+
+/** Subaru: AM PWM 800 / 1600 us, 64 bits, with a long-pair preamble and gap/sync around the data. Round-trips through PPSubaru. */
+export function subaruEncode(serial: number, button: number, counter: number, repeats = 2): PPTx {
+  const b = new Array<number>(8).fill(0);
+  b[0] = button & 0x0F; b[1] = (serial >> 16) & 0xFF; b[2] = (serial >> 8) & 0xFF; b[3] = serial & 0xFF;
+  subaruEncodeCount(b, counter & 0xFFFF);
+  const key = PPMath.bytesToU64BE(b);
+  const te = 800, teLong = 1600, GAP = 2800, SYNC = 2800, pulses: number[] = [];
+  for (let r = 0; r < Math.max(1, repeats); r++) {
+    for (let i = 0; i < 75; i++) pulses.push(-teLong, teLong);
+    pulses.push(-GAP, SYNC);
+    for (let i = 63; i >= 0; i--) { const bit = Number((key >> BigInt(i)) & 1n); if (bit) pulses.push(-teLong, te); else pulses.push(-te, teLong); }
+    pulses.push(-GAP, SYNC);
+  }
+  return { pulses, fsk: false, shiftHz: 0, fields: { Protocol: 'Subaru', Bit: '64', Key: hex16(key), Serial: String(serial >>> 0), Btn: (button & 0xF).toString(16).toUpperCase(), Cnt: (counter & 0xFFFF).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Mazda V0 (protocols/mazda_v0.c): FM, Manchester byte stream at 250 us.
+// ---------------------------------------------------------------------------
+
+const mazdaV0Checksum = (serial: number, button: number, counter: number): number => {
+  const c = counter & 0xFFFFF;
+  return (((serial >>> 24) & 0xFF) + ((serial >>> 16) & 0xFF) + ((serial >>> 8) & 0xFF) + (serial & 0xFF) +
+    ((c >> 8) & 0xFF) + (c & 0xFF) + ((((c >> 16) & 0x0F) | ((button & 0x0F) << 4)) & 0xFF)) & 0xFF;
+};
+
+/** mazda_v0_encode_key: pack serial/button/counter/checksum then apply the parity-selected forward XOR obfuscation. */
+function mazdaV0EncodeKey(serial: number, button: number, counter: number): bigint {
+  const c = counter & 0xFFFFF, data = new Array<number>(8).fill(0);
+  data[0] = (serial >>> 24) & 0xFF; data[1] = (serial >>> 16) & 0xFF; data[2] = (serial >>> 8) & 0xFF; data[3] = serial & 0xFF;
+  data[4] = ((button & 0x0F) << 4) | ((c >> 16) & 0x0F); data[5] = (c >> 8) & 0xFF; data[6] = c & 0xFF;
+  data[7] = mazdaV0Checksum(serial, button, c);
+  const stored5 = (data[6] & 0x55) | (data[5] & 0xAA), stored6 = (data[6] & 0xAA) | (data[5] & 0x55);
+  const xorMask = stored5 ^ stored6, replaceSecond = PPMath.parity(BigInt(data[7]), 8) === 0;
+  const forwardMask = replaceSecond ? stored5 : stored6;
+  data[5] = replaceSecond ? stored5 : xorMask; data[6] = replaceSecond ? xorMask : stored6;
+  for (let i = 0; i < 5; i++) data[i] ^= forwardMask;
+  return PPMath.bytesToU64BE(data);
+}
+
+/** Mazda V0: FM Manchester 250 us. Round-trips through PPMazdaV0. */
+export function mazdaV0Encode(serial: number, button: number, counter: number, repeats = 2): PPTx {
+  const key = mazdaV0EncodeKey(serial, button, counter);
+  const te = 250, GAP = 0xCB20, SYNC_BYTE = 0xD7, TAIL = 0x5A, pulses: number[] = [];
+  const manByte = (value: number) => { for (let bit = 7; bit >= 0; bit--) { const v = (value >> bit) & 1; pulses.push(v ? te : -te, v ? -te : te); } };
+  for (let r = 0; r < Math.max(1, repeats); r++) {
+    for (let i = 0; i < 12; i++) manByte(0xFF);
+    pulses.push(-GAP);
+    manByte(0xFF); manByte(0xFF); manByte(SYNC_BYTE);
+    for (let bi = 0; bi < 8; bi++) manByte((~Number((key >> BigInt(56 - bi * 8)) & 0xFFn)) & 0xFF);
+    manByte(TAIL);
+    pulses.push(-GAP);
+  }
+  return { pulses, fsk: true, shiftHz: 23_800, fields: { Protocol: 'Mazda V0', Bit: '64', Key: hex16(key), Serial: String(serial >>> 0), Btn: (button & 0xF).toString(16).toUpperCase(), Cnt: (counter & 0xFFFFF).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPreset2FSKDev238Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// A shared differential run-length emitter (Ford V0 and Fiat V0 lay their bits the same way): the first bit sets the
+// level, then each following bit is one of four (level, run) patterns by the previous and current bit.
+// ---------------------------------------------------------------------------
+function diffBits(pulses: number[], value: bigint, hiBit: number, nbits: number, teShort: number, teLong: number, startPrev?: boolean): boolean {
+  let prev: boolean, startI = 0;
+  if (startPrev === undefined) {
+    const first = ((value >> BigInt(hiBit)) & 1n) === 1n;
+    if (first) pulses.push(teLong); else pulses.push(teShort, -teLong);
+    prev = first; startI = 1;
+  } else prev = startPrev;
+  for (let i = startI; i < nbits; i++) {
+    const curr = ((value >> BigInt(hiBit - i)) & 1n) === 1n;
+    if (!prev && !curr) pulses.push(teShort, -teShort);
+    else if (!prev && curr) pulses.push(teLong);
+    else if (prev && !curr) pulses.push(-teLong);
+    else pulses.push(-teShort, teShort);
+    prev = curr;
+  }
+  return prev;
+}
+
+// ---------------------------------------------------------------------------
+// Ford V0 (protocols/ford_v0.c): AM, differential run-length at 250 / 500 us. 64-bit key + a 16-bit key2
+// (checksum byte and a matrix CRC). Round-trips through PPFordV0 with CRC OK.
+// ---------------------------------------------------------------------------
+const FORD_V0_CRC_MATRIX = [
+  0xDA, 0xB5, 0x55, 0x6A, 0xAA, 0xAA, 0xAA, 0xD5, 0xB6, 0x6C, 0xCC, 0xD9, 0x99, 0x99, 0x99, 0xB3,
+  0x71, 0xE3, 0xC3, 0xC7, 0x87, 0x87, 0x87, 0x8F, 0x0F, 0xE0, 0x3F, 0xC0, 0x7F, 0x80, 0x7F, 0x80,
+  0x00, 0x1F, 0xFF, 0xC0, 0x00, 0x7F, 0xFF, 0x80, 0x00, 0x00, 0x00, 0x3F, 0xFF, 0xFF, 0xFF, 0x80,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7F, 0x23, 0x12, 0x94, 0x84, 0x35, 0xF4, 0x55, 0x84,
+];
+const fordV0MatrixCrc = (buf: number[]): number => {
+  let crc = 0;
+  for (let row = 0; row < 8; row++) {
+    let xorSum = 0;
+    for (let col = 0; col < 8; col++) xorSum ^= FORD_V0_CRC_MATRIX[row * 8 + col] & buf[col + 1];
+    if (PPMath.parity(BigInt(xorSum), 8)) crc |= 1 << row;
+  }
+  return crc;
+};
+const fordV0Checksum = (serial: number, count: number, button: number): number =>
+  (((count >>> 24) & 0xFF) + ((count >>> 16) & 0xFF) + ((count >>> 8) & 0xFF) + (count & 0xFF) +
+    ((serial >>> 24) & 0xFF) + ((serial >>> 16) & 0xFF) + ((serial >>> 8) & 0xFF) + (serial & 0xFF) + ((button & 0xFF) << 3)) & 0xFF;
+
+/** encode_ford_v0: pack header/serial/button/count, then the parity-selected XOR obfuscation into the 8-byte key1. */
+function fordV0EncodeKey(header: number, serial: number, button: number, count: number, checksum: number): bigint {
+  const buf = new Array<number>(8).fill(0);
+  buf[0] = header & 0xFF;
+  buf[1] = (serial >>> 24) & 0xFF; buf[2] = (serial >>> 16) & 0xFF; buf[3] = (serial >>> 8) & 0xFF; buf[4] = serial & 0xFF;
+  buf[5] = ((button & 0x0F) << 3) | ((count >>> 16) & 0x0F);
+  const countMid = (count >>> 8) & 0xFF, countLow = count & 0xFF;
+  const postXor6 = (countMid & 0xAA) | (countLow & 0x55), postXor7 = (countLow & 0xAA) | (countMid & 0x55);
+  const parityBit = checksum !== 0 ? PPMath.parity(BigInt(checksum), 8) === 1 : false;
+  if (parityBit) {
+    const xb = postXor7;
+    buf[1] ^= xb; buf[2] ^= xb; buf[3] ^= xb; buf[4] ^= xb; buf[5] ^= xb; buf[6] = postXor6 ^ xb; buf[7] = postXor7;
+  } else {
+    const xb = postXor6;
+    buf[1] ^= xb; buf[2] ^= xb; buf[3] ^= xb; buf[4] ^= xb; buf[5] ^= xb; buf[6] = postXor6; buf[7] = postXor7 ^ xb;
+  }
+  return PPMath.bytesToU64BE(buf);
+}
+
+/** Ford V0: AM differential 250 / 500 us, 6 bursts. Round-trips through PPFordV0. */
+export function fordV0Encode(serial: number, button: number, counter: number): PPTx {
+  const count = counter >>> 0;
+  const checksum = fordV0Checksum(serial, count, button);
+  const key1 = fordV0EncodeKey(0, serial, button, count, checksum);
+  const crcBuf = PPMath.u64ToBytesBE(key1); crcBuf[8] = checksum;
+  const crcTx = fordV0MatrixCrc(crcBuf) ^ 0x80;
+  const key2 = ((checksum << 8) | crcTx) & 0xFFFF;
+  const txKey1 = (~key1) & MASK64, txKey2 = (~key2) & 0xFFFF;
+  const te = 250, teLong = 500, GAP = 3500, pulses: number[] = [];
+  const BURSTS = 6;
+  for (let burst = 0; burst < BURSTS; burst++) {
+    pulses.push(te, -teLong);                                  // (high short)(low long)
+    for (let i = 0; i < 4; i++) pulses.push(teLong, -teLong);  // preamble pairs
+    pulses.push(te, -GAP);                                     // (high short)(low gap)
+    const prev = diffBits(pulses, txKey1, 63, 64, te, teLong);
+    diffBits(pulses, BigInt(txKey2), 15, 16, te, teLong, prev);
+    if (burst < BURSTS - 1) pulses.push(-teLong * 100);
+  }
+  return { pulses, fsk: false, shiftHz: 0, fields: { Protocol: 'Ford V0', Bit: '64', Key: hex16(key1), Serial: String(serial >>> 0), Btn: (button & 0xF).toString(16).toUpperCase(), Cnt: (count & 0xFFFFF).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Fiat V0 (protocols/fiat_v0.c): AM, differential run-length at 200 / 400 us. A 64-bit {hop, fix} word and a 6-bit
+// end byte (end byte sent is the stored value >> 1). Round-trips through PPFiatV0.
+// ---------------------------------------------------------------------------
+/** Fiat V0: AM differential 200 / 400 us, 3 bursts. The decoder reports the end byte as (endbyte >> 1) & 0x3F. */
+export function fiatV0Encode(fix: number, endbyte: number, hop: number): PPTx {
+  const data = ((BigInt(hop >>> 0) << 32n) | BigInt(fix >>> 0)) & MASK64;
+  const endSend = (endbyte & 0x7F) >> 1;
+  const te = 200, teLong = 400, GAP = 800, INTER = 25000, pulses: number[] = [];
+  const BURSTS = 3;
+  for (let burst = 0; burst < BURSTS; burst++) {
+    if (burst > 0) pulses.push(-INTER);
+    for (let i = 0; i < 150; i++) pulses.push(te, -te);        // preamble pairs
+    pulses[pulses.length - 1] = -GAP;                          // the C overwrites the last low with the gap
+    const prev = diffBits(pulses, data, 63, 64, te, teLong);
+    const prev2 = diffBits(pulses, BigInt(endSend), 5, 6, te, teLong, prev);
+    if (prev2) pulses.push(-te);
+    pulses.push(-te * 8);
+  }
+  return { pulses, fsk: false, shiftHz: 0, fields: { Protocol: 'Fiat V0', Bit: '71', Key: hex16(data), Serial: String(fix >>> 0), Btn: (endbyte & 0x3F).toString(16).toUpperCase(), Cnt: (hop >>> 0).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Honda Static (protocols/honda_static.c): FM, Manchester-ish at 63 us. 64 bits: button, serial, counter, XOR check.
+// ---------------------------------------------------------------------------
+function hondaStaticSetBits(packet: number[], start: number, len: number, value: number): void {
+  for (let i = 0; i < len; i++) { const v = Math.floor(value / Math.pow(2, len - 1 - i)) & 1; if (v) { const p = start + i; packet[p >> 3] |= 1 << (7 - (p & 7)); } }
+}
+
+/** Honda Static: FM, 700 us sync, 160-element preamble, 64 data bits (each !v then v), tail. Round-trips through PPHondaStatic. */
+export function hondaStaticEncode(serial: number, button: number, counter: number, repeats = 2): PPTx {
+  const packet = new Array<number>(8).fill(0);
+  hondaStaticSetBits(packet, 0, 4, button & 0x0F);
+  hondaStaticSetBits(packet, 4, 28, serial >>> 0);
+  hondaStaticSetBits(packet, 32, 24, counter & 0xFFFFFF);
+  let chk = 0; for (let i = 0; i < 7; i++) chk ^= packet[i];
+  hondaStaticSetBits(packet, 56, 8, chk);
+  const SYNC = 700, EL = 63, pulses: number[] = [];
+  for (let r = 0; r < Math.max(1, repeats); r++) {
+    pulses.push(SYNC);                                          // high sync
+    for (let i = 0; i < 160; i++) pulses.push((i & 1) ? EL : -EL);
+    for (let bit = 0; bit < 64; bit++) { const v = (packet[bit >> 3] >> ((~bit) & 7)) & 1; pulses.push(v ? -EL : EL, v ? EL : -EL); }
+    const lastBit = packet[7] & 1; pulses.push(lastBit ? -SYNC : SYNC);
+  }
+  return { pulses, fsk: true, shiftHz: 23_800, fields: { Protocol: 'Honda Static', Bit: '64', Key: hex16(PPMath.bytesToU64BE(packet)), Serial: String(serial >>> 0), Btn: (button & 0xF).toString(16).toUpperCase(), Cnt: (counter & 0xFFFFFF).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPreset2FSKDev238Async' } };
+}
+
+export const ppEncodeVersion = 5;

@@ -17,9 +17,11 @@ import { toSub, parseSub } from './dsp/analyzer/files.js';
 import { glyph } from './glyphs.js';
 import {
   princetonEncode, keeloqEncode, keeloqLearnedKey, secplusV1Encode, secplusV2Encode, reverse32, toBase3,
-  kiaV0Encode, kiaV1Encode, kiaV2Encode, type PPTx,
+  kiaV0Encode, kiaV1Encode, kiaV2Encode, kiaV3V4Encode, kiaV5Encode, kiaV6Encode, kiaV7Encode,
+  subaruEncode, mazdaV0Encode, fordV0Encode, hondaStaticEncode, fiatV0Encode, type PPTx,
 } from './dsp/ism/pirate/pp-encode.js';
 import { mfcodes } from './dsp/ism/keeloq-keystore.js';
+import { brandLogo } from './brand-logos.js';
 
 /** What the map host must offer ProtoPirate; main.ts backs it with the shared GeoMap. */
 export interface PPMapItem { id: string; lat: number; lon: number; label: string; kind: Kind; saved: boolean }
@@ -197,14 +199,24 @@ const CAR_ENCODERS: Record<string, CarProto> = {
   'Kia V0': { encode: kiaV0Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
   'Kia V1': { encode: kiaV1Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
   'Kia V2': { encode: kiaV2Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
+  'Kia V4': { encode: (s, b, c) => kiaV3V4Encode(s, b, c, false), buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
+  'Kia V3': { encode: (s, b, c) => kiaV3V4Encode(s, b, c, true), buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
+  'Kia V3/V4': { encode: (s, b, c) => kiaV3V4Encode(s, b, c, false), buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
+  'Kia V5': { encode: kiaV5Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
+  'Kia V6': { encode: kiaV6Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
+  'Kia V7': { encode: kiaV7Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x8 } },
+  'Subaru': { encode: subaruEncode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
+  'Mazda V0': { encode: mazdaV0Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8 } },
+  'Ford V0': { encode: fordV0Encode, buttons: { lock: 0x2, unlock: 0x4, trunk: 0x8, panic: 0x1 } },
+  'Honda Static': { encode: hondaStaticEncode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8 } },
+  // Fiat V0 carries its end byte (the button) as a lossy value and rolls the hop counter; emulate the heard button.
+  'Fiat V0': { encode: fiatV0Encode, buttons: {} },
 };
 /** Why a car protocol that was heard still cannot be emulated, by model, when no encoder is wired. */
 function carDisabledReason(model: string): string {
-  if (/kia v5|kia v6|kia v7/i.test(model)) return 'this Kia rolling code is re-encrypted with a manufacturer key we do not hold';
-  if (/fiat v1|renault v1/i.test(model)) return 'this fob needs its HITAG2 key, which is not in the capture';
-  if (/psa/i.test(model)) return 'the PSA rolling code is re-encrypted with a key we do not hold';
-  if (/ford|subaru|honda|mazda|chrysler|fiat|renault|vag|star ?line|scher|hyundai|land ?rover|kia v3|kia v4/i.test(model)) return 'this car-key rolling code has no re-encoder yet, so a stepped press cannot be built';
-  return 'this car-key protocol has no encoder yet (receive only)';
+  if (/vag/i.test(model)) return 'this VAG fob needs the AUT64 keys, which are not in the keystore yet';
+  if (/hyundai|land ?rover|fiat v2/i.test(model)) return 'this car-key protocol has no encoder (receive only)';
+  return 'this car-key rolling code has no re-encoder yet, so a stepped press cannot be built';
 }
 
 export class ProtoPirateUi {
@@ -513,6 +525,12 @@ export class ProtoPirateUi {
   }
 
   private emblem(make: string, big = false): string {
+    // The real brand mark when simple-icons has one; makes and garage/gate brands without an icon keep the text oval.
+    const logo = brandLogo(make);
+    if (logo) {
+      return `<span class="pp-emb logo${big ? ' big' : ''}" title="${esc(make)}" aria-label="${esc(logo.title)}">`
+        + `<svg viewBox="0 0 24 24" role="img" aria-hidden="true"><path fill="${logo.hex}" d="${esc(logo.path)}"/></svg></span>`;
+    }
     let h = 0; for (const c of make) h = (h * 31 + c.charCodeAt(0)) >>> 0;
     return `<span class="pp-emb${big ? ' big' : ''}" style="--eh:${h % 360}"><span>${esc(make)}</span></span>`;
   }
@@ -694,7 +712,7 @@ export class ProtoPirateUi {
    */
   private buttonChoices(f: Fob): { val: number; label: string; btn: Btn }[] {
     const car = f.family === 'key' ? CAR_ENCODERS[f.model] : undefined;
-    if (car) {
+    if (car && Object.keys(car.buttons).length) {
       return (['lock', 'unlock', 'trunk', 'panic'] as Btn[])
         .filter(b => car.buttons[b] !== undefined)
         .map(b => ({ val: car.buttons[b]!, label: BTN_WORD[b], btn: b }));
