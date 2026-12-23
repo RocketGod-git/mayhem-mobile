@@ -18,8 +18,8 @@ import { glyph } from './glyphs.js';
 import {
   princetonEncode, keeloqEncode, keeloqLearnedKey, secplusV1Encode, secplusV2Encode, reverse32, toBase3,
   kiaV0Encode, kiaV1Encode, kiaV2Encode, kiaV3V4Encode, kiaV5Encode, kiaV6Encode, kiaV7Encode,
-  subaruEncode, mazdaV0Encode, fordV0Encode, hondaStaticEncode, fiatV0Encode,
-  hondaV1Encode, hondaV2Encode, renaultV0Encode, fiatV1Encode, renaultV1Encode, starLineEncode, type PPTx,
+  subaruEncode, mazdaV0Encode, fordV0Encode, fordV1Encode, fordV2Encode, hondaStaticEncode, fiatV0Encode,
+  hondaV1Encode, hondaV2Encode, renaultV0Encode, fiatV1Encode, renaultV1Encode, starLineEncode, psaEncode, type PPTx,
 } from './dsp/ism/pirate/pp-encode.js';
 import { mfcodes } from './dsp/ism/keeloq-keystore.js';
 import { brandLogo } from './brand-logos.js';
@@ -214,6 +214,8 @@ const CAR_ENCODERS: Record<string, CarProto> = {
   'Subaru': { encode: subaruEncode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
   'Mazda V0': { encode: mazdaV0Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8 } },
   'Ford V0': { encode: fordV0Encode, buttons: { lock: 0x2, unlock: 0x4, trunk: 0x8, panic: 0x1 } },
+  'Ford V1': { encode: fordV1Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8 } },
+  'Ford V2': { encode: fordV2Encode, buttons: { lock: 0x10, unlock: 0x11, trunk: 0x13, panic: 0x14 } },
   'Honda Static': { encode: hondaStaticEncode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8 } },
   'Honda V1': { encode: hondaV1Encode, buttons: { lock: 0x08, unlock: 0x00, trunk: 0x09, panic: 0x0A } },
   // Honda V2 carries only Lock and Unlock (a 24-bit command signature); Land Rover (ProtoPirate "Land Rover V0")
@@ -234,6 +236,7 @@ const CAR_ENCODERS: Record<string, CarProto> = {
 /** Why a car protocol that was heard still cannot be emulated, by model, when no encoder is wired. */
 function carDisabledReason(model: string): string {
   if (/vag/i.test(model)) return 'this VAG fob needs the AUT64 keys, which are not in the keystore yet';
+  if (/chrysler/i.test(model)) return 'Chrysler V0 sends two serial blocks and a 6-bit seed, not a plain counter, and a single capture does not retain both decrypted blocks needed to build the next press';
   if (/hyundai|fiat v2|scher/i.test(model)) return 'this car-key protocol has no encoder (receive only)';
   return 'this car-key rolling code has no re-encoder yet, so a stepped press cannot be built';
 }
@@ -710,6 +713,15 @@ export class ProtoPirateUi {
     // Renault V1 (Hitag2): resolve the key from the captured hop against the known keys, then re-encrypt.
     if (f.family === 'key' && f.model === 'Renault V1') {
       return { protocol: f.model, tx: renaultV1Encode(serial, button & 0x0F, counter & 0x3FF, hexField(f.data, 'hop')) };
+    }
+    // PSA (Peugeot / Citroen): mode 0x23 re-encode. The captured Key1 (its byte 1 low nibble 0xA) and Key2 are
+    // preserved so the decoder commits; only type 0x23 captures carry the decoded serial/counter to re-encode.
+    if (f.family === 'key' && f.model === 'PSA') {
+      const type = hexField(f.data, 'type');
+      if (type !== 0x23) return { error: 'this PSA frame is a TEA (type 0x36) capture, whose serial and counter are not recovered, so a stepped press cannot be built' };
+      const key1High = Number((BigInt('0x' + (String(f.data.code ?? '0').replace(/^0x/i, '') || '0')) >> 32n) & 0xFFFFFFFFn) >>> 0;
+      // Preserve only Key1 bytes 0..1 (the decoder's commit gate); let the encoder pick a clean Key2 validation byte.
+      return { protocol: f.model, tx: psaEncode(serial & 0xFFFFFF, button & 0x0F, counter & 0xFFFF, (hexField(f.data, 'crc') ?? 0) & 0xFF, key1High, 0) };
     }
     // car key fobs: re-encode the next press with its counter stepped on, where we have the encoder
     if (f.family === 'key') {

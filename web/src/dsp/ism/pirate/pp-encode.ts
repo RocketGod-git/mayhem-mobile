@@ -15,6 +15,8 @@ import { kiaV5MixerEncode, kiaV5Crc } from './kia-v5.js';
 import { kiaV6EncryptPayload } from './kia-v6.js';
 import { renaultV0BuildKey } from './renault-v0.js';
 import { fiatV1Authenticator, knownKeys as fiatV1KnownKeys } from './fiat-v1.js';
+import { PPAut64, type PPAut64Key } from './aut64.js';
+import { PPVag } from './vag.js';
 
 // ---------------------------------------------------------------------------
 // A LevelDuration list, the form ProtoPirate's C encoders build their upload in (protocols_common.c pp_emit /
@@ -988,4 +990,281 @@ export function renaultV1Encode(uid: number, button: number, counter: number, ho
   return { pulses: ldToPulses(up), fsk: false, shiftHz: 0, fields: { Protocol: 'Renault V1', Bit: '88', Key: hex16(data), Serial: String(u), Btn: btn.toString(16).toUpperCase(), Cnt: cnt10.toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
 }
 
-export const ppEncodeVersion = 6;
+// ---------------------------------------------------------------------------
+// Chrysler V0 (protocols/chrysler_v0.c): AM, PWM. Two 80-bit blocks per press (serial block A and serial block B)
+// and a 6-bit seed that is the "counter"; no plain counter field. A 4-bit XOR mask keyed by the seed and button
+// masks each block. The encoder builds valid plain blocks the way the C does (transform_block / build_payload /
+// build_upload), so each block decodes through PPChryslerV0 with Chk OK. Button is Lock (1) or Unlock (2).
+// ---------------------------------------------------------------------------
+const CV0_XOR = [0x0F, 0x02, 0x40, 0x0C, 0x30, 0x0E, 0x70, 0x08, 0x10, 0x0A, 0x50, 0xF4, 0x2F, 0xF6, 0x6F, 0xF0];
+const cv0Reverse6 = (v0: number): number => { let out = 0, v = v0; for (let i = 0; i < 6; i++) { out = ((out << 1) | (v & 1)) & 0xFF; v >>>= 1; } return out; };
+/** chrysler_v0_transform_block: XOR each byte with the seed/button-keyed mask (its own inverse). */
+function cv0Transform(input: number[], key: number, button: number): number[] {
+  let mask = CV0_XOR[key & 0x0F];
+  if (button === 1) mask ^= (key & 1) ? 0xF0 : 0x0F;
+  return input.map(b => (b ^ mask) & 0xFF);
+}
+/** chrysler_v0_build_payload: out[0] = (reverse6(counter) << 2) | header, out[1..9] = transform(plain). */
+function cv0BuildPayload(plain9: number[], counter: number, button: number, header2: number): number[] {
+  const t = cv0Transform(plain9, counter, button);
+  return [((cv0Reverse6(counter) << 2) | (header2 & 3)) & 0xFF, ...t];
+}
+/** The 9-byte plain block A for a serial and button (bytes the decoder reads back as SnA / Cnt / Chk OK). */
+function cv0PlainA(serialA: number, button: number): number[] {
+  const p = new Array<number>(9).fill(0);
+  p[0] = (serialA >>> 24) & 0xFF; p[1] = (serialA >>> 16) & 0xFF; p[2] = (serialA >>> 8) & 0xFF; p[3] = serialA & 0xFF;
+  p[4] = p[0] ^ 0xC3;                                   // decoder gate: (key1 ^ 0xC3) == key5
+  p[5] = p[0] ^ (button === 2 ? 0x08 : 0x04);           // b1^b6 = 0x08 -> Unlock, 0x04 -> Lock
+  return p;
+}
+/** The 9-byte plain block B for a serial and button (decoder reads back SnB from bytes 0,1,2,7). */
+function cv0PlainB(serialB: number, button: number): number[] {
+  const p = new Array<number>(9).fill(0);
+  p[0] = (serialB >>> 24) & 0xFF; p[1] = (serialB >>> 16) & 0xFF; p[2] = (serialB >>> 8) & 0xFF; p[7] = serialB & 0xFF;
+  p[4] = p[0];                                          // decoder gate: key1 == key5
+  p[5] = p[0] ^ 0x62;                                   // b1^b6 == 0x62
+  p[8] = button === 2 ? 0x10 : 0x00; p[3] = 0;          // (key2low ^ key4) == 0x10 -> Unlock
+  return p;
+}
+
+/**
+ * Chrysler V0: AM PWM. One transmission carries block A (even seed) then block B (odd seed), each 80 bits, with a
+ * 16+ short/long preamble and 15600 us frame gaps. Round-trips through PPChryslerV0: block A decodes with SnA and
+ * seed = counterA, block B with SnB and seed = counterA - 1, both Chk OK.
+ */
+export function chryslerV0Encode(serialA: number, serialB: number, button: number, counter: number): PPTx {
+  const btn = button === 2 ? 2 : 1;
+  let counterA = counter & 0x3F; if (counterA & 1) counterA = (counterA - 1) & 0x3F;
+  const counterB = counterA === 0 ? 0x3F : (counterA - 1) & 0x3F;
+  const payloadA = cv0BuildPayload(cv0PlainA(serialA >>> 0, btn), counterA, btn, 0);
+  const payloadB = cv0BuildPayload(cv0PlainB(serialB >>> 0, btn), counterB, btn, 0);
+  const SHORT = 0x12C, ONE = 0x258, LA = 0xD48, LB = 0xE74, GAP = 0x3CF0, PAIRS = 24;
+  const pulses: number[] = [];
+  const payloadBits = (p: number[]) => {
+    for (let bit = 0; bit < 80; bit++) { const v = (p[bit >> 3] >> (7 - (bit & 7))) & 1; pulses.push(v ? ONE : SHORT, v ? -LA : -LB); }
+  };
+  const preamble = () => { for (let i = 0; i < PAIRS; i++) pulses.push(SHORT, -LB); };
+  preamble(); pulses.push(SHORT, -GAP);
+  payloadBits(payloadA); pulses.push(SHORT, -GAP);
+  preamble(); pulses.push(SHORT, -GAP);
+  payloadBits(payloadB); pulses.push(SHORT, -GAP);
+  const keyA = PPMath.bytesToU64BE(payloadA.slice(0, 8));
+  return { pulses, fsk: false, shiftHz: 0, fields: { Protocol: 'Chrysler V0', Bit: '80', Key: hex16(keyA), Serial: String(serialA >>> 0), Btn: btn.toString(16).toUpperCase(), Cnt: counterA.toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// PSA (protocols/psa.c + psa_crypto.c): AM, Manchester at 250 / 500 us. Mode 0x23 packs serial, counter, CRC and
+// button, applies the inverse second-stage XOR, and brute-forces the Key2 validation byte so the decoder's checksum
+// gate passes; bytes 0..1 of the buffer are preserved from the captured Key1 (low nibble 0xA, or PPPsa never commits
+// the frame). Round-trips through PPPsa (decrypted, Type 0x23). The TEA mode 0x36 path is built too for completeness.
+// ---------------------------------------------------------------------------
+function psaSecondStageXorEncrypt(b: number[]): void {
+  const E6 = b[8], E7 = b[9];
+  const P = [b[2], b[3], b[4], b[5], b[6], b[7]];
+  const E5 = P[5] ^ E7 ^ E6, E0 = P[2] ^ E5, E2 = P[4] ^ E0, E4 = P[3] ^ E2, E3 = P[0] ^ E5, E1 = P[1] ^ E3;
+  b[2] = E0 & 0xFF; b[3] = E1 & 0xFF; b[4] = E2 & 0xFF; b[5] = E3 & 0xFF; b[6] = E4 & 0xFF; b[7] = E5 & 0xFF;
+}
+function psaCalcChecksum(b: number[]): void {
+  let s = 0; for (let i = 2; i < 8; i++) s += (b[i] & 0xF) + ((b[i] >>> 4) & 0xF);
+  b[11] = (s * 0x10) & 0xFF;
+}
+
+/**
+ * PSA (Peugeot / Citroen), mode 0x23. serial (24-bit), button (4-bit), counter (16-bit) and crc (8-bit). key1High
+ * seeds buffer bytes 0..1 (its byte 1 low nibble must be 0xA so the decoder commits); key2Low, when non-zero, pins
+ * the preserved validation byte. Round-trips through PPPsa.
+ */
+export function psaEncode(serial: number, button: number, counter: number, crc: number, key1High = 0x000A0000, key2Low = 0): PPTx {
+  const b = new Array<number>(48).fill(0);
+  const ser = serial & 0xFFFFFF, cnt = counter & 0xFFFF;
+  const init = [(ser >> 16) & 0xFF, (ser >> 8) & 0xFF, ser & 0xFF, (cnt >> 8) & 0xFF, cnt & 0xFF, crc & 0xFF];
+  const initButton = button & 0xF;
+  const hasKey2 = (key2Low & 0xFFFF) !== 0;
+  // Prefer an odd validation byte when choosing one freely: the Key2 LSB is the last Manchester bit sent, and an odd
+  // byte ends it low so the 1000 us end mark stays a clean high (an even byte would merge with it and the decoder,
+  // whose end gate is +/-199 us, would not commit). A captured Key2 is used as-is.
+  const b9list = hasKey2 ? [key2Low & 0xFF] : [...Array(128).keys()].map(i => i * 2 + 1).concat([...Array(128).keys()].map(i => i * 2));
+  let found = false;
+  for (const b9 of b9list) {
+    if (found) break;
+    for (let bh = 0; bh < 16 && !found; bh++) {
+      b[2] = init[0]; b[3] = init[1]; b[4] = init[2]; b[5] = init[3]; b[6] = init[4]; b[7] = init[5];
+      b[8] = (initButton | (bh << 4)) & 0xFF; b[9] = b9 & 0xFF;
+      psaSecondStageXorEncrypt(b); psaCalcChecksum(b);
+      if ((((b[11] ^ b[8]) & 0xF0)) === 0) { b[8] = (b[8] & 0x0F) | (b[11] & 0xF0); b[13] = b[9] ^ b[8]; found = true; }
+    }
+  }
+  if (!found) {
+    b[2] = init[0]; b[3] = init[1]; b[4] = init[2]; b[5] = init[3]; b[6] = init[4]; b[7] = init[5];
+    b[8] = initButton; b[9] = hasKey2 ? (key2Low & 0xFF) : 0x23;
+    psaSecondStageXorEncrypt(b); psaCalcChecksum(b); b[8] = (b[8] & 0x0F) | (b[11] & 0xF0); b[13] = b[9] ^ b[8];
+  }
+  b[0] = (key1High >>> 24) & 0xFF; b[1] = (key1High >>> 16) & 0xFF;
+  const key1High2 = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+  const key1Low = ((b[4] << 24) | (b[5] << 16) | (b[6] << 8) | b[7]) >>> 0;
+  const validation = ((b[8] << 8) | b[9]) & 0xFFFF;
+  const te = 250, teLong = 500, pulses: number[] = [];
+  for (let i = 0; i < 80; i++) pulses.push(te, -te);
+  pulses.push(-te, teLong, -te);
+  const key1 = (BigInt(key1High2) << 32n) | BigInt(key1Low);
+  for (let bit = 63; bit >= 0; bit--) { const v = Number((key1 >> BigInt(bit)) & 1n); pulses.push(v ? te : -te, v ? -te : te); }
+  for (let bit = 15; bit >= 0; bit--) { const v = (validation >> bit) & 1; pulses.push(v ? te : -te, v ? -te : te); }
+  pulses.push(1000, -1000);
+  return { pulses, fsk: false, shiftHz: 0, fields: { Protocol: 'PSA', Bit: '128', Key: hex16(key1), Serial: String(ser), Btn: (button & 0xF).toString(16).toUpperCase(), Cnt: cnt.toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Ford V1 (protocols/ford_v1.c): FM, Manchester at 65 / 130 us after a long preamble and a short sync. 17 bytes
+// (136 bits) with a CRC-16/XMODEM over bytes 3..14. Bytes 6..14 carry the XOR-scrambled serial, button and 20-bit
+// counter; the encoder builds a self-consistent plain block so the strict descramble recovers the fields, and the
+// header bytes satisfy the decoder's plain[3]==raw[5] / plain[4]==raw[6] gate. Round-trips through PPFordV1 (CRC OK).
+// ---------------------------------------------------------------------------
+const fordV1Crc16 = (b: number[], from: number, to: number): number => PPMath.crc16(b.slice(from, to), 0x1021, 0x0000);
+/**
+ * The air-scrambled 9 bytes whose flag-0 descramble (ford_v1_decode_with_flag) gives the plain block, so the
+ * decoder's strict branch recovers the fields. The analytic inverse of decode_with_flag(flag 0): x is read back
+ * from the nibble-swapped bytes 6/7, then bytes 1..5 and 7 are re-masked with it.
+ */
+function fordV1AirFromPlain(plain: number[]): number[] {
+  const x = (plain[6] & 0xAA) | (plain[7] & 0x55);
+  const b7 = (plain[7] & 0xAA) | (plain[6] & 0x55);
+  const air = new Array<number>(9).fill(0);
+  air[0] = plain[0]; air[8] = plain[8]; air[6] = x; air[7] = (b7 ^ x) & 0xFF;
+  for (let i = 1; i <= 5; i++) air[i] = (plain[i] ^ x) & 0xFF;
+  return air;
+}
+
+/** Ford V1: FM Manchester 65 / 130 us. Serial 32-bit, button (1/2/4/8), counter 20-bit. Round-trips through PPFordV1. */
+export function fordV1Encode(serial: number, button: number, counter: number): PPTx {
+  const s = serial >>> 0, btn = button & 0x0F, cnt = counter & 0xFFFFF;
+  const plain = new Array<number>(9).fill(0);
+  plain[0] = s & 0xFF; plain[1] = (s >>> 24) & 0xFF; plain[2] = (s >>> 16) & 0xFF; plain[3] = (s >>> 8) & 0xFF;
+  plain[4] = s & 0xFF;                                  // strict gate: decoded[4] == raw[6] (= plain[0])
+  plain[5] = ((btn & 0x0F) << 4) | ((cnt >>> 16) & 0x0F);
+  plain[6] = (cnt >>> 8) & 0xFF; plain[7] = cnt & 0xFF;
+  plain[8] = (plain[5] + plain[6] + plain[7]) & 0xFF;
+  const air9 = fordV1AirFromPlain(plain);
+  const raw = new Array<number>(17).fill(0);
+  raw[0] = 0x80;                                        // first bit high, so the sync short stays distinct (no merge)
+  raw[4] = 0x08; raw[5] = (s >>> 8) & 0xFF;             // strict gate: decoded[3] == raw[5]
+  for (let i = 0; i < 9; i++) raw[6 + i] = air9[i];
+  const crc = fordV1Crc16(raw, 3, 15);
+  raw[15] = (crc >>> 8) & 0xFF; raw[16] = crc & 0xFF;
+  const te = 65, teLong = 130, pulses: number[] = [];
+  for (let i = 0; i < 400; i++) pulses.push(teLong, -teLong);
+  pulses.push(teLong, -te);
+  for (let by = 0; by < 17; by++) for (let bit = 7; bit >= 0; bit--) { const v = (raw[by] >> bit) & 1; pulses.push(v ? te : -te, v ? -te : te); }
+  pulses.push(-260);
+  let key1 = 0n; for (let i = 0; i < 7; i++) key1 = (key1 << 8n) | BigInt(raw[i]);
+  return { pulses, fsk: true, shiftHz: 23_800, fields: { Protocol: 'Ford V1', Bit: '136', Key: hex16(key1), Serial: String(s), Btn: btn.toString(16).toUpperCase(), Cnt: cnt.toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPreset2FSKDev238Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Ford V2 (protocols/ford_v2.c): FM, Manchester at 240 us after a 70-pair preamble and a 476 us sync. 13 bytes
+// (104 bits): the inverted 16-bit sync 7F A7, serial, button, a 16-bit counter spread over bytes 7..9, and a tail.
+// No encryption; the counter bits and the button parity bit are placed so the decoder's structure check passes.
+// Round-trips through PPFordV2 (Struct OK). Button is one of Lock/Unlock/Trunk/Panic/RemoteStart.
+// ---------------------------------------------------------------------------
+/** Ford V2: FM Manchester 240 us. Serial 32-bit, button (0x10/0x11/0x13/0x14/0x15), counter 16-bit. Round-trips through PPFordV2. */
+export function fordV2Encode(serial: number, button: number, counter: number, bursts = 3): PPTx {
+  const s = serial >>> 0, btn = button & 0xFF, cnt = counter & 0xFFFF;
+  const raw = new Array<number>(13).fill(0);
+  raw[0] = 0x7F; raw[1] = 0xA7; raw[2] = (s >>> 24) & 0xFF; raw[3] = (s >>> 16) & 0xFF; raw[4] = (s >>> 8) & 0xFF; raw[5] = s & 0xFF;
+  raw[6] = btn;
+  raw[7] = ((cnt >>> 9) & 0x7F) | ((PPMath.parity8(btn) & 1) << 7);
+  raw[8] = (cnt >>> 1) & 0xFF;
+  raw[9] = (cnt & 1) << 7;                              // tail bits (raw[9]&0x7F) and raw[10..12] left 0
+  const te = 240, syncLo = 476, pulses: number[] = [];
+  const burst = () => {
+    for (let i = 0; i < 70; i++) pulses.push(-te, te);
+    pulses.push(-syncLo, te);
+    for (let bitPos = 1; bitPos < 104; bitPos++) {
+      const v = (raw[bitPos >> 3] >> (7 - (bitPos & 7))) & 1;
+      pulses.push(v ? te : -te, v ? -te : te);
+    }
+  };
+  for (let b = 0; b < Math.max(1, bursts); b++) { burst(); if (b + 1 < Math.max(1, bursts)) pulses.push(16_000); }
+  const key = PPMath.bytesToU64BE(raw.slice(0, 8));
+  return { pulses, fsk: true, shiftHz: 23_800, fields: { Protocol: 'Ford V2', Bit: '104', Key: hex16(key), Serial: String(s), Btn: btn.toString(16).toUpperCase(), Cnt: cnt.toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPreset2FSKDev238Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// VAG (protocols/vag.c + aut64.c): AM, Manchester. Types 1 and 2 at 300 us (inverted payload, 15-bit frame prefix),
+// types 3 and 4 at 500 us (three 750 us sync pairs, two repeats). The payload is AUT64 over {serial, counter, button}
+// for types 1/3/4, or a fixed-key TEA for type 2. The real AUT64 keys are not in the keystore, so the app keeps VAG
+// EMULATE disabled; the encoder takes the keys as an argument and is round-trip-tested with a made-up key only.
+// ---------------------------------------------------------------------------
+const VAG_TEA_DELTA = -0x61C88647, VAG_TEA_ROUNDS = 32;
+const vagTeaKeySchedule = [0x0B46502D, 0x5E253718, 0x2BF93A19, 0x622C1206];
+function vagTeaEncrypt(v: number[]): void {
+  let v0 = v[0] | 0, v1 = v[1] | 0, sum = 0;
+  for (let i = 0; i < VAG_TEA_ROUNDS; i++) {
+    v0 = (v0 + (((((v1 << 4) ^ (v1 >>> 5)) + v1) | 0) ^ ((sum + vagTeaKeySchedule[sum & 3]) | 0))) | 0;
+    sum = (sum + VAG_TEA_DELTA) | 0;
+    v1 = (v1 + (((((v0 << 4) ^ (v0 >>> 5)) + v0) | 0) ^ ((sum + vagTeaKeySchedule[(sum >>> 11) & 3]) | 0))) | 0;
+  }
+  v[0] = v0 >>> 0; v[1] = v1 >>> 0;
+}
+const vagBtnToByte = (btn: number, type: number): number => {
+  if (type === 1) return btn & 0xFF;
+  return btn === 0x1 ? 0x10 : btn === 0x2 ? 0x20 : btn === 0x4 ? 0x40 : (btn & 0xFF);
+};
+const vagDispatchByte = (btnByte: number, type: number): number => {
+  if (type === 1 || type === 2) return (btnByte === 0x20 || btnByte === 2) ? 0x2A : (btnByte === 0x40 || btnByte === 4) ? 0x46 : (btnByte === 0x10 || btnByte === 1) ? 0x1C : 0x2A;
+  return (btnByte === 0x20 || btnByte === 2) ? 0x2B : (btnByte === 0x40 || btnByte === 4) ? 0x47 : (btnByte === 0x10 || btnByte === 1) ? 0x1D : 0x2B;
+};
+const vagManBit = (pulses: number[], bit: number, te: number): void => { pulses.push(bit ? te : -te, bit ? -te : te); };
+
+/**
+ * VAG (VW / Audi / Seat / Skoda): AM Manchester. serial 32-bit, button, counter 24-bit, and the frame type (1/2/3/4).
+ * `keys` are the AUT64 keys (slot index byte = slot + 1), needed for types 1/3/4; type 2 uses the built-in TEA key.
+ * Round-trips through PPVag; EMULATE in the app stays disabled until the real keys are in the keystore.
+ */
+export function vagEncode(serial: number, button: number, counter: number, type = 2, keys: PPAut64Key[] = PPVag.aut64Keys): PPTx {
+  const ser = serial >>> 0, cnt = counter & 0xFFFFFF;
+  const typeByte = 0xC0;                                // VW; never 0x00 (the C would convert type 1 -> type 2)
+  const btnByte = vagBtnToByte(button, type);
+  const dispatch = vagDispatchByte(btnByte, type);
+  const block = [(ser >>> 24) & 0xFF, (ser >>> 16) & 0xFF, (ser >>> 8) & 0xFF, ser & 0xFF, cnt & 0xFF, (cnt >>> 8) & 0xFF, (cnt >>> 16) & 0xFF, btnByte & 0xFF];
+  if (type === 2) {
+    const v = [((block[0] << 24) | (block[1] << 16) | (block[2] << 8) | block[3]) >>> 0, ((block[4] << 24) | (block[5] << 16) | (block[6] << 8) | block[7]) >>> 0];
+    vagTeaEncrypt(v);
+    block[0] = (v[0] >>> 24) & 0xFF; block[1] = (v[0] >>> 16) & 0xFF; block[2] = (v[0] >>> 8) & 0xFF; block[3] = v[0] & 0xFF;
+    block[4] = (v[1] >>> 24) & 0xFF; block[5] = (v[1] >>> 16) & 0xFF; block[6] = (v[1] >>> 8) & 0xFF; block[7] = v[1] & 0xFF;
+  } else {
+    const keyIdx = type === 4 ? 2 : type === 3 ? 1 : 0;
+    const key = keys.find(k => k.index === keyIdx + 1);
+    if (!key) throw new Error('VAG AUT64 key not loaded');
+    PPAut64.encrypt(key, block);
+  }
+  const key1High = ((typeByte << 24) | (block[0] << 16) | (block[1] << 8) | block[2]) >>> 0;
+  const key1Low = ((block[3] << 24) | (block[4] << 16) | (block[5] << 8) | block[6]) >>> 0;
+  const key2Low = (((block[7] & 0xFF) << 8) | (dispatch & 0xFF)) & 0xFFFF;
+  const key1 = (BigInt(key1High) << 32n) | BigInt(key1Low);
+  const pulses: number[] = [];
+  if (type === 1 || type === 2) {
+    const te = 300;
+    for (let i = 0; i < 220; i++) pulses.push(te, -te);
+    pulses.push(-te, te);
+    const prefix = type === 1 ? 0xAF3F : 0xAF1C;
+    for (let i = 15; i >= 0; i--) vagManBit(pulses, (prefix >> i) & 1, te);
+    const key1Inv = (~key1) & MASK64;
+    for (let i = 63; i >= 0; i--) vagManBit(pulses, Number((key1Inv >> BigInt(i)) & 1n), te);
+    const key2Inv = (~key2Low) & 0xFFFF;
+    for (let i = 15; i >= 0; i--) vagManBit(pulses, (key2Inv >> i) & 1, te);
+    pulses.push(-6000);
+  } else {
+    const te = 500;
+    for (let r = 0; r < 2; r++) {
+      for (let i = 0; i < 45; i++) pulses.push(te, -te);
+      pulses.push(1000, -te);
+      for (let i = 0; i < 3; i++) pulses.push(750, -750);
+      for (let i = 63; i >= 0; i--) vagManBit(pulses, Number((key1 >> BigInt(i)) & 1n), te);
+      for (let i = 15; i >= 0; i--) vagManBit(pulses, (key2Low >> i) & 1, te);
+      pulses.push(-10_000);
+    }
+  }
+  return { pulses, fsk: false, shiftHz: 0, fields: { Protocol: 'VAG', Bit: '80', Key: hex16(key1), Serial: String(ser), Btn: btnByte.toString(16).toUpperCase(), Cnt: cnt.toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+export const ppEncodeVersion = 7;
