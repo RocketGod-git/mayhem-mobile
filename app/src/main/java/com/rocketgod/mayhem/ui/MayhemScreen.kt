@@ -187,6 +187,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
                                     MayhemApp.AUDIO -> AudioScreen(accent)
                                     MayhemApp.HD -> HdScreen(accent)
                                     MayhemApp.DEVICES -> DevicesScreen(accent)
+                                    MayhemApp.PROTOPIRATE -> ProtoPirateScreen(accent)
                                     MayhemApp.SAT -> SatScreen(accent)
                                     MayhemApp.SATCOM -> SatcomScreen(accent)
                                     MayhemApp.ADSB -> AdsbScreen(accent)

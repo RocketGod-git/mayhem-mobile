@@ -614,6 +614,45 @@ object Chat {
         catch (e: CancellationException) { throw e } catch (_: Exception) { "Couldn't react, check your connection" }
     }
 
+    // ---- reaction favorites and usage (local only, this device)
+
+    /** Bumped on every favorites or usage change, so the strip and the picker recompose. */
+    val reactPrefsVersion = MutableStateFlow(0)
+
+    fun reactFavs(): List<String> = if (::prefs.isInitialized) ChatLogic.parseFavs(prefs.getString(ChatLogic.FAV_PREF, null)) else emptyList()
+
+    fun reactUsage(): List<ChatLogic.Usage> = if (::prefs.isInitialized) ChatLogic.parseUsage(prefs.getString(ChatLogic.USAGE_PREF, null)) else emptyList()
+
+    /** Stars or unstars [key]; true when it is now a favorite. */
+    fun toggleReactFav(key: String): Boolean {
+        val next = ChatLogic.toggleFav(reactFavs(), key)
+        prefs.edit().putString(ChatLogic.FAV_PREF, ChatLogic.saveFavs(next)).apply()
+        reactPrefsVersion.value++
+        return key in next
+    }
+
+    /** You just ADDED reaction [key] (removes never count). */
+    fun recordReactUse(key: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(ChatLogic.USAGE_PREF, ChatLogic.saveUsage(ChatLogic.bumpUsage(reactUsage(), key, System.currentTimeMillis()))).apply()
+        reactPrefsVersion.value++
+    }
+
+    // ---- chat names by uid, for WHO REACTED (one GET per unknown uid, kept for the session)
+
+    val userNames = MutableStateFlow<Map<String, String?>>(emptyMap())
+    private val nameAsked = HashSet<String>()
+
+    fun ensureNames(uids: Collection<String>) {
+        val want = synchronized(nameAsked) { uids.filter { nameAsked.add(it) } }
+        for (u in want) scope.launch {
+            val n = try { db("GET", "users/$u/name") as? String } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                synchronized(nameAsked) { nameAsked.remove(u) }; return@launch
+            }
+            withContext(Dispatchers.Main) { userNames.value = userNames.value + (u to n) }
+        }
+    }
+
     suspend fun report(m: ChatLogic.Msg): String? {
         val me = uid.value ?: return null
         return try {

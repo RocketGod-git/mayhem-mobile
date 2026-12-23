@@ -100,6 +100,52 @@ function aesKey(): number[] {
   return half(PPKeys.kiaV6A ?? 0n).concat(half(PPKeys.kiaV6B ?? 0n));
 }
 
+// ---- AES-128 encryption (forward), as kia_v6.c writes it, for the emulate encoder ----
+function subBytes(s: number[]): void { for (let i = 0; i < 16; i++) s[i] = sbox[s[i]]; }
+function shiftRows(s: number[]): void {
+  let t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
+  t = s[2]; s[2] = s[10]; s[10] = t;
+  t = s[6]; s[6] = s[14]; s[14] = t;
+  t = s[3]; s[3] = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = t;
+}
+function mixColumns(s: number[]): void {
+  for (let i = 0; i < 4; i++) {
+    const a = s[i * 4], b = s[i * 4 + 1], c = s[i * 4 + 2], d = s[i * 4 + 3];
+    s[i * 4] = gfMul2(a) ^ gfMul2(b) ^ b ^ c ^ d;
+    s[i * 4 + 1] = a ^ gfMul2(b) ^ gfMul2(c) ^ c ^ d;
+    s[i * 4 + 2] = a ^ b ^ gfMul2(c) ^ gfMul2(d) ^ d;
+    s[i * 4 + 3] = gfMul2(a) ^ a ^ b ^ c ^ gfMul2(d);
+  }
+}
+function aes128Encrypt(ek: number[], data: number[]): number[] {
+  const s = data.slice();
+  addRoundKey(s, ek, 0);
+  for (let round = 1; round < 10; round++) { subBytes(s); shiftRows(s); mixColumns(s); addRoundKey(s, ek, round * 16); }
+  subBytes(s); shiftRows(s); addRoundKey(s, ek, 160);
+  return s;
+}
+
+/** The five encrypted parts (kia_v6_encrypt_payload) the emulate encoder lays on the wire. */
+export interface KiaV6Parts { p1Low: number; p1High: number; p2Low: number; p2High: number; p3: number }
+export function kiaV6EncryptPayload(fxField: number, serial: number, btn: number, cnt: number): KiaV6Parts {
+  const plain = new Array<number>(16).fill(0);
+  plain[0] = fxField & 0xFF;
+  plain[4] = (serial >>> 16) & 0xFF; plain[5] = (serial >>> 8) & 0xFF; plain[6] = serial & 0xFF;
+  plain[7] = btn & 0x0F;
+  plain[8] = (cnt >>> 24) & 0xFF; plain[9] = (cnt >>> 16) & 0xFF; plain[10] = (cnt >>> 8) & 0xFF; plain[11] = cnt & 0xFF;
+  plain[12] = sbox[cnt & 0xFF];
+  plain[15] = PPMath.crc8(plain.slice(0, 15), 0x07, 0xFF);
+  const enc = aes128Encrypt(keyExpansion(aesKey()), plain);
+  const fxHi = 0x20 | (fxField >>> 4), fxLo = fxField & 0x0F;
+  return {
+    p1High: (((fxHi << 24) | (fxLo << 16) | (enc[0] << 8) | enc[1]) >>> 0),
+    p1Low: (((enc[2] << 24) | (enc[3] << 16) | (enc[4] << 8) | enc[5]) >>> 0),
+    p2High: (((enc[6] << 24) | (enc[7] << 16) | (enc[8] << 8) | enc[9]) >>> 0),
+    p2Low: (((enc[10] << 24) | (enc[11] << 16) | (enc[12] << 8) | enc[13]) >>> 0),
+    p3: (((enc[14] << 8) | enc[15]) & 0xFFFF),
+  };
+}
+
 /**
  * Kia V6: FM, Manchester at 200 / 400 us (events mapped the other way round from pp_manchester_event) after a
  * preamble of 601+ short pairs and a long sync, 144 bits (stored inverted). The last 16 bytes are AES-128

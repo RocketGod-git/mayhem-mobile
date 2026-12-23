@@ -112,11 +112,10 @@ fun MetersScreen(accent: Color) {
 
     val wf = waterfallOn(MayhemApp.ERT, phoneDefault = true)
     @Composable
-    fun switcher(withFull: Boolean, modifier: Modifier = Modifier) {
+    fun switcher(modifier: Modifier = Modifier) {
         Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
             // DEVICES, MAP and the decode LOG: one switcher, the same inline and full screen
             SegBar(listOf("DEVICES · ${devices.size}", "MAP · ${mapItems.size}", "LOG · ${logSnap.total}"), view, accent, Modifier.weight(1f).fillMaxHeight()) { view = it }
-            if (withFull) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             PauseClear(held != null, accent, onPause = { held = if (held == null) live to logSnap.lines else null }) {
                 Apps.mesh.clear(); Apps.metersLog.clear(); sel = null; if (held != null) held = emptyList<MeshDevice>() to emptyList()
             }
@@ -205,14 +204,14 @@ fun MetersScreen(accent: Color) {
                 if (ertCount > 0) Text("METERS · ${meterCounts(devices)}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
                 if (fnCount > 0) Text("FLEXNET · $fnCount base station${if (fnCount == 1) "" else "s"}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
             }
-            switcher(true, Modifier.fillMaxWidth())
+            switcher(Modifier.fillMaxWidth())
             if (view == 0) netTabs()
-            stage(Modifier.fillMaxWidth().weight(1f))
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
         }
     })
     // full screen: the title and its exit on top (the switcher crowded the exit off a phone's edge), the tabs below
     if (full) FullscreenPanel(listOf("METERS · ${devices.size} DEVICES", "METERS · MAP", "METERS · LOG")[view], accent, onClose = { full = false }) {
-        switcher(false, Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
+        switcher(Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
         if (view == 0) Box(Modifier.padding(bottom = d.dp(8f))) { netTabs() }
         stage(Modifier.fillMaxWidth().weight(1f))
     }
