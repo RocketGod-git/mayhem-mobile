@@ -42,7 +42,7 @@ import { r433Measure, r433Value } from './devices-fmt.js';
 import * as U from './units.js';
 import { AnalyzerUi } from './analyzer-ui.js';
 import { LiveEyeUi } from './liveeye-ui.js';
-import { ProtoPirateUi, PP_BANDS } from './protopirate-ui.js';
+import { ProtoPirateUi, PP_BANDS, type PPMapHandle, type PPMapItem } from './protopirate-ui.js';
 import { DuplexUi, type Host as DuplexHost } from './duplex-ui.js';
 import { SWEEP_RATE, TONE_OFFSET } from './duplex.js';
 import { EYE_RATE } from './dsp/liveeye/engine.js';
@@ -3962,6 +3962,23 @@ const ppUi = new ProtoPirateUi({
   connected: () => state.connected,
   tune: (hz) => tune(hz),
   paused: () => paused.has('protopirate'),
+  freq: () => state.freq,
+  here: () => state.home,
+  txReason: () => !tx.enabled ? 'turn on transmit in Settings' : (!radio || radio.kind !== 'hackrf') ? 'sending needs a HackRF' : '',
+  // hand the built press to the Transmit app, which asks its own safety question and replays it (same path the Analyzer uses)
+  emulate: (sub, hz, fsk) => { txHandoff = { sub, hz, fsk }; open('transmit'); tune(hz); },
+  makeMap: (el, onPick): PPMapHandle => {
+    const gm = new GeoMap(el, { onPick, home: state.home, start: mapStart(state.home), fitPins: true, twoFinger: true, log });
+    let last: PPMapItem[] = [], sel = '';
+    const render = () => gm.update(last.map(it => ({ id: it.id, lat: it.lat, lon: it.lon, label: it.label, kind: it.kind === 'car' ? 'object' : it.kind === 'garage' ? 'station' : 'aton', color: it.saved ? currentSkin().accent2 : undefined, cls: it.id === sel ? 'sel' : '' })), sel);
+    return {
+      update: (items, s) => { last = items; sel = s; render(); },
+      select: (id) => { sel = id; render(); },
+      invalidate: () => gm.invalidate(),
+      destroy: () => undefined,
+    };
+  },
+  log,
 });
 function renderProtoPirate(view: HTMLElement): void {
   view.innerHTML = `
@@ -13397,6 +13414,7 @@ function ensureWorker(): Worker {
   (window as unknown as { mmFeed: (m: unknown) => void }).mmFeed = (m) => worker!.onmessage!({ data: m } as MessageEvent);   // support hook: inject a worker message
   (window as unknown as { mmWorker: (m: unknown) => void }).mmWorker = (m) => worker!.postMessage(m);                             // support hook: send the worker a message
   (window as unknown as { mmTune: (hz: number) => void }).mmTune = (hz) => tune(hz);                                               // support hook: tune the radio
+  (window as unknown as { mmGeo: (lat: number, lon: number) => void }).mmGeo = (lat, lon) => { state.home = { lat, lon }; geo?.setHome(state.home); };   // support hook: set the position stamped on captures
   worker.onmessage = (e: MessageEvent) => {
     const m = e.data;
     switch (m.type) {
@@ -13498,7 +13516,7 @@ function ensureWorker(): Worker {
         h.push({ t: d.lastSeen, d, hz: d.hz });
         if (h.length > 40) h.shift();
         r.hist.set(d.key, h);
-        if (d.family === 'key') ppUi.onReading(d);
+        if (d.family === 'key' || d.family === 'remote') ppUi.onReading(d);
         refreshR433();
         break;
       }

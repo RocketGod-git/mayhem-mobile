@@ -5077,7 +5077,7 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 
 /* full screen: the tabs and the stage over everything */
 .view.protopirate.ppfull { position: fixed; inset: 0; z-index: 60; margin: 0; padding: 10px; background: var(--paper); display: block !important; overflow: hidden; }
-.view.protopirate.ppfull > .visual, .view.protopirate.ppfull > .controls > :not(.pp-stage):not(.pp-tabs) { display: none !important; }
+.view.protopirate.ppfull > .visual, .view.protopirate.ppfull > .controls > :not(.pp-stage):not(.pp-tabs):not(.pp-filters) { display: none !important; }
 .view.protopirate.ppfull > .controls { height: 100%; max-height: none; display: flex !important; flex-direction: column; overflow: hidden; padding: 0; }
 .view.protopirate.ppfull .pp-stage { flex: 1; min-height: 0; }
 .view.protopirate.ppfull .pp-tags { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
@@ -5106,3 +5106,76 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
   .pp-dash { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pp-tags { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ProtoPirate v2: one list of everything, filters, actions on the tag, map, emulate panel ------------------ */
+.pp-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.pp-search { flex: 1 1 200px; min-width: 140px; height: 32px; padding: 0 10px; border-radius: var(--r);
+  border: 1px solid var(--line); background: color-mix(in srgb, var(--paper) 80%, var(--ink) 4%); color: var(--ink); font: inherit; font-size: 13px; }
+.pp-search::placeholder { color: color-mix(in srgb, var(--ink) 45%, transparent); }
+.pp-kseg { flex: none; }
+.pp-kseg > button.on { background: var(--pp); color: #0b0d12; box-shadow: 0 0 12px color-mix(in srgb, var(--pp) 40%, transparent); }
+.pp-ftog.on { background: var(--pp); color: #0b0d12; }
+.pp-open { flex: none; }
+.pp-emunote { font-size: 11px; color: color-mix(in srgb, var(--ink) 55%, transparent); align-self: center; }
+
+/* the kind outline on the tag (car / garage / gate) */
+.pp-kind { position: absolute; top: 7px; left: 9px; width: 16px; height: 16px; opacity: .42; z-index: 2; pointer-events: none; }
+.pp-kind svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.pp-tag.car { border-radius: 30px 12px 12px 30px; }
+.pp-tag.garage { border-radius: 12px; border-left: 3px solid color-mix(in srgb, var(--pp) 55%, transparent); }
+.pp-tag.gate { border-radius: 12px; border-left: 3px dashed color-mix(in srgb, var(--pp) 55%, transparent); }
+.pp-tag.saved { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pp) 45%, transparent); }
+.pp-savemk { color: var(--pp); margin-left: 6px; font-size: 12px; }
+
+/* actions on the tag and in the readout */
+.pp-acts, .pp-dacts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.pp-dacts { margin: 8px 0 4px; }
+.pp-act { font: inherit; font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 5px 10px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line); background: color-mix(in srgb, var(--paper) 82%, var(--ink) 4%); color: var(--ink); }
+.pp-act:hover:not(:disabled) { border-color: var(--pp); }
+.pp-act.on { background: color-mix(in srgb, var(--pp) 22%, transparent); border-color: var(--pp); color: var(--pp); }
+.pp-act.emu { color: var(--pp); border-color: color-mix(in srgb, var(--pp) 45%, transparent); }
+.pp-act:disabled { opacity: .4; cursor: not-allowed; }
+
+/* places a remote was heard */
+.pp-places { display: flex; flex-direction: column; gap: 4px; }
+.pp-places > div { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; padding: 4px 8px; border-radius: 8px; background: color-mix(in srgb, var(--paper) 85%, var(--ink) 3%); }
+.pp-places b { font-variant-numeric: tabular-nums; }
+.pp-places span { color: color-mix(in srgb, var(--ink) 55%, transparent); }
+
+/* map beside the list (wide) or in place of it (phone) */
+.pp-stage > .pp-map { grid-area: 1 / 1; min-height: 0; border-radius: 12px; overflow: hidden; }
+.pp-map .follow { z-index: 650; }
+.view.protopirate.ppmap .pp-detail { display: none !important; }
+@media (min-width: 720px) {
+  .view.protopirate.ppmap .pp-stage { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 8px; }
+  .view.protopirate.ppmap .pp-stage > .pp-list { grid-area: 1 / 1; }
+  .view.protopirate.ppmap .pp-stage > .pp-map { grid-area: 1 / 2; }
+  .pp-corner-map { right: 42px; }
+}
+
+/* the emulate panel: desync warning, button picker, send */
+.pp-emu { position: absolute; inset: 0; z-index: 800; display: flex; align-items: flex-start; justify-content: center; padding: 14px;
+  background: color-mix(in srgb, var(--paper) 72%, transparent); backdrop-filter: blur(3px); overflow-y: auto; }
+.pp-emubox { width: min(460px, 100%); border-radius: 16px; padding: 14px 16px 16px; background: var(--paper); border: 1px solid var(--line);
+  box-shadow: 0 18px 50px color-mix(in srgb, #000 40%, transparent); display: flex; flex-direction: column; gap: 12px; }
+.pp-emuh { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pp-emuh b { font-size: 14px; letter-spacing: .03em; }
+.pp-warn.big { border: 1px solid color-mix(in srgb, var(--pp-red, #e5484d) 55%, transparent); background: color-mix(in srgb, var(--pp-red, #e5484d) 12%, transparent);
+  border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; }
+.pp-warn.big b { color: var(--pp-red, #e5484d); font-size: 12px; letter-spacing: .04em; }
+.pp-warn.big span { font-size: 12px; line-height: 1.45; color: color-mix(in srgb, var(--ink) 80%, transparent); }
+.pp-emubtns { display: flex; flex-direction: column; gap: 6px; }
+.pp-emubtns > small { font-size: 10px; letter-spacing: .1em; color: color-mix(in srgb, var(--ink) 55%, transparent); }
+.pp-emubtns .seg { flex-wrap: wrap; }
+.pp-emubtns .seg > button { display: inline-flex; align-items: center; gap: 5px; }
+.pp-emubtns .seg > button.on { background: var(--pp); color: #0b0d12; }
+.pp-emubtns .seg svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pp-emufoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pp-emufoot #pp-emustat { font-size: 11px; color: color-mix(in srgb, var(--ink) 65%, transparent); flex: 1; min-width: 0; }
+.pp-emufoot .send { background: var(--pp); color: #0b0d12; font-weight: 800; }
+.pp-emufoot .send:disabled { opacity: .4; }
+
+/* kind filter: never clip a label with an ellipsis (owner rule) - let the chips size to their text */
+.pp-kseg { flex: 0 1 auto; min-width: 0; }
+.pp-kseg > button { flex: 0 0 auto; width: auto; padding: 0 10px; white-space: nowrap; overflow: visible; text-overflow: clip; }

@@ -1,16 +1,28 @@
 /**
- * The ProtoPirate screen: car key fobs heard by the Devices decoders (ProtoPirate's car-key protocols and Mayhem's
- * car keys), one key tag per fob. Receive only. main.ts supplies the radio around it through `Host`, with the
- * waterfall over it as every receiver has, and hands it every car-key reading the worker reports.
+ * The ProtoPirate screen: one list of everything received and decoded on the sub-GHz remote bands - car key fobs
+ * (ProtoPirate's decoders and Mayhem's car keys), Security+ 1.0/2.0 garage remotes, KeeLoq gate/garage/alarm
+ * remotes, and the fixed-code remotes (Princeton, Linear, CAME, Nice FLO and the rest) the r433 pipeline reads.
+ * Each tag's emblem shows the brand and its outline the kind (car, garage, gate). Newest first.
  *
- * LIVE: one tag per fob (make, protocol, serial, button, counter, check). VEHICLES: the fobs grouped by make.
- * SAVED and FILES are placeholders for the next phase. Tapping a tag opens its readout: every field, the key's
- * bits as a trace with each decoded field in its own color, every press with its counter step, and the rolling
- * code timeline.
+ * There are no tabs: filters at the top only narrow the one list (search, kind, saved, heard now). Actions live on
+ * the tag and in the readout - SAVE keeps a remote on this device (pinned at the top with a saved mark), EMULATE
+ * sends the next press with its counter stepped on, through the app's own transmit path and gate. Saved remotes
+ * export and import as Flipper `.sub` key files, and OPEN FILE decodes a `.sub` (key or RAW) straight into the list.
+ * The map plots where each capture was heard when location is allowed. Receive only unless the user emulates.
  */
 
 import type { HeardDevice } from './dsp/r433/index.js';
+import { KeyDecoders, type KeyReading } from './dsp/r433/keys.js';
+import { toSub, parseSub } from './dsp/analyzer/files.js';
 import { glyph } from './glyphs.js';
+import {
+  princetonEncode, keeloqEncode, keeloqLearnedKey, secplusV1Encode, toBase3, type PPTx,
+} from './dsp/ism/pirate/pp-encode.js';
+import { mfcodes } from './dsp/ism/keeloq-keystore.js';
+
+/** What the map host must offer ProtoPirate; main.ts backs it with the shared GeoMap. */
+export interface PPMapItem { id: string; lat: number; lon: number; label: string; kind: Kind; saved: boolean }
+export interface PPMapHandle { update(items: PPMapItem[], sel: string): void; select(id: string): void; invalidate(): void; destroy(): void }
 
 export interface Host {
   /** Whether ProtoPirate is the app on screen. */
@@ -21,6 +33,17 @@ export interface Host {
   tune(hz: number): void;
   /** Whether PAUSE holds the list still. */
   paused(): boolean;
+  /** The radio's current center, for stamping a capture's frequency. */
+  freq(): number;
+  /** Where the user is, when precise location is allowed; null otherwise. */
+  here(): { lat: number; lon: number } | null;
+  /** Why transmit cannot run right now ('' when it can): drives whether EMULATE is live. */
+  txReason(): string;
+  /** Hand a built `.sub` to the Transmit app, which asks its own safety question and sends it. */
+  emulate(sub: string, hz: number, fsk: boolean): void;
+  /** Build the shared map into this element (optional; without it the map button is hidden). */
+  makeMap?(el: HTMLElement, onPick: (key: string) => void): PPMapHandle;
+  log(s: string): void;
 }
 
 /** The bands: ProtoPirate's own presets. 433.92 at a 2 MHz span also hears Ford's 434.25 and VAG's 434.42. */
@@ -33,12 +56,26 @@ export const PP_BANDS: [string, number][] = [
 /** How long HOP sits on each band: a press repeats for under a second, so short turns. */
 const HOP_MS = 6_000;
 
-type Tab = 'live' | 'vehicles' | 'saved' | 'files';
+type Kind = 'car' | 'garage' | 'gate';
 type Btn = 'lock' | 'unlock' | 'trunk' | 'panic' | 'other';
 type Check = { state: 'ok' | 'err' | 'none'; text: string };
+type FilterKind = 'all' | Kind;
 
 interface Press { t: number; counter: number | null; button: string; btn: Btn; check: Check; code: string; bits: number; hz: number; repeat: boolean }
-interface Fob { key: string; model: string; make: string; id: string; presses: Press[]; first: number; last: number; data: Record<string, unknown> }
+interface Place { lat: number; lon: number; t: number }
+interface Fob {
+  key: string; model: string; make: string; kind: Kind; family: string; id: string;
+  presses: Press[]; first: number; last: number; data: Record<string, unknown>;
+  saved: boolean; places: Place[];
+}
+
+/** What is kept on this device for a saved remote (the readout can be rebuilt from it, and it exports to `.sub`). */
+interface SavedFob {
+  key: string; model: string; make: string; kind: Kind; family: string; id: string;
+  data: Record<string, unknown>; last: number; places: Place[];
+  button: string; counter: number | null; code: string; bits: number;
+}
+const SAVE_KEY = 'mm.pp.saved';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const clock = (t: number) => { const d = new Date(t); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(v => String(v).padStart(2, '0')).join(':'); };
@@ -51,11 +88,24 @@ const MAKES: [RegExp, string][] = [
   [/^honda/i, 'HONDA'], [/^subaru/i, 'SUBARU'], [/^mazda/i, 'MAZDA'], [/chrysler|jeep|dodge/i, 'CHRYSLER'], [/^fiat/i, 'FIAT'],
   [/^renault/i, 'RENAULT'], [/^psa\b|peugeot|citro/i, 'PEUGEOT · CITROEN'], [/land ?rover/i, 'LAND ROVER'], [/suzuki/i, 'SUZUKI'],
   [/mitsubishi/i, 'MITSUBISHI'], [/star ?line/i, 'STARLINE'], [/scher/i, 'SCHER-KHAN'],
+  // garage and gate remotes
+  [/secplus|security\+/i, 'SECURITY+'], [/keeloq/i, 'KEELOQ'], [/princeton|pt2262/i, 'PRINCETON'], [/\bcame\b/i, 'CAME'],
+  [/nice ?flo|nice flor/i, 'NICE'], [/faac/i, 'FAAC'], [/\blinear\b/i, 'LINEAR'], [/hormann/i, 'HORMANN'], [/marantec/i, 'MARANTEC'],
+  [/somfy/i, 'SOMFY'], [/\bbft\b/i, 'BFT'], [/chamberlain|liftmaster/i, 'CHAMBERLAIN'], [/genie/i, 'GENIE'], [/doorbell/i, 'DOORBELL'],
 ];
 export function makeOf(model: string): string {
   for (const [re, m] of MAKES) if (re.test(model)) return m;
   return (model.split(/[\s_-]/)[0] || model).toUpperCase();
 }
+
+/** What kind of remote this is, from its family and name: a car fob, a garage opener, or a gate remote. */
+export function kindOf(family: string, model: string): Kind {
+  if (family === 'key') return 'car';
+  if (/secplus|security\+|keeloq|hcs|chamberlain|liftmaster|genie|marantec|hormann|doorbell/i.test(model)) return 'garage';
+  return 'gate';
+}
+const KIND_WORD: Record<Kind, string> = { car: 'CAR', garage: 'GARAGE', gate: 'GATE' };
+
 /** What the button does, from its decoded name. */
 export function btnOf(s: string): Btn {
   if (/unlock|open/i.test(s)) return 'unlock';
@@ -91,7 +141,6 @@ export function segmentsOf(code: string, d: Record<string, unknown>): SegKind[] 
     if (fromEnd) starts.reverse();
     for (const i of starts) {
       if (!free(i, tok.length)) continue;
-      // a short token (a button nibble) is only trusted next to a field already placed
       if (near && !(kinds[i - 1] && kinds[i - 1] !== 'data') && !(kinds[i + tok.length] && kinds[i + tok.length] !== 'data')) continue;
       mark(i, tok.length, k); return;
     }
@@ -103,7 +152,7 @@ export function segmentsOf(code: string, d: Record<string, unknown>): SegKind[] 
     const h = cnt.toString(16).toUpperCase();
     for (const w of [h.length, 4, 6]) { const t = h.padStart(w, '0'); if (kinds.includes('counter')) break; place(t, 'counter'); }
   }
-  const hop = String(d.hop ?? '').toUpperCase().replace(/^0X/, '');
+  const hop = String(d.hop ?? d.encrypted ?? '').toUpperCase().replace(/^0X/, '');
   if (hop.length >= 4) place(hop, 'hop');
   const bt = /^([0-9A-F]{1,2})\b/i.exec(String(d.button ?? ''))?.[1]?.toUpperCase() ?? '';
   place(bt, 'button', false, true);
@@ -123,18 +172,31 @@ const BTN_SVG: Record<Btn, string> = {
   panic: '<svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4.5M12 17.2v.3"/></svg>',
   other: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/></svg>',
 };
+/** A kind's outline glyph, drawn on the tag so the shape reads the type at a glance. */
+const KIND_SVG: Record<Kind, string> = {
+  car: '<svg viewBox="0 0 24 24"><path d="M3 13l1.6-4.2A2 2 0 0 1 6.5 7.5h11a2 2 0 0 1 1.9 1.3L21 13v4.5h-2.2M5.2 17.5H3V13h18"/><circle cx="7.5" cy="17.5" r="1.8"/><circle cx="16.5" cy="17.5" r="1.8"/></svg>',
+  garage: '<svg viewBox="0 0 24 24"><path d="M3 20V9l9-5 9 5v11M6 20v-7h12v7M6 16h12"/></svg>',
+  gate: '<svg viewBox="0 0 24 24"><path d="M3 20V8h18v12M3 12h18M7 8V5M11 8V5M15 8V5M19 8V5M7 20v-8M11 20v-8M15 20v-8"/></svg>',
+};
 const CORNER_FULL = '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>';
 const CORNER_EXIT = '<svg viewBox="0 0 24 24"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></svg>';
+const CORNER_MAP = '<svg viewBox="0 0 24 24"><path d="M9 3L3 5v16l6-2 6 2 6-2V3l-6 2-6-2zM9 3v16M15 5v16"/></svg>';
+const CORNER_LIST = '<svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>';
 
-export const PP_ABOUT = 'ProtoPirate listens for car key fobs and reads every press: the make and protocol, the fob\'s serial, the button, its rolling counter and whether the frame\'s own check passed. It runs the same decoders as Devices (ProtoPirate\'s car-key protocols for Kia, Hyundai, Ford, VW Group, Honda, Subaru, Mazda, Chrysler, Fiat, PSA, Renault, Land Rover, StarLine and Scher-Khan, and Mayhem\'s car keys) on every burst in the span. 433.92 also hears Ford\'s 434.25 and VAG\'s 434.42 in the same span; 315 is most US cars, and HOP takes turns. A counter heard twice on two presses is flagged: a fob never reuses one. Receive only, nothing is ever transmitted.';
+export const PP_ABOUT = 'ProtoPirate listens for the remotes on the sub-GHz bands and reads every press: car key fobs (its own decoders and Mayhem\'s car keys), Security+ 1.0 and 2.0 garage remotes, KeeLoq gate, garage and alarm remotes, and the fixed-code remotes (Princeton, Linear, CAME, Nice FLO and more). Each tag\'s emblem is the brand and its outline the kind. SAVE keeps a remote on this device; EMULATE sends the next press with its counter stepped on, through the app\'s transmit gate. 433.92 also hears Ford\'s 434.25 and VAG\'s 434.42 in the same span; most US cars use 315, and HOP takes turns. Receive only unless you emulate.';
 
 export class ProtoPirateUi {
-  tab: Tab = 'live';
   sel = '';
   full = false;
   hop = false;
+  mapOn = false;
+  private query = '';
+  private fKind: FilterKind = 'all';
+  private fSaved = false;
+  private fLive = false;
   private fobs = new Map<string, Fob>();
   private root: HTMLElement | null = null;
+  private map: PPMapHandle | null = null;
   private timer = 0;
   private hopTimer = 0;
   private band = 1;
@@ -142,38 +204,86 @@ export class ProtoPirateUi {
   private drawnList = '';
   private drawnDetail = '';
   private hold = false;
+  private emu: { key: string } | null = null;
 
-  constructor(private host: Host) {}
+  constructor(private host: Host) { this.loadSaved(); }
 
   get count(): number { return this.fobs.size; }
 
-  /** A car-key reading from the worker. */
+  // ---- readings ------------------------------------------------------------
+
+  /** A car-key or remote reading from the worker. */
   onReading(d: HeardDevice & { hz?: number }): void {
-    if (d.family !== 'key') return;
-    const data = d.data as Record<string, unknown>;
-    let f = this.fobs.get(d.key);
-    if (!f) { f = { key: d.key, model: d.model, make: makeOf(d.model), id: String(data.id ?? ''), presses: [], first: d.lastSeen, last: d.lastSeen, data }; this.fobs.set(d.key, f); }
+    if (d.family !== 'key' && d.family !== 'remote') return;
+    this.ingest(d.key, d.model, d.family, d.data as Record<string, unknown>, d.lastSeen, d.hz ?? 0);
+  }
+
+  /** A reading opened from a file (a decoded `.sub`, a RAW `.sub`, or a recording), listed like one off the air. */
+  private ingest(key: string, model: string, family: string, data: Record<string, unknown>, when: number, hz: number): void {
+    let f = this.fobs.get(key);
+    if (!f) {
+      f = { key, model, make: makeOf(model), kind: kindOf(family, model), family, id: String(data.id ?? ''), presses: [], first: when, last: when, data, saved: false, places: [] };
+      this.fobs.set(key, f);
+    }
     const counter = data.counter !== undefined && Number.isFinite(Number(data.counter)) ? Number(data.counter) : null;
     const button = String(data.button ?? data.btn ?? '');
-    const p: Press = { t: d.lastSeen, counter, button, btn: btnOf(button), check: checkOf(data), code: String(data.code ?? ''), bits: Number(data.bits ?? 0), hz: d.hz ?? 0,
-      repeat: counter !== null && counter > 0 && f.presses.some(x => x.counter === counter) };
+    const p: Press = {
+      t: when, counter, button, btn: btnOf(button), check: checkOf(data), code: String(data.code ?? data.key ?? ''),
+      bits: Number(data.bits ?? 0), hz, repeat: counter !== null && counter > 0 && f.presses.some(x => x.counter === counter),
+    };
     f.presses.push(p);
     if (f.presses.length > 200) f.presses.shift();
-    f.last = d.lastSeen; f.data = data;
+    f.last = when; f.data = data;
+    const here = this.host.here();
+    if (here && !f.places.some(pl => Math.abs(pl.lat - here.lat) < 1e-4 && Math.abs(pl.lon - here.lon) < 1e-4)) f.places.push({ lat: here.lat, lon: here.lon, t: when });
     this.lastBtn = { btn: p.btn, t: performance.now() };
+    if (f.saved) this.persist();
     this.ping();
     this.draw();
   }
 
-  clear(): void { this.fobs.clear(); this.sel = ''; this.drawnList = ''; this.drawnDetail = ''; this.draw(); }
+  clear(): void {
+    for (const [k, f] of this.fobs) if (!f.saved) this.fobs.delete(k);
+    this.sel = ''; this.emu = null; this.drawnList = ''; this.drawnDetail = ''; this.draw(true);
+  }
 
-  /** The fob cluster under the frequency card: the fob with its buttons, the counter, the tell-tales. */
+  // ---- saved store ---------------------------------------------------------
+
+  private loadSaved(): void {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SAVE_KEY) ?? '[]') as SavedFob[];
+      for (const s of raw) {
+        const f: Fob = {
+          key: s.key, model: s.model, make: s.make, kind: s.kind, family: s.family, id: s.id, data: s.data,
+          first: s.last, last: s.last, saved: true, places: s.places ?? [],
+          presses: [{ t: s.last, counter: s.counter, button: s.button, btn: btnOf(s.button), check: checkOf(s.data), code: s.code, bits: s.bits, hz: 0, repeat: false }],
+        };
+        this.fobs.set(f.key, f);
+      }
+    } catch { /* private window or nothing saved */ }
+  }
+  private persist(): void {
+    try {
+      const out: SavedFob[] = [...this.fobs.values()].filter(f => f.saved).map(f => {
+        const p = f.presses[f.presses.length - 1];
+        return { key: f.key, model: f.model, make: f.make, kind: f.kind, family: f.family, id: f.id, data: f.data, last: f.last, places: f.places, button: p?.button ?? '', counter: p?.counter ?? null, code: p?.code ?? '', bits: p?.bits ?? 0 };
+      });
+      localStorage.setItem(SAVE_KEY, JSON.stringify(out));
+    } catch { /* private window */ }
+  }
+  private toggleSave(key: string): void {
+    const f = this.fobs.get(key); if (!f) return;
+    f.saved = !f.saved; this.persist(); this.draw(true);
+  }
+
+  // ---- the fob face (kept) -------------------------------------------------
+
   faceHtml(): string {
     const btns = (['lock', 'unlock', 'trunk', 'panic'] as Btn[]).map(b => `<span class="pp-fb ${b}" data-ppfb="${b}">${BTN_SVG[b]}<small>${BTN_WORD[b]}</small></span>`).join('');
     return `<div class="pp-cluster"><div class="pp-fob"><i class="pp-ring"></i><div class="pp-fobbody">${btns}</div></div>`
       + `<div class="pp-gauges"><div class="pp-odo"><small>LAST COUNTER</small><div class="pp-drums" id="pp-drums">${this.drumsHtml(null)}</div><em id="pp-odo-who">no press yet</em></div>`
-      + `<div class="pp-stats"><div><b id="pp-keys">0</b><small>KEYS HEARD</small></div><div><b id="pp-presses">0</b><small>PRESSES</small></div></div>`
-      + `<div class="pp-tells"><span class="pp-tell" id="pp-t-listen"><i></i>LISTENING</span><span class="pp-tell amber" id="pp-t-key"><i></i>KEY</span><span class="pp-tell red" id="pp-t-rep"><i></i>REPLAY</span></div></div></div>`;
+      + `<div class="pp-stats"><div><b id="pp-keys">0</b><small>REMOTES HEARD</small></div><div><b id="pp-presses">0</b><small>PRESSES</small></div></div>`
+      + `<div class="pp-tells"><span class="pp-tell" id="pp-t-listen"><i></i>LISTENING</span><span class="pp-tell amber" id="pp-t-key"><i></i>PRESS</span><span class="pp-tell red" id="pp-t-rep"><i></i>REPLAY</span></div></div></div>`;
   }
 
   private drumsHtml(n: number | null): string {
@@ -181,39 +291,85 @@ export class ProtoPirateUi {
     return [...s].map(ch => `<span class="pp-drum"><span class="pp-reel" style="--d:${ch === '-' ? 10 : Number(ch)}">${'0123456789-'.split('').map(x => `<i>${x}</i>`).join('')}</span></span>`).join('');
   }
 
-  /** The controls column: tabs, the stage with its corner full screen button, and the about text. */
+  // ---- controls / stage ----------------------------------------------------
+
   html(extra = ''): string {
-    const tabs: [Tab, string][] = [['live', 'LIVE'], ['vehicles', 'VEHICLES'], ['saved', 'SAVED'], ['files', 'FILES']];
-    return `<div class="ctlrow pp-tabs"><div class="seg">${tabs.map(([t, l]) => `<button data-pptab="${t}">${l}</button>`).join('')}</div><span class="row">${extra}</span></div>`
-      + `<div class="pp-stage" id="pp-stage"><button class="pp-corner" id="pp-full" title="full screen" aria-label="full screen">${CORNER_FULL}</button>`
-      + `<div class="pp-list" id="pp-list"></div><div class="pp-detail" id="pp-detail" hidden></div></div>`
+    const kinds: [FilterKind, string][] = [['all', 'ALL'], ['car', 'CAR'], ['garage', 'GARAGE'], ['gate', 'GATE']];
+    const filters = `<div class="pp-filters" id="pp-filters">`
+      + `<input id="pp-search" class="pp-search" type="search" placeholder="search brand, serial, model" aria-label="search remotes">`
+      + `<div class="seg pp-kseg">${kinds.map(([k, l]) => `<button data-ppkind="${k}">${l}</button>`).join('')}</div>`
+      + `<button id="pp-fsaved" class="tog pp-ftog">SAVED</button><button id="pp-flive" class="tog pp-ftog">HEARD NOW</button>`
+      + `<button id="pp-open" class="chip pp-open" title="open a .sub or a recording">OPEN FILE</button>`
+      + `<button id="pp-export" class="chip pp-open" title="export the saved remotes as Flipper .sub files">EXPORT</button>`
+      + `<input id="pp-file" type="file" accept=".sub,.cu8,.cs8,.c8,.iq,.raw,.u8" hidden multiple></div>`;
+    const corners = `<button class="pp-corner pp-corner-map" id="pp-map" title="map" aria-label="show the map">${CORNER_MAP}</button>`
+      + `<button class="pp-corner" id="pp-full" title="full screen" aria-label="full screen">${CORNER_FULL}</button>`;
+    return `<div class="ctlrow pp-tabs"><span class="row">${extra}</span></div>${filters}`
+      + `<div class="pp-stage" id="pp-stage">${corners}`
+      + `<div class="pp-list" id="pp-list"></div><div class="pp-detail" id="pp-detail" hidden></div><div class="pp-map" id="pp-mapwrap" hidden></div>`
+      + `<div class="pp-emu" id="pp-emu" hidden></div></div>`
       + `<div class="note about">${esc(PP_ABOUT)}</div>`;
   }
 
   mount(view: HTMLElement): void {
     this.root = view;
     this.drawnList = ''; this.drawnDetail = '';
-    view.querySelectorAll<HTMLButtonElement>('[data-pptab]').forEach(b => b.onclick = () => { this.tab = b.dataset.pptab as Tab; this.sel = ''; this.draw(true); });
     const hop = view.querySelector<HTMLButtonElement>('#pp-hop');
     if (hop) { hop.classList.toggle('on', this.hop); hop.onclick = () => { this.hop = !this.hop; hop.classList.toggle('on', this.hop); this.runHop(); }; }
     view.querySelector<HTMLButtonElement>('#pp-full')!.onclick = () => this.setFull(!this.full);
+    const mapBtn = view.querySelector<HTMLButtonElement>('#pp-map')!;
+    if (this.host.makeMap) mapBtn.onclick = () => this.setMap(!this.mapOn); else mapBtn.hidden = true;
+
+    const search = view.querySelector<HTMLInputElement>('#pp-search')!;
+    search.value = this.query;
+    search.oninput = () => { this.query = search.value; this.draw(true); };
+    view.querySelectorAll<HTMLButtonElement>('[data-ppkind]').forEach(b => b.onclick = () => { this.fKind = b.dataset.ppkind as FilterKind; this.draw(true); });
+    const fs = view.querySelector<HTMLButtonElement>('#pp-fsaved')!, fl = view.querySelector<HTMLButtonElement>('#pp-flive')!;
+    fs.onclick = () => { this.fSaved = !this.fSaved; this.draw(true); };
+    fl.onclick = () => { this.fLive = !this.fLive; this.draw(true); };
+    const file = view.querySelector<HTMLInputElement>('#pp-file')!;
+    view.querySelector<HTMLButtonElement>('#pp-open')!.onclick = () => file.click();
+    file.onchange = () => { const fs2 = file.files; if (fs2) for (const f of Array.from(fs2)) void this.openFile(f); file.value = ''; };
+    view.querySelector<HTMLButtonElement>('#pp-export')!.onclick = () => this.exportSaved();
+
     const list = view.querySelector<HTMLElement>('#pp-list')!;
-    list.onclick = (e) => { const c = (e.target as HTMLElement).closest<HTMLElement>('[data-ppsel]'); if (c) { this.sel = this.sel === c.dataset.ppsel ? '' : c.dataset.ppsel!; this.draw(true); } };
-    // a list redrawn on a timer under a finger swallows the tap: hold still while a pointer is down
+    list.onclick = (e) => {
+      const t = e.target as HTMLElement;
+      const act = t.closest<HTMLElement>('[data-ppact]');
+      if (act) { e.stopPropagation(); this.action(act.dataset.ppact!, act.dataset.ppkey!); return; }
+      const c = t.closest<HTMLElement>('[data-ppsel]');
+      if (c) { this.sel = this.sel === c.dataset.ppsel ? '' : c.dataset.ppsel!; this.map?.select(this.sel); this.draw(true); }
+    };
     list.addEventListener('pointerdown', () => { this.hold = true; });
     window.addEventListener('pointerup', () => { this.hold = false; }, { passive: true });
-    view.querySelector<HTMLElement>('#pp-detail')!.onclick = (e) => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-ppdo]'); if (b?.dataset.ppdo === 'close') { this.sel = ''; this.draw(true); } };
+
+    const det = view.querySelector<HTMLElement>('#pp-detail')!;
+    det.onclick = (e) => {
+      const t = e.target as HTMLElement;
+      const act = t.closest<HTMLElement>('[data-ppact]');
+      if (act) { this.action(act.dataset.ppact!, act.dataset.ppkey!); return; }
+      const b = t.closest<HTMLElement>('[data-ppdo]');
+      if (b?.dataset.ppdo === 'close') { this.sel = ''; this.draw(true); }
+    };
+    view.querySelector<HTMLElement>('#pp-emu')!.onclick = (e) => this.emuClick(e);
+
     this.setFull(this.full);
+    if (this.mapOn && this.host.makeMap) this.setMap(true);
     clearInterval(this.timer);
     this.timer = window.setInterval(() => { if (!this.host.showing()) { clearInterval(this.timer); return; } this.draw(); }, 1000);
     this.runHop();
     this.draw(true);
   }
 
+  private action(act: string, key: string): void {
+    if (act === 'save') this.toggleSave(key);
+    else if (act === 'emu') this.openEmulate(key);
+    else if (act === 'sub') this.exportOne(key);
+  }
+
   private runHop(): void {
     clearInterval(this.hopTimer); this.hopTimer = 0;
     if (!this.hop || !this.host.showing()) return;
-    // 315 and the 433.92 group are 119 MHz apart: turns between the two, 433.92's span holding Ford and VAG
     const walk = [0, 1];
     let i = 0;
     this.hopTimer = window.setInterval(() => {
@@ -230,7 +386,26 @@ export class ProtoPirateUi {
     if (b) { b.innerHTML = on ? CORNER_EXIT : CORNER_FULL; b.title = on ? 'leave full screen' : 'full screen'; b.setAttribute('aria-label', b.title); }
   }
 
-  /** The tell-tales and the fob's lit button blink with every press. */
+  private setMap(on: boolean): void {
+    this.mapOn = on;
+    const v = this.root; if (!v) return;
+    v.classList.toggle('ppmap', on);
+    const wrap = v.querySelector<HTMLElement>('#pp-mapwrap');
+    const btn = v.querySelector<HTMLButtonElement>('#pp-map');
+    if (btn) { btn.innerHTML = on ? CORNER_LIST : CORNER_MAP; btn.title = on ? 'show the list' : 'show the map'; btn.setAttribute('aria-label', btn.title); }
+    if (wrap) wrap.hidden = !on;
+    if (on && wrap && this.host.makeMap) {
+      if (!this.map) this.map = this.host.makeMap(wrap, (k) => { this.sel = k; this.draw(true); });
+      this.map.invalidate();
+      this.pushMap();
+    }
+  }
+  private pushMap(): void {
+    if (!this.map) return;
+    const items: PPMapItem[] = this.filtered().flatMap(f => { const pl = f.places[f.places.length - 1]; return pl ? [{ id: f.key, lat: pl.lat, lon: pl.lon, label: f.make, kind: f.kind, saved: f.saved }] : []; });
+    this.map.update(items, this.sel);
+  }
+
   private ping(): void {
     const v = this.root; if (!v) return;
     const k = v.querySelector('#pp-t-key'); if (k) { k.classList.remove('on'); void (k as HTMLElement).offsetWidth; k.classList.add('on'); }
@@ -244,63 +419,72 @@ export class ProtoPirateUi {
 
   refresh(): void { this.draw(true); }
 
+  // ---- filtering + list ----------------------------------------------------
+
+  private filtered(): Fob[] {
+    const q = this.query.trim().toLowerCase(), now = Date.now();
+    let list = [...this.fobs.values()];
+    if (this.fKind !== 'all') list = list.filter(f => f.kind === this.fKind);
+    if (this.fSaved) list = list.filter(f => f.saved);
+    if (this.fLive) list = list.filter(f => now - f.last < 15_000);
+    if (q) list = list.filter(f => (`${f.make} ${f.model} ${f.id} ${f.kind}`).toLowerCase().includes(q));
+    // saved pinned to the top, then newest first
+    return list.sort((a, b) => (b.saved ? 1 : 0) - (a.saved ? 1 : 0) || b.last - a.last);
+  }
+
   private draw(force = false): void {
     const v = this.root; if (!v || !this.host.showing()) return;
     if (this.hold && !force) return;
-    const fobs = [...this.fobs.values()].sort((a, b) => b.last - a.last), now = Date.now();
-    const presses = fobs.reduce((n, f) => n + f.presses.length, 0);
+    const all = [...this.fobs.values()], now = Date.now();
+    const presses = all.reduce((n, f) => n + f.presses.length, 0);
     const set = (id: string, t: string) => { const e = v.querySelector('#' + id); if (e && e.textContent !== t) e.textContent = t; };
-    set('pp-keys', String(fobs.length)); set('pp-presses', String(presses));
+    set('pp-keys', String(all.length)); set('pp-presses', String(presses));
     v.querySelector('#pp-t-listen')?.classList.toggle('on', this.host.connected());
-    v.querySelector('#pp-t-rep')?.classList.toggle('on', fobs.some(f => f.presses.some(p => p.repeat)));
-    const top = fobs[0]?.presses[fobs[0].presses.length - 1];
+    v.querySelector('#pp-t-rep')?.classList.toggle('on', all.some(f => f.presses.some(p => p.repeat)));
+    const recent = all.slice().sort((a, b) => b.last - a.last)[0];
+    const top = recent?.presses[recent.presses.length - 1];
     const drums = v.querySelector('#pp-drums');
-    const dsig = top ? `${fobs[0].key}|${top.counter}` : '';
+    const dsig = top ? `${recent.key}|${top.counter}` : '';
     if (drums && drums.getAttribute('data-sig') !== dsig) {
       drums.setAttribute('data-sig', dsig);
-      if (top?.counter !== null && top) {
+      if (top && top.counter !== null) {
         const s = String(top.counter).padStart(6, '0').slice(-6);
         const reels = drums.querySelectorAll<HTMLElement>('.pp-reel');
         if (reels.length === 6) [...s].forEach((ch, i) => reels[i].style.setProperty('--d', ch));
         else drums.innerHTML = this.drumsHtml(top.counter);
       }
-      set('pp-odo-who', top ? `${fobs[0].make} · ${fobs[0].id || fobs[0].model}` : 'no press yet');
+      set('pp-odo-who', top && recent ? `${recent.make} · ${recent.id || recent.model}` : 'no press yet');
     }
-    v.querySelectorAll<HTMLButtonElement>('[data-pptab]').forEach(b => {
-      const t = b.dataset.pptab as Tab; b.classList.toggle('on', t === this.tab);
-      const n = t === 'live' ? ` ${fobs.length}` : t === 'vehicles' ? ` ${new Set(fobs.map(f => f.make)).size}` : '';
-      const label = { live: 'LIVE', vehicles: 'VEHICLES', saved: 'SAVED', files: 'FILES' }[t] + n;
-      if (b.textContent !== label) b.textContent = label;
-    });
+    // the filter toggles reflect their state
+    v.querySelectorAll<HTMLButtonElement>('[data-ppkind]').forEach(b => b.classList.toggle('on', b.dataset.ppkind === this.fKind));
+    v.querySelector('#pp-fsaved')?.classList.toggle('on', this.fSaved);
+    v.querySelector('#pp-flive')?.classList.toggle('on', this.fLive);
+
     if (this.host.paused() && !force) return;
+    const fobs = this.filtered();
     const list = v.querySelector<HTMLElement>('#pp-list')!;
     let html: string;
-    if (this.tab === 'saved') html = this.soonHtml('SAVED KEYS ARE COMING', ['Keep any fob from LIVE: every press, its counter history and the raw frames, kept on this device to compare later', 'A saved key shows here with its make and when it was last heard, and opens to the same readout']);
-    else if (this.tab === 'files') html = this.soonHtml('FILES ARE COMING', ['Open a .sub file from a Flipper Zero, or a capture made in this app, and every press in it is decoded here, the way ProtoPirate\'s Sub Decode reads them', 'Each file lists its fobs as LIVE does']);
-    else if (!fobs.length) html = this.emptyHtml();
-    else html = this.tab === 'live' ? `<div class="pp-tags">${fobs.map(f => this.tagHtml(f, now)).join('')}</div>` : this.vehiclesHtml(fobs, now);
-    const filled = !!fobs.length && (this.tab === 'live' || this.tab === 'vehicles');
-    list.classList.toggle('filled', filled);
-    if (filled) html = `<div class="pp-cap">${this.tab === 'live' ? `${fobs.length} FOB${fobs.length === 1 ? '' : 'S'} · NEWEST FIRST` : `${new Set(fobs.map(f => f.make)).size} MAKES · ${fobs.length} FOBS`}</div>${html}`;
+    if (!all.length) html = this.emptyHtml();
+    else if (!fobs.length) html = `<div class="pp-empty soon"><b>Nothing matches these filters</b><ul><li>${esc('Clear the search or widen the kind, or turn off SAVED / HEARD NOW')}</li></ul></div>`;
+    else html = `<div class="pp-cap">${fobs.length} REMOTE${fobs.length === 1 ? '' : 'S'}${this.fSaved || this.fLive || this.fKind !== 'all' || this.query ? ' · FILTERED' : ' · NEWEST FIRST'}</div><div class="pp-tags">${fobs.map(f => this.tagHtml(f, now)).join('')}</div>`;
+    list.classList.toggle('filled', !!all.length && !!fobs.length);
     if (html !== this.drawnList) { const st = list.scrollTop; list.innerHTML = html; list.scrollTop = st; this.drawnList = html; }
+
     const det = v.querySelector<HTMLElement>('#pp-detail')!;
     const f = this.fobs.get(this.sel);
-    det.hidden = !f;
-    if (f) {
-      const sig = `${f.key}|${f.presses.length}`;
+    det.hidden = !f || this.mapOn;
+    if (f && !this.mapOn) {
+      const sig = `${f.key}|${f.presses.length}|${f.saved}`;
       if (sig !== this.drawnDetail) { det.innerHTML = this.detailHtml(f); this.drawnDetail = sig; det.scrollTop = 0; }
       else { const a = det.querySelector('#pp-d-ago'); if (a) a.textContent = ago(now - f.last); }
     } else this.drawnDetail = '';
+    if (this.mapOn) this.pushMap();
   }
 
   private emptyHtml(): string {
-    return `<div class="pp-empty"><span class="pp-eg">${glyph('protopirate', 'currentColor', 52)}</span><b>No key fobs heard yet</b><ul>`
-      + ['Press a key fob near the antenna: lock, unlock, trunk or panic', '433.92 also hears Ford on 434.25 and VAG on 434.42; most US cars use 315', 'HOP takes turns between 315 and 433.92'].map(t => `<li>${esc(t)}</li>`).join('')
+    return `<div class="pp-empty"><span class="pp-eg">${glyph('protopirate', 'currentColor', 52)}</span><b>No remotes heard yet</b><ul>`
+      + ['Press a car key fob, a garage or gate remote near the antenna', '433.92 hears most garage and gate remotes, Ford on 434.25 and VAG on 434.42; most US cars use 315', 'Or OPEN FILE to decode a Flipper .sub (key or RAW) or a recording into this list'].map(t => `<li>${esc(t)}</li>`).join('')
       + `</ul><p>${esc(PP_ABOUT)}</p></div>`;
-  }
-
-  private soonHtml(title: string, lines: string[]): string {
-    return `<div class="pp-empty soon"><span class="pp-eg">${glyph('protopirate', 'currentColor', 52)}</span><b>${esc(title)}</b><ul>${lines.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
   }
 
   private emblem(make: string, big = false): string {
@@ -309,50 +493,48 @@ export class ProtoPirateUi {
   }
   private checkChip(c: Check): string { return `<span class="pp-chk ${c.state}">${esc(c.text)}</span>`; }
 
-  /** One fob as a key tag: the ring hole, its emblem, protocol and serial, the button, counter and check. */
+  /** One remote as a tag: the emblem (brand), the kind outline, its serial, button, counter and the SAVE / EMULATE acts. */
   private tagHtml(f: Fob, now: number): string {
     const p = f.presses[f.presses.length - 1], age = now - f.last, live = age < 15_000, flash = Math.max(0, 1 - age / 2500);
     const rep = f.presses.some(x => x.repeat);
-    return `<div class="pp-tag${this.sel === f.key ? ' sel' : ''}${live ? '' : ' dim'}${rep ? ' rep' : ''}" data-ppsel="${esc(f.key)}" style="--flash:${flash.toFixed(2)}">`
-      + `<i class="pp-hole"></i><div class="pp-tag-in">`
-      + `<div class="pp-th">${this.emblem(f.make)}<span class="pp-proto">${esc(f.model)}</span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : ago(age)}</span></div>`
+    const emu = this.emulator(f);
+    return `<div class="pp-tag ${f.kind}${this.sel === f.key ? ' sel' : ''}${live ? '' : ' dim'}${rep ? ' rep' : ''}${f.saved ? ' saved' : ''}" data-ppsel="${esc(f.key)}" style="--flash:${flash.toFixed(2)}">`
+      + `<i class="pp-hole"></i><span class="pp-kind" title="${KIND_WORD[f.kind]}">${KIND_SVG[f.kind]}</span><div class="pp-tag-in">`
+      + `<div class="pp-th">${this.emblem(f.make)}<span class="pp-proto">${esc(f.model)}</span><span class="mt-live ${live ? 'on' : ''}"><i></i>${live ? 'LIVE' : ago(age)}</span>${f.saved ? '<span class="pp-savemk" title="saved">★</span>' : ''}</div>`
       + `<div class="pp-sn"><small>SERIAL</small><b>${esc(f.id || 'none sent')}</b></div>`
       + `<div class="pp-tr"><span class="pp-bt ${p.btn}">${BTN_SVG[p.btn]}<b>${BTN_WORD[p.btn]}</b>${p.button ? `<small>${esc(p.button)}</small>` : ''}</span>`
       + `<span class="pp-cn"><small>COUNTER</small><b>${p.counter ?? '-'}</b></span>${this.checkChip(p.check)}</div>`
-      + `<div class="pp-tf"><span>${f.presses.length} press${f.presses.length === 1 ? '' : 'es'}${rep ? ' · <em>COUNTER REPEATED</em>' : ''}</span><span>${p.hz ? mhz(p.hz) : ''}</span></div>`
+      + `<div class="pp-acts"><button class="pp-act${f.saved ? ' on' : ''}" data-ppact="save" data-ppkey="${esc(f.key)}">${f.saved ? '★ SAVED' : '☆ SAVE'}</button>`
+      + `<button class="pp-act emu" data-ppact="emu" data-ppkey="${esc(f.key)}"${emu.ok ? '' : ' disabled title="' + esc(emu.reason) + '"'}>⇈ EMULATE</button></div>`
+      + `<div class="pp-tf"><span>${f.presses.length} press${f.presses.length === 1 ? '' : 'es'}${rep ? ' · <em>COUNTER REPEATED</em>' : ''}${f.places.length ? ` · ${f.places.length} place${f.places.length === 1 ? '' : 's'}` : ''}</span><span>${p.hz ? mhz(p.hz) : ''}</span></div>`
       + '</div></div>';
   }
 
-  private vehiclesHtml(fobs: Fob[], now: number): string {
-    const by = new Map<string, Fob[]>();
-    for (const f of fobs) by.set(f.make, [...(by.get(f.make) ?? []), f]);
-    return [...by.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])).map(([make, fs]) =>
-      `<div class="pp-veh"><div class="pp-vh">${this.emblem(make, true)}<span><b>${fs.length} fob${fs.length === 1 ? '' : 's'}</b><small>${[...new Set(fs.map(f => f.model))].map(esc).join(' · ')}</small></span></div>`
-      + fs.map(f => { const p = f.presses[f.presses.length - 1]; return `<div class="pp-vr${this.sel === f.key ? ' sel' : ''}" data-ppsel="${esc(f.key)}"><span class="pp-bt mini ${p.btn}">${BTN_SVG[p.btn]}</span><b>${esc(f.id || f.model)}</b><small>${esc(f.model)} · ${f.presses.length}× · counter ${p.counter ?? '-'}</small>${this.checkChip(p.check)}<em>${ago(now - f.last)}</em></div>`; }).join('')
-      + '</div>').join('');
-  }
-
-  /** The readout: everything the fob sent, its bits, every press and the counter over time. */
+  /** The readout: everything the remote sent, its bits, every press, the counter over time, and where it was heard. */
   private detailHtml(f: Fob): string {
     const p = f.presses[f.presses.length - 1], d = f.data;
     const reps = [...new Set(f.presses.filter(x => x.repeat).map(x => x.counter))];
-    const skip = new Set(['model', 'id', 'button', 'counter', 'code', 'bits']);
-    const rows: [string, string][] = [['MAKE', f.make], ['PROTOCOL', f.model], ['SERIAL', f.id || 'none sent'], ['BUTTON', `${BTN_WORD[p.btn]}${p.button ? ` (${p.button})` : ''}`],
+    const skip = new Set(['model', 'id', 'button', 'counter', 'code', 'bits', 'key']);
+    const rows: [string, string][] = [['MAKE', f.make], ['KIND', KIND_WORD[f.kind]], ['PROTOCOL', f.model], ['SERIAL', f.id || 'none sent'], ['BUTTON', `${BTN_WORD[p.btn]}${p.button ? ` (${p.button})` : ''}`],
       ['COUNTER', p.counter !== null ? `${p.counter} (0x${p.counter.toString(16).toUpperCase()})` : 'none sent'], ['CHECK', p.check.text], ['BITS', String(p.bits)], ['RAW KEY', p.code]];
     for (const [k, val] of Object.entries(d)) if (!skip.has(k) && !['crc', 'chk', 'checksum'].includes(k)) rows.push([k.replace(/_/g, ' ').toUpperCase(), String(val)]);
     if (p.hz) rows.push(['FREQUENCY', mhz(p.hz)]);
     rows.push(['HEARD', `${f.presses.length} press${f.presses.length === 1 ? '' : 'es'} · first ${clock(f.first)} · last ${clock(f.last)}`]);
-    return `<div class="pp-dh">${this.emblem(f.make, true)}<span class="pp-dt"><b>${esc(f.id || f.model)}</b><small>${esc(f.model)} · <span id="pp-d-ago">${ago(Date.now() - f.last)}</span></small></span>${this.checkChip(p.check)}<button class="chip" data-ppdo="close" aria-label="close">✕</button></div>`
+    const emu = this.emulator(f);
+    return `<div class="pp-dh">${this.emblem(f.make, true)}<span class="pp-dt"><b>${esc(f.id || f.model)}</b><small>${esc(f.model)} · ${KIND_WORD[f.kind]} · <span id="pp-d-ago">${ago(Date.now() - f.last)}</span></small></span>${this.checkChip(p.check)}<button class="chip" data-ppdo="close" aria-label="close">✕</button></div>`
+      + `<div class="pp-dacts"><button class="pp-act${f.saved ? ' on' : ''}" data-ppact="save" data-ppkey="${esc(f.key)}">${f.saved ? '★ SAVED' : '☆ SAVE'}</button>`
+      + `<button class="pp-act emu" data-ppact="emu" data-ppkey="${esc(f.key)}"${emu.ok ? '' : ' disabled title="' + esc(emu.reason) + '"'}>⇈ EMULATE</button>`
+      + `<button class="pp-act" data-ppact="sub" data-ppkey="${esc(f.key)}">⇩ .SUB</button>${emu.ok ? '' : `<span class="pp-emunote">EMULATE off: ${esc(emu.reason)}</span>`}</div>`
       + (reps.length ? `<div class="pp-warn"><b>COUNTER ${reps.join(', ')} HEARD ON TWO PRESSES</b><span>A fob steps its counter on every press and never sends one twice. A repeat means a replayed or recorded signal, or a misread frame: compare the rolling codes below.</span></div>` : '')
       + `<div class="pp-dash">${this.dashTile('BUTTON', `<span class="pp-bt ${p.btn}">${BTN_SVG[p.btn]}<b>${BTN_WORD[p.btn]}</b></span>`)}${this.dashTile('COUNTER', `<div class="pp-drums small">${this.drumsHtml(p.counter)}</div>`)}${this.dashTile('PRESSES', `<b class="pp-big">${f.presses.length}</b>`)}${this.dashTile('BITS', `<b class="pp-big">${p.bits}</b>`)}</div>`
       + `<div class="pp-sec"><p>THE KEY, BIT BY BIT</p>${this.traceHtml(p.code, d)}</div>`
       + `<div class="pp-sec"><p>EVERY PRESS</p>${this.pressesHtml(f)}</div>`
       + `<div class="pp-sec"><p>ROLLING CODE TIMELINE</p>${this.timelineHtml(f)}</div>`
+      + (f.places.length ? `<div class="pp-sec"><p>HEARD AT</p><div class="pp-places">${f.places.slice().reverse().map(pl => `<div><b>${pl.lat.toFixed(5)}, ${pl.lon.toFixed(5)}</b><span>${clock(pl.t)}</span></div>`).join('')}</div></div>` : '')
       + `<div class="pp-sec"><p>READOUT</p><div class="pp-rows">${rows.map(([a, b]) => `<div><b>${esc(a)}</b><span>${esc(b)}</span></div>`).join('')}</div></div>`;
   }
   private dashTile(label: string, inner: string): string { return `<div class="pp-dtile"><small>${label}</small>${inner}</div>`; }
 
-  /** The raw key as a level trace, one bit per step, each decoded field's bits in its own color. */
   private traceHtml(code: string, d: Record<string, unknown>): string {
     if (!code) return '<div class="pp-none">no raw key sent</div>';
     const kinds = segmentsOf(code, d), bits: number[] = [], bk: SegKind[] = [];
@@ -379,7 +561,6 @@ export class ProtoPirateUi {
     }).join('')}</div>`;
   }
 
-  /** The counter against time, one dot per press; a repeat is drawn red. */
   private timelineHtml(f: Fob): string {
     const ps = f.presses.filter(p => p.counter !== null);
     if (ps.length < 2) return '<div class="pp-none">the timeline draws from the second press</div>';
@@ -390,5 +571,209 @@ export class ProtoPirateUi {
     return `<div class="pp-tl"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><g class="g">${[0, 1, 2, 3].map(i => `<line x1="0" x2="${W}" y1="${12 + i * (H - 22) / 3}" y2="${12 + i * (H - 22) / 3}"/>`).join('')}</g>`
       + `<polyline class="ln" points="${pts}"/>${ps.map(p => `<circle class="${p.repeat ? 'rep' : p.btn}" cx="${x(p.t).toFixed(1)}" cy="${y(p.counter!).toFixed(1)}" r="${p.repeat ? 4 : 3}"/>`).join('')}</svg>`
       + `<div class="pp-tll"><span>${hi}</span><span>${lo}</span></div><div class="pp-tlx"><span>${clock(t0)}</span><span>${ps.length} presses · counter ${lo} to ${hi}</span><span>${clock(t1)}</span></div></div>`;
+  }
+
+  // ---- EMULATE -------------------------------------------------------------
+
+  /** Whether a remote can be emulated, and if not, why - shown in the disabled button's caption. */
+  private emulator(f: Fob): { ok: boolean; reason: string; protocol: string } {
+    // whether an encoder exists; the transmit gate (txReason) is checked again when SEND is pressed, not here, so a
+    // remote can be opened to see what it would send even before a HackRF is plugged in
+    const b = this.buildPress(f, this.lastButtonValue(f), (this.lastCounter(f) ?? 0) + 1);
+    if ('error' in b) return { ok: false, reason: b.error, protocol: '' };
+    return { ok: true, reason: '', protocol: b.protocol };
+  }
+
+  private lastButtonValue(f: Fob): number {
+    const bs = String(f.data.button ?? f.presses[f.presses.length - 1]?.button ?? '');
+    const m = /^([0-9A-Fa-f]{1,2})/.exec(bs.replace(/^0x/i, ''));
+    return m ? parseInt(m[1], 16) : 0;
+  }
+  private lastCounter(f: Fob): number | null { const c = f.presses[f.presses.length - 1]?.counter; return c ?? (f.data.counter !== undefined ? Number(f.data.counter) : null); }
+
+  /** Build the next press for a remote and button, or say why it cannot. Counter is stepped on by the caller. */
+  private buildPress(f: Fob, button: number, counter: number): { protocol: string; tx: PPTx } | { error: string } {
+    const serial = parseInt(String(f.id || '0').replace(/^0x/i, ''), 16) || 0;
+    // fixed-code remotes (Princeton and the EV1527 family): sent as heard
+    if (/princeton|pt2262|smc5326|holtek|came\b|nice flo\b|linear\b|\bfaac\b|doorbell|gate tx|clemsa/i.test(f.model)) {
+      return { protocol: 'Princeton', tx: princetonEncode(serial & 0xFFFFF, button & 0xF) };
+    }
+    // KeeLoq: re-encrypt the hop with the manufacturer key (only when the capture named a known manufacturer)
+    if (/keeloq/i.test(f.model)) {
+      const man = String(f.data.manufacturer ?? '').trim();
+      if (!man || /unknown/i.test(man)) return { error: 'KeeLoq needs the manufacturer key, and this capture matched none' };
+      const mc = mfcodes.find(m => m.name === man);
+      if (!mc) return { error: 'the manufacturer key for this KeeLoq remote is not in the keystore' };
+      if (mc.type !== 1 && mc.type !== 2) return { error: 'this KeeLoq learning type is not supported for emulation yet' };
+      const fix = ((BigInt(button & 0xF) << 28n) | BigInt(serial & 0x0FFFFFFF));
+      const learned = keeloqLearnedKey(fix, mc.key, mc.type === 2 ? 'normal' : 'simple');
+      return { protocol: 'KeeLoq', tx: keeloqEncode(serial & 0x0FFFFFFF, button & 0xF, counter & 0xFFFF, learned) };
+    }
+    // Security+ 1.0: re-send with the counter stepped on, when the fixed and rolling codes were recovered
+    if (/secplus.*1|security\+.*1|secplus_?v1/i.test(f.model)) {
+      const fixed = Number(f.data.fixed), rolling = Number(f.data.rolling);
+      if (!Number.isFinite(fixed) || !Number.isFinite(rolling)) return { error: 'Security+ 1.0 needs the fixed and rolling codes, not in this capture' };
+      return { protocol: 'Secplus_v1', tx: secplusV1Encode(toBase3((rolling + 1) >>> 0, 20), toBase3(fixed >>> 0, 20)) };
+    }
+    if (f.family === 'key') return { error: 'this car-key protocol has no encoder yet (receive only)' };
+    return { error: 'this remote has no encoder yet (receive only)' };
+  }
+
+  /** Open the desync warning and button picker over the stage. */
+  private openEmulate(key: string): void {
+    const f = this.fobs.get(key); if (!f) return;
+    this.emu = { key };
+    const v = this.root; if (!v) return;
+    const panel = v.querySelector<HTMLElement>('#pp-emu')!;
+    const emu = this.emulator(f);
+    const tx = this.host.txReason();
+    const canSend = emu.ok && !tx;
+    const status = !emu.ok ? emu.reason : tx ? tx : `ready · ${esc(emu.protocol)} · ${mhz(this.host.freq())}`;
+    const rolling = f.presses.some(p => p.counter !== null);
+    const buttons: [Btn, number, string][] = (['lock', 'unlock', 'trunk', 'panic'] as Btn[]).map(b => [b, this.btnValueFor(b, f), BTN_WORD[b]]);
+    const curBtn = this.lastButtonValue(f);
+    panel.hidden = false;
+    panel.innerHTML = `<div class="pp-emubox"><div class="pp-emuh"><b>EMULATE ${esc(f.make)} ${esc(f.model)}</b><button class="chip" data-ppemu="close" aria-label="close">✕</button></div>`
+      + (rolling ? `<div class="pp-warn big"><b>⚠ ROLLING CODE - THIS MAY DESYNC THE REMOTE</b><span>Sending the next press steps the counter on. If the real receiver does not hear this press, the real fob can be a step behind and may need several presses, or a re-sync, before it works again. Only do this with a receiver you own.</span></div>` : `<div class="pp-note">A fixed-code remote repeats the same code; emulating it is a replay.</div>`)
+      + `<div class="pp-emubtns"><small>WHICH BUTTON</small><div class="seg">${buttons.map(([b, val, label]) => `<button data-ppemubtn="${val}" class="${val === curBtn ? 'on' : ''}">${BTN_SVG[b]}${label}</button>`).join('')}</div></div>`
+      + `<div class="pp-emufoot"><span id="pp-emustat">${esc(status)}</span>`
+      + `<button class="chip send" id="pp-emusend" data-ppemu="send"${canSend ? '' : ' disabled'}>SEND NEXT PRESS</button></div></div>`;
+    (panel.querySelector('#pp-emusend') as HTMLElement | null)?.setAttribute('data-ppemubtnval', String(curBtn));
+  }
+  private btnValueFor(b: Btn, f: Fob): number {
+    // reuse the heard value for the heard button; others fall back to a conventional nibble
+    const cur = btnOf(String(f.data.button ?? ''));
+    if (cur === b) return this.lastButtonValue(f);
+    return { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8, other: 0x0 }[b];
+  }
+
+  private emuClick(e: Event): void {
+    const t = e.target as HTMLElement;
+    const btn = t.closest<HTMLElement>('[data-ppemubtn]');
+    const act = t.closest<HTMLElement>('[data-ppemu]');
+    const v = this.root; if (!v) return;
+    const panel = v.querySelector<HTMLElement>('#pp-emu')!;
+    if (btn) {
+      panel.querySelectorAll('[data-ppemubtn]').forEach(b => b.classList.toggle('on', b === btn));
+      const send = panel.querySelector('#pp-emusend'); if (send) send.setAttribute('data-ppemubtnval', btn.dataset.ppemubtn!);
+      return;
+    }
+    if (act?.dataset.ppemu === 'close') { panel.hidden = true; this.emu = null; return; }
+    if (act?.dataset.ppemu === 'send') this.sendEmulate();
+  }
+
+  private sendEmulate(): void {
+    const v = this.root; if (!v || !this.emu) return;
+    const f = this.fobs.get(this.emu.key); if (!f) return;
+    const send = v.querySelector('#pp-emusend');
+    const button = parseInt(send?.getAttribute('data-ppemubtnval') ?? '0', 10) || 0;
+    const counter = (this.lastCounter(f) ?? 0) + 1;
+    const built = this.buildPress(f, button, counter);
+    const stat = v.querySelector('#pp-emustat');
+    if ('error' in built) { if (stat) stat.textContent = built.error; return; }
+    const reason = this.host.txReason();
+    if (reason) { if (stat) stat.textContent = reason; return; }
+    const sub = toSub(built.tx.pulses, this.host.freq(), built.tx.fsk, built.tx.shiftHz);
+    this.host.emulate(sub, this.host.freq(), built.tx.fsk);
+    if (stat) stat.textContent = `handed to Transmit · ${built.protocol} · press REPLAY there to send`;
+    this.host.log(`ProtoPirate emulate: ${built.protocol} button 0x${button.toString(16)} counter ${counter} queued to Transmit`);
+  }
+
+  // ---- files ---------------------------------------------------------------
+
+  /** Open a Flipper `.sub` (RAW pulses or a decoded key file) or an I/Q recording, decoding it into this list. */
+  private async openFile(file: File): Promise<void> {
+    try {
+      const name = file.name;
+      if (/\.sub$/i.test(name)) {
+        const text = await file.text();
+        const raw = parseSub(text);
+        if (raw) { this.decodePulses(raw.pulses, raw.fsk, raw.freqHz, name); return; }
+        this.openKeySub(text, name);
+        return;
+      }
+      this.host.log(`ProtoPirate: ${name} is a recording - open it in the Analyzer, or save a .sub from it`);
+    } catch (e) { this.host.log(`ProtoPirate: could not open ${file.name}: ${(e as Error).message}`); }
+  }
+
+  /** RAW `.sub` pulses through the app's own key/remote decoders, each hit listed like one off the air. */
+  private decodePulses(pulses: number[], fsk: boolean, freqHz: number, name: string): void {
+    let n = 0;
+    const kd = new KeyDecoders((r: KeyReading) => { this.ingestReading(r, freqHz, name); n++; });
+    kd.feedPulses(pulses, fsk);
+    this.host.log(`ProtoPirate: ${name} decoded ${n} reading${n === 1 ? '' : 's'}`);
+    this.draw(true);
+  }
+
+  private ingestReading(r: KeyReading, hz: number, name: string): void {
+    if (r.family !== 'key' && r.family !== 'remote') return;
+    const data: Record<string, unknown> = { model: r.model, id: r.id, code: r.raw, bits: r.bits };
+    for (const [k, val] of r.fields) data[k.toLowerCase().replace(/[^a-z0-9]+/g, '_')] = val;
+    const key = `file:${name}/${r.family}/${r.model}/${r.id || r.raw}`;
+    this.ingest(key, r.model, r.family, data, Date.now(), hz);
+  }
+
+  /** A decoded key `.sub` (Filetype: Flipper SubGhz Key File): read its protocol fields into a tag. */
+  private openKeySub(text: string, name: string): void {
+    const kv = new Map<string, string>();
+    let lat: number | null = null, lon: number | null = null, freq = 433_920_000;
+    for (const line of text.split(/\r?\n/)) {
+      const i = line.indexOf(':'); if (i < 0) continue;
+      const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+      kv.set(k, v);
+      if (k === 'Lat') lat = parseFloat(v); else if (k === 'Lon') lon = parseFloat(v); else if (k === 'Frequency') freq = +v || freq;
+    }
+    const proto = kv.get('Protocol') ?? 'Unknown';
+    if (/raw/i.test(proto)) { this.host.log(`ProtoPirate: ${name} is RAW but carried no pulses`); return; }
+    const family = /ford|kia|hyundai|honda|subaru|mazda|chrysler|fiat|renault|psa|vag|star ?line|scher|suzuki|mitsubishi|land ?rover/i.test(proto) ? 'key' : 'remote';
+    const data: Record<string, unknown> = { model: proto };
+    if (kv.has('Serial')) data.id = kv.get('Serial');
+    if (kv.has('Sn')) data.id = kv.get('Sn');
+    if (kv.has('Btn')) data.button = kv.get('Btn');
+    if (kv.has('Cnt')) data.counter = parseInt(kv.get('Cnt')!, 16);
+    if (kv.has('Key')) data.code = kv.get('Key');
+    if (kv.has('Bit')) data.bits = Number(kv.get('Bit'));
+    const key = `file:${name}/${family}/${proto}/${data.id ?? kv.get('Key') ?? name}`;
+    const prevHere = this.host.here();
+    this.ingest(key, proto, family, data, Date.now(), freq);
+    const f = this.fobs.get(key);
+    if (f && lat !== null && lon !== null) f.places.push({ lat, lon, t: Date.now() });
+    void prevHere;
+    this.host.log(`ProtoPirate: opened ${proto} from ${name}`);
+    this.draw(true);
+  }
+
+  /** Export one remote as a Flipper `.sub` key file; downloads it. */
+  private exportOne(key: string): void {
+    const f = this.fobs.get(key); if (!f) return;
+    this.download(`${f.make.replace(/\W+/g, '_')}_${f.id || 'remote'}.sub`, this.keySub(f));
+  }
+  /** Export every saved remote as a `.sub` key file each (bundled into one download per remote). */
+  private exportSaved(): void {
+    const saved = [...this.fobs.values()].filter(f => f.saved);
+    if (!saved.length) { this.host.log('ProtoPirate: no saved remotes to export'); return; }
+    for (const f of saved) this.download(`${f.make.replace(/\W+/g, '_')}_${f.id || 'remote'}.sub`, this.keySub(f));
+    this.host.log(`ProtoPirate: exported ${saved.length} saved remote${saved.length === 1 ? '' : 's'} as .sub`);
+  }
+  /** A Flipper SubGhz Key File for a remote, with the protocol fields and a Lat/Lon when a place is known. */
+  private keySub(f: Fob): string {
+    const p = f.presses[f.presses.length - 1], d = f.data;
+    const lines = ['Filetype: Flipper SubGhz Key File', 'Version: 1', `Frequency: ${Math.round(p?.hz || this.host.freq())}`, 'Preset: FuriHalSubGhzPresetOok650Async', `Protocol: ${f.model}`];
+    if (p?.bits) lines.push(`Bit: ${p.bits}`);
+    if (f.id) lines.push(`Serial: ${f.id}`);
+    if (p?.button) lines.push(`Btn: ${p.button}`);
+    if (p?.counter !== null && p?.counter !== undefined) lines.push(`Cnt: ${p.counter}`);
+    if (p?.code) lines.push(`Key: ${p.code}`);
+    for (const [k, v] of Object.entries(d)) if (!['model', 'id', 'button', 'counter', 'code', 'bits', 'key'].includes(k)) lines.push(`${k}: ${v}`);
+    const pl = f.places[f.places.length - 1];
+    if (pl) lines.push(`Lat: ${pl.lat.toFixed(6)}`, `Lon: ${pl.lon.toFixed(6)}`);
+    return lines.join('\n') + '\n';
+  }
+  private download(name: string, text: string): void {
+    try {
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+      const a = document.createElement('a'); a.href = url; a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { this.host.log(`ProtoPirate: download failed: ${(e as Error).message}`); }
   }
 }
