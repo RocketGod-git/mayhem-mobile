@@ -4023,6 +4023,25 @@ let r433Tick = 0;
 
 type R433Filter = 'all' | 'key' | 'remote' | 'sensor';
 type R433Kind = 'CAR KEY' | 'REMOTE' | 'TIRE SENSOR' | 'WEATHER' | 'SECURITY' | 'METER' | 'SENSOR' | 'Z-WAVE' | 'METER MESH' | 'RADIO';
+/**
+ * A real Security+ capture read by the rtl_433 path carries the fixed and rolling codes (and the button) that the
+ * ism decoders do not expose, so ProtoPirate can emulate it. Route a copy into ProtoPirate as a garage remote, with
+ * those fields, keyed by the stable remote id so successive presses group as one fob. Devices keeps the original.
+ */
+function ppSecplusReading(d: HeardDevice & { hz?: number }): HeardDevice & { hz?: number } {
+  const sd = d.data as Record<string, unknown>;
+  const v2 = /v2/i.test(d.model);
+  const rolling = Number(sd.rolling);
+  const id = String(sd.remote_id ?? sd.pad_id ?? sd.id ?? '');
+  const data: Record<string, unknown> = {
+    model: v2 ? 'Security+ 2.0' : 'Security+ 1.0',
+    id,
+    button: String(sd.button_id ?? sd.pin ?? ''),
+    counter: Number.isFinite(rolling) ? rolling : undefined,
+    fixed: sd.fixed, rolling: sd.rolling, bits: v2 ? 40 : 40,
+  };
+  return { ...d, family: 'remote', model: data.model as string, key: `secplus${v2 ? 2 : 1}/${id}`, data: data as HeardDevice['data'] };
+}
 /** What a card calls the thing, from who decoded it and what its protocol says it is. */
 function r433Kind(d: HeardDevice): R433Kind {
   if (d.family === 'key') return 'CAR KEY';
@@ -13517,6 +13536,7 @@ function ensureWorker(): Worker {
         if (h.length > 40) h.shift();
         r.hist.set(d.key, h);
         if (d.family === 'key' || d.family === 'remote') ppUi.onReading(d);
+        else if (d.family === 'sensor' && /^Secplus-v[12]$/i.test(d.model)) ppUi.onReading(ppSecplusReading(d));
         refreshR433();
         break;
       }
