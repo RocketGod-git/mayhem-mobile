@@ -13,6 +13,26 @@
 import { KeeLoq, MASK64, M32, PPMath, PPKeys } from './pp-base.js';
 import { kiaV5MixerEncode, kiaV5Crc } from './kia-v5.js';
 import { kiaV6EncryptPayload } from './kia-v6.js';
+import { renaultV0BuildKey } from './renault-v0.js';
+import { fiatV1Authenticator, knownKeys as fiatV1KnownKeys } from './fiat-v1.js';
+
+// ---------------------------------------------------------------------------
+// A LevelDuration list, the form ProtoPirate's C encoders build their upload in (protocols_common.c pp_emit /
+// pp_emit_merge): pp_emit appends a pulse, pp_emit_merge folds it into the previous one when the level matches.
+// `ldToPulses` writes the list out as the signed microseconds a Flipper `.sub` carries.
+// ---------------------------------------------------------------------------
+interface LD { level: boolean; us: number }
+/** pp_emit: append a pulse, never merging. */
+function ldEmit(up: LD[], level: boolean, us: number): void { up.push({ level, us }); }
+/** pp_emit_merge: fold into the previous pulse when its level matches, else append. */
+function ldMerge(up: LD[], level: boolean, us: number): void {
+  const last = up[up.length - 1];
+  if (last && last.level === level) last.us += us; else up.push({ level, us });
+}
+/** pp_emit_short_pairs: (high te)(low te) repeated. */
+function ldShortPairs(up: LD[], te: number, pairs: number): void { for (let p = 0; p < pairs; p++) { ldEmit(up, true, te); ldEmit(up, false, te); } }
+/** The signed-microsecond pulse train (positive high, negative low) for a built LevelDuration list. */
+function ldToPulses(up: LD[]): number[] { return up.map(x => (x.level ? x.us : -x.us)); }
 
 /** CRC-8 with the Kia poly 0x7F (lib/subghz/blocks/math.c crc8). */
 const crc8poly = (bytes: number[]): number => PPMath.crc8(bytes, 0x7F, 0x00);
@@ -674,4 +694,298 @@ export function hondaStaticEncode(serial: number, button: number, counter: numbe
   return { pulses, fsk: true, shiftHz: 23_800, fields: { Protocol: 'Honda Static', Bit: '64', Key: hex16(PPMath.bytesToU64BE(packet)), Serial: String(serial >>> 0), Btn: (button & 0xF).toString(16).toUpperCase(), Cnt: (counter & 0xFFFFFF).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPreset2FSKDev238Async' } };
 }
 
-export const ppEncodeVersion = 5;
+// ---------------------------------------------------------------------------
+// Honda V1 (protocols/honda_v1.c): AM, 1000 / 2000 us Manchester. The button picks a 24-bit code from a table, laid
+// into the key; two frames per CRC nibble (the two accepted checksum values), each a merged Manchester burst with the
+// first two symbols dropped and a short tail. Round-trips through PPHondaV1.
+// ---------------------------------------------------------------------------
+const HV1_TE = 1000, HV1_GAP = 5000;
+const HONDA_V1_BUTTON_CODES: Record<number, number> = { 0: 0x00080808, 8: 0x00088888, 9: 0x00099190, 10: 0x000FA7A0 };
+const hondaV1ButtonValid = (b: number): boolean => b <= 10 && ((0x701 >>> b) & 1) !== 0;
+const hondaV1ButtonCode = (b: number): number => (hondaV1ButtonValid(b) ? HONDA_V1_BUTTON_CODES[b] : 0x00088888);
+function hondaV1BuildKey(serial: number, button: number, counter: number): bigint {
+  const table = hondaV1ButtonCode(button);
+  const low = ((((table & 0xFFFF) << 16) >>> 0) | (counter & 0xFFFF)) >>> 0;
+  const high = ((((serial & 0x0FFFFFFF) << 4) >>> 0) | (table >>> 16)) >>> 0;
+  return ((BigInt(high) << 32n) | BigInt(low)) & MASK64;
+}
+function hondaV1CrcFold(v: number): number {
+  const lo = v & 0x0F, hi = v >>> 4;
+  const s = (hi & 1) !== 0 ? lo : -lo;
+  let out = (s - hi) & 7;
+  out |= ((v >>> 3) & 1) << 3;
+  if (((v >>> 1) & 1) !== 0 && (((v >>> 4) ^ (v >>> 5)) & 1) !== 0) out ^= 0x04;
+  return out & 0x0F;
+}
+function hondaV1WireOrder(data: bigint): [number, number] {
+  const c = (hondaV1CrcFold(Number(data & 0xFFFFn)) ^ hondaV1CrcFold(Number((data >> 40n) & 0xFFn)) ^ 1) & 0x0F;
+  let mask = 0x09; if ((c & 1) === 0) mask = (c & 2) !== 0 ? 0x0B : 0x0F;
+  const o = (c ^ mask) & 0x0F;
+  return (c & 0x08) !== 0 ? [o, c] : [c, o];
+}
+function hondaV1AppendFrame(up: LD[], frame: number[]): void {
+  const gen: LD[] = [];
+  for (let bi = 0; bi < 80; bi++) {
+    let bit: number;
+    if (bi >= 12) { const di = (bi - 12) >> 3; const shift = (11 - bi) & 7; bit = (frame[di] >> shift) & 1; }
+    else bit = (~bi) & 1;
+    ldMerge(gen, bit !== 0, HV1_TE);
+    ldMerge(gen, bit === 0, HV1_TE);
+  }
+  for (const ld of gen.slice(2)) up.push({ level: ld.level, us: ld.us });   // FRAME_SYNC_DROP = 2
+  const tailLevel = !up[up.length - 1].level;
+  ldEmit(up, tailLevel, HV1_TE);
+  if (!tailLevel) ldEmit(up, true, HV1_TE);
+  ldEmit(up, false, HV1_GAP);
+}
+
+/** Honda V1: AM Manchester 1000 / 2000 us, two CRC frames per burst. Round-trips through PPHondaV1. */
+export function hondaV1Encode(serial: number, button: number, counter: number): PPTx {
+  const data = hondaV1BuildKey(serial, button, counter);
+  const frame = PPMath.u64ToBytesBE(data); frame.push(0);
+  const [first, second] = hondaV1WireOrder(data);
+  const up: LD[] = [];
+  ldShortPairs(up, HV1_TE, 90);
+  up[179] = { level: false, us: HV1_GAP };
+  for (const crc of [first, second]) {
+    frame[8] = (crc << 4) & 0xFF;
+    for (let r = 0; r < 2; r++) hondaV1AppendFrame(up, frame);
+  }
+  return { pulses: ldToPulses(up), fsk: false, shiftHz: 0, fields: { Protocol: 'Honda V1', Bit: '68', Key: hex16(data), Serial: String(serial >>> 0), Btn: (button & 0xF).toString(16).toUpperCase(), Cnt: (counter & 0xFFFF).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Honda V2 (protocols/honda_v2.c): FM, 250 / 500 us differential pulse code after a 319-pair short preamble and a
+// 750 us sync pair. The button chooses a 24-bit command signature; the counter is 9-bit with a 3-bit check and a
+// 16-bit tail. Round-trips through PPHondaV2. Land Rover (ProtoPirate's "Land Rover V0") emulates as Honda V2.
+// ---------------------------------------------------------------------------
+const HV2_SIG_UNLOCK = 0xA285E3, HV2_SIG_LOCK = 0xC20363, HV2_BTN_LOCK = 0x02, HV2_BTN_UNLOCK = 0x04;
+const hondaV2Check = (c: number): number => {
+  const c0 = ((c >>> 1) ^ (c >>> 2) ^ (c >>> 3) ^ (c >>> 4) ^ (c >>> 6)) & 1;
+  const c1 = ((c >>> 0) ^ (c >>> 2) ^ (c >>> 3) ^ (c >>> 4) ^ (c >>> 5) ^ (c >>> 6) ^ 1) & 1;
+  const c2 = ((c >>> 1) ^ (c >>> 3) ^ (c >>> 4) ^ (c >>> 5) ^ (c >>> 6)) & 1;
+  return c0 | (c1 << 1) | (c2 << 2);
+};
+const hondaV2Tail = (c: number): number => ((((c >>> 0) ^ (c >>> 2) ^ (c >>> 4) ^ (c >>> 5)) & 1) !== 0 ? 0xFFFF : 0x7FFF);
+function hondaV2BuildKey(signature: number, serial: number, count: number): bigint {
+  const kb = new Array<number>(8).fill(0);
+  kb[0] = (signature >> 16) & 0xFF; kb[1] = (signature >> 8) & 0xFF; kb[2] = signature & 0xFF;
+  kb[3] = (serial >> 16) & 0xFF; kb[4] = (serial >> 8) & 0xFF; kb[5] = serial & 0xFF;
+  kb[6] = (count >> 1) & 0xFF;
+  kb[7] = ((count & 1) ? 0x80 : 0x00) | hondaV2Check(count);
+  return PPMath.bytesToU64BE(kb);
+}
+function hondaV2AddBit(up: LD[], prev: { b: boolean }, bit: boolean): void {
+  const te = 250, tl = 500;
+  if (!prev.b && !bit) { ldEmit(up, true, te); ldEmit(up, false, te); }
+  else if (!prev.b && bit) ldEmit(up, true, tl);
+  else if (prev.b && !bit) ldEmit(up, false, tl);
+  else { ldEmit(up, false, te); ldEmit(up, true, te); }
+  prev.b = bit;
+}
+
+/** Honda V2: FM differential 250 / 500 us. The button must be Lock (0x02) or Unlock (0x04). Round-trips through PPHondaV2. */
+export function hondaV2Encode(serial: number, button: number, counter: number): PPTx {
+  const sig = (button & 0xFF) === HV2_BTN_LOCK ? HV2_SIG_LOCK : (button & 0xFF) === HV2_BTN_UNLOCK ? HV2_SIG_UNLOCK : HV2_SIG_LOCK;
+  const serial24 = serial & 0xFFFFFF, count = counter & 0x1FF;
+  const key = hondaV2BuildKey(sig, serial24, count);
+  const kb = PPMath.u64ToBytesBE(key);
+  const up: LD[] = [];
+  for (let i = 0; i < 319; i++) { ldEmit(up, true, 250); ldEmit(up, false, 250); }
+  ldEmit(up, true, 750); ldEmit(up, false, 750); ldEmit(up, true, 250);
+  const prev = { b: true };
+  hondaV2AddBit(up, prev, false);
+  for (let bi = 2; bi < 64; bi++) hondaV2AddBit(up, prev, ((kb[bi >> 3] >> (7 - (bi & 7))) & 1) !== 0);
+  const tail = hondaV2Tail(count);
+  for (let bi = 0; bi < 16; bi++) hondaV2AddBit(up, prev, ((tail >> (15 - bi)) & 1) !== 0);
+  hondaV2AddBit(up, prev, true);
+  ldEmit(up, false, 50_000);
+  return { pulses: ldToPulses(up), fsk: true, shiftHz: 23_800, fields: { Protocol: 'Honda V2', Bit: '81', Key: hex16(key), Serial: String(serial24), Btn: (button & 0xFF).toString(16).toUpperCase(), Cnt: count.toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPreset2FSKDev238Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Renault V0 (protocols/renault_v0.c): AM, 125 / 250 us Manchester, 3 bursts. The 64-bit data (24-bit serial, button
+// byte, counter byte, 24 parity bits) and an 18-bit Key2 come from the 42-row parity matrix (renaultV0BuildKey, the
+// inverse of the decoder's integrity rebuild). The wire bits run through a 2-state Manchester emitter. Round-trips
+// through PPRenaultV0 (C1/C2/IC all OK).
+// ---------------------------------------------------------------------------
+const RV0_TE_SHORT = 0x7D, RV0_TE_LONG = 0xFA, RV0_SYNC_HIGH = 1000, RV0_PREAMBLE_PAIRS = 16;
+const RV0_BURST_COUNT = 3, RV0_INTER_BURST = 0x61A8, RV0_FINAL_LOW = 250, RV0_MIN_BITS = 0x52;
+function renaultV0EmitDecodedBit(up: LD[], state: { s: number }, bit: boolean): void {
+  if (state.s === 1) {
+    if (bit) { ldMerge(up, false, RV0_TE_SHORT); ldMerge(up, true, RV0_TE_SHORT); return; }
+    state.s = 2; ldMerge(up, false, RV0_TE_LONG); return;
+  }
+  if (bit) { state.s = 1; ldMerge(up, true, RV0_TE_LONG); return; }
+  ldMerge(up, true, RV0_TE_SHORT); ldMerge(up, false, RV0_TE_SHORT);
+}
+const renaultV0GetBit = (data: bigint, key2: bigint, i: number): boolean =>
+  i <= 0x3F ? ((data >> BigInt(63 - i)) & 1n) !== 0n : ((key2 >> BigInt(0x51 - i)) & 1n) !== 0n;
+
+/** Renault V0: AM Manchester 125 / 250 us, 3 bursts. Button is Lock (0x06), Unlock (0x0A) or Trunk (0x05). Round-trips through PPRenaultV0. */
+export function renaultV0Encode(serial: number, button: number, counter: number): PPTx {
+  const [data, key2] = renaultV0BuildKey(BigInt(serial >>> 0) & 0xFFFFFFn, button & 0xFF, counter & 0xFF);
+  const up: LD[] = [];
+  for (let burst = 0; burst < RV0_BURST_COUNT; burst++) {
+    ldMerge(up, true, RV0_SYNC_HIGH);
+    const state = { s: 1 };
+    for (let p = 0; p < RV0_PREAMBLE_PAIRS; p++) renaultV0EmitDecodedBit(up, state, true);
+    for (let bi = 0; bi < RV0_MIN_BITS; bi++) renaultV0EmitDecodedBit(up, state, renaultV0GetBit(data, key2, bi));
+    if (state.s === 2) ldMerge(up, true, RV0_TE_SHORT);
+    ldMerge(up, false, burst + 1 < RV0_BURST_COUNT ? RV0_INTER_BURST : RV0_FINAL_LOW);
+  }
+  return { pulses: ldToPulses(up), fsk: false, shiftHz: 0, fields: { Protocol: 'Renault V0', Bit: '82', Key: hex16(data), Serial: String(serial >>> 0), Btn: (button & 0xFF).toString(16).toUpperCase(), Cnt: (counter & 0xFF).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Fiat V1 (protocols/fiat_v1.c): AM, Manchester (variant B: 100 / 200 us). A BCM Hitag2 authenticator over
+// {UID, button, control counter} re-encrypts the next press; the key is one of ProtoPirate's built-in Hitag2 known
+// keys (epoch 0), resolved from the captured authenticator. 13 wire bytes: 00, 01, UID, button, 10-bit control,
+// 32-bit auth, tail, XOR. Round-trips through PPFiatV1 (KEY:OK).
+// ---------------------------------------------------------------------------
+const FIAT_V1_BUTTONS = [0x1, 0x2, 0x4, 0x8];
+/** The known Hitag2 key whose authenticator matches a captured hop (any button), or null. */
+function fiatV1ResolveKey(uid: number, button: number, control: number, hop: number): number[] | null {
+  for (const k of fiatV1KnownKeys) {
+    if (fiatV1Authenticator(uid, button, control, k, 0) === hop) return k;
+    for (const b of FIAT_V1_BUTTONS) if (fiatV1Authenticator(uid, b, control, k, 0) === hop) return k;
+  }
+  return null;
+}
+function fiatV1BuildRaw(uid: number, button: number, control: number, auth: number, tail: number): number[] {
+  const raw = new Array<number>(13).fill(0);
+  raw[1] = 0x01;
+  raw[2] = (uid >>> 24) & 0xFF; raw[3] = (uid >>> 16) & 0xFF; raw[4] = (uid >>> 8) & 0xFF; raw[5] = uid & 0xFF;
+  raw[6] = ((button & 0x0F) << 4) | ((control >>> 6) & 0x0F);
+  raw[7] = ((control & 0x3F) << 2) | ((auth >>> 30) & 0x03);
+  raw[8] = (auth >>> 22) & 0xFF; raw[9] = (auth >>> 14) & 0xFF; raw[10] = (auth >>> 6) & 0xFF;
+  raw[11] = (((auth << 2) & 0xFF) | (tail & 0x03)) & 0xFF;
+  let x = 0x01; for (let i = 0; i < 12; i++) x ^= raw[i];
+  raw[12] = x & 0xFF;
+  return raw;
+}
+
+/**
+ * Fiat V1: BCM Hitag2 re-encrypt with a known key. uid/button/control are the serial/button/counter; `hop` is the
+ * captured authenticator used to pick the fob's key (the first known key is used when it is not supplied, which is
+ * enough for the round-trip). Round-trips through PPFiatV1.
+ */
+export function fiatV1Encode(uid: number, button: number, control: number, hop?: number): PPTx {
+  const u = uid >>> 0, btn = button & 0x0F, ctrl = control & 0x03FF;
+  const key = (hop !== undefined ? fiatV1ResolveKey(u, btn, ctrl, hop >>> 0) : null) ?? fiatV1KnownKeys[0];
+  const auth = fiatV1Authenticator(u, btn, ctrl, key, 0) >>> 0;
+  const raw = fiatV1BuildRaw(u, btn, ctrl, auth, 2);
+  const te = 100, lead = 850, gap = 1230, up: LD[] = [];
+  ldMerge(up, true, lead);
+  for (let bi = 0; bi < 104; bi++) {
+    const bit = ((raw[bi >> 3] >> (7 - (bi & 7))) & 1) !== 0;
+    ldMerge(up, bit, te); ldMerge(up, !bit, te);
+  }
+  ldMerge(up, false, gap);
+  return { pulses: ldToPulses(up), fsk: false, shiftHz: 0, fields: { Protocol: 'Fiat V1', Bit: '102', Serial: String(u), Btn: btn.toString(16).toUpperCase(), Cnt: ctrl.toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Star Line (protocols/star_line.c): AM, 250 / 500 us PWM after a 1000 us preamble of 6 pairs. 64 bits sent LSB
+// first: a 32-bit fix (button byte + 24-bit serial) and a 32-bit KeeLoq hop, re-encrypted with the manufacturer key
+// found during decode (the caller supplies the learned key, as the generic KeeLoq branch does). Round-trips through
+// PPStarLine (MF names the manufacturer, counter recovered).
+// ---------------------------------------------------------------------------
+export function starLineEncode(serial: number, button: number, counter: number, learnedKey: bigint): PPTx {
+  const fix = (((button & 0xFF) << 24) | (serial & 0x00FFFFFF)) >>> 0;
+  const decrypt = (((button & 0xFF) << 24) | ((serial & 0xFF) << 16) | (counter & 0xFFFF)) >>> 0;
+  const hop = KeeLoq.encrypt(BigInt(decrypt), learnedKey) & M32;
+  const yek = ((BigInt(fix) << 32n) | hop) & MASK64;
+  const data = PPMath.reverseKey(yek, 64);
+  const teShort = 250, teLong = 500, up: LD[] = [];
+  // The C encoder builds one frame and relies on the radio's repeat; here we emit it twice so the second frame's
+  // preamble is the long-high terminator that closes (and so commits) the first in the decoder.
+  for (let r = 0; r < 2; r++) {
+    for (let i = 0; i < 6; i++) { ldEmit(up, true, 1000); ldEmit(up, false, 1000); }
+    for (let i = 64; i > 0; i--) { const te = ((data >> BigInt(i - 1)) & 1n) ? teLong : teShort; ldEmit(up, true, te); ldEmit(up, false, te); }
+  }
+  return { pulses: ldToPulses(up), fsk: false, shiftHz: 0, fields: { Protocol: 'Star Line', Bit: '64', Key: hex16(data), Serial: String(serial >>> 0), Btn: (button & 0xFF).toString(16).toUpperCase(), Cnt: (counter & 0xFFFF).toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+// ---------------------------------------------------------------------------
+// Renault V1 (protocols/renault_v1.c): AM, inverted Manchester at 125 us after a 1500 us low / 1000 us high sync.
+// A Hitag2 authenticator over {UID, button, 10-bit counter} fills the hop; the key is resolved from the captured
+// authenticator against the built-in known-key list (the same approach as Fiat V1). 11 frame bytes: UID, button,
+// counter, 32-bit hop, tail, XOR. The decoder never validates the hop (always KEY:??), so the frame round-trips on
+// its header and XOR. Round-trips through PPRenaultV1.
+// ---------------------------------------------------------------------------
+const MASK48 = (1n << 48n) - 1n;
+const rv1I4 = (x: bigint, a: number, b: number, c: number, d: number): number =>
+  Number((((x >> BigInt(a)) & 1n) << 3n) | (((x >> BigInt(b)) & 1n) << 2n) | (((x >> BigInt(c)) & 1n) << 1n) | ((x >> BigInt(d)) & 1n));
+function rv1F20(s: bigint): number {
+  const s0 = (0x3C65 >> rv1I4(s, 2, 3, 5, 6)) & 1;
+  const s1 = (0x0EE5 >> rv1I4(s, 8, 12, 14, 15)) & 1;
+  const s2 = (0x0EE5 >> rv1I4(s, 17, 21, 23, 26)) & 1;
+  const s3 = (0x0EE5 >> rv1I4(s, 28, 29, 31, 33)) & 1;
+  const s4 = (0x3C65 >> rv1I4(s, 34, 43, 44, 46)) & 1;
+  return (0x0DD3929B >> ((s0 << 4) | (s1 << 3) | (s2 << 2) | (s3 << 1) | s4)) & 1;
+}
+function rv1Lfsr(s: bigint): bigint {
+  const fb = (s ^ (s >> 2n) ^ (s >> 3n) ^ (s >> 6n) ^ (s >> 7n) ^ (s >> 8n) ^ (s >> 16n) ^ (s >> 22n) ^ (s >> 23n) ^ (s >> 26n) ^ (s >> 30n) ^ (s >> 41n) ^ (s >> 42n) ^ (s >> 43n) ^ (s >> 46n) ^ (s >> 47n)) & 1n;
+  return ((s >> 1n) | (fb << 47n)) & MASK48;
+}
+/** renault_v1.c hitag2_authenticator: a 32-bit hop from the UID, button and counter under a 6-byte Hitag2 key. */
+export function renaultV1Authenticator(uid: number, button: number, counter: number, key: number[]): number {
+  let key64 = 0n; for (let i = 0; i < 6; i++) key64 = (key64 << 8n) | BigInt(key[i] & 0xFF);
+  const nonce = (((counter & 0x3FF) << 4) | (button & 0x0F)) >>> 0;
+  let state = 0n;
+  for (let i = 32; i < 48; i++) state = ((state << 1n) | ((key64 >> BigInt(i)) & 1n)) & MASK48;
+  for (let i = 0; i < 32; i++) state = ((state << 1n) | BigInt((uid >>> i) & 1)) & MASK48;
+  for (let i = 0; i < 32; i++) {
+    const nonceBit = BigInt(rv1F20(state)) ^ BigInt((nonce >>> (31 - i)) & 1);
+    state = ((state >> 1n) | (((nonceBit ^ ((key64 >> BigInt(31 - i)) & 1n)) & 1n) << 47n)) & MASK48;
+  }
+  let hop = 0;
+  for (let i = 0; i < 32; i++) { hop = ((hop << 1) | rv1F20(state)) >>> 0; state = rv1Lfsr(state); }
+  return hop >>> 0;
+}
+function renaultV1ResolveKey(uid: number, button: number, counter: number, hop: number): number[] | null {
+  for (const k of fiatV1KnownKeys) {
+    if (renaultV1Authenticator(uid, button, counter, k) === hop) return k;
+    for (const b of [0x1, 0x2, 0x4, 0x8]) if (renaultV1Authenticator(uid, b, counter, k) === hop) return k;
+  }
+  return null;
+}
+function renaultV1AddBits(up: LD[], value: bigint, nbits: number): void {
+  const te = 125;
+  for (let i = nbits; i > 0; i--) {
+    if ((value >> BigInt(i - 1)) & 1n) { ldEmit(up, true, te); ldEmit(up, false, te); }
+    else { ldEmit(up, false, te); ldEmit(up, true, te); }
+  }
+}
+
+/**
+ * Renault V1: Hitag2 re-encrypt. uid/button/counter are the serial/button/10-bit counter; `hop` is the captured
+ * authenticator used to pick the fob's key (the first known key when it is not supplied). Round-trips through
+ * PPRenaultV1 (serial, button, counter; the decoder never checks the key).
+ */
+export function renaultV1Encode(uid: number, button: number, counter: number, hop?: number): PPTx {
+  const u = uid >>> 0, btn = button & 0x0F, cnt10 = counter & 0x3FF, tail = 0;
+  const key = (hop !== undefined ? renaultV1ResolveKey(u, btn, cnt10, hop >>> 0) : null) ?? fiatV1KnownKeys[0];
+  const auth = renaultV1Authenticator(u, btn, cnt10, key) >>> 0;
+  const raw = new Array<number>(11).fill(0);
+  raw[0] = (u >>> 24) & 0xFF; raw[1] = (u >>> 16) & 0xFF; raw[2] = (u >>> 8) & 0xFF; raw[3] = u & 0xFF;
+  raw[4] = ((btn & 0x0F) << 4) | ((cnt10 >> 6) & 0x0F);
+  raw[5] = ((cnt10 & 0x3F) << 2) | ((auth >>> 30) & 0x03);
+  raw[6] = (auth >>> 22) & 0xFF; raw[7] = (auth >>> 14) & 0xFF; raw[8] = (auth >>> 6) & 0xFF;
+  raw[9] = (((auth << 2) & 0xFC) | (tail & 0x03)) & 0xFF;
+  let x = 0; for (let i = 0; i < 10; i++) x ^= raw[i]; raw[10] = x & 0xFF;
+  const data = PPMath.bytesToU64BE(raw.slice(0, 8));
+  const key2 = ((raw[8] << 16) | (raw[9] << 8) | raw[10]) >>> 0;
+  const te = 125, up: LD[] = [];
+  for (let i = 0; i < 250; i++) { ldEmit(up, true, te); ldEmit(up, false, te); }
+  for (let frame = 0; frame < 3; frame++) {
+    ldEmit(up, false, 1500); ldEmit(up, true, 1000);
+    renaultV1AddBits(up, 1n, 16);
+    renaultV1AddBits(up, data, 64);
+    renaultV1AddBits(up, BigInt(key2), 24);
+  }
+  return { pulses: ldToPulses(up), fsk: false, shiftHz: 0, fields: { Protocol: 'Renault V1', Bit: '88', Key: hex16(data), Serial: String(u), Btn: btn.toString(16).toUpperCase(), Cnt: cnt10.toString(16).toUpperCase(), Preset: 'FuriHalSubGhzPresetOok650Async' } };
+}
+
+export const ppEncodeVersion = 6;

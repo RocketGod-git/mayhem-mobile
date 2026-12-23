@@ -3970,7 +3970,7 @@ const ppUi = new ProtoPirateUi({
   makeMap: (el, onPick): PPMapHandle => {
     const gm = new GeoMap(el, { onPick, home: state.home, start: mapStart(state.home), fitPins: true, twoFinger: true, log });
     let last: PPMapItem[] = [], sel = '';
-    const render = () => gm.update(last.map(it => ({ id: it.id, lat: it.lat, lon: it.lon, label: it.label, kind: it.kind === 'car' ? 'object' : it.kind === 'garage' ? 'station' : 'aton', color: it.saved ? currentSkin().accent2 : undefined, cls: it.id === sel ? 'sel' : '' })), sel);
+    const render = () => gm.update(last.map(it => ({ id: it.id, lat: it.lat, lon: it.lon, label: it.label, kind: it.kind === 'car' ? 'object' : it.kind === 'garage' ? 'station' : 'aton', color: it.saved ? currentSkin().accent2 : undefined, cls: it.id === sel ? 'sel' : '', logo: it.logo })), sel);
     return {
       update: (items, s) => { last = items; sel = s; render(); },
       select: (id) => { sel = id; render(); },

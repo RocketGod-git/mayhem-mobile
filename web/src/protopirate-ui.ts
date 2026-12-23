@@ -18,13 +18,14 @@ import { glyph } from './glyphs.js';
 import {
   princetonEncode, keeloqEncode, keeloqLearnedKey, secplusV1Encode, secplusV2Encode, reverse32, toBase3,
   kiaV0Encode, kiaV1Encode, kiaV2Encode, kiaV3V4Encode, kiaV5Encode, kiaV6Encode, kiaV7Encode,
-  subaruEncode, mazdaV0Encode, fordV0Encode, hondaStaticEncode, fiatV0Encode, type PPTx,
+  subaruEncode, mazdaV0Encode, fordV0Encode, hondaStaticEncode, fiatV0Encode,
+  hondaV1Encode, hondaV2Encode, renaultV0Encode, fiatV1Encode, renaultV1Encode, starLineEncode, type PPTx,
 } from './dsp/ism/pirate/pp-encode.js';
 import { mfcodes } from './dsp/ism/keeloq-keystore.js';
 import { brandLogo } from './brand-logos.js';
 
 /** What the map host must offer ProtoPirate; main.ts backs it with the shared GeoMap. */
-export interface PPMapItem { id: string; lat: number; lon: number; label: string; kind: Kind; saved: boolean }
+export interface PPMapItem { id: string; lat: number; lon: number; label: string; kind: Kind; saved: boolean; logo?: { path: string; hex: string } }
 export interface PPMapHandle { update(items: PPMapItem[], sel: string): void; select(id: string): void; invalidate(): void; destroy(): void }
 
 export interface Host {
@@ -195,6 +196,11 @@ export const PP_ABOUT = 'ProtoPirate listens for the remotes on the sub-GHz band
  * Button values follow ProtoPirate's own emulate map (protopirate_emulate_plugin.c emu_button_for_protocol).
  */
 interface CarProto { encode(serial: number, button: number, counter: number): PPTx; buttons: Partial<Record<Btn, number>> }
+/** A decoded hex field (e.g. the captured Hitag2 authenticator), as a number, or undefined when absent. */
+const hexField = (d: Record<string, unknown> | undefined, name: string): number | undefined => {
+  const v = d?.[name]; if (v === undefined || v === null) return undefined;
+  const n = parseInt(String(v).replace(/^0x/i, ''), 16); return Number.isFinite(n) ? n >>> 0 : undefined;
+};
 const CAR_ENCODERS: Record<string, CarProto> = {
   'Kia V0': { encode: kiaV0Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
   'Kia V1': { encode: kiaV1Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x3, panic: 0x4 } },
@@ -209,13 +215,26 @@ const CAR_ENCODERS: Record<string, CarProto> = {
   'Mazda V0': { encode: mazdaV0Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8 } },
   'Ford V0': { encode: fordV0Encode, buttons: { lock: 0x2, unlock: 0x4, trunk: 0x8, panic: 0x1 } },
   'Honda Static': { encode: hondaStaticEncode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8 } },
+  'Honda V1': { encode: hondaV1Encode, buttons: { lock: 0x08, unlock: 0x00, trunk: 0x09, panic: 0x0A } },
+  // Honda V2 carries only Lock and Unlock (a 24-bit command signature); Land Rover (ProtoPirate "Land Rover V0")
+  // emulates as Honda V2, so its captures reach the same encoder here.
+  'Honda V2': { encode: hondaV2Encode, buttons: { lock: 0x02, unlock: 0x04 } },
+  'Land Rover FSK': { encode: hondaV2Encode, buttons: { lock: 0x02, unlock: 0x04 } },
+  // Renault V0's checksum gate (C1) depends on the serial, so a real capture's own serial re-encodes cleanly.
+  'Renault V0': { encode: renaultV0Encode, buttons: { lock: 0x06, unlock: 0x0A, trunk: 0x05 } },
+  // Fiat V1 (BCM Hitag2): emulation resolves the fob's known key from the captured authenticator in a dedicated
+  // buildPress branch; this generic entry (for the button picker) uses the first known key as a fallback.
+  'Fiat V1': { encode: (s, b, c) => fiatV1Encode(s, b, c), buttons: { lock: 0x4, unlock: 0x8, trunk: 0x2, panic: 0x1 } },
+  // Renault V1 (Hitag2): the dedicated buildPress branch resolves the key from the captured hop; this entry is the
+  // button picker and a first-known-key fallback.
+  'Renault V1': { encode: (s, b, c) => renaultV1Encode(s, b, c), buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8 } },
   // Fiat V0 carries its end byte (the button) as a lossy value and rolls the hop counter; emulate the heard button.
   'Fiat V0': { encode: fiatV0Encode, buttons: {} },
 };
 /** Why a car protocol that was heard still cannot be emulated, by model, when no encoder is wired. */
 function carDisabledReason(model: string): string {
   if (/vag/i.test(model)) return 'this VAG fob needs the AUT64 keys, which are not in the keystore yet';
-  if (/hyundai|land ?rover|fiat v2/i.test(model)) return 'this car-key protocol has no encoder (receive only)';
+  if (/hyundai|fiat v2|scher/i.test(model)) return 'this car-key protocol has no encoder (receive only)';
   return 'this car-key rolling code has no re-encoder yet, so a stepped press cannot be built';
 }
 
@@ -439,7 +458,11 @@ export class ProtoPirateUi {
   }
   private pushMap(): void {
     if (!this.map) return;
-    const items: PPMapItem[] = this.filtered().flatMap(f => { const pl = f.places[f.places.length - 1]; return pl ? [{ id: f.key, lat: pl.lat, lon: pl.lon, label: f.make, kind: f.kind, saved: f.saved }] : []; });
+    const items: PPMapItem[] = this.filtered().flatMap(f => {
+      const pl = f.places[f.places.length - 1]; if (!pl) return [];
+      const lg = brandLogo(f.make);
+      return [{ id: f.key, lat: pl.lat, lon: pl.lon, label: f.make, kind: f.kind, saved: f.saved, logo: lg ? { path: lg.path, hex: lg.hex } : undefined }];
+    });
     this.map.update(items, this.sel);
   }
 
@@ -667,6 +690,26 @@ export class ProtoPirateUi {
       const fixed = f.data.fixed, rolling = Number(f.data.rolling);
       if (fixed === undefined || !Number.isFinite(rolling)) return { error: 'Security+ 2.0 needs the fixed and rolling codes, not in this capture' };
       return { protocol: 'Secplus_v2', tx: secplusV2Encode(BigInt(String(fixed)), (rolling + 1) >>> 0) };
+    }
+    // Star Line (KeeLoq): re-encrypt the hop with the manufacturer key the decode resolved (like the generic KeeLoq
+    // branch), when the capture named a known manufacturer.
+    if (f.family === 'key' && f.model === 'Star Line') {
+      const man = String(f.data.mf ?? '').trim();
+      if (!man || /unknown/i.test(man)) return { error: 'Star Line needs the manufacturer key, and this capture matched none' };
+      const mc = mfcodes.find(m => m.name === man);
+      if (!mc) return { error: 'the manufacturer key for this Star Line remote is not in the keystore' };
+      if (mc.type !== 1 && mc.type !== 2) return { error: 'this Star Line learning type is not supported for emulation yet' };
+      const fix = (((button & 0xFF) << 24) | (serial & 0x00FFFFFF)) >>> 0;
+      const learned = keeloqLearnedKey(BigInt(fix), mc.key, mc.type === 2 ? 'normal' : 'simple');
+      return { protocol: 'Star Line', tx: starLineEncode(serial & 0x00FFFFFF, button & 0xFF, counter & 0xFFFF, learned) };
+    }
+    // Fiat V1 (BCM Hitag2): resolve the fob's built-in known key from the captured authenticator, then re-encrypt.
+    if (f.family === 'key' && f.model === 'Fiat V1') {
+      return { protocol: f.model, tx: fiatV1Encode(serial, button & 0x0F, counter & 0x3FF, hexField(f.data, 'auth')) };
+    }
+    // Renault V1 (Hitag2): resolve the key from the captured hop against the known keys, then re-encrypt.
+    if (f.family === 'key' && f.model === 'Renault V1') {
+      return { protocol: f.model, tx: renaultV1Encode(serial, button & 0x0F, counter & 0x3FF, hexField(f.data, 'hop')) };
     }
     // car key fobs: re-encode the next press with its counter stepped on, where we have the encoder
     if (f.family === 'key') {

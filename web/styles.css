@@ -900,6 +900,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .geo.sat svg { width: 30px; height: 30px; }
 .geo.qso svg { width: 14px; height: 14px; }
 .view.ham .map { height: 34vh; min-height: 220px; margin-top: 4px; }
+/* ProtoPirate brand-logo pins: a round badge sized a touch larger than the kind shapes, with a plain shadow. */
+.geo.logo svg { width: 27px; height: 27px; filter: drop-shadow(0 0 4px rgba(0, 0, 0, 0.55)); }
+.geo.logo.sel svg { filter: drop-shadow(0 0 3px #fff) drop-shadow(0 0 7px var(--accent)); }
 .geo.sel svg { filter: drop-shadow(0 0 3px #fff) drop-shadow(0 0 8px var(--accent)); }
 .geo span { margin-top: -4px; font-size: 9px; font-weight: 700; color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; white-space: nowrap; }
 .geo.home { width: 14px; height: 14px; border: 2px solid var(--accent2); border-radius: 50%; box-shadow: 0 0 6px var(--accent2); }
