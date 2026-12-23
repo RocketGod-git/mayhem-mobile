@@ -183,7 +183,6 @@ fun SondesScreen(accent: Color) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
                 verticalAlignment = Alignment.CenterVertically) {
                 switcher(true, Modifier.weight(1f).fillMaxHeight())
-                IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
                 // an icon, not a word: on a phone the word squeezed the tabs
                 IconBox(if (held != null) PlayIcon else PauseIcon, if (held != null) "Resume" else "Pause", Modifier.fillMaxHeight()) {
                     if (held == null) { held = live; heldLog = logSnap.lines } else { held = null; heldLog = null }
@@ -193,9 +192,11 @@ fun SondesScreen(accent: Color) {
                     if (held != null) { held = emptyList(); heldLog = emptyList() }
                 }
             }
-            if (view == 2) LogList(heldLog ?: logSnap.lines, Modifier.fillMaxWidth().weight(1f), total = if (heldLog == null) logSnap.total else null,
-                accent = accent, empty = "listening for sondes…")
-            else stage(Modifier.fillMaxWidth().weight(1f))
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) {
+                if (view == 2) LogList(heldLog ?: logSnap.lines, Modifier.fillMaxSize(), total = if (heldLog == null) logSnap.total else null,
+                    accent = accent, empty = "listening for sondes…")
+                else stage(Modifier.fillMaxSize())
+            }
             // the about panel is for an empty screen; once a balloon shows up it folds behind the info button
             if (live.isEmpty() || about) SondeAbout(accent)
         })

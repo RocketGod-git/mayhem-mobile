@@ -171,7 +171,7 @@ fun AtscScreen(accent: Color) {
     }
 
     @Composable
-    fun switcher(withFull: Boolean, modifier: Modifier = Modifier) {
+    fun switcher(modifier: Modifier = Modifier) {
         val labels = listOf("CHANNELS $subsN", "SIGNAL", "GUIDE", "LOG")
         Row(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.Top) {
             AtSeg(tabs.map { labels[it] }, tabs.indexOf(view), accent, Modifier.weight(1f)) { view = tabs[it] }
@@ -179,7 +179,6 @@ fun AtscScreen(accent: Color) {
             PauseClear(paused, accent, Modifier, onPause = { paused = !paused; heldSnap = liveSnap; heldLog = logSnap.lines }) {
                 scope.launch(Dispatchers.Default) { AtscApp.clear() }; sel = ""; guide.clear(); heldSnap = null; heldLog = emptyList()
             }
-            if (withFull && !wide) IconBox(FullscreenIcon, "Full screen") { full = true }
         }
     }
 
@@ -237,14 +236,14 @@ fun AtscScreen(accent: Color) {
         }, body = {
             Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 AtHead(s, scan, stills, kind, now, accent)
-                switcher(true, Modifier.fillMaxWidth())
+                switcher(Modifier.fillMaxWidth())
                 // a wide screen docks the details above the stage
                 if (wide) detailPanel(Modifier.fillMaxWidth())
-                stage(Modifier.fillMaxWidth().weight(1f))
+                FullWindow(if (wide) null else ({ full = true }), Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
             }
         })
     if (full) FullscreenPanel("ATSC · ${AT_VIEWS[view]}", accent, onClose = { full = false }) {
-        switcher(false, Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
+        switcher(Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
         stage(Modifier.fillMaxWidth().weight(1f))
     }
 }

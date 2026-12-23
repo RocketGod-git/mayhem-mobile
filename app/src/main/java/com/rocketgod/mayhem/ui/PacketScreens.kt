@@ -202,15 +202,17 @@ internal fun PacketFrame(accent: Color, log: PacketLog, tag: String, title: Stri
                 log.clear(); onClear?.invoke(); if (held != null) held = emptyList()
             }
         }
+        val decodedTitle = "${orDash("${snap.total}")} DECODED"
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("${orDash("${snap.total}")} DECODED", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
-            IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
+            Text(decodedTitle, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
             logActions()
         }
         if (list != null) { if (listWeight != null) Box(Modifier.fillMaxWidth().weight(listWeight)) { list() } else list() }
-        LogList(held ?: snap.lines, Modifier.fillMaxWidth().weight(1f), total = if (held == null) snap.total else null, accent = accent, emptyKey = emptyKey)
-        if (full) FullscreenPanel("${snap.total} DECODED", accent, onClose = { full = false }, actions = { Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) { logActions() } }) {
+        FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) {
+            LogList(held ?: snap.lines, Modifier.fillMaxSize(), total = if (held == null) snap.total else null, accent = accent, emptyKey = emptyKey)
+        }
+        if (full) FullscreenPanel(decodedTitle, accent, onClose = { full = false }, actions = { Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) { logActions() } }) {
             LogList(held ?: snap.lines, Modifier.fillMaxWidth().weight(1f), total = if (held == null) snap.total else null, accent = accent, emptyKey = emptyKey)
         }
     }
@@ -445,8 +447,8 @@ private fun foldPages(newestFirst: List<PagerMessage>, fold: Boolean): List<Page
 }
 
 /**
- * The MULTI feed: what to show (ALL · TEXT · CALL-OUTS) with full screen and clear beside it, the protocol and fold
- * toggles, then page cards newest first. At the top it follows new pages; scrolled away it holds still and a pill
+ * The MULTI feed: what to show (ALL · TEXT · CALL-OUTS) with clear beside it, the protocol and fold toggles, then page
+ * cards newest first, with the full screen button on their top right corner. At the top it follows new pages; scrolled away it holds still and a pill
  * counts what has arrived. Tap a card to copy its text; tap its CAP or MHz to narrow the feed to that pager or that
  * channel, and tap the chip in the toggle row to let it go.
  */
@@ -460,7 +462,6 @@ private fun PagerFeed(messages: List<PagerMessage>, f: PagerFilter, accent: Colo
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             SegBar(listOf("ALL ${messages.size}", "TEXT", "CALL-OUTS $alerts"), f.kind, accent, Modifier.weight(1f).fillMaxHeight(),
                 tints = listOf(null, null, Palette.danger)) { f.kind = it }
-            if (onFull != null) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { onFull() }
             IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { PagerEngine.clear(); f.capcode = null; f.hz = null }
         }
         // a lit toggle is shown; tapping the only one lit can't hide everything, so it lights the other again
@@ -475,15 +476,15 @@ private fun PagerFeed(messages: List<PagerMessage>, f: PagerFilter, accent: Colo
             f.hz?.let { hz -> OnlyChip("%.4f MHz".format(hz / 1e6), accent) { f.hz = null } }
         }
         val rows = remember(messages, f.kind, f.protocol, f.capcode, f.hz, f.fold, PagerUi.noise) { foldPages(messages.filter(f::keeps), f.fold) }
-        if (rows.isEmpty() && messages.isEmpty()) {
-            Box(Modifier.fillMaxWidth().weight(1f).panel()) { EmptyState("pager", Modifier.fillMaxSize(), accent) }
-        } else if (rows.isEmpty()) {
-            EmptyFeed(if (messages.isEmpty()) "hunting the span for pager carriers…\npages land here the moment one decodes"
-                      else "nothing matches these filters yet", hunting = messages.isEmpty(), Modifier.fillMaxWidth().weight(1f))
-        } else {
-            val list = rememberLazyListState()
-            val follow = rememberFollowNewest(list, rows.first().m.id)
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+        FullWindow(onFull, Modifier.fillMaxWidth().weight(1f)) {
+            if (rows.isEmpty() && messages.isEmpty()) {
+                Box(Modifier.fillMaxSize().panel()) { EmptyState("pager", Modifier.fillMaxSize(), accent) }
+            } else if (rows.isEmpty()) {
+                EmptyFeed(if (messages.isEmpty()) "hunting the span for pager carriers…\npages land here the moment one decodes"
+                          else "nothing matches these filters yet", hunting = messages.isEmpty(), Modifier.fillMaxSize())
+            } else {
+                val list = rememberLazyListState()
+                val follow = rememberFollowNewest(list, rows.first().m.id)
                 LazyColumn(Modifier.fillMaxSize().scrollGlow(list), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                     items(rows, key = { it.m.id }) { r -> PageCard(r, accent, f) }
                 }

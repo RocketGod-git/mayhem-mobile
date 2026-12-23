@@ -191,11 +191,8 @@ fun TrainsScreen(accent: Color) {
         }
     }, list = {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-                switcher(Modifier.weight(1f).fillMaxHeight())
-                IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
-            }
-            stage(Modifier.fillMaxWidth().weight(1f))
+            switcher(Modifier.fillMaxWidth())
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
         }
     })
     if (full) FullscreenPanel("TRAINS", accent, onClose = { full = false }, actions = { switcher(Modifier.weight(3f)) }) {

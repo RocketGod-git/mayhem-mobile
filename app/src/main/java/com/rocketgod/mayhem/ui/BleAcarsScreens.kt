@@ -120,15 +120,14 @@ private fun BleChTag(ch: Int) {
         modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(bleChColor(ch)).padding(horizontal = d.dp(4f)))
 }
 
-/** The card stage's switcher: the cards or the log, with full screen (when [onFull] is given), PAUSE and CLEAR beside it. */
+/** The card stage's switcher: the cards or the log, with PAUSE and CLEAR beside it. */
 @Composable
 private fun StageBar(labels: List<String>, view: Int, accent: Color, paused: Boolean, onView: (Int) -> Unit, onPause: () -> Unit, onClear: () -> Unit,
-                     waterfall: Boolean? = null, onWaterfall: () -> Unit = {}, onFull: (() -> Unit)? = null) {
+                     waterfall: Boolean? = null, onWaterfall: () -> Unit = {}) {
     val d = rememberDims()
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
         verticalAlignment = Alignment.CenterVertically) {
         SegBar(labels, view, accent, Modifier.weight(1f).fillMaxHeight()) { onView(it) }
-        if (onFull != null) IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { onFull() }
         ToggleBox(if (paused) "RESUME" else "PAUSE", paused, accent, Modifier.fillMaxHeight()) { onPause() }
         IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { onClear() }
     }
@@ -274,11 +273,10 @@ fun BtleScreen(accent: Color) {
     val wf = waterfallOn(MayhemApp.BTLE, phoneDefault = false)
     // DEVICES and the LOG: one switcher, the same inline and full screen
     @Composable
-    fun bar(withFull: Boolean) {
+    fun bar() {
         StageBar(listOf("DEVICES ${devs.size}", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
             onPause = { if (held == null) { held = live; heldLog = snap.lines } else { held = null; heldLog = null } },
             onClear = { Apps.bleClear(); sel = ""; if (held != null) { held = emptyList(); heldLog = emptyList() } },
-            onFull = if (withFull) ({ full = true }) else null,
         )
     }
 
@@ -294,14 +292,7 @@ fun BtleScreen(accent: Color) {
                 "Find Hub, iBeacon, Eddystone, Fast Pair, AirPods, phones, watches). A tracker that stays near you for 20 minutes, or is still there after " +
                 "you move 500 m (with location allowed), is flagged. Phones and tags change their random address every 15 minutes or so, so one phone can " +
                 "show up as several cards over time."
-            if (devs.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
-                val stageH = maxHeight
-                // the empty state fills the stage, and keeps its room on a short phone (then the stage scrolls to the note)
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    EmptyState("btle", Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
-                    AppNote(note)
-                }
-            } else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
+            if (devs.isEmpty()) EmptyState("btle", Modifier.fillMaxSize().panel(), accent, note = note) else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                 items(devs, key = { it.mac }) { dv -> BleCard(dv, accent, now, sel == dv.mac) { sel = if (sel == dv.mac) "" else dv.mac } }
                 item(key = "note", span = { GridItemSpan(maxLineSpan) }) { AppNote(note) }
@@ -334,12 +325,12 @@ fun BtleScreen(accent: Color) {
         },
         body = {
             DevBannerHost("btle", MayhemApp.BTLE) { mac -> view = 0; sel = mac }
-            bar(true)
-            stage(Modifier.fillMaxWidth().weight(1f))
+            bar()
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
         })
     // full screen: the same switcher and stage, every card at full height
     if (full) FullscreenPanel(if (view == 1) "BLUETOOTH · LOG" else "BLUETOOTH · ${devs.size} DEVICES", accent, onClose = { full = false }) {
-        bar(false)
+        bar()
         stage(Modifier.fillMaxWidth().weight(1f))
     }
 }
@@ -547,11 +538,10 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
     val wf = waterfallOn(app, phoneDefault = true)
     // AIRCRAFT, MAP, STATS and the LOG: one switcher, the same inline and full screen
     @Composable
-    fun bar(withFull: Boolean) {
+    fun bar() {
         StageBar(listOf("AIRCRAFT ${live.size}", "MAP ${where.size + placedStations.size + hfGs.size}", "STATS", "LOG $logCount"), view, accent, held != null || heldLog != null, onView = { view = it },
             onPause = { if (held == null) { held = live; heldLog = snap.lines } else { held = null; heldLog = null } },
             onClear = { if (hf) Apps.hfdlClear() else if (vdl) Apps.vdl2Clear() else Apps.acarsClear(); sel = ""; if (held != null) { held = emptyList(); heldLog = emptyList() } },
-            onFull = if (withFull) ({ full = true }) else null,
         )
     }
 
@@ -576,14 +566,7 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
             when (view) {
                 1 -> AcarsMap(rows, stations, where, vdl, accent, fix, sel, focusKey, now, hfGs) { id -> sel = if (sel == id.removePrefix("dest:")) "" else id.removePrefix("dest:") }
                 2 -> AcarsStatsView(vdl, rows.size, accent, now, tick, hf = hf, hfKhz = hfFit?.khz ?: emptyList(), hfFrames = hfStats.chans.sumOf { it.frames }, hfStations = hfSq.size)
-                else -> if (rows.isEmpty() && stations.isEmpty()) BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val stageH = maxHeight
-                    // the empty state fills the stage, and keeps its room on a short phone (then the stage scrolls to the note)
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                        EmptyState(key, Modifier.fillMaxWidth().heightIn(min = stageH * 0.75f).panel(), accent)
-                        AppNote(note)
-                    }
-                } else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
+                else -> if (rows.isEmpty() && stations.isEmpty()) EmptyState(key, Modifier.fillMaxSize().panel(), accent, note = note) else LazyVerticalGrid(GridCells.Adaptive(d.dp(250f)), Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                     items(rows, key = { it.key }) { r -> AcarsCard(r, adsOf[r.key], accent, now, sel == r.key) { sel = if (sel == r.key) "" else r.key } }
                     if (vdl) {
@@ -620,14 +603,14 @@ fun AcarsScreen(accent: Color, vdl: Boolean = false, hf: Boolean = false) {
                 Preset("131.450", "JP", 131_450_000L), Preset("130.025", "US 2", 130_025_000L)), shift = shift)
         },
         body = {
-            bar(true)
-            stage(Modifier.fillMaxWidth().weight(1f))
+            bar()
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
         })
     // full screen: the same switcher and stage, the cards, map, stats or log at full height
     val band = if (hf) "HFDL" else if (vdl) "VDL2" else "ACARS"
     if (full) FullscreenPanel(listOf("$band · ${live.size} AIRCRAFT", "$band · MAP", "$band · STATS", "$band · LOG").getOrElse(view) { band },
         accent, onClose = { full = false }) {
-        bar(false)
+        bar()
         stage(Modifier.fillMaxWidth().weight(1f))
     }
 }

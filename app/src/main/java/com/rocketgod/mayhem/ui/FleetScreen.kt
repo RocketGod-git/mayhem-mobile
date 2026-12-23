@@ -352,7 +352,7 @@ fun FleetScreen(accent: Color) {
     }
 
     @Composable
-    fun switcher(withFull: Boolean, modifier: Modifier = Modifier, actions: Boolean = true, trailing: (@Composable () -> Unit)? = null, onTab: () -> Unit = {}) {
+    fun switcher(modifier: Modifier = Modifier, actions: Boolean = true, trailing: (@Composable () -> Unit)? = null, onTab: () -> Unit = {}) {
         val counts = listOf("${s?.systems?.size ?: 0}", "${s?.calls?.size ?: 0}", "${pins.size}", "${s?.grants?.size ?: 0}", "${s?.let { liveCarriers(it, now).size } ?: 0}", "${logSnap.total}", "${tiles.size}", "${recRows.size}")
         Row(modifier, horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.Top) {
             FlSeg(tabs.map { if (it == V_LOG) VIEWS[it] else "${VIEWS[it]} ${counts[it]}" }, tabs.indexOf(view), accent, Modifier.weight(1f)) {
@@ -365,7 +365,6 @@ fun FleetScreen(accent: Color) {
                 ToggleBox("EXPORT", false, accent) { export() }
                 ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent) { held = if (held == null) live else null }
                 IconBox(ClearIcon, "Clear") { Apps.fleet.clear(); Apps.fleetLog.clear(); Dispatch.forget(); held = null; sel = null }
-                if (withFull && !wide) IconBox(FullscreenIcon, "Full screen") { full = true }
             }
             trailing?.invoke()
         }
@@ -523,12 +522,19 @@ fun FleetScreen(accent: Color) {
                     if (!list.canScrollForward && list.canScrollBackward) sections - 1 else FL_SECTIONS.indexOfFirst { it.first == k }.coerceAtLeast(0)
                 } }
                 Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(8f))) {
-                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                    // the tabbed view over the whole screen (as the web app's full-screen button gives), from the page's top right corner
+                    FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) {
                         LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                             var idx = 0
                             // nothing on the page sticks: the section chips (wrapping, so none hides) and the live bar
                             // scroll with everything else, so they never cover what sits under them (as on the web)
-                            item(key = "top:jump") { FlJump(FL_CHIPS.take(sections), counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }
+                            // the chips leave room for the full screen button on the window's top right corner
+                            item(key = "top:jump") {
+                                Row {
+                                    Box(Modifier.weight(1f)) { FlJump(FL_CHIPS.take(sections), counts, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }
+                                    Spacer(Modifier.width(d.dp(36f)))
+                                }
+                            }
                             idx++
                             // the live bar: always one height
                             item(key = "top:live") { LiveBar(s, now, audioOn, prefs.hold, lock, me, vu, colorOf, acts) }
@@ -543,8 +549,6 @@ fun FleetScreen(accent: Color) {
                                         ToggleBox("EXPORT", false, accent) { export() }
                                         ToggleBox(if (held != null) "RESUME" else "PAUSE", held != null, accent) { held = if (held == null) live else null }
                                         IconBox(ClearIcon, "Clear") { Apps.fleet.clear(); Apps.fleetLog.clear(); Dispatch.forget(); held = null; sel = null }
-                                        // the tabbed view over the whole screen, as the web app's full-screen button gives
-                                        IconBox(FullscreenIcon, "Full screen") { full = true }
                                     }
                                     if (s != null) OnAirStack(s, now, 4, audioOn, following?.key, me, vu, prefs, lock, colorOf, acts, Modifier.fillMaxWidth())
                                 }
@@ -635,7 +639,7 @@ fun FleetScreen(accent: Color) {
                                 onDragEnd = { saveBotH(botH) }, onReset = { botH = 0f; saveBotH(0f) })
                         }
                         Column((if (botFull && fold == null) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(bottomH.dp)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                            switcher(true, Modifier.fillMaxWidth(), actions = false, trailing = {
+                            switcher(Modifier.fillMaxWidth(), actions = false, trailing = {
                                 IconBox(if (botFull) FullscreenExitIcon else FullscreenIcon, if (botFull) "back to the calls" else "tabs full height") { botFull = !botFull }
                             })
                             LaunchedEffect(view) { list.scrollToItem(0) }
@@ -648,7 +652,7 @@ fun FleetScreen(accent: Color) {
             }
         })
     if (full) FullscreenPanel("DISPATCH · ${VIEWS[view]}", accent, onClose = { full = false }) {
-        switcher(false, Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
+        switcher(Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
         onAir(Modifier.fillMaxWidth().padding(bottom = d.dp(8f)))
         stage(Modifier.fillMaxWidth().weight(1f))
     }

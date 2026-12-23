@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -245,10 +246,9 @@ fun SearchScreen(accent: Color) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
                 Text("${hits.size} HITS · TAP ONE TO LISTEN", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp,
                     modifier = Modifier.weight(1f))
-                IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             }
         }
-        hitList(Modifier.fillMaxWidth().weight(1f))
+        FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { hitList(Modifier.fillMaxSize()) }
     }
     // full screen: the hits over the whole window, the threshold over them
     if (full) FullscreenPanel("SEARCH · ${hits.size} HITS", accent, onClose = { full = false }) {

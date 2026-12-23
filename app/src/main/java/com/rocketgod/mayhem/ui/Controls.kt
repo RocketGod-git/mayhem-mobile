@@ -260,7 +260,7 @@ fun LogList(lines: List<String>, modifier: Modifier = Modifier, empty: String = 
         if (lines.isEmpty() && emptyKey != null && EMPTY.containsKey(emptyKey)) {
             EmptyState(emptyKey, Modifier.fillMaxSize(), accent)
         } else if (lines.isEmpty()) {
-            Text(empty, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(d.dp(10f)))
+            Text(if (radioUp()) empty else "NO RADIO", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(d.dp(10f)))
         } else {
             val follow = rememberFollowNewest(state, (total ?: 0).toLong(), enabled = total != null)
             // each line keeps its own stripe (by its place in the whole log, not on screen, so stripes hold still as
@@ -461,6 +461,32 @@ fun FullscreenPanel(title: String, accent: Color, onClose: () -> Unit, actions: 
 }
 
 /**
+ * The full screen button a message window carries on its own top right corner, the way the waterfall carries its
+ * corner controls, so it sits on the thing it opens.
+ */
+@Composable
+fun FullCorner(onFull: () -> Unit, modifier: Modifier = Modifier) {
+    val d = rememberDims()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val shape = RoundedCornerShape(d.dp(8f))
+    Box(modifier.clip(shape).background(Palette.paper.copy(alpha = 0.72f)).border(1.dp, Palette.line, shape)
+        .clickable { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove); onFull() }
+        .padding(d.dp(7f))) {
+        androidx.compose.material3.Icon(FullscreenIcon, contentDescription = "Full screen", tint = Palette.ink, modifier = Modifier.size(d.dp(16f)))
+    }
+}
+
+/** A message window with its [FullCorner] on the top right; [onFull] null leaves the window bare (already full screen). */
+@Composable
+fun FullWindow(onFull: (() -> Unit)?, modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+    val d = rememberDims()
+    Box(modifier) {
+        content()
+        if (onFull != null) FullCorner(onFull, Modifier.align(Alignment.TopEnd).padding(d.dp(6f)))
+    }
+}
+
+/**
  * Two-pane on wide screens (visual left, controls right), stacked on phones. On a phone the waterfall always takes
  * the room nobody else needs:
  *
@@ -490,11 +516,22 @@ fun AdaptivePane(
     controls: @Composable ColumnScope.() -> Unit
 ) {
     val d = rememberDims()
-    if (slimVisual != null) {
-        Column(Modifier.fillMaxSize()) {
+    if (slimVisual != null) BoxWithConstraints(Modifier.fillMaxSize()) {
+        // On a phone the card and the strip can leave the controls and their window only a sliver: then the page
+        // scrolls and the controls get [roomy] of the screen, so their window keeps real room under the tiles.
+        val total = maxHeight
+        val roomy = total * 0.85f
+        val density = LocalDensity.current
+        var room by remember(total) { mutableStateOf<Dp?>(null) }
+        val scroll = rememberScrollState()
+        val fixed = room
+        Column(if (fixed != null) Modifier.fillMaxWidth().scrollGlow(scroll).verticalScroll(scroll) else Modifier.fillMaxSize()) {
             if (face != null) Box(Modifier.fillMaxWidth().padding(bottom = d.dp(6f))) { face() }
             if (!noVisual) visual(Modifier.fillMaxWidth().height(slimVisual))
-            Column(Modifier.fillMaxWidth().weight(1f)) { controls() }
+            Column(if (fixed != null) Modifier.fillMaxWidth().height(fixed) else Modifier.fillMaxWidth().weight(1f).onSizeChanged { px ->
+                val h = with(density) { px.height.toDp() }
+                if (!d.wide && h < roomy) room = roomy
+            }) { controls() }
         }
     } else if (FoldState.hinged && (d.fold != FoldPose.FLAT || (d.wide && !stacked))) {
         // A foldable: the wide layout, the book pose and the tabletop pose are one layout, so the readout, the
