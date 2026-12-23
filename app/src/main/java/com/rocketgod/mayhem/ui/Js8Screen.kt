@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -195,7 +197,13 @@ fun Js8Screen(accent: Color) {
     // the phone: one page that scrolls, nothing hidden behind tabs. The section chips stay pinned on top; a chip
     // scrolls to its section, and the chip of the section on screen lights up. The map is the big size (70% of the
     // screen, 320 to 560 dp)
-    AdaptivePane(share = true, noVisual = true, face = face, visual = {}) {
+    var full by remember { mutableStateOf(false) }
+    /**
+     * The phone's page: inline under the card, and again full screen (each with its own scroll). Only the page on
+     * screen ([jumps]) follows a jump to a section, so the one under the full screen panel does not take it first.
+     */
+    @Composable
+    fun page(modifier: Modifier, jumps: Boolean, onFull: (() -> Unit)?) {
         val list = rememberLazyListState()
         val scope = rememberCoroutineScope()
         val starts = remember { IntArray(J8_VIEWS.size) }
@@ -206,13 +214,19 @@ fun Js8Screen(accent: Color) {
             val k = (first?.key as? String)?.substringBefore(':') ?: "chat"
             if (!list.canScrollForward && list.canScrollBackward) J8_VIEWS.size - 1 else J8_VIEWS.indexOfFirst { it.first == k }.coerceAtLeast(0)
         } }
-        LaunchedEffect(jump) { val j = jump ?: return@LaunchedEffect; val i = J8_VIEWS.indexOfFirst { it.first == j }; if (i >= 0) list.animateScrollToItem(starts[i]); jump = null }
-        Column(Modifier.fillMaxWidth().weight(1f).padding(top = d.dp(4f))) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        LaunchedEffect(jump, jumps) { if (!jumps) return@LaunchedEffect; val j = jump ?: return@LaunchedEffect; val i = J8_VIEWS.indexOfFirst { it.first == j }; if (i >= 0) list.animateScrollToItem(starts[i]); jump = null }
+        FullWindow(onFull, modifier) {
+            LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 var idx = 0
                 // nothing on the page sticks: the section chips (wrapping) and the live bar scroll with the rest, so they never
                 // cover what sits under them (as on the web)
-                item(key = "top:0") { J8Jump(J8_VIEWS.map { it.second }, J8_VIEWS.map { counts[it.first] ?: 0 }, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }; idx++
+                // the chips leave room for the full screen button on the window's top right corner (inline only)
+                item(key = "top:0") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { J8Jump(J8_VIEWS.map { it.second }, J8_VIEWS.map { counts[it.first] ?: 0 }, active, accent) { i -> scope.launch { list.animateScrollToItem(starts[i]) } } }
+                        if (onFull != null) Spacer(Modifier.width(d.dp(36f)))
+                    }
+                }; idx++
                 item(key = "chat:top") { J8Head(s, now, accent) }; idx++
                 starts[0] = idx; item(key = "chat:head") { J8SecHead("CHAT") }; idx++
                 idx += chatItems(s, rooms, now, sel, accent, acts, "chat")
@@ -230,6 +244,13 @@ fun Js8Screen(accent: Color) {
                 logItems(s, accent, "log")
             }
         }
+    }
+    AdaptivePane(share = true, noVisual = true, face = face, visual = {}) {
+        page(Modifier.fillMaxWidth().weight(1f).padding(top = d.dp(4f)), jumps = !full) { full = true }
+    }
+    // full screen: the same page without the card
+    if (full) FullscreenPanel("JS8 · HF MESSAGING", accent, onClose = { full = false }) {
+        page(Modifier.fillMaxWidth().weight(1f), jumps = true, onFull = null)
     }
 }
 

@@ -15,7 +15,7 @@ val MayhemApp.family: AppFamily get() = when (this) {
     MayhemApp.ADSB, MayhemApp.AIRBAND, MayhemApp.UAT, MayhemApp.ACARS, MayhemApp.VDL2, MayhemApp.HFDL, MayhemApp.AIS -> AppFamily.AIR
     MayhemApp.FLEET, MayhemApp.PAGER, MayhemApp.TRAINS, MayhemApp.MILITARY -> AppFamily.SAFETY
     MayhemApp.HAM, MayhemApp.HAMPLUS, MayhemApp.APRS, MayhemApp.JS8, MayhemApp.CB, MayhemApp.GMRS -> AppFamily.HAM
-    MayhemApp.DEVICES, MayhemApp.ERT, MayhemApp.BTLE, MayhemApp.WLAN, MayhemApp.CELL, MayhemApp.LORA -> AppFamily.IOT
+    MayhemApp.DEVICES, MayhemApp.PROTOPIRATE, MayhemApp.ERT, MayhemApp.BTLE, MayhemApp.WLAN, MayhemApp.CELL, MayhemApp.LORA -> AppFamily.IOT
     MayhemApp.SAT, MayhemApp.SATCOM, MayhemApp.SONDES -> AppFamily.SPACE
     MayhemApp.SPECTRUM, MayhemApp.ANALYZER, MayhemApp.LIVE_EYE, MayhemApp.LOOKING_GLASS, MayhemApp.SEARCH -> AppFamily.TOOL
     MayhemApp.DUPLEX, MayhemApp.DOPPLER -> AppFamily.DUPLEX

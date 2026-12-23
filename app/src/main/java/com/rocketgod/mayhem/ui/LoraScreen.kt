@@ -477,11 +477,13 @@ fun LoraScreen(accent: Color) {
                 else -> LogList(logLines, Modifier.fillMaxSize(), empty = "listening for LoRa frames…", total = if (held == null) logSnap.total else null, accent = accent)
             }
             if (picked != null) {
+                // inline on a wide screen the card opens top right, under the window's full screen button
+                val under = if (!phone && !big) d.dp(36f) else 0.dp
                 var dx by remember(picked.key) { mutableFloatStateOf(0f) }; var dy by remember(picked.key) { mutableFloatStateOf(0f) }
                 LoraDetail(picked, accent, home,
                     Modifier.align(if (phone) Alignment.BottomCenter else Alignment.TopEnd).offset { IntOffset(dx.roundToInt(), dy.roundToInt()) }
                         .then(if (phone) Modifier.fillMaxWidth() else Modifier.widthIn(max = d.dp(420f)).fillMaxWidth(0.5f))
-                        .padding(d.dp(6f)).onGloballyPositioned { panelRect = it.boundsInParent() },
+                        .padding(top = under).padding(d.dp(6f)).onGloballyPositioned { panelRect = it.boundsInParent() },
                     onDrag = { x, y -> dx += x; dy += y },
                     onMap = if (mapItems.any { it.id == picked.key }) ({ setView("map"); focusKey++ }) else null,
                     onCards = if (view != "nodes") ({ setView("nodes") }) else null) { sel = null }
@@ -496,7 +498,7 @@ fun LoraScreen(accent: Color) {
 
     PacketFrame(accent, Apps.loraLog, tag = "MESH", title = "MESH RADIO TEXT", roomy = true, waterfall = wf, marks = marks, slimWaterfall = 88f,
         onWaterfall = { Apps.setWaterfall(MayhemApp.LORA, !wf) }, controls = {
-        // A. the network chips, PAUSE, CLEAR, SEND, the cog and full screen; on a phone the chips get a row of their own
+        // A. the network chips, PAUSE, CLEAR, SEND and the cog; on a phone the chips get a row of their own
         val chips: @Composable () -> Unit = {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
                 for (k in LORA_NETS) {
@@ -510,7 +512,6 @@ fun LoraScreen(accent: Color) {
                 PauseClear(held != null, accent, onPause = { held = if (held == null) Triple(histNodes, histMsgs, logSnap.lines) else null }) { clearAll() }
                 IconBox(SendIcon, "Send a message from your own node", Modifier.fillMaxHeight()) { setView("messages"); runCatching { txFocus.requestFocus() } }
                 IconBox(GearIcon, "Listening settings", Modifier.fillMaxHeight()) { settingsToNode = false; settingsOpen = true }
-                IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
             }
         }
         if (phone) { chips(); Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { buttons() } }
@@ -554,7 +555,7 @@ fun LoraScreen(accent: Color) {
     }, body = {
         Column(Modifier.fillMaxWidth().weight(1.6f).padding(top = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             tabs()
-            stage(Modifier.fillMaxWidth().weight(1f), big = false)
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize(), big = false) }
             if (view == "messages") composeBar()
             LoraFooter(states, all, rate, freq, bursts, frames, narrowed, losing, now, accent) { setView("channels") }
         }

@@ -1,5 +1,6 @@
 /** Port of ProtoPirate protocols/star_line.c (decoder and get_string; GPL-3.0). Twin of pirate/PPStarLine.kt. */
 import { PPDecoder, PPModulation, PPMath, ppConst, hx, M32, type PPHit } from './pp-base.js';
+import { starLineScan } from '../keeloq-keystore.js';
 
 const STEP_RESET = 0, STEP_CHECK_PREAMBULA = 1, STEP_SAVE_DURATION = 2, STEP_CHECK_DURATION = 3;
 
@@ -9,13 +10,11 @@ const STEP_RESET = 0, STEP_CHECK_PREAMBULA = 1, STEP_SAVE_DURATION = 2, STEP_CHE
  * key, names the manufacturer "Unknown" and leaves the counter at 0.
  */
 export class PPStarLine extends PPDecoder {
-  /** The keystore's mfname: "" after reset, "Unknown" once a frame found no key (it then skips the key search). */
-  private keystoreMfname = '';
   private manufactureName = '';
 
   constructor() { super('Star Line', PPModulation.AM, ppConst(250, 500, 120, 64)); }
 
-  override reset(): void { this.parserStep = STEP_RESET; this.keystoreMfname = ''; }
+  override reset(): void { this.parserStep = STEP_RESET; }
 
   feed(level: boolean, duration: number): void {
     const teShort = this.c.teShort, teLong = this.c.teLong, teDelta = this.c.teDelta, minBits = this.c.minBits;
@@ -60,13 +59,17 @@ export class PPStarLine extends PPDecoder {
     }
   }
 
-  /** subghz_protocol_star_line_check_remote_controller with an empty keystore: the selector's key loop never runs. */
+  /** subghz_protocol_star_line_check_remote_controller: the selector tries each embedded manufacturer key. */
   private checkRemoteController(): void {
     const key = PPMath.reverseKey(this.data, this.dataCountBit);
     const fix = (key >> 32n) & M32;
-    if (this.keystoreMfname !== 'Unknown') {
-      // "" (not set) or a name: no key matches, so the C falls through to "Unknown" and clears the counter.
-      this.manufactureName = 'Unknown'; this.keystoreMfname = 'Unknown'; this.cnt = 0n;
+    const hop = key & M32;
+    const match = starLineScan(fix, hop);
+    if (match) {
+      this.manufactureName = match.name; this.cnt = match.cnt;
+    } else {
+      // No key matched (or none embedded): the C falls through to "Unknown" and clears the counter.
+      this.manufactureName = 'Unknown'; this.cnt = 0n;
     }
     this.serial = fix & 0x00FFFFFFn;
     this.btn = Number((fix >> 24n) & 0xFFn);

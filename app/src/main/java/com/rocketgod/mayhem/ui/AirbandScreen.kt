@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -137,6 +138,7 @@ fun AirbandScreen(accent: Color) {
     val scanView by Airband.uhfScanView.collectAsState()
     val fix by Geo.fix.collectAsState()
     @Suppress("UNUSED_VARIABLE") val atlas by Atlas.data.collectAsState()
+    var full by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var openRow by rememberSaveable { mutableStateOf("") }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
@@ -156,6 +158,32 @@ fun AirbandScreen(accent: Color) {
         if (solo.isNotEmpty()) return
         val r = rows.filter { it.lastMs > 0 || it.open }.sortedWith(compareByDescending<AirRow> { it.open }.thenByDescending { it.lastMs }).firstOrNull() ?: rows.firstOrNull()
         if (r != null) Airband.soloOn(r.key) else AIR_HOST.note("Airband: pick a channel to SOLO")
+    }
+
+    /** The list (the live bar, the channels and the log), inline and again full screen. */
+    @Composable
+    fun page(modifier: Modifier) {
+        LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+            // the live bar scrolls with the channels, never pinned over them (as on the web)
+            item(key = "live") { HpLiveBar(s, now, audioOn, solo, accent, acts) }
+            item(key = "ch:head") { HpSecHead("CHANNELS") }
+            if (rows.isEmpty()) item(key = "ch:none") {
+                if (uhf) {
+                    val n = Airband.uhfWindowCount()
+                    EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing heard on UHF yet" else "Nothing on the air yet",
+                        tips = listOf(if (scan) "The span steps through 225 to 400 MHz, $n ${if (n == 1) "window" else "windows"} on this radio, and lists every channel heard" else "Every channel this field publishes in the span is heard at once",
+                            "243.000 MHz is GUARD, the international military aviation emergency channel", "Military aircraft use AM on 25 kHz channels, and often encrypted or digital modes that AM does not decode"))
+                } else EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing on the air yet" else null)
+            }
+            items(rows, key = { "ch:${it.key}" }) { r ->
+                AirRowLine(r, now.toDouble(), r.key in prefs.mute, solo == r.key, s?.playing?.contains(r.key) == true, openRow == r.key, accent,
+                    onTap = { openRow = if (openRow == r.key) "" else r.key })
+            }
+            val miss = airMissingText(view.outside)
+            if (miss.isNotEmpty()) item(key = "ch:miss") { Text(miss, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(d.dp(6f))) }
+            item(key = "log:head") { HpSecHead("LOG") }
+            hpLogItems(logSnap, now, AIR_NAMER)
+        }
     }
 
     PacketFrame(accent, Airband.log, tag = "AIRBAND", title = "EVERY TOWER CHANNEL", roomy = true, titleRow = true, waterfall = wf, right = hpCountText(s?.tiles.orEmpty()),
@@ -197,28 +225,10 @@ fun AirbandScreen(accent: Color) {
                 Text("${(dragging ?: (gain * 100).toFloat()).toInt()}%", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
             }
         }, body = {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-                // the live bar scrolls with the channels, never pinned over them (as on the web)
-                item(key = "live") { HpLiveBar(s, now, audioOn, solo, accent, acts) }
-                item(key = "ch:head") { HpSecHead("CHANNELS") }
-                if (rows.isEmpty()) item(key = "ch:none") {
-                    if (uhf) {
-                        val n = Airband.uhfWindowCount()
-                        EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing heard on UHF yet" else "Nothing on the air yet",
-                            tips = listOf(if (scan) "The span steps through 225 to 400 MHz, $n ${if (n == 1) "window" else "windows"} on this radio, and lists every channel heard" else "Every channel this field publishes in the span is heard at once",
-                                "243.000 MHz is GUARD, the international military aviation emergency channel", "Military aircraft use AM on 25 kHz channels, and often encrypted or digital modes that AM does not decode"))
-                    } else EmptyState("airband", Modifier.fillMaxWidth().height(d.dp(240f)).panel(), accent, title = if (scan) "Nothing on the air yet" else null)
-                }
-                items(rows, key = { "ch:${it.key}" }) { r ->
-                    AirRowLine(r, now.toDouble(), r.key in prefs.mute, solo == r.key, s?.playing?.contains(r.key) == true, openRow == r.key, accent,
-                        onTap = { openRow = if (openRow == r.key) "" else r.key })
-                }
-                val miss = airMissingText(view.outside)
-                if (miss.isNotEmpty()) item(key = "ch:miss") { Text(miss, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(d.dp(6f))) }
-                item(key = "log:head") { HpSecHead("LOG") }
-                hpLogItems(logSnap, now, AIR_NAMER)
-            }
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { page(Modifier.fillMaxSize()) }
         })
+    // full screen: the same list at full height
+    if (full) FullscreenPanel(if (uhf) "MILITARY UHF" else "AIRBAND", accent, onClose = { full = false }) { page(Modifier.fillMaxWidth().weight(1f)) }
 }
 
 /** The AIRPORT chip: the airport picked (its code and name) or SCAN BAND. */
