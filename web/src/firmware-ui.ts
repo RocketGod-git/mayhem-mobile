@@ -94,10 +94,6 @@ export class FirmwareUi {
   private logLines: string[] = [];
   private bound = false;
   private esp: { pct: number; msg: string; ok: boolean | null } = { pct: 0, msg: '', ok: null };
-  /** The Evil Crow flasher is hidden behind a code (tap the LOG header a few times, then enter it). */
-  private crowUnlocked = ((): boolean => { try { return localStorage.getItem('crowlink.unlock') === '1'; } catch { return false; } })();
-  private crowTaps = 0;
-  private crowTapAt = 0;
   private crow: CrowLink | null = null;       // live connection for the waterfall
   private crowInfo = '';                       // one-line status while connected
   private crowBand = '433';
@@ -105,6 +101,9 @@ export class FirmwareUi {
   private wf: number[][] = [];                 // recent RSSI rows (oldest first)
   // Per-radio signal generator (the two CC1101s run independently).
   private sig = [{ on: false, mode: 'ook650', mhz: '433.92' }, { on: false, mode: 'ook650', mhz: '433.92' }];
+  // Per-radio capture (RX), and the OOK bursts it has caught (newest first).
+  private cap = [{ on: false, mhz: '433.92' }, { on: false, mhz: '433.92' }];
+  private captures: { r: number; mhz: string; edges: number[]; at: number }[] = [];
 
   constructor(private root: HTMLElement, private host: FirmwareHost) {}
 
@@ -146,7 +145,7 @@ export class FirmwareUi {
       ${this.guardOn ? '<div class="fw-banner">WRITING THE FLASH. Do not unplug the HackRF or close this page.</div>' : ''}
       ${this.view === 'dfu' ? this.dfuHtml() : this.view === 'restore' ? this.restoreHtml() : this.mainHtml()}
       ${this.runHtml()}
-      <div class="sset"><div class="sset-h" data-fw="crow-gate">LOG</div><pre class="fw-log" id="fw-log">${esc(this.logLines.join('\n'))}</pre></div>
+      <div class="sset"><div class="sset-h">LOG</div><pre class="fw-log" id="fw-log">${esc(this.logLines.join('\n'))}</pre></div>
       <div class="fw-links"><a href="${RELEASES_URL}" target="_blank" rel="noopener">Mayhem releases</a><a href="${WONT_BOOT_URL}" target="_blank" rel="noopener">Will not start? (Mayhem wiki)</a><a href="https://hackrf.app" target="_blank" rel="noopener">hackrf.app (PortaRF)</a></div>
       <input type="file" id="fw-file" accept=".bin,.tar,.ppfw" hidden><input type="file" id="fw-rfile" accept=".bin" hidden><input type="file" id="crow-rfile" accept=".bin" hidden>
     </section>${this.confirmAsk ? `<div class="fw-confirm"><div class="fw-confirm-card">${this.confirmAsk.html}<div class="fw-row"><button class="chip" data-fw="no">CANCEL</button><button class="chip primary" data-fw="yes">${esc(this.confirmAsk.yes)}</button></div></div></div>` : ''}`;
@@ -203,7 +202,6 @@ export class FirmwareUi {
 
   /** Evil Crow RF (ESP32 + two CC1101) flashing, over Web Serial with esptool-js. Independent of the HackRF path. */
   private espHtml(): string {
-    if (!this.crowUnlocked) return '';
     const s = this.esp, off = this.running ? 'disabled' : '', ws = hasWebSerial();
     const note = !ws
       ? 'This browser has no Web Serial, which the Evil Crow needs. Use Chrome or Edge on a computer, or Chrome on Android.'
@@ -220,6 +218,9 @@ export class FirmwareUi {
         <div class="ctlrow"><span class="rl">BAND</span><div class="seg">${bands}</div></div>
         <canvas id="crow-wf" width="${band.n}" height="160" style="width:100%;height:230px;image-rendering:pixelated;border-radius:8px;display:block;background:#0a0c28"></canvas>
         <div class="sset-note">${esc(this.crowInfo || 'Connected, sweeping...')}</div></div>
+        <div class="sset"><div class="sset-h">CAPTURE &middot; RX &rarr; PROTOPIRATE</div>
+        <div class="sset-note">Receive OOK signals on either radio; both can capture at once. Each burst replays on the Evil Crow or saves as a Flipper .sub to open in ProtoPirate.</div>
+        ${this.capRow(0, off)}${this.capRow(1, off)}${this.capturesHtml(off)}</div>
         <div class="sset"><div class="sset-h">SIGNAL GENERATOR &middot; TWO RADIOS</div>
         <div class="sset-note">Each radio drives its own waveform and frequency, so both can run at once. Always max TX power. Waveforms: carrier, FSK, noise and shapes (the "jammer" modes, for flair). 300-928 MHz.</div>
         ${this.sigRow(0, off)}${this.sigRow(1, off)}</div>`;
@@ -249,6 +250,12 @@ export class FirmwareUi {
       if (!info) { this.log('No reply from the Evil Crow. Unplug and replug it, then connect again.'); await crow.close(); this.running = false; this.draw(); return; }
       this.crow = crow;
       crow.onScan = rssi => { this.wf.push(rssi); if (this.wf.length > 400) this.wf.shift(); this.renderWaterfall(); };
+      crow.onBurst = (r, edges) => {
+        if (!this.cap[r]?.on) return;
+        this.captures.unshift({ r, mhz: this.cap[r].mhz, edges, at: Date.now() });
+        if (this.captures.length > 20) this.captures.pop();
+        this.draw();
+      };
       this.crowInfo = `CrowLink ${info.fw} · radio A ${info.radioA ? 'OK' : 'off'}, radio B ${info.radioB ? 'OK' : 'off'}`;
       this.startCrowScan();
     } catch (e) {
@@ -277,7 +284,10 @@ export class FirmwareUi {
   private async crowDisconnect(): Promise<void> {
     const c = this.crow; this.crow = null; this.wf = []; this.crowInfo = '';
     try {
-      for (let r = 0; r < 2; r++) if (this.sig[r].on) { await c?.send(`JAMSTOP ${r}`); this.sig[r].on = false; }
+      for (let r = 0; r < 2; r++) {
+        if (this.sig[r].on) { await c?.send(`JAMSTOP ${r}`); this.sig[r].on = false; }
+        if (this.cap[r].on) { await c?.send(`RXSTOP ${r}`); this.cap[r].on = false; }
+      }
       await c?.send('SCANSTOP 0');
     } catch { /* going away */ }
     await c?.close();
@@ -319,6 +329,68 @@ export class FirmwareUi {
     this.draw();
   }
 
+  /** One capture (RX) radio row: frequency and start/stop. OOK bursts arrive via CrowLink onBurst. */
+  private capRow(r: number, off: string): string {
+    const c = this.cap[r];
+    return `<div class="ctlrow"><span class="rl">RADIO ${r === 0 ? 'A' : 'B'}</span>
+      <input id="cap-freq-${r}" type="number" step="0.01" min="300" max="928" value="${esc(c.mhz)}" ${c.on ? 'disabled' : off} style="width:6.5em">
+      <span class="rl">MHz</span>
+      ${c.on
+        ? `<button class="chip" data-fw="cap-stop" data-r="${r}" ${off}>STOP</button><span class="sset-note" style="display:inline">capturing ${esc(c.mhz)}</span>`
+        : `<button class="chip primary" data-fw="cap-start" data-r="${r}" ${off}>CAPTURE</button>`}
+    </div>`;
+  }
+
+  /** The list of captured OOK bursts, each with replay and save-as-.sub. */
+  private capturesHtml(off: string): string {
+    if (this.captures.length === 0) return '<div class="sset-note">No bursts captured yet. Press CAPTURE and trigger a remote nearby.</div>';
+    const rows = this.captures.map((c, i) => `<div class="fw-bk"><div><b>Radio ${c.r === 0 ? 'A' : 'B'} &middot; ${esc(c.mhz)} MHz &middot; ${c.edges.length} edges</b><small>${new Date(c.at).toLocaleTimeString('en-US')}</small></div>`
+      + `<button class="chip primary" data-fw="cap-replay" data-i="${i}" ${off}>REPLAY</button><button class="chip" data-fw="cap-save" data-i="${i}">SAVE .sub</button></div>`).join('');
+    return `${rows}<div class="fw-row"><button class="chip" data-fw="cap-clear" ${off}>CLEAR ALL</button></div>`;
+  }
+
+  private async capStart(r: number): Promise<void> {
+    if (!this.crow || this.cap[r].on) return;
+    const mhz = parseFloat(this.root.querySelector<HTMLInputElement>(`#cap-freq-${r}`)?.value || '433.92');
+    if (!isFinite(mhz) || mhz < 300 || mhz > 928) { this.log('Capture: frequency must be 300-928 MHz'); return; }
+    const hz = Math.round(mhz * 1e6);
+    try {
+      await this.crow.send(`CFG ${r} f=${hz} mod=ASK drate=5000 rxbw=203 pa=max`);
+      await this.crow.send(`RX ${r}`);
+      this.cap[r] = { on: true, mhz: String(mhz) };
+      this.log(`Capture: radio ${r} listening at ${mhz} MHz`);
+    } catch (e) { this.log(`Capture failed: ${(e as Error).message}`); }
+    this.draw();
+  }
+
+  private async capStop(r: number): Promise<void> {
+    if (!this.crow) return;
+    try { await this.crow.send(`RXSTOP ${r}`); } catch { /* ignore */ }
+    this.cap[r].on = false;
+    this.draw();
+  }
+
+  /** Replay a captured burst over the air on its radio, at its frequency (TXRAW, max power). */
+  private async capReplay(i: number): Promise<void> {
+    const c = this.captures[i]; if (!this.crow || !c) return;
+    const hz = Math.round(parseFloat(c.mhz) * 1e6);
+    this.log(`Replay: radio ${c.r} ${c.edges.length} edges at ${c.mhz} MHz`);
+    try {
+      await this.crow.send(`CFG ${c.r} f=${hz} mod=ASK pa=max`);
+      await this.crow.send(`TXRAW ${c.r} reps=1 ${c.edges.join(' ')}`);
+    } catch (e) { this.log(`Replay failed: ${(e as Error).message}`); }
+  }
+
+  /** Save a captured burst as a Flipper RAW .sub (opens in ProtoPirate and on a Flipper Zero). */
+  private capSave(i: number): void {
+    const c = this.captures[i]; if (!c) return;
+    const hz = Math.round(parseFloat(c.mhz) * 1e6);
+    const sub = `Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: ${hz}\nPreset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\nRAW_Data: ${c.edges.join(' ')}\n`;
+    saveFile(new TextEncoder().encode(sub), `evilcrow-${c.mhz.replace('.', '_')}MHz-${c.at}.sub`, 'text/plain');
+  }
+
+  private capClear(): void { this.captures = []; this.draw(); }
+
   /** Draw the recent RSSI rows as a scrolling waterfall (newest at the bottom). */
   private renderWaterfall(): void {
     const c = this.root.querySelector<HTMLCanvasElement>('#crow-wf'); if (!c) return;
@@ -337,21 +409,6 @@ export class FirmwareUi {
     ctx.putImageData(img, 0, 0);
   }
 
-  /** Secret entry to the Evil Crow flasher: tap the LOG header 5 times, then enter the code. */
-  private crowGate(): void {
-    const now = Date.now();
-    this.crowTaps = now - this.crowTapAt < 2000 ? this.crowTaps + 1 : 1;
-    this.crowTapAt = now;
-    if (this.crowTaps < 5) return;
-    this.crowTaps = 0;
-    const code = prompt('Enter code');
-    if (code && code.trim() === '69420') {
-      this.crowUnlocked = true;
-      try { localStorage.setItem('crowlink.unlock', '1'); } catch { /* ignore */ }
-      this.log('Evil Crow flashing unlocked');
-      this.draw();
-    }
-  }
 
   private async crowTest(): Promise<void> {
     if (this.running) return;
@@ -798,9 +855,13 @@ export class FirmwareUi {
       case 'crow-band': this.crowBandPick(t.dataset.band!); break;
       case 'sig-start': await this.sigStart(Number(t.dataset.r)); break;
       case 'sig-stop': await this.sigStop(Number(t.dataset.r)); break;
+      case 'cap-start': await this.capStart(Number(t.dataset.r)); break;
+      case 'cap-stop': await this.capStop(Number(t.dataset.r)); break;
+      case 'cap-replay': await this.capReplay(Number(t.dataset.i)); break;
+      case 'cap-save': this.capSave(Number(t.dataset.i)); break;
+      case 'cap-clear': this.capClear(); break;
       case 'crow-backup': await this.crowBackup(); break;
       case 'crow-restore': this.root.querySelector<HTMLInputElement>('#crow-rfile')?.click(); break;
-      case 'crow-gate': this.crowGate(); break;
       case 'restore-file': this.root.querySelector<HTMLInputElement>('#fw-rfile')?.click(); break;
       case 'restore-last': if (this.lastBackup) await this.restore(this.lastBackup, 'the backup read at the start of the last run'); break;
       case 'restore-id': case 'save-id': case 'del-id': {

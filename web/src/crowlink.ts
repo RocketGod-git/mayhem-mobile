@@ -19,6 +19,8 @@ export class CrowLink {
   private closed = false;
   /** Called with each RSSI sweep row ("SCAN <r> <dbm>...") for the waterfall. */
   onScan: ((rssi: number[]) => void) | null = null;
+  /** Called with each captured OOK burst ("RX <r> <count> <signed us>...") for live capture. */
+  onBurst: ((radio: number, edges: number[]) => void) | null = null;
 
   constructor(private hooks: CrowHooks) {}
 
@@ -57,9 +59,13 @@ export class CrowLink {
           this.buf = this.buf.slice(i + 1);
           if (ln) {
             this.lines.push(ln);
-            // A sweep row is "SCAN <r> <dbm>..."; the "OK SCAN 0 start=..." ack has no number after "SCAN r ", so skip it.
-            const sm = this.onScan ? /SCAN \d+ (-?\d[-\d ]*)/.exec(ln) : null;
-            if (sm) this.onScan!(sm[1].trim().split(/\s+/).map(Number).filter(n => !isNaN(n)));
+            // A capture burst is "RX <r> <count> <signed us>..."; the "OK RX 0 f=..." ack starts with "OK", so a bare
+            // "RX <digit> <digit> " is a real burst. A sweep row is "SCAN <r> <dbm>..."; its "OK SCAN 0 start=..." ack
+            // has no number after "SCAN r ", so skip it.
+            const bm = this.onBurst ? /^RX (\d+) (\d+) (.+)$/.exec(ln) : null;
+            const sm = !bm && this.onScan ? /SCAN \d+ (-?\d[-\d ]*)/.exec(ln) : null;
+            if (bm) this.onBurst!(Number(bm[1]), bm[3].trim().split(/\s+/).map(Number).filter(n => !isNaN(n)));
+            else if (sm) this.onScan!(sm[1].trim().split(/\s+/).map(Number).filter(n => !isNaN(n)));
             else this.hooks.log(ln);
           }
         }
