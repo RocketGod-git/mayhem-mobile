@@ -27,6 +27,17 @@ export class CrowLink {
     await this.port.open({ baudRate: 115200 });
     this.writer = this.port.writable!.getWriter();
     void this.pump();
+    // Make sure the board is running our firmware, not held in reset by the port opening, nor still sitting in the ROM
+    // boot loader right after a flash. Pulse the auto-reset line into run mode (EN low then high, IO0 high), then wait
+    // for the boot banner. If the board has no auto-reset wiring this is a harmless no-op and a power cycle is needed.
+    try {
+      await this.port.setSignals({ dataTerminalReady: false, requestToSend: false });
+      await new Promise(r => setTimeout(r, 60));
+      await this.port.setSignals({ requestToSend: true });   // EN low: hold in reset
+      await new Promise(r => setTimeout(r, 120));
+      await this.port.setSignals({ requestToSend: false });  // EN high: boot into the app (IO0 stays high)
+      await new Promise(r => setTimeout(r, 900));
+    } catch { /* the platform has no serial signal control; the board must already be running */ }
   }
 
   private async pump(): Promise<void> {
@@ -56,20 +67,21 @@ export class CrowLink {
     await this.writer.write(new TextEncoder().encode(cmd + '\n'));
   }
 
-  /** Wait up to `ms` for a line (at or after `from`) starting with `prefix`. */
-  async waitFor(prefix: string, ms: number, from = 0): Promise<string | null> {
+  /** Wait up to `ms` for a line (at or after `from`) containing `needle`. Matches anywhere, so boot-ROM noise printed
+   *  in front of the first firmware reply (e.g. a garbled "}B!FBOK PONG ...") still counts. */
+  async waitFor(needle: string, ms: number, from = 0): Promise<string | null> {
     const end = Date.now() + ms;
     for (;;) {
-      for (let i = from; i < this.lines.length; i++) if (this.lines[i].startsWith(prefix)) return this.lines[i];
+      for (let i = from; i < this.lines.length; i++) if (this.lines[i].includes(needle)) return this.lines[i];
       if (Date.now() >= end) return null;
       await new Promise(r => setTimeout(r, 40));
     }
   }
 
-  /** Collect every line (at or after `from`) starting with `prefix` over `ms`. */
-  async collect(prefix: string, ms: number, from: number): Promise<string[]> {
+  /** Collect every line (at or after `from`) matching `re` over `ms`. */
+  async collect(re: RegExp, ms: number, from: number): Promise<string[]> {
     await new Promise(r => setTimeout(r, ms));
-    return this.lines.slice(from).filter(l => l.startsWith(prefix));
+    return this.lines.slice(from).filter(l => re.test(l));
   }
 
   async close(): Promise<void> {
@@ -93,7 +105,7 @@ export async function crowSelfTest(hooks: CrowHooks): Promise<string> {
     let m = cl.mark();
     await cl.send('PING');
     const pong = await cl.waitFor('OK PONG', 2500, m);
-    if (!pong) throw new Error('No reply to PING. Pick the Evil Crow CH340 port, and make sure CrowLink is flashed.');
+    if (!pong) throw new Error('No reply to PING. Unplug and replug the board, pick its CH340 port, and make sure CrowLink is flashed.');
     const ver = (/CROW\s+(\S+)/.exec(pong) || [])[1] || '?';
 
     m = cl.mark();
@@ -112,15 +124,17 @@ export async function crowSelfTest(hooks: CrowHooks): Promise<string> {
     const capFrom = cl.mark();
     await cl.send('TXRAW 1 reps=6 +500 -500 +500 -500 +1000 -1000 +500 -1500 +500 -500');
     await cl.waitFor('OK TX 1', 3000, capFrom);
-    const caps = await cl.collect('RX 0 ', 2000, capFrom);
+    // A capture burst is "RX 0 <count> <signed us>..."; the ack "OK RX 0 f=..." has no digit after "RX 0 ", so this
+    // regex tells them apart.
+    const caps = await cl.collect(/RX 0 \d+ /, 2000, capFrom);
     await cl.send('RXSTOP 0');
     const heard = caps.length > 0;
-    const edges = heard ? (/^RX 0 (\d+)/.exec(caps[0]) || [])[1] || '?' : '0';
+    const edges = heard ? (/RX 0 (\d+) /.exec(caps[0]) || [])[1] || '?' : '0';
 
     const radios = `Radio A ${radioA ? 'OK' : 'not found'}, Radio B ${radioB ? 'OK' : 'not found'}`;
     const loop = heard
       ? `Loopback passed: radio 0 heard radio 1 (${edges} edges), so receive, transmit and full duplex all work.`
-      : 'Loopback: radio 0 did not hear radio 1. Firmware and radios are fine; check the antennas are on.';
+      : 'Loopback: radio 0 did not hear radio 1. Firmware and radios are fine, check the antennas are on.';
     return `CrowLink ${ver} is running. ${radios}. ${loop}`;
   } finally {
     await cl.close();
