@@ -25,15 +25,12 @@
           ".validate": "newData.isString() && newData.val().length <= 40"
         },
         "img": {
-          ".write": "auth != null && data.exists() && !newData.exists() && (data.parent().child('uid').val() === auth.uid || root.child('mm_chat/admins/' + auth.uid).val() === true || root.child('mm_chat/owners/' + auth.uid).val() === true)",
           ".validate": "newData.val() === true"
         },
         "w": {
-          ".write": "auth != null && data.exists() && !newData.exists() && (data.parent().child('uid').val() === auth.uid || root.child('mm_chat/admins/' + auth.uid).val() === true || root.child('mm_chat/owners/' + auth.uid).val() === true)",
           ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 4096"
         },
         "h": {
-          ".write": "auth != null && data.exists() && !newData.exists() && (data.parent().child('uid').val() === auth.uid || root.child('mm_chat/admins/' + auth.uid).val() === true || root.child('mm_chat/owners/' + auth.uid).val() === true)",
           ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 4096"
         },
         "edited": {

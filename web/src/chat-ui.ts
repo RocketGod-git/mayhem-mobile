@@ -1130,9 +1130,10 @@ async function whoSheet(m: Msg): Promise<void> {
 async function markDeleted(m: Msg): Promise<void> {
   try { await cl().call('PATCH', `msgs/${m.id}`, { deleted: true, deletedAt: SERVER_TS, deletedBy: room!.me.uid }); }
   catch { say("Couldn't delete that message"); return; }
-  // Best effort: clear the text and photo so a deleted message leaves nothing readable behind. This works once the
-  // matching rules are live; before that it is quietly rejected and the message is still marked deleted.
-  void cl().call('PATCH', `msgs/${m.id}`, { text: null, img: null, w: null, h: null }).catch(() => { /* rules not live yet */ });
+  // Best effort: clear the text and remove the photo so a deleted message leaves nothing readable in the database (the
+  // img/w/h flags carry no content). Works once the matching rules are live; quietly rejected before that, and the
+  // message is still marked deleted either way.
+  void cl().call('PATCH', `msgs/${m.id}`, { text: null }).catch(() => { /* rules not live yet */ });
   if (m.img) void cl().call('DELETE', `images/${m.id}`).catch(() => { /* already gone or not permitted yet */ });
   photoCache.delete(m.id);
 }
@@ -1516,15 +1517,12 @@ async function cleanupMine(c: ChatClient, uid: string, cleanup: Record<string, n
     for (const id of ids.slice(i, i + 150)) { p[`msgs/${id}/deleted`] = true; p[`msgs/${id}/deletedAt`] = SERVER_TS; p[`msgs/${id}/deletedBy`] = uid; }
     await c.call('PATCH', '', p);
   }
-  // Best effort: also clear the text and photo of every message of mine, so deleting the account really removes them
-  // as the privacy page says. Works once the matching rules are live; quietly skipped before that.
+  // Best effort: also clear the text and remove the photo of every message of mine, so deleting the account really
+  // removes them as the privacy page says. Works once the matching rules are live; quietly skipped before that.
   const all = Object.keys(mine);
   for (let i = 0; i < all.length; i += 150) {
     const p: Record<string, null> = {};
-    for (const id of all.slice(i, i + 150)) {
-      p[`msgs/${id}/text`] = null; p[`msgs/${id}/img`] = null; p[`msgs/${id}/w`] = null; p[`msgs/${id}/h`] = null;
-      if (mine[id]?.img) p[`images/${id}`] = null;
-    }
+    for (const id of all.slice(i, i + 150)) { p[`msgs/${id}/text`] = null; if (mine[id]?.img) p[`images/${id}`] = null; }
     await c.call('PATCH', '', p).catch(() => { /* rules not live yet */ });
   }
   await c.call('PATCH', '', cleanup);
