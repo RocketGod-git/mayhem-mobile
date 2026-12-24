@@ -21,7 +21,7 @@ A prebuilt merged image is in `dist/` already.
 
 ## Flash (CH340 serial, auto-reset)
 
-    python -m esptool --chip esp32 --port <PORT> --baud 460800 write_flash 0x0 dist/crowlink-evilcrow-v2-0.2.3.bin
+    python -m esptool --chip esp32 --port <PORT> --baud 460800 write_flash 0x0 dist/crowlink-evilcrow-v2-0.2.4.bin
 
 If it will not auto-enter download mode, hold the board's BOOT button while esptool connects.
 

@@ -36,7 +36,14 @@ ASK/OOK; 2-FSK/GFSK/MSK are configurable for framed modes later.
       RAW_Data convention: `+` = carrier on (mark), `-` = carrier off (space). Repeats the
       whole list `n` times. TX power is max by default. -> `OK TX <r> sent=<count>`
 - `RSSI <r>`                  -> `OK RSSI <r> <dBm>`
-- `IDLE <r>`                  -> `OK IDLE <r>`  (radio to idle/standby)
+- `JAM <r> mode=<name|id> f=<hz> [pa=max]`
+      jam radio r on a frequency until `JAMSTOP`/`IDLE`. Each radio jams on its own, so the two can
+      jam the same or different frequencies and modes at once. A clean-room port of RocketGod's Flipper
+      RF jammer (github.com/RocketGod-git/flipper-zero-rf-jammer). 14 modes (0..13):
+      `ook650 2fsk238 2fsk476 msk gfsk bruteforce sine square sawtooth whitenoise triangle chirp gaussian burst`.
+      TX power is max by default. -> `OK JAM <r> mode=<name> f=<mhz>` / `ERR <why>`
+- `JAMSTOP <r>`               -> `OK JAMSTOP <r>`
+- `IDLE <r>`                  -> `OK IDLE <r>`  (radio to idle/standby; also stops RX, SCAN or JAM on r)
 
 ## Board -> host, asynchronous
 - `RX <r> <count> <±us> <±us> ...`  one captured burst on radio r. Signed-µs durations are

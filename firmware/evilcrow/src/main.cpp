@@ -14,7 +14,7 @@
 #include <Arduino.h>
 #include <ELECHOUSE_CC1101_SRC_DRV.h>   // -> SmartRC_CC1101 (v3 driver)
 
-#define FW_VERSION "0.2.3"
+#define FW_VERSION "0.2.4"
 
 // ---- Evil Crow RF V2 pin map (verified from the board's published firmware) ---------------
 static const uint8_t PIN_SCK  = 14;      // shared SPI
@@ -57,6 +57,23 @@ static const uint8_t R_IOCFG0 = 0x02, R_FREQ2 = 0x0D, R_FREQ1 = 0x0E, R_FREQ0 = 
                      R_FSCAL1 = 0x25, R_TEST0 = 0x2E, R_MARCSTATE = 0x35;
 static const uint8_t S_SCAL = 0x33, S_SRX = 0x34, S_SIDLE = 0x36;
 static const uint8_t MARC_IDLE = 0x01, MARC_RX = 0x0D;
+
+// ---- Jammer (clean-room port of RocketGod's Flipper RF jammer: github.com/RocketGod-git/flipper-zero-rf-jammer) ----
+// The Flipper has one CC1101; the Evil Crow has two, so each radio jams on its own and the two can cover the same or
+// different frequencies and modes at once. Each mode is a CC1101 modulation plus a repeating byte pattern streamed
+// continuously. The deviations and data rates match the Flipper preset names; the bench may tune them on air.
+enum JamMode {
+  J_OOK650, J_2FSK238, J_2FSK476, J_MSK, J_GFSK, J_BRUTE,
+  J_SINE, J_SQUARE, J_SAWTOOTH, J_WHITE, J_TRIANGLE, J_CHIRP, J_GAUSS, J_BURST, J_COUNT
+};
+static const char *JAM_NAMES[J_COUNT] = {
+  "ook650", "2fsk238", "2fsk476", "msk", "gfsk", "bruteforce",
+  "sine", "square", "sawtooth", "whitenoise", "triangle", "chirp", "gaussian", "burst"
+};
+struct Jam { bool on; uint8_t mode; };
+static Jam jm[2];
+static uint8_t jamBuf[2][60];           // per-radio pattern chunk, streamed over and over
+static void jamExit(uint8_t r);         // used by startRx/txRaw below; defined after stopRx
 
 static inline void edge(uint8_t r) {
   uint32_t now = micros();
@@ -144,6 +161,7 @@ static void scanExit(uint8_t r) {
 
 static void startRx(uint8_t r) {
   if (scn[r].on) scanExit(r);
+  if (jm[r].on) jamExit(r);
   applyCfg(r);
   radio[r].SetRx();
   cap[r].count = 0; cap[r].have = false; cap[r].active = true;
@@ -157,9 +175,64 @@ static void stopRx(uint8_t r) {
   idleRadio(r);
 }
 
+// Build the 60-byte pattern for a jam mode (RocketGod's Flipper patterns, one CC1101 FIFO chunk, streamed over and over).
+static void jamPattern(uint8_t r, uint8_t mode) {
+  uint8_t *b = jamBuf[r]; const int N = 60;
+  switch (mode) {
+    case J_OOK650: case J_BRUTE:   memset(b, 0xFF, N); break;
+    case J_2FSK238: case J_2FSK476: for (int i = 0; i < N; i++) b[i] = (i & 1) ? 0x55 : 0xAA; break;
+    case J_MSK: case J_GFSK: case J_WHITE: for (int i = 0; i < N; i++) b[i] = (uint8_t)random(256); break;
+    case J_SQUARE:   for (int i = 0; i < N; i++) b[i] = (i & 1) ? 0x00 : 0xFF; break;
+    case J_SAWTOOTH: for (int i = 0; i < N; i++) b[i] = (uint8_t)(255 * i / N); break;
+    case J_SINE:     for (int i = 0; i < N; i++) b[i] = (uint8_t)(127.0f * sinf(6.2831853f * i / N) + 128.0f); break;
+    case J_TRIANGLE: for (int i = 0; i < N; i++) b[i] = (i < N / 2) ? (uint8_t)(i * 255 / (N / 2)) : (uint8_t)(255 - (i * 255 / (N / 2))); break;
+    case J_CHIRP:    for (int i = 0; i < N; i++) b[i] = (uint8_t)(127.0f * sinf(6.2831853f * i * (1.0f + (float)i / N)) + 128.0f); break;
+    case J_GAUSS:    for (int i = 0; i < N; i++) {
+        float u1 = random(1, 10001) / 10000.0f, u2 = random(0, 10001) / 10000.0f;
+        b[i] = (uint8_t)(127.0f * sqrtf(-2.0f * logf(u1)) * cosf(6.2831853f * u2) + 128.0f);
+      } break;
+    case J_BURST:    for (int i = 0; i < N; i++) b[i] = (i % 10 == 0) ? 0xFF : 0x00; break;
+    default:         memset(b, 0xFF, N); break;
+  }
+}
+
+// Modulation + deviation/data rate per mode, matching the Flipper preset names. Waveform modes ride the OOK preset.
+static void jamConfig(uint8_t r, uint8_t mode) {
+  switch (mode) {
+    case J_2FSK238: radio[r].setModulation(0); radio[r].setDeviation(2.38f); radio[r].setDRate(4.8f);   break;
+    case J_2FSK476: radio[r].setModulation(0); radio[r].setDeviation(47.6f); radio[r].setDRate(4.8f);   break;
+    case J_MSK:     radio[r].setModulation(4); radio[r].setDRate(99.97f);                               break;
+    case J_GFSK:    radio[r].setModulation(1); radio[r].setDeviation(47.6f); radio[r].setDRate(9.99f);  break;
+    default:        radio[r].setModulation(2); radio[r].setDRate(3.79f);                                break;  // OOK
+  }
+}
+
+// Start jamming radio r in a mode: continuous pattern TX until JAMSTOP/IDLE. Packet/FIFO mode so SendData streams it.
+// Per radio, so the two CC1101s can jam the same or different frequencies and modes at once.
+static void jamEnter(uint8_t r, uint8_t mode) {
+  if (cap[r].active) stopRx(r);
+  if (scn[r].on) scanExit(r);
+  jm[r].mode = mode;
+  radio[r].setCCMode(1);
+  jamConfig(r, mode);
+  radio[r].setMHZ(rc[r].mhz);
+  radio[r].setPA(12);                 // always max TX power
+  jamPattern(r, mode);
+  jm[r].on = true;
+}
+
+// Stop jamming: driver back to the radio's normal config, GDO0 tri-stated (keeps the board reflashable).
+static void jamExit(uint8_t r) {
+  jm[r].on = false;
+  radio[r].setCCMode(0);
+  applyCfg(r);
+  idleRadio(r);
+}
+
 // Transmit a signed-us OOK timing list on radio r, repeated `reps` times, at max PA.
 static uint32_t txRaw(uint8_t r, int reps, int32_t *list, uint16_t n) {
   if (scn[r].on) scanExit(r);                    // a radio cannot sweep and transmit at once
+  if (jm[r].on) jamExit(r);                       // nor jam and transmit at once
   bool wasRx = cap[r].active;
   if (wasRx) detachInterrupt(digitalPinToInterrupt(GDO2[r]));   // free this radio for TX
   applyCfg(r);
@@ -227,6 +300,7 @@ static void handle(char *s) {
     long dv = getKV(s, "dev=", -1);   if (dv >= 0) rc[r].dev = dv;
     if (strstr(s, "pa=max")) rc[r].pa = 12; else { long pa = getKV(s, "pa=", 99); if (pa != 99) rc[r].pa = pa; }
     if (scn[r].on) scanExit(r);
+    if (jm[r].on) jamExit(r);
     applyCfg(r);
     if (!cap[r].active) idleRadio(r);
     Serial.printf("OK CFG %d f=%.4f mod=%u pa=%d\n", r, rc[r].mhz, rc[r].mod, rc[r].pa);
@@ -264,8 +338,28 @@ static void handle(char *s) {
   if (!strncmp(s, "IDLE", 4)) {
     int8_t r = radioArg(s + 4); if (r < 0) { Serial.println("ERR idle radio"); return; }
     if (scn[r].on) scanExit(r);
+    if (jm[r].on) jamExit(r);
     if (cap[r].active) stopRx(r); else idleRadio(r);
     Serial.printf("OK IDLE %d\n", r); return;
+  }
+  // JAMSTOP before JAM (shared prefix). JAM <r> mode=<name|id> f=<hz> [pa=max] -> continuous jam on radio r.
+  if (!strncmp(s, "JAMSTOP", 7)) {
+    int8_t r = radioArg(s + 7); if (r < 0) { Serial.println("ERR jamstop radio"); return; }
+    if (jm[r].on) jamExit(r); else idleRadio(r);
+    Serial.printf("OK JAMSTOP %d\n", r); return;
+  }
+  if (!strncmp(s, "JAM", 3)) {
+    int8_t r = radioArg(s + 3); if (r < 0) { Serial.println("ERR jam radio"); return; }
+    long f = getKV(s, "f=", 0); if (f > 0) rc[r].mhz = f / 1000000.0f;
+    int mode = -1;
+    for (int m = 0; m < J_COUNT; m++) {
+      char key[24]; snprintf(key, sizeof(key), "mode=%s", JAM_NAMES[m]);
+      if (strstr(s, key)) { mode = m; break; }
+    }
+    if (mode < 0) { long mi = getKV(s, "mode=", -1); if (mi >= 0 && mi < J_COUNT) mode = (int)mi; }
+    if (mode < 0) { Serial.println("ERR jam mode"); return; }
+    jamEnter(r, (uint8_t)mode);
+    Serial.printf("OK JAM %d mode=%s f=%.4f\n", r, JAM_NAMES[mode], rc[r].mhz); return;
   }
   if (!strncmp(s, "DIAG", 4)) {
     for (uint8_t r = 0; r < 2; r++) {
@@ -278,7 +372,7 @@ static void handle(char *s) {
   if (!strncmp(s, "REINIT", 6)) {
     int8_t r = radioArg(s + 6); if (r < 0) { Serial.println("ERR reinit radio"); return; }
     if (cap[r].active) stopRx(r);
-    scn[r].on = false;
+    scn[r].on = false; jm[r].on = false;
     radio[r].Init();
     rc[r].present = radio[r].getCC1101();
     applyCfg(r);
@@ -341,6 +435,7 @@ static void handle(char *s) {
     long n     = getKV(s, "n=", 64); if (n < 2) n = 2; if (n > SCAN_MAX) n = SCAN_MAX;
     // Per-channel RSSI settle in us. Bench: 400 left quiet channels ~5 dB high, 700 reads the true floor.
     long settle = getKV(s, "settle=", 700); if (settle < 100) settle = 100; if (settle > 5000) settle = 5000;
+    if (jm[r].on) jamExit(r);
     if (cap[r].active) stopRx(r);
     scn[r] = { false, start, step, (int)n, (uint16_t)settle };
     applyCfg(r);
@@ -423,4 +518,5 @@ void loop() {
   }
   flushBursts();
   for (uint8_t r = 0; r < 2; r++) if (scn[r].on) doSweep(r);
+  for (uint8_t r = 0; r < 2; r++) if (jm[r].on) radio[r].SendData(jamBuf[r], 60);   // both radios jam at once if set
 }
