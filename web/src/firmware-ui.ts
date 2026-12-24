@@ -12,7 +12,7 @@ import {
 } from './firmware.js';
 import { runBackup, runFlash, type FlowHooks, type FlowResult, type StageId, type StageState, type WriteSummary } from './firmware-flow.js';
 import { deleteBackup, listBackups, storeBackup, type StoredBackup } from './firmware-store.js';
-import { EVIL_CROW, flashEsp, hasWebSerial } from './esp-flash.js';
+import { CROW_TARGETS, EVIL_CROW, backupEsp, flashEsp, flashEspBytes, hasWebSerial, type EspTarget } from './esp-flash.js';
 import { CrowLink, crowSelfTest } from './crowlink.js';
 
 /** Sub-GHz bands the Evil Crow waterfall can sweep (CC1101 coverage). */
@@ -98,6 +98,7 @@ export class FirmwareUi {
   private crow: CrowLink | null = null;       // live connection for the waterfall
   private crowInfo = '';                       // one-line status while connected
   private crowBand = '433';
+  private crowFw: EspTarget = EVIL_CROW;        // which firmware the FLASH button writes
   private wf: number[][] = [];                 // recent RSSI rows (oldest first)
 
   constructor(private root: HTMLElement, private host: FirmwareHost) {}
@@ -142,7 +143,7 @@ export class FirmwareUi {
       ${this.runHtml()}
       <div class="sset"><div class="sset-h" data-fw="crow-gate">LOG</div><pre class="fw-log" id="fw-log">${esc(this.logLines.join('\n'))}</pre></div>
       <div class="fw-links"><a href="${RELEASES_URL}" target="_blank" rel="noopener">Mayhem releases</a><a href="${WONT_BOOT_URL}" target="_blank" rel="noopener">Will not start? (Mayhem wiki)</a><a href="https://hackrf.app" target="_blank" rel="noopener">hackrf.app (PortaRF)</a></div>
-      <input type="file" id="fw-file" accept=".bin,.tar,.ppfw" hidden><input type="file" id="fw-rfile" accept=".bin" hidden>
+      <input type="file" id="fw-file" accept=".bin,.tar,.ppfw" hidden><input type="file" id="fw-rfile" accept=".bin" hidden><input type="file" id="crow-rfile" accept=".bin" hidden>
     </section>${this.confirmAsk ? `<div class="fw-confirm"><div class="fw-confirm-card">${this.confirmAsk.html}<div class="fw-row"><button class="chip" data-fw="no">CANCEL</button><button class="chip primary" data-fw="yes">${esc(this.confirmAsk.yes)}</button></div></div></div>` : ''}`;
     this.root.scrollTop = top;
     const lg = this.root.querySelector<HTMLElement>('#fw-log'); if (lg) lg.scrollTop = lg.scrollHeight;
@@ -199,9 +200,11 @@ export class FirmwareUi {
   private espHtml(): string {
     if (!this.crowUnlocked) return '';
     const s = this.esp, off = this.running ? 'disabled' : '', ws = hasWebSerial();
-    const note = ws
-      ? 'Flash our CrowLink firmware onto an Evil Crow RF V2 (ESP32 with two CC1101 radios), for sub-GHz receive, transmit and full duplex that feed ProtoPirate. Plug the board in over USB, press FLASH, then pick its serial port (CH340). This replaces whatever firmware is on it.'
-      : 'This browser has no Web Serial, which the Evil Crow needs. Use Chrome or Edge on a computer, or Chrome on Android.';
+    const note = !ws
+      ? 'This browser has no Web Serial, which the Evil Crow needs. Use Chrome or Edge on a computer, or Chrome on Android.'
+      : this.crowFw.id === 'stock'
+        ? 'Put the original Evil Crow RF firmware back on the board, with its own Wi-Fi web interface. Use this to return to stock after trying CrowLink. Plug the board in, press FLASH, then pick its serial port (CH340).'
+        : 'Flash our CrowLink firmware onto an Evil Crow RF V2 (ESP32 with two CC1101 radios), for sub-GHz receive, transmit and full duplex that feed ProtoPirate. Plug the board in over USB, press FLASH, then pick its serial port (CH340). Back up the current firmware first if you want a way back.';
     const bar = s.msg
       ? `<div class="fw-stage ${s.ok === false ? 'err' : s.ok ? 'done' : 'run'}" id="fw-esp"><span>FLASH</span><i><em style="width:${s.pct}%"></em></i><b>${s.ok ? 'OK' : s.ok === false ? 'X' : Math.round(s.pct) + '%'}</b></div><div class="fw-result ${s.ok === false ? 'bad' : s.ok ? 'ok' : ''}">${esc(s.msg)}</div>`
       : '';
@@ -213,10 +216,17 @@ export class FirmwareUi {
         <canvas id="crow-wf" width="${band.n}" height="160" style="width:100%;height:230px;image-rendering:pixelated;border-radius:8px;display:block;background:#0a0c28"></canvas>
         <div class="sset-note">${esc(this.crowInfo || 'Connected, sweeping...')}</div></div>`;
     }
-    return `<div class="sset"><div class="sset-h">OTHER BOARDS &middot; EVIL CROW RF</div><div class="sset-note">${note}</div><div class="fw-acts">
-      <button class="fw-act primary" data-fw="crow-flash" ${ws ? off : 'disabled'}><b>FLASH EVIL CROW RF</b><small>CrowLink, sub-GHz RX/TX for ProtoPirate</small></button>
+    const fwPick = CROW_TARGETS.map(t => `<button class="${this.crowFw.id === t.id ? 'on' : ''}" data-fw="crow-fw" data-fwid="${t.id}" ${off}>${esc(t.name.toUpperCase())}</button>`).join('');
+    const flashLabel = this.crowFw.id === 'stock' ? 'FLASH STOCK FIRMWARE' : 'FLASH CROWLINK';
+    return `<div class="sset"><div class="sset-h">OTHER BOARDS &middot; EVIL CROW RF</div>
+      <div class="sset-note">${note}</div>
+      <div class="ctlrow"><span class="rl">FIRMWARE</span><div class="seg">${fwPick}</div></div>
+      <div class="fw-acts">
+      <button class="fw-act primary" data-fw="crow-flash" ${ws ? off : 'disabled'}><b>${flashLabel}</b><small>${esc(this.crowFw.blurb)}</small></button>
       <button class="fw-act" data-fw="crow-test" ${ws ? off : 'disabled'}><b>TEST CROWLINK</b><small>ping, check both radios, loopback RX and TX</small></button>
       <button class="fw-act" data-fw="crow-connect" ${ws ? off : 'disabled'}><b>CONNECT &amp; WATERFALL</b><small>live sub-GHz signal strength</small></button>
+      <button class="fw-act" data-fw="crow-backup" ${ws ? off : 'disabled'}><b>BACK UP CURRENT FIRMWARE</b><small>save the whole 4 MB flash to a file, so you can go back</small></button>
+      <button class="fw-act" data-fw="crow-restore" ${ws ? off : 'disabled'}><b>RESTORE FROM A FILE</b><small>flash a .bin backup you saved earlier</small></button>
     </div>${bar}</div>`;
   }
 
@@ -315,27 +325,76 @@ export class FirmwareUi {
     }
   }
 
+  /** Live progress wiring shared by flash, restore and backup, so the bar updates without a full redraw. */
+  private espProgress(verb: string): (written: number, total: number) => void {
+    return (written, total) => {
+      this.esp.pct = total ? (100 * written) / total : 0;
+      this.esp.msg = `${verb} ${kb(written)} of ${kb(total)}...`;
+      const em = this.root.querySelector<HTMLElement>('#fw-esp em'); if (em) em.style.width = `${this.esp.pct}%`;
+      const b = this.root.querySelector<HTMLElement>('#fw-esp b'); if (b) b.textContent = `${Math.round(this.esp.pct)}%`;
+    };
+  }
+
   private async flashCrow(): Promise<void> {
     if (this.running) return;
+    const target = this.crowFw;
     this.running = true;
     this.esp = { pct: 0, msg: 'Pick the Evil Crow’s serial port (CH340) in the chooser.', ok: null };
     this.setGuard(true);
     this.draw();
     try {
-      await flashEsp(EVIL_CROW, {
-        log: m => this.log(m),
-        progress: (written, total) => {
-          this.esp.pct = total ? (100 * written) / total : 0;
-          this.esp.msg = `Writing ${kb(written)} of ${kb(total)}...`;
-          const em = this.root.querySelector<HTMLElement>('#fw-esp em'); if (em) em.style.width = `${this.esp.pct}%`;
-          const b = this.root.querySelector<HTMLElement>('#fw-esp b'); if (b) b.textContent = `${Math.round(this.esp.pct)}%`;
-        },
-      });
-      this.esp = { pct: 100, ok: true, msg: 'CrowLink flashed. The Evil Crow is ready. Open the Evil Crow tool to use it.' };
+      await flashEsp(target, { log: m => this.log(m), progress: this.espProgress('Writing') });
+      this.esp = { pct: 100, ok: true, msg: target.id === 'stock'
+        ? 'Stock firmware flashed. The Evil Crow is back on its original firmware and Wi-Fi web interface.'
+        : 'CrowLink flashed. The Evil Crow is ready. Open the Evil Crow tool to use it.' };
     } catch (e) {
       const err = e as Error;
       this.esp.ok = false;
       this.esp.msg = err.name === 'NotFoundError' ? 'No serial port was picked. Press FLASH again and choose the CH340 port.' : `Flashing stopped: ${err.message}`;
+      this.log(this.esp.msg);
+    } finally {
+      this.running = false;
+      this.setGuard(false);
+      this.draw();
+    }
+  }
+
+  /** Read the whole flash off the board and save it as a .bin, so the current firmware can be put back later. */
+  private async crowBackup(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.esp = { pct: 0, msg: 'Pick the Evil Crow’s serial port (CH340). Reading the flash takes a couple of minutes...', ok: null };
+    this.draw();
+    try {
+      const data = await backupEsp({ log: m => this.log(m), progress: this.espProgress('Read') });
+      const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+      saveFile(data, `evilcrow-backup-${stamp}.bin`);
+      this.esp = { pct: 100, ok: true, msg: `Backup saved to your downloads (${kb(data.length)}). Keep it safe. RESTORE FROM A FILE puts it back.` };
+    } catch (e) {
+      const err = e as Error;
+      this.esp = { pct: 0, ok: false, msg: err.name === 'NotFoundError' ? 'No serial port was picked. Press BACK UP again and choose the CH340 port.' : `Backup stopped: ${err.message}` };
+      this.log(this.esp.msg);
+    } finally {
+      this.running = false;
+      this.draw();
+    }
+  }
+
+  /** Flash a .bin backup the user picked (their own or a stock image) back onto the board at 0x0. */
+  private async crowRestore(file: File): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.esp = { pct: 0, msg: `Restoring ${file.name}. Pick the Evil Crow’s serial port (CH340)...`, ok: null };
+    this.setGuard(true);
+    this.draw();
+    try {
+      const data = new Uint8Array(await file.arrayBuffer());
+      await flashEspBytes(data, { log: m => this.log(m), progress: this.espProgress('Writing') });
+      this.esp = { pct: 100, ok: true, msg: `Restored from ${file.name}. The board is back to that image.` };
+    } catch (e) {
+      const err = e as Error;
+      this.esp.ok = false;
+      this.esp.msg = err.name === 'NotFoundError' ? 'No serial port was picked. Press RESTORE again and choose the CH340 port.' : `Restore stopped: ${err.message}`;
       this.log(this.esp.msg);
     } finally {
       this.running = false;
@@ -685,11 +744,14 @@ export class FirmwareUi {
       case 'dfu-view': this.view = 'dfu'; this.draw(); break;
       case 'dfu-kind': this.dfuKind = t.dataset.kind as BoardKind; this.draw(); break;
       case 'dfu-run': await this.dfuRun(); break;
+      case 'crow-fw': { const f = CROW_TARGETS.find(x => x.id === t.dataset.fwid); if (f) { this.crowFw = f; this.draw(); } break; }
       case 'crow-flash': await this.flashCrow(); break;
       case 'crow-test': await this.crowTest(); break;
       case 'crow-connect': await this.crowConnect(); break;
       case 'crow-disc': await this.crowDisconnect(); break;
       case 'crow-band': this.crowBandPick(t.dataset.band!); break;
+      case 'crow-backup': await this.crowBackup(); break;
+      case 'crow-restore': this.root.querySelector<HTMLInputElement>('#crow-rfile')?.click(); break;
       case 'crow-gate': this.crowGate(); break;
       case 'restore-file': this.root.querySelector<HTMLInputElement>('#fw-rfile')?.click(); break;
       case 'restore-last': if (this.lastBackup) await this.restore(this.lastBackup, 'the backup read at the start of the last run'); break;
@@ -715,10 +777,11 @@ export class FirmwareUi {
   }
   private async onChange(e: Event): Promise<void> {
     const inp = e.target as HTMLInputElement;
-    if (inp.id !== 'fw-file' && inp.id !== 'fw-rfile') return;
+    if (inp.id !== 'fw-file' && inp.id !== 'fw-rfile' && inp.id !== 'crow-rfile') return;
     const f = inp.files?.[0]; inp.value = '';
     if (!f || this.running) return;
     if (inp.id === 'fw-file') await this.flashFile(f);
+    else if (inp.id === 'crow-rfile') await this.crowRestore(f);
     else await this.restore(new Uint8Array(await f.arrayBuffer()), `your backup file ${f.name}`);
   }
 }
