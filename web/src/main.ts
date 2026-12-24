@@ -50,6 +50,7 @@ import { SWEEP_RATE, TONE_OFFSET } from './duplex.js';
 import { EYE_RATE } from './dsp/liveeye/engine.js';
 import { SpectrumUi } from './spectrum-ui.js';
 import { FirmwareUi } from './firmware-ui.js';
+import { EvilCrowUi } from './evilcrow-ui.js';
 import type { Burst } from './dsp/analyzer/capture.js';
 import { Tx, type SigMode } from './tx.js';
 import * as Apps from './tx-apps.js';
@@ -146,7 +147,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'evilcrow' | 'firmware' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -192,6 +193,7 @@ const APPS: AppDef[] = [
   { id: 'capture', title: 'Capture', blurb: 'record raw IQ', cat: 'Tools' },
   { id: 'transmit', title: 'Transmit', blurb: 'OOK · morse · replay', cat: 'Transmit' },
   { id: 'troll', title: 'Troll', blurb: 'novelty transmitters', cat: 'Transmit' },
+  { id: 'evilcrow', title: 'Evil Crow', blurb: 'signal gen · capture · scan', cat: 'Tools' },
   { id: 'firmware', title: 'Firmware', blurb: 'update · back up · recover', cat: 'Tools' },
   { id: 'settings', title: 'Settings', blurb: 'theme · about', cat: 'Tools' },
 ];
@@ -212,7 +214,7 @@ const FAMILY: Record<AppId, Family> = {
   spectrum: 'tool', analyzer: 'tool', liveeye: 'tool', lookingglass: 'tool', search: 'tool',
   duplex: 'duplex', doppler: 'duplex',
   transmit: 'tx', troll: 'tx',
-  capture: 'util', firmware: 'util', settings: 'util',
+  capture: 'util', evilcrow: 'util', firmware: 'util', settings: 'util',
 };
 /** The families in the order the launcher groups them and the bar first lists them, each under its name. */
 const FAMILY_GROUPS: { fam: Family; title: string }[] = [
@@ -1198,6 +1200,7 @@ function open(app: AppId | null): void {
   if (hiddenApp(app)) app = null;                         // an app this radio hides (TX and Troll on an RTL-SDR) opens Home instead
   if (app === 'settings') { openSettings(); return; }
   if (app === 'firmware') { void openFirmware(); return; }
+  if (app === 'evilcrow') { void openEvilCrow(); return; }
   noteOpened(app);
   if (app === 'acars' || app === 'vdl2' || app === 'hfdl') { try { localStorage.setItem(FLIGHT_MSGS_KEY, app); } catch { /* no storage */ } }
   if (state.capturing) { worker?.postMessage({ type: 'capture', cmd: 'stop' }); state.capturing = false; }
@@ -14084,6 +14087,7 @@ function bindDesktop(): void {
   window.addEventListener('keydown', (e) => {
     // The Firmware tool owns the HackRF while it is open: no shortcut may reach the radio (C would CONNECT).
     if (firmwareOpen()) { if (e.key === 'Escape') void closeFirmware(); return; }
+    if (evilCrowOpen()) { if (e.key === 'Escape') void closeEvilCrow(); return; }
     // A dialog, Settings or the RADIO panel over the app keeps every shortcut from the app underneath; Escape closes it.
     const modal = q<HTMLElement>('body > .modal');
     if (modal) {
@@ -14233,7 +14237,7 @@ let versionText = 'dev build', releaseUrl = 'https://github.com/RocketGod-git/ma
 
 // ---- the phone shell: the Android app's bars ---------------------------------------------------------------------
 /** Every app the bar can hold, in the native apps' default order: by what they do (receive, analyze, transmit, tools). */
-const BAR_DEFAULT: AppId[] = FAMILY_GROUPS.flatMap(g => APPS.filter(a => FAMILY[a.id] === g.fam && a.id !== 'settings' && a.id !== 'firmware' && !MERGED_INTO[a.id]).map(a => a.id));
+const BAR_DEFAULT: AppId[] = FAMILY_GROUPS.flatMap(g => APPS.filter(a => FAMILY[a.id] === g.fam && a.id !== 'settings' && a.id !== 'firmware' && a.id !== 'evilcrow' && !MERGED_INTO[a.id]).map(a => a.id));
 const BAR_KEY = 'mm.bar';
 /** Settings, BAR: the order dragged, the apps ticked, and where Mayhem opens. */
 const barPrefs: BarState = (() => { try { return loadBar(localStorage.getItem(BAR_KEY), BAR_DEFAULT, groupOf); } catch { return loadBar(null, BAR_DEFAULT); } })();
@@ -14286,6 +14290,8 @@ function initShell(): void {
   $('set-close').onclick = closeSettings;
   $('fw-close').onclick = () => void closeFirmware();
   $('fwmodal').onclick = (e) => { if (e.target === $('fwmodal')) void closeFirmware(); };
+  $('ec-close').onclick = () => void closeEvilCrow();
+  $('ecmodal').onclick = (e) => { if (e.target === $('ecmodal')) void closeEvilCrow(); };
   $('setmodal').onclick = (e) => { if (e.target === $('setmodal')) closeSettings(); };
   $('nav-mute').onclick = toggleMute;
   $('nav-faves').onclick = () => showFaves(true);
@@ -14361,6 +14367,23 @@ async function closeFirmware(): Promise<void> {
   await firmwareUi?.close();
   $('fwmodal').hidden = true;
   radioUserOff = fwPrevUserOff;
+  refreshShell();
+}
+// ---- EVIL CROW: the functional sub-apps (signal gen, capture, scan) for a CrowLink board (evilcrow-ui.ts). It talks
+// to the CH340 over Web Serial, independent of the HackRF, so it does not take the radio the way Firmware does.
+const evilCrowOpen = () => !$('ecmodal').hidden;
+let evilCrowUi: EvilCrowUi | null = null;
+async function openEvilCrow(): Promise<void> {
+  closeSettings(); closeRadioPanel();
+  $('ecmodal').hidden = false;
+  evilCrowUi ??= new EvilCrowUi($('ecview'), { log });
+  refreshShell();
+  await evilCrowUi.open();
+}
+async function closeEvilCrow(): Promise<void> {
+  if (!evilCrowOpen() || evilCrowUi?.busy) return;
+  await evilCrowUi?.close();
+  $('ecmodal').hidden = true;
   refreshShell();
 }
 function closeSettings(): void {
