@@ -23,6 +23,9 @@ const CROW_BANDS: { id: string; label: string; start: number; step: number; n: n
   { id: '915', label: '915 MHz', start: 902_000_000, step: 200_000, n: 128 },
 ];
 
+/** Signal-generator waveforms (the CrowLink JAM modes; "jammer" is just flair). Each radio can run one. */
+const SIG_MODES = ['ook650', '2fsk238', '2fsk476', 'msk', 'gfsk', 'bruteforce', 'sine', 'square', 'sawtooth', 'whitenoise', 'triangle', 'chirp', 'gaussian', 'burst'];
+
 /** RSSI (0 weak .. 1 strong) to a waterfall color: navy, teal, green, yellow, red. */
 function heat(t: number): [number, number, number] {
   const stops: [number, [number, number, number]][] = [
@@ -100,6 +103,8 @@ export class FirmwareUi {
   private crowBand = '433';
   private crowFw: EspTarget = EVIL_CROW;        // which firmware the FLASH button writes
   private wf: number[][] = [];                 // recent RSSI rows (oldest first)
+  // Per-radio signal generator (the two CC1101s run independently).
+  private sig = [{ on: false, mode: 'ook650', mhz: '433.92' }, { on: false, mode: 'ook650', mhz: '433.92' }];
 
   constructor(private root: HTMLElement, private host: FirmwareHost) {}
 
@@ -214,7 +219,10 @@ export class FirmwareUi {
       return `<div class="sset"><div class="sset-h">EVIL CROW RF &middot; WATERFALL <button class="chip fw-back" data-fw="crow-disc" ${off}>DISCONNECT</button></div>
         <div class="ctlrow"><span class="rl">BAND</span><div class="seg">${bands}</div></div>
         <canvas id="crow-wf" width="${band.n}" height="160" style="width:100%;height:230px;image-rendering:pixelated;border-radius:8px;display:block;background:#0a0c28"></canvas>
-        <div class="sset-note">${esc(this.crowInfo || 'Connected, sweeping...')}</div></div>`;
+        <div class="sset-note">${esc(this.crowInfo || 'Connected, sweeping...')}</div></div>
+        <div class="sset"><div class="sset-h">SIGNAL GENERATOR &middot; TWO RADIOS</div>
+        <div class="sset-note">Each radio drives its own waveform and frequency, so both can run at once. Always max TX power. Waveforms: carrier, FSK, noise and shapes (the "jammer" modes, for flair). 300-928 MHz.</div>
+        ${this.sigRow(0, off)}${this.sigRow(1, off)}</div>`;
     }
     const fwPick = CROW_TARGETS.map(t => `<button class="${this.crowFw.id === t.id ? 'on' : ''}" data-fw="crow-fw" data-fwid="${t.id}" ${off}>${esc(t.name.toUpperCase())}</button>`).join('');
     const flashLabel = this.crowFw.id === 'stock' ? 'FLASH STOCK FIRMWARE' : 'FLASH CROWLINK';
@@ -268,8 +276,46 @@ export class FirmwareUi {
 
   private async crowDisconnect(): Promise<void> {
     const c = this.crow; this.crow = null; this.wf = []; this.crowInfo = '';
-    try { await c?.send('SCANSTOP 0'); } catch { /* going away */ }
+    try {
+      for (let r = 0; r < 2; r++) if (this.sig[r].on) { await c?.send(`JAMSTOP ${r}`); this.sig[r].on = false; }
+      await c?.send('SCANSTOP 0');
+    } catch { /* going away */ }
     await c?.close();
+    this.draw();
+  }
+
+  /** One signal-generator radio row: waveform picker, frequency, and start/stop. Values are read from the DOM at start. */
+  private sigRow(r: number, off: string): string {
+    const s = this.sig[r];
+    const opts = SIG_MODES.map(m => `<option value="${m}" ${s.mode === m ? 'selected' : ''}>${m}</option>`).join('');
+    const lock = s.on ? 'disabled' : off;
+    return `<div class="ctlrow"><span class="rl">RADIO ${r === 0 ? 'A' : 'B'}</span>
+      <select id="sig-mode-${r}" ${lock}>${opts}</select>
+      <input id="sig-freq-${r}" type="number" step="0.01" min="300" max="928" value="${esc(s.mhz)}" ${lock} style="width:6.5em">
+      <span class="rl">MHz</span>
+      ${s.on
+        ? `<button class="chip" data-fw="sig-stop" data-r="${r}" ${off}>STOP</button><span class="sset-note" style="display:inline">on ${esc(s.mode)} @ ${esc(s.mhz)}</span>`
+        : `<button class="chip primary" data-fw="sig-start" data-r="${r}" ${off}>START</button>`}
+    </div>`;
+  }
+
+  private async sigStart(r: number): Promise<void> {
+    if (!this.crow || this.sig[r].on) return;
+    const mode = this.root.querySelector<HTMLSelectElement>(`#sig-mode-${r}`)?.value || 'ook650';
+    const mhz = parseFloat(this.root.querySelector<HTMLInputElement>(`#sig-freq-${r}`)?.value || '433.92');
+    if (!isFinite(mhz) || mhz < 300 || mhz > 928) { this.log('Signal generator: frequency must be 300-928 MHz'); return; }
+    const hz = Math.round(mhz * 1e6);
+    this.log(`Signal generator: radio ${r} ${mode} at ${mhz} MHz`);
+    try { await this.crow.send(`JAM ${r} mode=${mode} f=${hz}`); this.sig[r] = { on: true, mode, mhz: String(mhz) }; }
+    catch (e) { this.log(`Signal generator failed: ${(e as Error).message}`); }
+    this.draw();
+  }
+
+  private async sigStop(r: number): Promise<void> {
+    if (!this.crow) return;
+    try { await this.crow.send(`JAMSTOP ${r}`); } catch { /* ignore */ }
+    this.log(`Signal generator: radio ${r} stopped`);
+    this.sig[r].on = false;
     this.draw();
   }
 
@@ -750,6 +796,8 @@ export class FirmwareUi {
       case 'crow-connect': await this.crowConnect(); break;
       case 'crow-disc': await this.crowDisconnect(); break;
       case 'crow-band': this.crowBandPick(t.dataset.band!); break;
+      case 'sig-start': await this.sigStart(Number(t.dataset.r)); break;
+      case 'sig-stop': await this.sigStop(Number(t.dataset.r)); break;
       case 'crow-backup': await this.crowBackup(); break;
       case 'crow-restore': this.root.querySelector<HTMLInputElement>('#crow-rfile')?.click(); break;
       case 'crow-gate': this.crowGate(); break;
