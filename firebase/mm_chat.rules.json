@@ -18,19 +18,22 @@
           ".validate": "newData.isNumber() && (data.exists() ? newData.val() === data.val() : newData.val() === now)"
         },
         "text": {
-          ".write": "auth != null && (auth.token.firebase.sign_in_provider === 'apple.com' || auth.token.firebase.sign_in_provider === 'google.com') && data.exists() && data.parent().child('uid').val() === auth.uid && data.parent().child('deleted').val() !== true && root.child('mm_chat/banned/' + auth.uid).val() !== true && root.child('mm_chat/muted/' + auth.uid).val() !== true",
+          ".write": "auth != null && data.exists() && (((auth.token.firebase.sign_in_provider === 'apple.com' || auth.token.firebase.sign_in_provider === 'google.com') && data.parent().child('uid').val() === auth.uid && data.parent().child('deleted').val() !== true && root.child('mm_chat/banned/' + auth.uid).val() !== true && root.child('mm_chat/muted/' + auth.uid).val() !== true) || (!newData.exists() && (data.parent().child('uid').val() === auth.uid || root.child('mm_chat/admins/' + auth.uid).val() === true || root.child('mm_chat/owners/' + auth.uid).val() === true)))",
           ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 500"
         },
         "re": {
           ".validate": "newData.isString() && newData.val().length <= 40"
         },
         "img": {
+          ".write": "auth != null && data.exists() && !newData.exists() && (data.parent().child('uid').val() === auth.uid || root.child('mm_chat/admins/' + auth.uid).val() === true || root.child('mm_chat/owners/' + auth.uid).val() === true)",
           ".validate": "newData.val() === true"
         },
         "w": {
+          ".write": "auth != null && data.exists() && !newData.exists() && (data.parent().child('uid').val() === auth.uid || root.child('mm_chat/admins/' + auth.uid).val() === true || root.child('mm_chat/owners/' + auth.uid).val() === true)",
           ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 4096"
         },
         "h": {
+          ".write": "auth != null && data.exists() && !newData.exists() && (data.parent().child('uid').val() === auth.uid || root.child('mm_chat/admins/' + auth.uid).val() === true || root.child('mm_chat/owners/' + auth.uid).val() === true)",
           ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 4096"
         },
         "edited": {
@@ -57,7 +60,7 @@
     "images": {
       "$msg": {
         ".read": "auth != null && (auth.token.firebase.sign_in_provider === 'apple.com' || auth.token.firebase.sign_in_provider === 'google.com') && root.child('mm_chat/banned/' + auth.uid).val() !== true",
-        ".write": "auth != null && (auth.token.firebase.sign_in_provider === 'apple.com' || auth.token.firebase.sign_in_provider === 'google.com') && root.child('mm_chat/banned/' + auth.uid).val() !== true && root.child('mm_chat/muted/' + auth.uid).val() !== true && !data.exists() && newData.child('uid').val() === auth.uid",
+        ".write": "auth != null && (auth.token.firebase.sign_in_provider === 'apple.com' || auth.token.firebase.sign_in_provider === 'google.com') && root.child('mm_chat/banned/' + auth.uid).val() !== true && ((!data.exists() && root.child('mm_chat/muted/' + auth.uid).val() !== true && newData.child('uid').val() === auth.uid) || (!newData.exists() && (data.child('uid').val() === auth.uid || root.child('mm_chat/admins/' + auth.uid).val() === true || root.child('mm_chat/owners/' + auth.uid).val() === true)))",
         ".validate": "newData.hasChildren(['uid','data','ts'])",
         "uid": {
           ".validate": "newData.isString() && newData.val() === auth.uid"
