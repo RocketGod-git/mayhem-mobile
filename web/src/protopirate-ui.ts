@@ -264,6 +264,13 @@ export class ProtoPirateUi {
 
   constructor(private host: Host) { this.loadSaved(); }
 
+  /** Escape from the host: close the open card, then leave full screen. Returns whether it consumed the key. */
+  handleEscape(): boolean {
+    if (this.closeOverlays()) return true;
+    if (this.full) { this.setFull(false); return true; }
+    return false;
+  }
+
   get count(): number { return this.fobs.size; }
 
   // ---- readings ------------------------------------------------------------
@@ -411,6 +418,13 @@ export class ProtoPirateUi {
       if (b?.dataset.ppdo === 'close') { this.sel = ''; this.draw(true); }
     };
     view.querySelector<HTMLElement>('#pp-emu')!.onclick = (e) => this.emuClick(e);
+
+    // Click off an open card (empty stage or list background) to back out of it.
+    const stage = view.querySelector<HTMLElement>('#pp-stage')!;
+    stage.addEventListener('click', (e) => {
+      const t = e.target as HTMLElement;
+      if (t === stage || t.id === 'pp-list' || t.classList.contains('pp-cap')) this.closeOverlays();
+    });
 
     this.setFull(this.full);
     if (this.mapOn && this.host.makeMap) this.setMap(true);
@@ -838,8 +852,22 @@ export class ProtoPirateUi {
       const send = panel.querySelector('#pp-emusend'); if (send) send.setAttribute('data-ppemubtnval', btn.dataset.ppemubtn!);
       return;
     }
-    if (act?.dataset.ppemu === 'close') { panel.hidden = true; this.emu = null; return; }
+    if (act?.dataset.ppemu === 'close' || t === panel) { this.closeEmu(); return; }
     if (act?.dataset.ppemu === 'send') this.sendEmulate();
+  }
+
+  private closeEmu(): void {
+    const p = this.root?.querySelector<HTMLElement>('#pp-emu');
+    if (p) p.hidden = true;
+    this.emu = null;
+  }
+
+  /** Back out of whatever card is open (emulate, then detail, then map). Returns whether one closed. */
+  private closeOverlays(): boolean {
+    if (this.emu) { this.closeEmu(); return true; }
+    if (this.sel) { this.sel = ''; this.map?.select(''); this.draw(true); return true; }
+    if (this.mapOn) { this.setMap(false); return true; }
+    return false;
   }
 
   private sendEmulate(): void {

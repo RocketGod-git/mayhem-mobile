@@ -8,9 +8,9 @@ import type { CbSnap, CbChan } from './dsp/cb/engine.js';
 import type { HpTile } from './dsp/hamplus/tracker.js';
 import { HEAT_SLOTS } from './dsp/hamplus/tracker.js';
 import { hpHeard, hpClock, hpColor, hpConvHtml, hpDur, sparkSvg, type HpNamer } from './hamplus-ui.js';
+import { escapeHtml as esc } from './util/html.js';
 import { hasRadio, orDash } from './util/live.js';
 
-const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const pill = (text: string, cls = '') => `<em class="hp-pill ${cls}">${esc(text)}</em>`;
 
 /** 27.185 as 27.185: CB frequencies need three decimals, never four. */

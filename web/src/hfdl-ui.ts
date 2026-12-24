@@ -3,6 +3,7 @@
  * heard (and how well), and what the stations' squitters say is in use. Every watched frequency shows, heard or not.
  */
 import { hfdlStationName, stationsOn } from './dsp/hfdl/stations.js';
+import { escapeHtml as esc } from './util/html.js';
 import { orDash } from './util/live.js';
 
 /** A channel's state from the decoder (dsp/hfdl/decoder.ts HfdlChanStat). */
@@ -27,7 +28,6 @@ export function hfdlWatchRows(watched: number[], stats: HfdlChanState[], sq: Map
   });
 }
 
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const ago = (ms: number) => ms < 60_000 ? `${Math.max(0, Math.round(ms / 1000))} s ago` : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min ago` : `${Math.round(ms / 3_600_000)} h ago`;
 const mhz = (khz: number) => (khz / 1000).toFixed(3);
 

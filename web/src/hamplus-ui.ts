@@ -9,12 +9,12 @@ import type { HpTile, HpTxRow } from './dsp/hamplus/tracker.js';
 import { HEAT_SLOTS, cwCallsign } from './dsp/hamplus/tracker.js';
 import { MODE_BADGE, codeText, identWho, isDigital, type HamIdent } from './dsp/hamid/ident.js';
 import type { HamIdResolver, Resolved } from './dsp/hamid/resolve.js';
+import { escapeHtml as esc } from './util/html.js';
 import { hasRadio, orDash } from './util/live.js';
 
 /** A station's color, by its letter (A is 0): the same color everywhere it shows. */
 export const HP_COLORS = ['#4C8DFF', '#FFAF00', '#3DDC84', '#FF5BD2', '#00D5FF', '#FF7A45', '#B18CFF', '#E8E14A', '#FF5B52', '#52FFB8'];
 export const hpColor = (i: number) => i < 0 ? 'var(--muted)' : HP_COLORS[i % HP_COLORS.length];
-const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 /** 146.52 as 146.520, 442.0125 as 442.0125: at least three decimals, a fourth only when it is there. */
 /** MHz as the tiles show it: '146.52', '146.5225', and a 6.25 kHz channel in full, '451.15625'. */

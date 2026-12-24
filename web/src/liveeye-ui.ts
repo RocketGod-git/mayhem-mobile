@@ -9,6 +9,7 @@
 
 import { EYE_DEMODS, type EyeDemod, type EyeSnap } from './dsp/liveeye/engine.js';
 import { paintLiveEye, paintLiveIq } from './liveeye-paint.js';
+import { escapeHtml as esc } from './util/html.js';
 import { NO_DATA, hasRadio } from './util/live.js';
 
 export interface Host {
@@ -28,7 +29,6 @@ export const LIVE_EYE_ABOUT = 'Live Eye folds the tuned signal onto itself, symb
 /** The rate field's hint, and the same in a field too narrow for it (a foldable open, a phone): never cut. */
 export const RATE_HINT = 'symbols a second', RATE_HINT_SHORT = 'symbols/s';
 
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 /** A rate in words: 4800, 2.40k. */
 export const rateWords = (v: number) => (v >= 10_000 ? `${(v / 1000).toFixed(1)}k` : v >= 1000 ? `${(v / 1000).toFixed(2)}k` : v.toFixed(0));
 

@@ -1,5 +1,6 @@
 package com.rocketgod.mayhem.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
@@ -146,6 +147,15 @@ fun ProtoPirateScreen(accent: Color) {
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }.value
 
     LaunchedEffect(hop) { while (hop) { delay(ProtoPirate.HOP_MS); ProtoPirate.hopNext() } }
+
+    // Back out of the open card, the same order the web backs out of it: emulate, then the detail, then the map.
+    BackHandler(enabled = emuKey != null || sel != null || mapOn) {
+        when {
+            emuKey != null -> emuKey = null
+            sel != null -> sel = null
+            else -> mapOn = false
+        }
+    }
 
     val ctx = LocalContext.current
     val opener = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
