@@ -17,6 +17,8 @@ export class CrowLink {
   private buf = '';
   private lines: string[] = [];
   private closed = false;
+  /** Called with each RSSI sweep row ("SCAN <r> <dbm>...") for the waterfall. */
+  onScan: ((rssi: number[]) => void) | null = null;
 
   constructor(private hooks: CrowHooks) {}
 
@@ -53,7 +55,13 @@ export class CrowLink {
         while ((i = this.buf.indexOf('\n')) >= 0) {
           const ln = this.buf.slice(0, i).replace(/\r$/, '').trim();
           this.buf = this.buf.slice(i + 1);
-          if (ln) { this.lines.push(ln); this.hooks.log(ln); }
+          if (ln) {
+            this.lines.push(ln);
+            // A sweep row is "SCAN <r> <dbm>..."; the "OK SCAN 0 start=..." ack has no number after "SCAN r ", so skip it.
+            const sm = this.onScan ? /SCAN \d+ (-?\d[-\d ]*)/.exec(ln) : null;
+            if (sm) this.onScan!(sm[1].trim().split(/\s+/).map(Number).filter(n => !isNaN(n)));
+            else this.hooks.log(ln);
+          }
         }
       }
     } catch { /* reader canceled on close */ }
@@ -65,6 +73,18 @@ export class CrowLink {
   async send(cmd: string): Promise<void> {
     if (!this.writer) throw new Error('not connected');
     await this.writer.write(new TextEncoder().encode(cmd + '\n'));
+  }
+
+  /** PING then INFO; null if the board did not answer. */
+  async ping(): Promise<{ fw: string; radioA: boolean; radioB: boolean } | null> {
+    let m = this.mark(); await this.send('PING');
+    const pong = await this.waitFor('OK PONG', 2500, m);
+    if (!pong) return null;
+    const fw = (/CROW\s+(\S+)/.exec(pong) || [])[1] || '?';
+    m = this.mark(); await this.send('INFO');
+    const info = await this.waitFor('OK INFO', 2000, m);
+    const p = info ? /present=(\d),(\d)/.exec(info) : null;
+    return { fw, radioA: p?.[1] === '1', radioB: p?.[2] === '1' };
   }
 
   /** Wait up to `ms` for a line (at or after `from`) containing `needle`. Matches anywhere, so boot-ROM noise printed

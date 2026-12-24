@@ -12,7 +12,29 @@ import {
 import { runBackup, runFlash, type FlowHooks, type FlowResult, type StageId, type StageState, type WriteSummary } from './firmware-flow.js';
 import { deleteBackup, listBackups, storeBackup, type StoredBackup } from './firmware-store.js';
 import { EVIL_CROW, flashEsp, hasWebSerial } from './esp-flash.js';
-import { crowSelfTest } from './crowlink.js';
+import { CrowLink, crowSelfTest } from './crowlink.js';
+
+/** Sub-GHz bands the Evil Crow waterfall can sweep (CC1101 coverage). */
+const CROW_BANDS: { id: string; label: string; start: number; step: number; n: number }[] = [
+  { id: '433', label: '433 MHz', start: 433_000_000, step: 30_000, n: 64 },
+  { id: '315', label: '315 MHz', start: 314_900_000, step: 20_000, n: 64 },
+  { id: '868', label: '868 MHz', start: 868_000_000, step: 50_000, n: 64 },
+  { id: '915', label: '915 MHz', start: 902_000_000, step: 200_000, n: 128 },
+];
+
+/** RSSI (0 weak .. 1 strong) to a waterfall color: navy, teal, green, yellow, red. */
+function heat(t: number): [number, number, number] {
+  const stops: [number, [number, number, number]][] = [
+    [0, [10, 12, 40]], [0.35, [20, 120, 170]], [0.6, [40, 200, 120]], [0.8, [240, 220, 60]], [1, [240, 60, 40]],
+  ];
+  for (let i = 1; i < stops.length; i++) {
+    if (t <= stops[i][0]) {
+      const [a, ca] = stops[i - 1], [b, cb] = stops[i], f = (t - a) / (b - a);
+      return [Math.round(ca[0] + (cb[0] - ca[0]) * f), Math.round(ca[1] + (cb[1] - ca[1]) * f), Math.round(ca[2] + (cb[2] - ca[2]) * f)];
+    }
+  }
+  return [240, 60, 40];
+}
 
 export interface FirmwareHost {
   /** Stop the app's own radio and wait until it has let go of the USB device. */
@@ -73,6 +95,10 @@ export class FirmwareUi {
   private crowUnlocked = ((): boolean => { try { return localStorage.getItem('crowlink.unlock') === '1'; } catch { return false; } })();
   private crowTaps = 0;
   private crowTapAt = 0;
+  private crow: CrowLink | null = null;       // live connection for the waterfall
+  private crowInfo = '';                       // one-line status while connected
+  private crowBand = '433';
+  private wf: number[][] = [];                 // recent RSSI rows (oldest first)
 
   constructor(private root: HTMLElement, private host: FirmwareHost) {}
 
@@ -101,6 +127,7 @@ export class FirmwareUi {
   /** Lets go of the device when the tool closes (never during a run). */
   async close(): Promise<void> {
     if (this.running) return;
+    if (this.crow) { const c = this.crow; this.crow = null; this.wf = []; try { await c.send('SCANSTOP 0'); } catch { /* going away */ } await c.close(); }
     const d = this.dev;
     this.dev = null; this.flasher = null; this.ident = null; this.status = '';
     await d?.close().catch(() => undefined);
@@ -119,6 +146,7 @@ export class FirmwareUi {
     </section>${this.confirmAsk ? `<div class="fw-confirm"><div class="fw-confirm-card">${this.confirmAsk.html}<div class="fw-row"><button class="chip" data-fw="no">CANCEL</button><button class="chip primary" data-fw="yes">${esc(this.confirmAsk.yes)}</button></div></div></div>` : ''}`;
     this.root.scrollTop = top;
     const lg = this.root.querySelector<HTMLElement>('#fw-log'); if (lg) lg.scrollTop = lg.scrollHeight;
+    if (this.crow) this.renderWaterfall();
   }
 
   private deviceHtml(): string {
@@ -177,10 +205,80 @@ export class FirmwareUi {
     const bar = s.msg
       ? `<div class="fw-stage ${s.ok === false ? 'err' : s.ok ? 'done' : 'run'}" id="fw-esp"><span>FLASH</span><i><em style="width:${s.pct}%"></em></i><b>${s.ok ? 'OK' : s.ok === false ? 'X' : Math.round(s.pct) + '%'}</b></div><div class="fw-result ${s.ok === false ? 'bad' : s.ok ? 'ok' : ''}">${esc(s.msg)}</div>`
       : '';
+    if (this.crow) {
+      const band = CROW_BANDS.find(b => b.id === this.crowBand)!;
+      const bands = CROW_BANDS.map(b => `<button class="${this.crowBand === b.id ? 'on' : ''}" data-fw="crow-band" data-band="${b.id}" ${off}>${b.label}</button>`).join('');
+      return `<div class="sset"><div class="sset-h">EVIL CROW RF &middot; WATERFALL <button class="chip fw-back" data-fw="crow-disc" ${off}>DISCONNECT</button></div>
+        <div class="ctlrow"><span class="rl">BAND</span><div class="seg">${bands}</div></div>
+        <canvas id="crow-wf" width="${band.n}" height="160" style="width:100%;height:230px;image-rendering:pixelated;border-radius:8px;display:block;background:#0a0c28"></canvas>
+        <div class="sset-note">${esc(this.crowInfo || 'Connected, sweeping...')}</div></div>`;
+    }
     return `<div class="sset"><div class="sset-h">OTHER BOARDS &middot; EVIL CROW RF</div><div class="sset-note">${note}</div><div class="fw-acts">
       <button class="fw-act primary" data-fw="crow-flash" ${ws ? off : 'disabled'}><b>FLASH EVIL CROW RF</b><small>CrowLink, sub-GHz RX/TX for ProtoPirate</small></button>
       <button class="fw-act" data-fw="crow-test" ${ws ? off : 'disabled'}><b>TEST CROWLINK</b><small>ping, check both radios, loopback RX and TX</small></button>
+      <button class="fw-act" data-fw="crow-connect" ${ws ? off : 'disabled'}><b>CONNECT &amp; WATERFALL</b><small>live sub-GHz signal strength</small></button>
     </div>${bar}</div>`;
+  }
+
+  // ---- Evil Crow live connection + waterfall ------------------------------------------------------------------------
+  private async crowConnect(): Promise<void> {
+    if (this.running || this.crow) return;
+    this.running = true; this.crowInfo = 'Pick the Evil Crow CH340 port...'; this.draw();
+    const crow = new CrowLink({ log: m => this.log(m) });
+    try {
+      await crow.connect();
+      const info = await crow.ping();
+      if (!info) { this.log('No reply from the Evil Crow. Unplug and replug it, then connect again.'); await crow.close(); this.running = false; this.draw(); return; }
+      this.crow = crow;
+      crow.onScan = rssi => { this.wf.push(rssi); if (this.wf.length > 400) this.wf.shift(); this.renderWaterfall(); };
+      this.crowInfo = `CrowLink ${info.fw} · radio A ${info.radioA ? 'OK' : 'off'}, radio B ${info.radioB ? 'OK' : 'off'}`;
+      this.startCrowScan();
+    } catch (e) {
+      const err = e as Error;
+      this.log(err.name === 'NotFoundError' ? 'No serial port picked.' : `Connect failed: ${err.message}`);
+      await crow.close();
+      this.crow = null;
+    } finally {
+      this.running = false; this.draw();
+    }
+  }
+
+  private startCrowScan(): void {
+    const b = CROW_BANDS.find(x => x.id === this.crowBand)!;
+    this.wf = [];
+    void this.crow?.send(`SCAN 0 start=${b.start} step=${b.step} n=${b.n}`);
+  }
+
+  private crowBandPick(id: string): void {
+    if (!this.crow || id === this.crowBand) return;
+    this.crowBand = id;
+    this.startCrowScan();
+    this.draw();
+  }
+
+  private async crowDisconnect(): Promise<void> {
+    const c = this.crow; this.crow = null; this.wf = []; this.crowInfo = '';
+    try { await c?.send('SCANSTOP 0'); } catch { /* going away */ }
+    await c?.close();
+    this.draw();
+  }
+
+  /** Draw the recent RSSI rows as a scrolling waterfall (newest at the bottom). */
+  private renderWaterfall(): void {
+    const c = this.root.querySelector<HTMLCanvasElement>('#crow-wf'); if (!c) return;
+    const w = c.width, h = c.height, ctx = c.getContext('2d'); if (!ctx) return;
+    const img = ctx.createImageData(w, h);
+    const start = Math.max(0, this.wf.length - h);
+    for (let y = 0; y < h; y++) {
+      const row = this.wf[start + y];
+      for (let x = 0; x < w; x++) {
+        const dbm = row ? (row[x] ?? -120) : -120;
+        const [r, g, b] = heat(Math.max(0, Math.min(1, (dbm + 110) / 85)));
+        const o = (y * w + x) * 4;
+        img.data[o] = r; img.data[o + 1] = g; img.data[o + 2] = b; img.data[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
   }
 
   /** Secret entry to the Evil Crow flasher: tap the LOG header 5 times, then enter the code. */
@@ -589,6 +687,9 @@ export class FirmwareUi {
       case 'dfu-run': await this.dfuRun(); break;
       case 'crow-flash': await this.flashCrow(); break;
       case 'crow-test': await this.crowTest(); break;
+      case 'crow-connect': await this.crowConnect(); break;
+      case 'crow-disc': await this.crowDisconnect(); break;
+      case 'crow-band': this.crowBandPick(t.dataset.band!); break;
       case 'crow-gate': this.crowGate(); break;
       case 'restore-file': this.root.querySelector<HTMLInputElement>('#fw-rfile')?.click(); break;
       case 'restore-last': if (this.lastBackup) await this.restore(this.lastBackup, 'the backup read at the start of the last run'); break;

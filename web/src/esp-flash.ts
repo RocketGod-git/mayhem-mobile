@@ -27,7 +27,7 @@ export const EVIL_CROW: EspTarget = {
   id: 'crowlink',
   name: 'Evil Crow RF V2',
   blurb: 'CrowLink, sub-GHz RX, TX and full duplex for ProtoPirate',
-  bin: 'assets/firmware/crowlink-evilcrow-v2-0.1.0.bin',
+  bin: 'assets/firmware/crowlink-evilcrow-v2-0.2.0.bin',
   vendorId: 0x1a86,
   productId: 0x7523,
   baud: 460800,
