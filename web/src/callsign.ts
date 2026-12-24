@@ -231,3 +231,16 @@ export function newQsos(have: Qso[], got: Qso[]): Qso[] {
   }
   return out;
 }
+
+/** One CSV cell: quoted, and with a leading quote mark where a spreadsheet would read the text as a formula. */
+function csvCell(v: string | number): string {
+  const t = String(v), formula = /^[=+\-@\t\r]/.test(t) && !/^[+-]?\d+(\.\d+)?$/.test(t);
+  return `"${(formula ? `'${t}` : t).replace(/"/g, '""')}"`;
+}
+export function logCsv(qsos: Qso[]): string {
+  const head = 'call,utc,freq_mhz,band,mode,rst_sent,rst_rcvd,name,qth,grid,country,notes\n';
+  return head + qsos.map(x => {
+    const d = new Date(x.ts), utc = Number.isFinite(d.getTime()) ? d.toISOString() : '';
+    return [x.call, utc, (x.freq / 1e6).toFixed(6), bandOfHz(x.freq), x.mode, x.rstS, x.rstR, x.name, x.qth, x.grid, x.country ?? '', x.notes].map(csvCell).join(',');
+  }).join('\n') + '\n';
+}

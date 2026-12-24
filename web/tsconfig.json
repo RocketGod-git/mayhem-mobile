@@ -4,7 +4,7 @@
     "module": "ES2020",
     "moduleResolution": "bundler",
     "lib": ["ES2020", "DOM", "DOM.Iterable"],
-    "types": ["w3c-web-usb"],
+    "types": ["w3c-web-usb", "w3c-web-serial"],
     "strict": true,
     "noImplicitOverride": true,
     "noUnusedLocals": true,
