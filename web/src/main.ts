@@ -13997,7 +13997,7 @@ function bindDesktop(): void {
       case ' ': if (state.app === 'audio') { setScanning(!state.scanning); e.preventDefault(); } break;
       case 'l': case 'L': $('log-toggle').click(); break;
       case 'x': case 'X': toggleMute(); break;
-      case 'Escape': if (radioPanelOpen()) closeRadioPanel(); else if (settingsOpen()) closeSettings(); else if (adsbFull && state.app === 'adsb') setAdsbFull(false); else if (meters.full && state.app === 'ert') setMetersFull(false); else if (fleetUi.full && state.app === 'fleet') setFleetFull(false); else if (loraUi.full && state.app === 'lora') setLoraFull(false); else if (sondeUi.full && state.app === 'sondes') setSondeFull(false); else if (trainsUi.full && state.app === 'trains') setTrainsFull(false); else if (state.app) open(null); break;
+      case 'Escape': if (radioPanelOpen()) closeRadioPanel(); else if (settingsOpen()) closeSettings(); else if (adsbFull && state.app === 'adsb') setAdsbFull(false); else if (meters.full && state.app === 'ert') setMetersFull(false); else if (fleetUi.full && state.app === 'fleet') setFleetFull(false); else if (loraUi.full && state.app === 'lora') setLoraFull(false); else if (sondeUi.full && state.app === 'sondes') setSondeFull(false); else if (trainsUi.full && state.app === 'trains') setTrainsFull(false); else if (state.app === 'protopirate' && ppUi.handleEscape()) { /* ProtoPirate closed its own card or left full screen */ } else if (state.app) open(null); break;
     }
   });
   // chip strips, the app strips and lists scroll with a held mouse button (touch already pans natively); a real drag
