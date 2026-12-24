@@ -21,7 +21,7 @@ A prebuilt merged image is in `dist/` already.
 
 ## Flash (CH340 serial, auto-reset)
 
-    python -m esptool --chip esp32 --port <PORT> --baud 460800 write_flash 0x0 dist/crowlink-evilcrow-v2-0.2.1.bin
+    python -m esptool --chip esp32 --port <PORT> --baud 460800 write_flash 0x0 dist/crowlink-evilcrow-v2-0.2.3.bin
 
 If it will not auto-enter download mode, hold the board's BOOT button while esptool connects.
 
@@ -33,4 +33,6 @@ If it will not auto-enter download mode, hold the board's BOOT button while espt
 
 Or raw, over the serial port at 115200: `PING`, `INFO`, `SCAN 0 start=433000000 step=30000 n=64`, `SCANSTOP 0`.
 A healthy SCAN streams rows of per-channel RSSI in dBm that VARY with real signal; a flat row of one value means the
-RSSI was read before the chip settled in RX (0.2.1 waits for MARCSTATE RX before reading, which fixes that).
+RSSI was read before the chip settled in RX. 0.2.2 pre-calibrates each channel and lets the RSSI settle so the sweep
+reads real signal, tri-states GDO0 at idle so the board stays reflashable, and 0.2.3 zeroes the driver's per-band
+frequency offsets so TX and RX land on the asked frequency (bench: 433.920 reads 433.9176, about -5.5 ppm).

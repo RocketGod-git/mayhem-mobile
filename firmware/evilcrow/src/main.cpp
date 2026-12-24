@@ -14,7 +14,7 @@
 #include <Arduino.h>
 #include <ELECHOUSE_CC1101_SRC_DRV.h>   // -> SmartRC_CC1101 (v3 driver)
 
-#define FW_VERSION "0.2.1"
+#define FW_VERSION "0.2.3"
 
 // ---- Evil Crow RF V2 pin map (verified from the board's published firmware) ---------------
 static const uint8_t PIN_SCK  = 14;      // shared SPI
@@ -44,8 +44,19 @@ static Capture cap[2];
 // ---- RSSI sweep (the waterfall) ----------------------------------------------------------
 // A CC1101 is not an SDR, but its RSSI register reads fast, so sweeping a band channel by channel and streaming the
 // signal strength makes a real (coarse) sub-GHz waterfall. One sweep per loop; the host draws each row.
-struct Scan { bool on; long start; long step; int n; };
+struct Scan { bool on; long start; long step; int n; uint16_t settleUs; };
 static Scan scn[2];
+// Per-channel synthesizer calibration, measured once when a scan starts, so each hop is a register write instead of
+// an ~800 us recalibration: FREQ2, FREQ1, FREQ0, FSCTRL0, TEST0, FSCAL3, FSCAL2, FSCAL1.
+static const int SCAN_MAX = 128;
+static uint8_t scanCal[2][SCAN_MAX][8];
+
+// CC1101 registers used directly by the sweep and the idle state.
+static const uint8_t R_IOCFG0 = 0x02, R_FREQ2 = 0x0D, R_FREQ1 = 0x0E, R_FREQ0 = 0x0F, R_MDMCFG4 = 0x10,
+                     R_FSCTRL0 = 0x0C, R_MCSM0 = 0x18, R_AGCCTRL2 = 0x1B, R_FSCAL3 = 0x23, R_FSCAL2 = 0x24,
+                     R_FSCAL1 = 0x25, R_TEST0 = 0x2E, R_MARCSTATE = 0x35;
+static const uint8_t S_SCAL = 0x33, S_SRX = 0x34, S_SIDLE = 0x36;
+static const uint8_t MARC_IDLE = 0x01, MARC_RX = 0x0D;
 
 static inline void edge(uint8_t r) {
   uint32_t now = micros();
@@ -82,7 +93,57 @@ static void applyCfg(uint8_t r) {
   radio[r].setPA(rc[r].pa);
 }
 
+// Idle a radio with GDO0 tri-stated. In raw mode GDO0 is a CC1101 output, and radio 0's GDO0 is the ESP32's GPIO2
+// boot strap: left driven high, it survives an ESP32 reset (the CC1101 stays powered) and the ROM then cannot reach
+// the flash in download mode, so the board could not be reflashed after CrowLink had run. RX/TX call applyCfg()
+// (setCCMode) first, which restores IOCFG0 for capture/transmit, so this only affects the idle state.
+static void idleRadio(uint8_t r) {
+  radio[r].setSidle();
+  radio[r].SpiWriteReg(R_IOCFG0, 0x2E);
+}
+
+static uint8_t marc(uint8_t r) { return radio[r].SpiReadStatus(R_MARCSTATE) & 0x1F; }
+static bool waitMarc(uint8_t r, uint8_t state, uint32_t timeoutUs) {
+  uint32_t t0 = micros();
+  while (marc(r) != state) { if (micros() - t0 > timeoutUs) return false; delayMicroseconds(10); }
+  return true;
+}
+
+// Sweep settings, measured on the bench: the driver's AGCCTRL2=0xC7 locks out the top DVGA gain steps, and after each
+// SRX the RSSI then starts near -76 dBm and takes 20+ ms to fall to the real floor (a flat, fake waterfall). Full gain
+// (AGCCTRL2=0x07) plus a fast modem rate (DRATE_E=12) gives a settled RSSI ~300 us after entering RX. Autocal is off
+// during the sweep because every channel is pre-calibrated in scanEnter().
+static void scanEnter(uint8_t r) {
+  Scan &sc = scn[r];
+  radio[r].SpiWriteReg(R_AGCCTRL2, 0x07);
+  radio[r].SpiWriteReg(R_MDMCFG4, (radio[r].SpiReadReg(R_MDMCFG4) & 0xF0) | 0x0C);
+  radio[r].SpiWriteReg(R_MCSM0, 0x08);
+  radio[r].SpiWriteReg(R_IOCFG0, 0x2E);           // GDO0 unused while scanning
+  for (int i = 0; i < sc.n; i++) {
+    radio[r].setSidle();
+    waitMarc(r, MARC_IDLE, 2000);
+    radio[r].setMHZ((sc.start + (long)i * sc.step) / 1000000.0f);   // FREQ + the driver's per-band FSCTRL0/TEST0
+    radio[r].SpiStrobe(S_SCAL);
+    waitMarc(r, MARC_IDLE, 3000);
+    uint8_t *c = scanCal[r][i];
+    c[0] = radio[r].SpiReadReg(R_FREQ2);   c[1] = radio[r].SpiReadReg(R_FREQ1); c[2] = radio[r].SpiReadReg(R_FREQ0);
+    c[3] = radio[r].SpiReadReg(R_FSCTRL0); c[4] = radio[r].SpiReadReg(R_TEST0);
+    c[5] = radio[r].SpiReadReg(R_FSCAL3);  c[6] = radio[r].SpiReadReg(R_FSCAL2); c[7] = radio[r].SpiReadReg(R_FSCAL1);
+  }
+  radio[r].setSidle();
+}
+
+// Leave sweep mode: driver defaults back (AGC, autocal) and the radio's normal config, then idle.
+static void scanExit(uint8_t r) {
+  scn[r].on = false;
+  radio[r].SpiWriteReg(R_AGCCTRL2, 0xC7);
+  radio[r].SpiWriteReg(R_MCSM0, 0x18);
+  applyCfg(r);
+  idleRadio(r);
+}
+
 static void startRx(uint8_t r) {
+  if (scn[r].on) scanExit(r);
   applyCfg(r);
   radio[r].SetRx();
   cap[r].count = 0; cap[r].have = false; cap[r].active = true;
@@ -93,11 +154,12 @@ static void startRx(uint8_t r) {
 static void stopRx(uint8_t r) {
   detachInterrupt(digitalPinToInterrupt(GDO2[r]));
   cap[r].active = false;
-  radio[r].setSidle();
+  idleRadio(r);
 }
 
 // Transmit a signed-us OOK timing list on radio r, repeated `reps` times, at max PA.
 static uint32_t txRaw(uint8_t r, int reps, int32_t *list, uint16_t n) {
+  if (scn[r].on) scanExit(r);                    // a radio cannot sweep and transmit at once
   bool wasRx = cap[r].active;
   if (wasRx) detachInterrupt(digitalPinToInterrupt(GDO2[r]));   // free this radio for TX
   applyCfg(r);
@@ -114,7 +176,7 @@ static uint32_t txRaw(uint8_t r, int reps, int32_t *list, uint16_t n) {
     }
   }
   digitalWrite(GDO0[r], LOW);
-  radio[r].setSidle();
+  idleRadio(r);
   if (wasRx) {                                   // restore capture if it was running
     applyCfg(r);
     radio[r].SetRx();
@@ -164,7 +226,9 @@ static void handle(char *s) {
     long bw = getKV(s, "rxbw=", -1);  if (bw >= 0) rc[r].rxbw = bw;
     long dv = getKV(s, "dev=", -1);   if (dv >= 0) rc[r].dev = dv;
     if (strstr(s, "pa=max")) rc[r].pa = 12; else { long pa = getKV(s, "pa=", 99); if (pa != 99) rc[r].pa = pa; }
+    if (scn[r].on) scanExit(r);
     applyCfg(r);
+    if (!cap[r].active) idleRadio(r);
     Serial.printf("OK CFG %d f=%.4f mod=%u pa=%d\n", r, rc[r].mhz, rc[r].mod, rc[r].pa);
     return;
   }
@@ -199,7 +263,8 @@ static void handle(char *s) {
   }
   if (!strncmp(s, "IDLE", 4)) {
     int8_t r = radioArg(s + 4); if (r < 0) { Serial.println("ERR idle radio"); return; }
-    if (cap[r].active) stopRx(r); else radio[r].setSidle();
+    if (scn[r].on) scanExit(r);
+    if (cap[r].active) stopRx(r); else idleRadio(r);
     Serial.printf("OK IDLE %d\n", r); return;
   }
   if (!strncmp(s, "DIAG", 4)) {
@@ -212,25 +277,75 @@ static void handle(char *s) {
   }
   if (!strncmp(s, "REINIT", 6)) {
     int8_t r = radioArg(s + 6); if (r < 0) { Serial.println("ERR reinit radio"); return; }
+    if (cap[r].active) stopRx(r);
+    scn[r].on = false;
     radio[r].Init();
     rc[r].present = radio[r].getCC1101();
+    applyCfg(r);
+    idleRadio(r);
     Serial.printf("OK REINIT %d present=%d\n", r, rc[r].present);
+    return;
+  }
+  // Bench diagnostics: raw CC1101 register access. WREG <r> <addr> <val> / RREG <r> <addr> (hex, no 0x).
+  if (!strncmp(s, "WREG", 4) || !strncmp(s, "RREG", 4)) {
+    int8_t r = radioArg(s + 4); if (r < 0) { Serial.println("ERR reg radio"); return; }
+    char *p = (char *)s + 4; while (*p == ' ') p++; p++;      // past the radio digit
+    char *e; long a = strtol(p, &e, 16);
+    if (e == p || a < 0 || a > 0x3D) { Serial.println("ERR reg addr"); return; }
+    if (s[0] == 'W') {
+      // Config registers only: 0x30-0x3D are command strobes (0x35 = STX would transmit), never written here.
+      if (a > 0x2E) { Serial.println("ERR reg addr"); return; }
+      long v = strtol(e, &p, 16); if (p == e || v < 0 || v > 0xFF) { Serial.println("ERR reg val"); return; }
+      radio[r].SpiWriteReg((uint8_t)a, (uint8_t)v);
+    }
+    uint8_t v = a >= 0x30 ? radio[r].SpiReadStatus((uint8_t)a) : radio[r].SpiReadReg((uint8_t)a);
+    Serial.printf("OK REG %d %02lX=%02X\n", r, a, v);
+    return;
+  }
+  // Bench diagnostic: retune radio r the way doSweep does, then sample MARCSTATE and RSSI at fixed times after SRX.
+  if (!strncmp(s, "PROBE", 5)) {
+    int8_t r = radioArg(s + 5); if (r < 0) { Serial.println("ERR probe radio"); return; }
+    long f = getKV(s, "f=", 433920000L);
+    if (cap[r].active) stopRx(r);
+    if (scn[r].on) scanExit(r);
+    if (!strstr(s, "keep")) applyCfg(r);          // "keep": leave any WREG tweaks in place
+    static const uint16_t at[] = { 0, 50, 100, 200, 300, 500, 800, 1000, 1500, 2000, 3000, 5000, 10000, 20000 };
+    const int N = sizeof(at) / sizeof(at[0]);
+    uint8_t ms[N]; int rs[N];
+    bool nocal = strstr(s, "nocal") != nullptr;   // skip setMHZ (no retune): only SIDLE -> SRX
+    radio[r].setSidle();
+    if (!nocal) radio[r].setMHZ(f / 1000000.0f);
+    radio[r].SetRx();
+    uint32_t t0 = micros();
+    for (int i = 0; i < N; i++) {
+      while (micros() - t0 < at[i]) { }
+      ms[i] = radio[r].SpiReadStatus(0x35) & 0x1F;
+      rs[i] = radio[r].getRssi();
+    }
+    idleRadio(r);
+    Serial.printf("PROBE %d f=%ld", r, f);
+    for (int i = 0; i < N; i++) Serial.printf(" t%u:m%02X:%d", at[i], ms[i], rs[i]);
+    Serial.print('\n');
     return;
   }
   // SCANSTOP must be tested before SCAN (shared prefix).
   if (!strncmp(s, "SCANSTOP", 8)) {
     int8_t r = radioArg(s + 8); if (r < 0) { Serial.println("ERR scanstop radio"); return; }
-    scn[r].on = false; radio[r].setSidle();
+    if (scn[r].on) scanExit(r); else idleRadio(r);
     Serial.printf("OK SCANSTOP %d\n", r); return;
   }
   if (!strncmp(s, "SCAN", 4)) {
     int8_t r = radioArg(s + 4); if (r < 0) { Serial.println("ERR scan radio"); return; }
     long start = getKV(s, "start=", 433000000L);
     long step  = getKV(s, "step=", 100000L);
-    long n     = getKV(s, "n=", 64); if (n < 2) n = 2; if (n > 128) n = 128;
+    long n     = getKV(s, "n=", 64); if (n < 2) n = 2; if (n > SCAN_MAX) n = SCAN_MAX;
+    // Per-channel RSSI settle in us. Bench: 400 left quiet channels ~5 dB high, 700 reads the true floor.
+    long settle = getKV(s, "settle=", 700); if (settle < 100) settle = 100; if (settle > 5000) settle = 5000;
     if (cap[r].active) stopRx(r);
-    scn[r] = { true, start, step, (int)n };
+    scn[r] = { false, start, step, (int)n, (uint16_t)settle };
     applyCfg(r);
+    scanEnter(r);                                 // sweep gain/modem settings + per-channel calibration (~1 ms/ch)
+    scn[r].on = true;
     Serial.printf("OK SCAN %d start=%ld step=%ld n=%ld\n", r, start, step, n);
     return;
   }
@@ -243,19 +358,22 @@ static void doSweep(uint8_t r) {
   const Scan sc = scn[r];
   Serial.printf("SCAN %u", r);
   for (int i = 0; i < sc.n; i++) {
-    radio[r].setSidle();
-    radio[r].setMHZ((sc.start + (long)i * sc.step) / 1000000.0f);
-    radio[r].SetRx();
-    // Wait until the chip has actually reached RX (MARCSTATE 0x0D) before reading RSSI. Reading during the
-    // calibration after a retune returns the floor (raw 0xC0 = -106 dBm), which looked like a dead sweep. Then
-    // let the AGC settle a moment so the reading reflects the real channel.
-    uint32_t t0 = micros();
-    while (((radio[r].SpiReadStatus(0x35) & 0x1F) != 0x0D) && (micros() - t0 < 4000)) delayMicroseconds(50);
-    delayMicroseconds(500);
+    // Hop with the stored calibration (no ~800 us recal), enter RX, then give the RSSI time to settle. Bench timing
+    // with the sweep settings from scanEnter(): RX ~100 us after SRX; a strong signal reads right ~300 us later, but
+    // the noise floor keeps falling until ~700 us (the default settle), so quiet channels read true, not a flat floor.
+    radio[r].SpiStrobe(S_SIDLE);
+    waitMarc(r, MARC_IDLE, 500);
+    const uint8_t *c = scanCal[r][i];
+    radio[r].SpiWriteReg(R_FREQ2, c[0]);   radio[r].SpiWriteReg(R_FREQ1, c[1]); radio[r].SpiWriteReg(R_FREQ0, c[2]);
+    radio[r].SpiWriteReg(R_FSCTRL0, c[3]); radio[r].SpiWriteReg(R_TEST0, c[4]);
+    radio[r].SpiWriteReg(R_FSCAL3, c[5]);  radio[r].SpiWriteReg(R_FSCAL2, c[6]); radio[r].SpiWriteReg(R_FSCAL1, c[7]);
+    radio[r].SpiStrobe(S_SRX);
+    waitMarc(r, MARC_RX, 1000);
+    delayMicroseconds(sc.settleUs);
     Serial.printf(" %d", radio[r].getRssi());
   }
   Serial.print('\n');
-  radio[r].setSidle();
+  radio[r].SpiStrobe(S_SIDLE);
 }
 
 static void flushBursts() {
@@ -281,10 +399,14 @@ void setup() {
   for (uint8_t r = 0; r < 2; r++) {
     radio[r].setSpiPin(PIN_SCK, PIN_MISO, PIN_MOSI, CS[r]);
     radio[r].setGDO(GDO0[r], GDO2[r]);
+    // Zero the driver's built-in per-band FSCTRL0 offsets (clb1..4): they are tuned to the driver author's modules and
+    // on this board put every carrier about 52.5 kHz high (TX, RX tuning and SCAN labels alike). With these at 0 the
+    // carrier lands within crystal tolerance of the asked frequency (bench: 433.920 reads 433.9176, about -5.5 ppm).
+    for (uint8_t b = 1; b <= 4; b++) radio[r].setClb(b, 0, 0);
     radio[r].Init();
     rc[r].present = radio[r].getCC1101();
     applyCfg(r);
-    radio[r].setSidle();
+    idleRadio(r);
   }
   // The very first detection runs before the shared SPI bus has fully settled, so radio 0 can
   // read as absent on its own Init. Re-check once both radios are up; this reads both reliably.
