@@ -3,6 +3,7 @@
  * DFU recovery for a HackRF that will not start. The progress view follows hackrf.app's firmware manager; the work
  * itself is in firmware.ts and firmware-flow.ts.
  */
+import { escapeHtml as esc } from './util/html.js';
 import {
   DFU_PID, DFU_VID, HACKRF_PID, HACKRF_VID, KIND_BOARD, MAYHEM_SERIAL_PID, NETRF_CHUNK, RELEASES_URL, WONT_BOOT_URL, ZADIG_URL,
   HackRfFlasher, checkImage, checkRestore, dfuDownload, fetchPackage, fetchVersions, identify, isTar, lpcHeaderOk, makeZip,
@@ -12,7 +13,7 @@ import {
 import { runBackup, runFlash, type FlowHooks, type FlowResult, type StageId, type StageState, type WriteSummary } from './firmware-flow.js';
 import { deleteBackup, listBackups, storeBackup, type StoredBackup } from './firmware-store.js';
 import { EVIL_CROW, flashEsp, hasWebSerial } from './esp-flash.js';
-import { escapeHtml as esc } from './util/html.js';
+import { crowSelfTest } from './crowlink.js';
 
 export interface FirmwareHost {
   /** Stop the app's own radio and wait until it has let go of the USB device. */
@@ -178,6 +179,7 @@ export class FirmwareUi {
       : '';
     return `<div class="sset"><div class="sset-h">OTHER BOARDS &middot; EVIL CROW RF</div><div class="sset-note">${note}</div><div class="fw-acts">
       <button class="fw-act primary" data-fw="crow-flash" ${ws ? off : 'disabled'}><b>FLASH EVIL CROW RF</b><small>CrowLink, sub-GHz RX/TX for ProtoPirate</small></button>
+      <button class="fw-act" data-fw="crow-test" ${ws ? off : 'disabled'}><b>TEST CROWLINK</b><small>ping, check both radios, loopback RX and TX</small></button>
     </div>${bar}</div>`;
   }
 
@@ -193,6 +195,24 @@ export class FirmwareUi {
       this.crowUnlocked = true;
       try { localStorage.setItem('crowlink.unlock', '1'); } catch { /* ignore */ }
       this.log('Evil Crow flashing unlocked');
+      this.draw();
+    }
+  }
+
+  private async crowTest(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.esp = { pct: 0, ok: null, msg: 'Pick the Evil Crow’s serial port (CH340), then watch the log...' };
+    this.draw();
+    try {
+      const result = await crowSelfTest({ log: m => this.log(m) });
+      this.esp = { pct: 100, ok: true, msg: result };
+    } catch (e) {
+      const err = e as Error;
+      this.esp = { pct: 0, ok: false, msg: err.name === 'NotFoundError' ? 'No serial port was picked. Press TEST again and choose the CH340 port.' : `Test failed: ${err.message}` };
+      this.log(this.esp.msg);
+    } finally {
+      this.running = false;
       this.draw();
     }
   }
@@ -568,6 +588,7 @@ export class FirmwareUi {
       case 'dfu-kind': this.dfuKind = t.dataset.kind as BoardKind; this.draw(); break;
       case 'dfu-run': await this.dfuRun(); break;
       case 'crow-flash': await this.flashCrow(); break;
+      case 'crow-test': await this.crowTest(); break;
       case 'crow-gate': this.crowGate(); break;
       case 'restore-file': this.root.querySelector<HTMLInputElement>('#fw-rfile')?.click(); break;
       case 'restore-last': if (this.lastBackup) await this.restore(this.lastBackup, 'the backup read at the start of the last run'); break;
