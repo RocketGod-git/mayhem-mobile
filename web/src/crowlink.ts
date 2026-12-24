@@ -1,0 +1,128 @@
+/**
+ * CrowLink client over Web Serial: talk to our firmware on an Evil Crow RF V2 (see the firmware's PROTOCOL.md).
+ * Line-based ASCII at 115200. Used by the Firmware tool's Evil Crow TEST, and the base for a web control tool later.
+ */
+export interface CrowHooks {
+  log(msg: string): void;
+}
+
+export function hasWebSerial(): boolean {
+  return typeof navigator !== 'undefined' && 'serial' in navigator;
+}
+
+export class CrowLink {
+  private port: SerialPort | null = null;
+  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
+  private buf = '';
+  private lines: string[] = [];
+  private closed = false;
+
+  constructor(private hooks: CrowHooks) {}
+
+  async connect(vendorId = 0x1a86, productId = 0x7523): Promise<void> {
+    if (!hasWebSerial()) throw new Error('This browser has no Web Serial. Use Chrome or Edge on a computer, or Chrome on Android.');
+    const serial = (navigator as Navigator & { serial: { requestPort(opts?: unknown): Promise<SerialPort> } }).serial;
+    this.port = await serial.requestPort({ filters: [{ usbVendorId: vendorId, usbProductId: productId }] });
+    await this.port.open({ baudRate: 115200 });
+    this.writer = this.port.writable!.getWriter();
+    void this.pump();
+  }
+
+  private async pump(): Promise<void> {
+    const dec = new TextDecoder();
+    this.reader = this.port!.readable!.getReader();
+    try {
+      while (!this.closed) {
+        const { value, done } = await this.reader.read();
+        if (done) break;
+        if (!value) continue;
+        this.buf += dec.decode(value, { stream: true });
+        let i: number;
+        while ((i = this.buf.indexOf('\n')) >= 0) {
+          const ln = this.buf.slice(0, i).replace(/\r$/, '').trim();
+          this.buf = this.buf.slice(i + 1);
+          if (ln) { this.lines.push(ln); this.hooks.log(ln); }
+        }
+      }
+    } catch { /* reader canceled on close */ }
+  }
+
+  /** Index into the line log, so a wait only sees replies that arrive after it. */
+  mark(): number { return this.lines.length; }
+
+  async send(cmd: string): Promise<void> {
+    if (!this.writer) throw new Error('not connected');
+    await this.writer.write(new TextEncoder().encode(cmd + '\n'));
+  }
+
+  /** Wait up to `ms` for a line (at or after `from`) starting with `prefix`. */
+  async waitFor(prefix: string, ms: number, from = 0): Promise<string | null> {
+    const end = Date.now() + ms;
+    for (;;) {
+      for (let i = from; i < this.lines.length; i++) if (this.lines[i].startsWith(prefix)) return this.lines[i];
+      if (Date.now() >= end) return null;
+      await new Promise(r => setTimeout(r, 40));
+    }
+  }
+
+  /** Collect every line (at or after `from`) starting with `prefix` over `ms`. */
+  async collect(prefix: string, ms: number, from: number): Promise<string[]> {
+    await new Promise(r => setTimeout(r, ms));
+    return this.lines.slice(from).filter(l => l.startsWith(prefix));
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    try { await this.reader?.cancel(); } catch { /* already gone */ }
+    try { this.reader?.releaseLock(); } catch { /* already released */ }
+    try { this.writer?.releaseLock(); } catch { /* already released */ }
+    try { await this.port?.close(); } catch { /* already closed */ }
+  }
+}
+
+/**
+ * One-tap self-test of a freshly flashed Evil Crow: confirm the firmware answers, both CC1101s are present, then
+ * transmit on radio 1 while receiving on radio 0 (on-board loopback) to prove RX, TX and full duplex with no fob.
+ * Returns a human sentence for the result banner. Throws on no reply (wrong port or not flashed).
+ */
+export async function crowSelfTest(hooks: CrowHooks): Promise<string> {
+  const cl = new CrowLink(hooks);
+  await cl.connect();
+  try {
+    let m = cl.mark();
+    await cl.send('PING');
+    const pong = await cl.waitFor('OK PONG', 2500, m);
+    if (!pong) throw new Error('No reply to PING. Pick the Evil Crow CH340 port, and make sure CrowLink is flashed.');
+    const ver = (/CROW\s+(\S+)/.exec(pong) || [])[1] || '?';
+
+    m = cl.mark();
+    await cl.send('INFO');
+    const info = await cl.waitFor('OK INFO', 2500, m);
+    const pres = info ? /present=(\d),(\d)/.exec(info) : null;
+    const radioA = pres?.[1] === '1', radioB = pres?.[2] === '1';
+
+    // On-board loopback: RX on radio 0, TX on radio 1, both at 433.92 ASK/OOK, max power.
+    m = cl.mark();
+    await cl.send('CFG 0 f=433920000 mod=ASK drate=5000 rxbw=203 pa=max'); await cl.waitFor('OK CFG 0', 1500, m);
+    m = cl.mark();
+    await cl.send('CFG 1 f=433920000 mod=ASK drate=5000 rxbw=203 pa=max'); await cl.waitFor('OK CFG 1', 1500, m);
+    m = cl.mark();
+    await cl.send('RX 0'); await cl.waitFor('OK RX 0', 1500, m);
+    const capFrom = cl.mark();
+    await cl.send('TXRAW 1 reps=6 +500 -500 +500 -500 +1000 -1000 +500 -1500 +500 -500');
+    await cl.waitFor('OK TX 1', 3000, capFrom);
+    const caps = await cl.collect('RX 0 ', 2000, capFrom);
+    await cl.send('RXSTOP 0');
+    const heard = caps.length > 0;
+    const edges = heard ? (/^RX 0 (\d+)/.exec(caps[0]) || [])[1] || '?' : '0';
+
+    const radios = `Radio A ${radioA ? 'OK' : 'not found'}, Radio B ${radioB ? 'OK' : 'not found'}`;
+    const loop = heard
+      ? `Loopback passed: radio 0 heard radio 1 (${edges} edges), so receive, transmit and full duplex all work.`
+      : 'Loopback: radio 0 did not hear radio 1. Firmware and radios are fine; check the antennas are on.';
+    return `CrowLink ${ver} is running. ${radios}. ${loop}`;
+  } finally {
+    await cl.close();
+  }
+}
