@@ -1,6 +1,6 @@
 {
   "name": "mayhem-mobile-web",
-  "version": "0.9.104",
+  "version": "0.9.105",
   "private": true,
   "description": "Mayhem Mobile in the browser: HackRF over WebUSB, DSP in a worker.",
   "type": "module",
@@ -14,8 +14,12 @@
     "test": "tsc -p tsconfig.json && node --test test/*.test.mjs"
   },
   "devDependencies": {
+    "@types/w3c-web-serial": "^1.0.9",
     "@types/w3c-web-usb": "1.0.10",
     "esbuild": "0.28.2",
     "typescript": "5.6.3"
+  },
+  "dependencies": {
+    "esptool-js": "^0.7.1"
   }
 }

@@ -5034,14 +5034,14 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .pp-vr > em { font-style: normal; font-size: 9px; color: var(--muted); }
 
 /* the readout: an instrument cluster for the open fob */
-.pp-detail { position: relative; align-self: start; margin: 0; max-height: 100%; min-height: 0; overflow-y: auto; z-index: 600; border-radius: 16px; padding: 12px 14px 14px;
+.pp-detail { position: relative; align-self: start; margin: 0; max-height: 100%; min-height: 0; overflow-y: auto; z-index: 750; border-radius: 16px; padding: 12px 14px 14px;
   border: 1.5px solid color-mix(in srgb, var(--pp) 70%, transparent);
   background: radial-gradient(120% 60% at 50% 0%, color-mix(in srgb, var(--pp) 10%, transparent), transparent 55%), linear-gradient(180deg, #121826, #090c13); box-shadow: 0 8px 28px rgba(0,0,0,.55); }
-.pp-dh { display: flex; align-items: center; gap: 12px; padding-right: 84px; margin-bottom: 10px; flex-wrap: wrap; min-height: 36px; }
+.pp-dh { display: flex; align-items: center; gap: 12px; padding-right: 44px; margin-bottom: 10px; flex-wrap: wrap; min-height: 36px; }
 .pp-dt { display: flex; flex-direction: column; flex: 1; min-width: 120px; }
 .pp-dt b { font-size: 22px; letter-spacing: 1.5px; color: var(--ink); overflow-wrap: anywhere; }
 .pp-dt small { font-size: 10px; color: var(--muted); }
-.pp-dh .chip { position: absolute; top: 6px; right: 42px; width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+.pp-dh .chip { position: absolute; top: 6px; right: 6px; z-index: 2; width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
 .pp-warn { display: flex; flex-direction: column; gap: 3px; padding: 9px 11px; margin-bottom: 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--pp-red) 60%, transparent);
   background: color-mix(in srgb, var(--pp-red) 12%, transparent); }
 .pp-warn b { font-size: 10.5px; letter-spacing: 1.4px; color: var(--pp-red); }
@@ -5091,6 +5091,9 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .view.protopirate.ppfull > .controls { height: 100%; max-height: none; display: flex !important; flex-direction: column; overflow: hidden; padding: 0; }
 .view.protopirate.ppfull .pp-stage { flex: 1; min-height: 0; }
 .view.protopirate.ppfull .pp-tags { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+/* keep the capture card a readable width, centered, so the counter and pills stay aligned full screen */
+.view.protopirate.ppfull .pp-detail { max-width: 960px; margin-inline: auto; width: 100%; }
+.view.protopirate.ppfull .pp-list { max-width: 1120px; margin-inline: auto; width: 100%; }
 
 @media (min-width: 720px) {
   .view.protopirate .controls { display: flex; flex-direction: column; overflow: hidden; }
@@ -5153,15 +5156,16 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .pp-places b { font-variant-numeric: tabular-nums; }
 .pp-places span { color: color-mix(in srgb, var(--ink) 55%, transparent); }
 
-/* map beside the list (wide) or in place of it (phone) */
+/* the map takes the whole panel in place of the list; it sits beside the list only full screen, where there is room */
 .pp-stage > .pp-map { grid-area: 1 / 1; min-height: 0; border-radius: 12px; overflow: hidden; }
 .pp-map .follow { z-index: 650; }
 .view.protopirate.ppmap .pp-detail { display: none !important; }
+.view.protopirate.ppmap .pp-list { display: none !important; }
+.pp-corner-map { right: 42px; }
 @media (min-width: 720px) {
-  .view.protopirate.ppmap .pp-stage { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 8px; }
-  .view.protopirate.ppmap .pp-stage > .pp-list { grid-area: 1 / 1; }
-  .view.protopirate.ppmap .pp-stage > .pp-map { grid-area: 1 / 2; }
-  .pp-corner-map { right: 42px; }
+  .view.protopirate.ppfull.ppmap .pp-stage { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 8px; }
+  .view.protopirate.ppfull.ppmap .pp-list { display: block !important; grid-area: 1 / 1; }
+  .view.protopirate.ppfull.ppmap .pp-stage > .pp-map { grid-area: 1 / 2; }
 }
 
 /* the emulate card: the receiver's fob face as the picker, the next-counter drums, the desync warning, SEND */
