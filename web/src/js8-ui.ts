@@ -13,6 +13,7 @@ import { frameTones } from './dsp/js8/codec.js';
 import { toneTrack } from './dsp/js8/synth.js';
 import type { Js8Decode } from './dsp/js8/decoder.js';
 import { hamSpots } from './ham-spots.js';
+import { escapeHtml as esc } from './util/html.js';
 
 export interface Js8Tx {
   readonly enabled: boolean; readonly needsPrompt: boolean; readonly active: boolean;
@@ -23,7 +24,6 @@ export interface Js8Host {
   refreshReadout(): void;
   segHtml(buttons: string[], cls?: string): string;
   hsHtml(inner: string, cls?: string): string;
-  esc(s: string): string;
   log(s: string): void;
   station(): { call: string; grid: string };
   home(): { lat: number; lon: number } | null;
@@ -395,7 +395,7 @@ function refresh(force = false): void {
 }
 
 function bubble(e: Js8Entry, now: number): string {
-  const esc = host!.esc, m = e.meaning;
+  const m = e.meaning;
   const who = e.mine ? 'YOU' : m.from || 'UNKNOWN';
   const body = m.from && e.text.startsWith(`${m.from}:`) ? e.text.slice(m.from.length + 1).trim() : e.text;
   const meta = e.mine ? `${utc(e.ms)} · ${js8Mode(e.mode).label} · ${e.hz} Hz · ${e.state === 'sent' ? 'SENT' : e.state === 'sending' ? 'SENDING' : e.state === 'failed' ? 'NOT SENT' : 'QUEUED'}` : `${utc(e.ms)} · ${SPEED_SHORT[e.mode]} · ${fmtSnr(e.snr)} dB · ${e.hz} Hz`;
@@ -403,7 +403,7 @@ function bubble(e: Js8Entry, now: number): string {
   return `<div class="j8-msg ${e.mine ? 'mine' : ''} ${forMe(e) ? 'tome' : ''}" data-j8do="entry:${esc(e.id)}"><div class="j8-who"><b>${esc(who)}</b>${tag}<span>${meta}</span></div><div class="j8-body">${esc(body)}${e.complete && !e.mine ? ' <span class="eot">♢</span>' : ''}</div>${st.sel === `e:${e.id}` ? entryDetail(e, now) : ''}</div>`;
 }
 function entryDetail(e: Js8Entry, now: number): string {
-  const esc = host!.esc, m = e.meaning, rows: [string, string][] = [
+  const m = e.meaning, rows: [string, string][] = [
     ['Heard', `${utc(e.ms)} UTC, ${ago(e.ms, now)} ago`], ['Speed', js8Mode(e.mode).label], ['Offset', `${e.hz} Hz`], ['SNR', `${fmtSnr(e.snr)} dB`], ['DT', `${e.dt.toFixed(1)} s`], ['Frames', String(e.frames)],
     ['Type', m.command ?? m.kind.toUpperCase()], ...(m.from ? [['From', m.from] as [string, string]] : []), ...(m.to ? [['To', m.to] as [string, string]] : []),
     ...(m.path?.length ? [['Relay', [m.to, ...m.path].join(' > ')] as [string, string]] : []), ...(m.dest ? [['For', m.dest] as [string, string]] : []),
@@ -412,7 +412,6 @@ function entryDetail(e: Js8Entry, now: number): string {
   return `<div class="j8-detail">${rows.map(([k, v]) => `<div class="kv"><span>${k}</span><span>${esc(v)}</span></div>`).join('')}<div class="kv"><span>Text</span><span>${esc(e.text)}</span></div></div>`;
 }
 function chatHtml(rs: ReturnType<typeof rooms>, now: number): string {
-  const esc = host!.esc;
   const room = st.room;
   const list = `<div class="j8-rooms">${rs.length ? rs.map(r => `<button class="j8-room ${r.key === room ? 'on' : ''} ${followed(r.key) ? 'fol' : ''}" data-j8do="room" data-j8arg="${esc(r.key)}"><b>${esc(roomTitle(r.key))}</b><span>${r.n ? `${r.n} · ${ago(r.last, now)}` : 'no messages yet'}</span>${r.unread ? `<i>${r.unread}</i>` : ''}</button>`).join('') : '<div class="empty">Messages show here as they are heard: tune a JS8 frequency in USB</div>'}</div>`;
   const items = room ? st.entries.filter(e => roomOf(e) === room).slice(-80) : st.entries.filter(e => e.meaning.kind !== 'text' || e.mine || e.frames > 1).slice(-30);
@@ -425,12 +424,10 @@ function targetList(): string[] {
   return t;
 }
 function targetOptions(): string {
-  const esc = host!.esc;
   return targetList().map(v => `<option value="${esc(v)}" ${v === (st.target || 'BAND') ? 'selected' : ''}>${v === 'BAND' ? 'BAND (no address)' : esc(v)}${followed(v) ? ' ★' : ''}</option>`).join('');
 }
 /** Built once per render: a redraw must never take the text field from under the typing. */
 function composeHtml(): string {
-  const esc = host!.esc;
   return `<div class="row"><select id="j8-target" class="txin">${targetOptions()}</select><select id="j8-txspeed" class="txin">${JS8_MODES.map(m => `<option value="${m.id}" ${m.id === st.txSpeed ? 'selected' : ''}>${m.label}</option>`).join('')}</select></div>
     <div class="row"><input id="j8-text" class="txin" placeholder="message" value="${esc(st.draft)}" autocapitalize="characters" spellcheck="false"><button class="chip primary" data-j8do="send">SEND</button></div>
     <div class="row j8-quick"><button class="chip" data-j8do="hb">HEARTBEAT</button><button class="chip" data-j8do="cq">CQ</button></div>
@@ -448,13 +445,11 @@ function refreshCompose(): void {
   const sp = document.getElementById('j8-txspeed') as HTMLSelectElement | null; if (sp && document.activeElement !== sp) sp.value = st.txSpeed;
 }
 function groupsHtml(rs: ReturnType<typeof rooms>): string {
-  const esc = host!.esc;
   const n = (g: string) => rs.find(r => r.key === g)?.n ?? 0;
   return `<div class="j8-glist">${st.groups.map(g => `<div class="j8-grp ${followed(g) ? 'fol' : ''}"><button class="j8-gname" data-j8do="room" data-j8arg="${esc(g)}"><b>${esc(g)}</b><span>${n(g)} message${n(g) === 1 ? '' : 's'}${BUILTIN_GROUPS.includes(g) ? ' · built in' : ''}</span></button><button class="chip ${followed(g) ? 'on' : ''}" data-j8do="follow" data-j8arg="${esc(g)}">${followed(g) ? 'FOLLOWING' : 'FOLLOW'}</button>${BUILTIN_GROUPS.includes(g) ? '' : `<button class="ib" data-j8do="delgroup" data-j8arg="${esc(g)}" aria-label="remove">✕</button>`}</div>`).join('')}</div>
     <div class="row j8-add"><input id="j8-addgroup" class="txin" placeholder="@GROUPNAME" autocapitalize="characters" spellcheck="false"><button class="chip" data-j8do="addgroup">ADD</button></div>`;
 }
 function heardHtml(now: number): string {
-  const esc = host!.esc;
   const list = [...st.stations.values()].sort((a, b) => b.lastMs - a.lastMs);
   if (!list.length) return '<div class="empty">Stations show here as they are heard</div>';
   return `<div class="j8-stations">${list.map(s => {
@@ -468,13 +463,11 @@ function heardHtml(now: number): string {
   }).join('')}</div>`;
 }
 function inboxHtml(list: Js8Entry[], now: number): string {
-  const esc = host!.esc;
   const stored = st.entries.filter(e => e.meaning.kind === 'msgto' && !e.mine && e.meaning.dest && e.meaning.dest !== me());
   if (!list.length && !stored.length) return `<div class="empty">${me() ? `Messages to ${esc(me())} land here` : 'Set your callsign in Settings, STATION, and messages to you land here'}</div>`;
   return `${list.slice().reverse().map(e => bubble(e, now)).join('')}${stored.length ? `<div class="caption">KEPT FOR OTHERS</div>${stored.map(e => `<div class="j8-msg"><div class="j8-who"><b>${esc(e.meaning.from)}</b><i class="j8-kind">FOR ${esc(e.meaning.dest ?? '')}</i><span>${utc(e.ms)}</span></div><div class="j8-body">${esc(e.meaning.body)}</div><div class="row"><button class="chip" data-j8do="deliver" data-j8arg="${esc(e.id)}">DELIVER</button></div></div>`).join('')}` : ''}`;
 }
 function logHtml(): string {
-  const esc = host!.esc;
   if (!st.activity.length) return '<div class="empty">Every frame decoded shows here: time, speed, SNR, DT, offset</div>';
   return `<div class="panel list j8-act">${st.activity.slice(0, 200).map((a, i) => `<div class="li ${i % 2 ? 'alt' : ''}"><span class="row2"><span>${utc(a.ms)} ${SPEED_SHORT[a.mode]} ${fmtSnr(a.snr).padStart(3)} ${a.dt.toFixed(1).padStart(4)} ${String(Math.round(a.hz)).padStart(4)}</span><span>${esc(a.text)}</span></span></div>`).join('')}</div><div class="row"><button class="chip" data-j8do="clearlog">CLEAR</button></div>`;
 }

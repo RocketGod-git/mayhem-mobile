@@ -3,6 +3,7 @@
  * DFU recovery for a HackRF that will not start. The progress view follows hackrf.app's firmware manager; the work
  * itself is in firmware.ts and firmware-flow.ts.
  */
+import { escapeHtml as esc } from './util/html.js';
 import {
   DFU_PID, DFU_VID, HACKRF_PID, HACKRF_VID, KIND_BOARD, MAYHEM_SERIAL_PID, NETRF_CHUNK, RELEASES_URL, WONT_BOOT_URL, ZADIG_URL,
   HackRfFlasher, checkImage, checkRestore, dfuDownload, fetchPackage, fetchVersions, identify, isTar, lpcHeaderOk, makeZip,
@@ -44,7 +45,6 @@ export interface FirmwareHost {
   log(m: string): void;
 }
 
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const STAGES: [StageId, string][] = [['backup', 'BACKUP'], ['check', 'CHECK'], ['write', 'ERASE AND WRITE'], ['verify', 'VERIFY']];
 const isWindows = () => /Windows/i.test(navigator.userAgent);
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
