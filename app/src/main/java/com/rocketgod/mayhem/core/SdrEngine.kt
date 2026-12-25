@@ -256,13 +256,15 @@ object SdrEngine {
 
     /**
      * Where an app's gain starts: the user's own if they have set one; otherwise the app's preset, raised for a
-     * HackRF Pro, then floored at 32 on both stages with the front-end amp on (the web app's order), and the AGC
-     * trims from there if a strong signal would clip.
+     * HackRF Pro, then floored at 32 on both stages (the web app's order), and the AGC trims from there if a strong
+     * signal would clip. The front-end amp follows the app's own preset (off for the default and broadcast apps, on
+     * for the weak-signal ones), not forced on: the +14 dB amp overloads easily, so it is off unless the app asks or
+     * the user turns it on, and a user's choice is saved per board and honored everywhere.
      */
     private fun startGains(lna: Int, vga: Int, amp: Boolean): Triple<Int, Int, Boolean> {
         gainPref?.let { g -> return Triple(g[0], g[1], g[2] == 1) }
-        val (l, v, _) = boardGains(lna, vga, amp)
-        return Triple(maxOf(l, 32), maxOf(v, 32), true)
+        val (l, v, a) = boardGains(lna, vga, amp)
+        return Triple(maxOf(l, 32), maxOf(v, 32), a)
     }
 
     /** The board is known now: a Pro gets its own saved gain, or its stages raised if none was saved on a Pro. */

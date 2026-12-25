@@ -207,34 +207,14 @@ fun SettingsScreen(accent: Color) {
     val logKeys = "log diagnostics share save problem"
     val aboutKeys = "about version license source credits made by rocketgod pirates data sources fcc ised acma ourairports"
 
-    // section shortcuts: plain pills that jump; on a phone a sideways row under the radio card, at desktop widths a
-    // column down the left that stays put while the sections scroll beside it
-    val keys = buildList {
-        if (over != null && appRows.isNotEmpty()) add("app" to over.title.uppercase())
-        add("radio" to "RADIO"); add("bar" to "BAR"); add("look" to "LOOK"); add("station" to "STATION")
-        add("transmit" to "TRANSMIT"); add("firmware" to "EVIL CROW"); add("how" to "HOW IT WORKS"); add("log" to "LOG"); add("about" to "ABOUT")
-    }
     val desk = d.widthDp >= 1100
     @Composable
-    fun pill(k: String, l: String, modifier: Modifier = Modifier) {
-        val shape = RoundedCornerShape(if (desk) 10.dp else 50.dp)
-        val phone = d.cls == ScreenClass.COMPACT
-        Box(modifier.then(if (phone) Modifier.heightIn(min = 44.dp) else Modifier)
-            .pressable(look = if (Palette.glass) Modifier.glassCtl(shape) else Modifier.clip(shape).border(1.dp, accent.copy(alpha = 0.6f), shape)) { SettingsNav.jump = k }
-            .padding(horizontal = d.dp(if (desk) 14f else 14f), vertical = d.dp(if (desk) 11f else 6f)), contentAlignment = Alignment.CenterStart) {
-            Text(l, color = if (Palette.glass) Glass.mutedHi else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = if (Palette.glass) 1.sp else 0.sp)
-        }
-    }
-    @Composable
-    fun sections(showPills: Boolean) {
+    fun sections() {
             SearchField(q, accent) { q = it }
             Spacer(Modifier.height(d.dp(10f)))
             RadioCard(accent)
-            // the section shortcuts wrap onto a second line rather than scrolling sideways, so none hides
-            if (showPills && term.isEmpty()) androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(top = d.dp(10f)),
-                horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                for ((k, l) in keys) pill(k, l)
-            }
+            // the essential radio controls (gain, amp, antenna power) right under the card, a tap away from any screen
+            if (term.isEmpty()) GainEssentials(accent)
 
             if (over != null) Section("app", over.title.uppercase(), "this app", tops, folds, appRows.filter { hit(it.keys + " " + over.title) })
             if (hit(radioKeys)) SectionHead("radio", "RADIO", Radio.label.ifEmpty { null }, tops, folds, link = { RadioUi.show() }) {}
@@ -292,17 +272,12 @@ fun SettingsScreen(accent: Color) {
     }
 
     if (desk) {
-        // desktop widths: a wider page, the section list as a column down the left, the sections beside it, and inside
-        // an open section the rows two to a line
+        // desktop widths: a wider page, and inside an open section the rows two to a line
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Row(Modifier.widthIn(max = 1280.dp).fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                Column(Modifier.width(210.dp).padding(top = d.dp(4f)), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (term.isEmpty()) for ((k, l) in keys) pill(k, l, Modifier.fillMaxWidth())
-                }
-                CompositionLocalProvider(LocalSettingsPairs provides true) {
-                    Column(Modifier.weight(1f).fillMaxSize().onGloballyPositioned { val y = it.positionInWindow().y; edges[0] = y; edges[1] = y + it.size.height }
-                        .verticalScroll(scroll)) { sections(showPills = false) }
-                }
+            CompositionLocalProvider(LocalSettingsPairs provides true) {
+                Column(Modifier.widthIn(max = 1040.dp).fillMaxSize().padding(horizontal = 20.dp)
+                    .onGloballyPositioned { val y = it.positionInWindow().y; edges[0] = y; edges[1] = y + it.size.height }
+                    .verticalScroll(scroll)) { sections() }
             }
         }
     } else Column(
@@ -310,7 +285,72 @@ fun SettingsScreen(accent: Color) {
             .verticalScroll(scroll),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) { sections(showPills = true) }
+        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) { sections() }
+    }
+}
+
+// ---------------------------------------------------------------- essential radio controls at the top of Settings
+
+/**
+ * The essential radio controls kept at the top of Settings, so the amp and gain are a tap away without opening the
+ * RADIO panel. Only what the attached radio has is drawn; the setters are the same ones the panel uses, so a change
+ * here hands the gain over by hand (AGC off) and is saved per board exactly as it is there. Nothing shows with no radio.
+ */
+@Composable
+private fun GainEssentials(accent: Color) {
+    val d = rememberDims()
+    val radio by Radio.kind.collectAsState()
+    val caps = Radio.caps ?: return
+    val agc by SdrEngine.agc.collectAsState()
+    val lna by SdrEngine.radioLna.collectAsState()
+    val vga by SdrEngine.radioVga.collectAsState()
+    val amp by SdrEngine.radioAmp.collectAsState()
+    val bias by SdrEngine.biasTee.collectAsState()
+    val tunerAgc by SdrEngine.tunerAgc.collectAsState()
+    val rtl = radio == Radio.Kind.RTLSDR
+    var askBias by remember { mutableStateOf(false) }
+    if (askBias) BiasTeeDialog(accent, caps.biasVolts, if (rtl) "RTL-SDR" else "HackRF",
+        onConfirm = { NavBar.acceptBias(); SdrEngine.setBiasTee(true); askBias = false }, onCancel = { askBias = false })
+    val shape = RoundedCornerShape(50.dp)
+    @Composable
+    fun chip(label: String, on: Boolean, onTap: () -> Unit) {
+        val look = if (on) Modifier.clip(shape).background(accent)
+                   else if (Palette.glass) Modifier.glassCtl(shape) else Modifier.clip(shape).border(1.dp, accent.copy(alpha = 0.6f), shape)
+        Box(Modifier.heightIn(min = 44.dp).then(look).pressable { onTap() }.padding(horizontal = d.dp(13f), vertical = d.dp(8f)), contentAlignment = Alignment.Center) {
+            Text(label, color = if (on) inkOn(accent) else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.sp)
+        }
+    }
+    @Composable
+    fun step(label: String, auto: Boolean, onMinus: () -> Unit, onPlus: () -> Unit) {
+        Row(Modifier.heightIn(min = 44.dp).clip(shape).border(1.dp, accent.copy(alpha = 0.45f), shape), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.pressable { onMinus() }.padding(horizontal = d.dp(12f), vertical = d.dp(8f)), contentAlignment = Alignment.Center) {
+                Text("−", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
+            }
+            Text(label, color = if (auto) Palette.muted else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), modifier = Modifier.padding(horizontal = d.dp(4f)))
+            Box(Modifier.pressable { onPlus() }.padding(horizontal = d.dp(12f), vertical = d.dp(8f)), contentAlignment = Alignment.Center) {
+                Text("+", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
+            }
+        }
+    }
+    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(top = d.dp(10f)),
+        horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+        chip("AGC", agc) { SdrEngine.setAgc(!agc) }
+        when {
+            caps.stagedGain -> {
+                step("LNA $lna${if (agc) " AUTO" else ""}", agc, { SdrEngine.setRadioLna(lna - SdrEngine.LNA_STEP) }, { SdrEngine.setRadioLna(lna + SdrEngine.LNA_STEP) })
+                step("VGA $vga${if (agc) " AUTO" else ""}", agc, { SdrEngine.setRadioVga(vga - SdrEngine.VGA_STEP) }, { SdrEngine.setRadioVga(vga + SdrEngine.VGA_STEP) })
+            }
+            caps.tunerGain -> step("GAIN ${minOf(48, vga)}${if (agc || tunerAgc) " AUTO" else ""}", agc || tunerAgc,
+                { SdrEngine.setRadioVga(vga - SdrEngine.VGA_STEP) }, { SdrEngine.setRadioVga(vga + SdrEngine.VGA_STEP) })
+            caps.oneGain -> {
+                val g = com.rocketgod.mayhem.usb.PlutoSdr.clampGain(lna + vga)
+                step("GAIN $g${if (agc || tunerAgc) " AUTO" else ""}", agc || tunerAgc, { SdrEngine.setOneGain(g - 1) }, { SdrEngine.setOneGain(g + 1) })
+            }
+        }
+        if (caps.amp) chip(if (amp) "AMP +14" else "AMP OFF", amp) { SdrEngine.toggleRadioAmp() }
+        if (caps.biasT) chip(if (rtl) "BIAS-T" else "ANT PWR", bias) {
+            if (bias) SdrEngine.setBiasTee(false) else if (NavBar.biasOk) SdrEngine.setBiasTee(true) else askBias = true
+        }
     }
 }
 
