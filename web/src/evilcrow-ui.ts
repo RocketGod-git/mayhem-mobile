@@ -150,7 +150,7 @@ export class EvilCrowUi {
       if (!info) { this.log('No reply from the Evil Crow. Unplug and replug it, then connect again. Make sure CrowLink is flashed (Firmware tool).'); await crow.close(); this.running = false; this.draw(); return; }
       this.crow = crow;
       crow.onScan = rssi => { this.wf.push(rssi); if (this.wf.length > 400) this.wf.shift(); this.renderWaterfall(); };
-      crow.onBurst = (r, edges) => {
+      crow.onBurst = (r, edges, _fsk) => {
         if (!this.cap[r]?.on) return;
         this.captures.unshift({ r, mhz: this.cap[r].mhz, edges, at: Date.now() });
         if (this.captures.length > 20) this.captures.pop();

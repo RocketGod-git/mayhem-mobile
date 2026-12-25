@@ -23,6 +23,10 @@ import {
 } from './dsp/ism/pirate/pp-encode.js';
 import { mfcodes } from './dsp/ism/keeloq-keystore.js';
 import { brandLogo } from './brand-logos.js';
+import { CrowLink, hasWebSerial } from './crowlink.js';
+
+/** Decoders with no real integrity check, gated like the SDR path (matches R433Processor): shown only on a repeat. */
+const PP_WEAK_KEYS = new Set(['Honda Static']);
 
 /** What the map host must offer ProtoPirate; main.ts backs it with the shared GeoMap. */
 export interface PPMapItem { id: string; lat: number; lon: number; label: string; kind: Kind; saved: boolean; logo?: { path: string; hex: string } }
@@ -262,6 +266,15 @@ export class ProtoPirateUi {
   private drawnDetail = '';
   private hold = false;
   private emu: { key: string } | null = null;
+  // An Evil Crow RF V2 on the USB port is a sub-GHz receiver in its own right: ProtoPirate can listen through it with
+  // no SDR. Its CrowLink captures (OOK on radio A, FSK on radio B) feed straight into this same list, gated like the
+  // SDR path so a weak decoder's misreads do not pile up as phantom remotes.
+  private crow: CrowLink | null = null;
+  private crowListen = false;
+  private crowBand = 1;       // index into PP_BANDS; 433.92 by default
+  private crowInfo = '';
+  private readonly liveUnconfirmed = new Map<string, { press: string; at: number }>();
+  private readonly livePresses = new Map<string, { press: string; at: number }>();
 
   constructor(private host: Host) { this.loadSaved(); }
 
@@ -369,9 +382,14 @@ export class ProtoPirateUi {
       + `<button id="pp-open" class="chip pp-open" title="open a .sub or a recording">OPEN FILE</button>`
       + `<button id="pp-export" class="chip pp-open" title="export the saved remotes as Flipper .sub files">EXPORT</button>`
       + `<input id="pp-file" type="file" accept=".sub,.cu8,.cs8,.c8,.iq,.raw,.u8" hidden multiple></div>`;
+    // An Evil Crow RF V2 (two CC1101 radios) listens for fobs with no SDR: pick a band and LISTEN, OOK and FSK at once.
+    const crow = hasWebSerial() ? `<div class="ctlrow pp-crow" id="pp-crow"><span class="rl">EVIL CROW</span>`
+      + `<div class="seg pp-crowband">${PP_BANDS.map(([l], i) => `<button data-ppcrowband="${i}" class="${this.crowBand === i ? 'on' : ''}">${esc(l.split(' · ')[0])}</button>`).join('')}</div>`
+      + `<button id="pp-crowrx" class="chip primary">${this.crowListen ? '&#9632; STOP EVIL CROW' : '&#9654; LISTEN VIA EVIL CROW'}</button>`
+      + `<span class="pp-crowinfo" id="pp-crowinfo">${esc(this.crowInfo)}</span></div>` : '';
     const corners = `<button class="pp-corner pp-corner-map" id="pp-map" title="map" aria-label="show the map">${CORNER_MAP}</button>`
       + `<button class="pp-corner" id="pp-full" title="full screen" aria-label="full screen">${CORNER_FULL}</button>`;
-    return `<div class="ctlrow pp-tabs"><span class="row">${extra}</span></div>${filters}`
+    return `<div class="ctlrow pp-tabs"><span class="row">${extra}</span></div>${filters}${crow}`
       + `<div class="pp-stage" id="pp-stage">${corners}`
       + `<div class="pp-list" id="pp-list"></div><div class="pp-detail" id="pp-detail" hidden></div><div class="pp-map" id="pp-mapwrap" hidden></div>`
       + `<div class="pp-emu" id="pp-emu" hidden></div></div>`
@@ -398,6 +416,13 @@ export class ProtoPirateUi {
     view.querySelector<HTMLButtonElement>('#pp-open')!.onclick = () => file.click();
     file.onchange = () => { const fs2 = file.files; if (fs2) for (const f of Array.from(fs2)) void this.openFile(f); file.value = ''; };
     view.querySelector<HTMLButtonElement>('#pp-export')!.onclick = () => this.exportSaved();
+    const crowRx = view.querySelector<HTMLButtonElement>('#pp-crowrx');
+    if (crowRx) crowRx.onclick = () => void this.toggleCrow();
+    view.querySelectorAll<HTMLButtonElement>('[data-ppcrowband]').forEach(b => b.onclick = () => {
+      this.crowBand = Number(b.dataset.ppcrowband);
+      if (this.crowListen) this.crow?.startRx(PP_BANDS[this.crowBand][1]);
+      this.updateCrowUi();
+    });
 
     const list = view.querySelector<HTMLElement>('#pp-list')!;
     list.onclick = (e) => {
@@ -430,9 +455,76 @@ export class ProtoPirateUi {
     this.setFull(this.full);
     if (this.mapOn && this.host.makeMap) this.setMap(true);
     clearInterval(this.timer);
-    this.timer = window.setInterval(() => { if (!this.host.showing()) { clearInterval(this.timer); return; } this.draw(); }, 1000);
+    this.timer = window.setInterval(() => { if (!this.host.showing()) { clearInterval(this.timer); this.teardownCrow(); return; } this.draw(); }, 1000);
     this.runHop();
     this.draw(true);
+  }
+
+  // ---- Evil Crow listen ----------------------------------------------------
+
+  /** Connect the Crow (first press), then start/stop its OOK+FSK receive feeding this list. */
+  private async toggleCrow(): Promise<void> {
+    if (this.crowListen) { this.crow?.stopRx(); this.crowListen = false; this.updateCrowUi(); return; }
+    if (!this.crow) {
+      if (!hasWebSerial()) { this.host.log('ProtoPirate: this browser has no Web Serial. Use Chrome or Edge on a computer, or Chrome on Android.'); return; }
+      const cl = new CrowLink({ log: s => this.host.log(s) });
+      try {
+        await cl.connect();
+        const info = await cl.ping();
+        if (!info) { this.host.log('No reply from the Evil Crow. Unplug and replug it, pick its CH340 port, and flash CrowLink in the Firmware tool.'); await cl.close(); return; }
+        cl.onStatus = s => { this.crowInfo = s; this.updateCrowUi(); };
+        cl.onBurst = (r, edges, fsk) => this.crowBurst(r, edges, fsk);
+        this.crow = cl;
+        this.crowInfo = `CrowLink ${info.fw} connected`;
+      } catch (e) {
+        const err = e as Error;
+        this.host.log(err.name === 'NotFoundError' ? 'No serial port picked.' : `Evil Crow connect failed: ${err.message}`);
+        try { await cl.close(); } catch { /* going away */ }
+        return;
+      }
+    }
+    this.crow.startRx(PP_BANDS[this.crowBand][1]);
+    this.crowListen = true;
+    this.updateCrowUi();
+  }
+
+  /** A burst off the Crow (OOK on radio A, FSK on radio B): decode it into the list, gated like a live receiver. */
+  private crowBurst(_radio: number, edges: number[], fsk: boolean): void {
+    const pulses = edges.filter(n => n !== 0);
+    if (pulses.length < 8) return;
+    this.decodePulses(pulses, fsk, PP_BANDS[this.crowBand][1], 'Evil Crow', true);
+  }
+
+  /** Stop and release the Crow (on leaving the screen). */
+  private teardownCrow(): void {
+    const c = this.crow; this.crow = null; this.crowListen = false; this.crowInfo = '';
+    if (c) { try { c.stopRx(); } catch { /* going away */ } void c.close(); }
+  }
+
+  private updateCrowUi(): void {
+    const v = this.root; if (!v) return;
+    const btn = v.querySelector<HTMLButtonElement>('#pp-crowrx');
+    if (btn) { btn.innerHTML = this.crowListen ? '&#9632; STOP EVIL CROW' : '&#9654; LISTEN VIA EVIL CROW'; btn.classList.toggle('on', this.crowListen); }
+    const info = v.querySelector<HTMLElement>('#pp-crowinfo'); if (info) info.textContent = this.crowInfo;
+    v.querySelectorAll<HTMLButtonElement>('[data-ppcrowband]').forEach(b => b.classList.toggle('on', Number(b.dataset.ppcrowband) === this.crowBand));
+  }
+
+  /** The live-receiver gate, mirrored from R433Processor.reportKey so the Crow path drops the same misreads. */
+  private livePass(r: KeyReading): boolean {
+    const field = (n: string) => r.fields.find(([k]) => k === n)?.[1] ?? '';
+    const id = r.id || field('FIXED');
+    const press = field('HOP') || field('COUNTER') || r.raw;
+    const key = `${r.family}/${r.model}/${id || r.raw}`;
+    const now = Date.now();
+    if (r.family === 'remote' || PP_WEAK_KEYS.has(r.model)) {
+      const seen = this.liveUnconfirmed.get(key);
+      if (!seen || seen.press !== press || now - seen.at > 1500) { this.liveUnconfirmed.set(key, { press, at: now }); if (this.liveUnconfirmed.size > 500) this.liveUnconfirmed.clear(); return false; }
+    }
+    const last = this.livePresses.get(key);
+    if (last && last.press === press && now - last.at < 1200) return false;
+    this.livePresses.set(key, { press, at: now });
+    if (this.livePresses.size > 500) this.livePresses.clear();
+    return true;
   }
 
   private action(act: string, key: string): void {
@@ -914,13 +1006,15 @@ export class ProtoPirateUi {
     } catch (e) { this.host.log(`ProtoPirate: could not open ${file.name}: ${(e as Error).message}`); }
   }
 
-  /** RAW `.sub` pulses through the app's own key/remote decoders, each hit listed like one off the air. */
-  private decodePulses(pulses: number[], fsk: boolean, freqHz: number, name: string): void {
+  /**
+   * RAW `.sub` pulses through the app's own key/remote decoders, each hit listed like one off the air. [live] marks a
+   * burst straight off a receiver (the Evil Crow), which goes through the same gate the SDR path applies.
+   */
+  private decodePulses(pulses: number[], fsk: boolean, freqHz: number, name: string, live = false): void {
     let n = 0;
-    const kd = new KeyDecoders((r: KeyReading) => { this.ingestReading(r, freqHz, name); n++; });
+    const kd = new KeyDecoders((r: KeyReading) => { if (!live || this.livePass(r)) { this.ingestReading(r, freqHz, name); n++; } });
     kd.feedPulses(pulses, fsk);
-    this.host.log(`ProtoPirate: ${name} decoded ${n} reading${n === 1 ? '' : 's'}`);
-    this.draw(true);
+    if (!live) { this.host.log(`ProtoPirate: ${name} decoded ${n} reading${n === 1 ? '' : 's'}`); this.draw(true); }
   }
 
   private ingestReading(r: KeyReading, hz: number, name: string): void {

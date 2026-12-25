@@ -5130,6 +5130,12 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .pp-ftog.on { background: var(--pp); color: #0b0d12; }
 .pp-open { flex: none; }
 .pp-emunote { font-size: 11px; color: color-mix(in srgb, var(--ink) 55%, transparent); align-self: center; }
+.pp-crow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.pp-crow > .pp-crowband { flex: none; }   /* size to the band chips, not an equal share of the row */
+.pp-crowband > button { flex: 0 0 auto; min-width: max-content; overflow: visible; text-overflow: clip; padding: 6px 9px; }
+.pp-crowband > button.on { background: var(--pp); color: #0b0d12; box-shadow: 0 0 12px color-mix(in srgb, var(--pp) 40%, transparent); }
+#pp-crowrx.on { background: var(--pp); color: #0b0d12; }
+.pp-crowinfo { font-size: 11px; color: color-mix(in srgb, var(--ink) 60%, transparent); align-self: center; }
 
 /* the kind outline on the tag (car / garage / gate) */
 .pp-kind { position: absolute; top: 7px; left: 9px; width: 16px; height: 16px; opacity: .42; z-index: 2; pointer-events: none; }
