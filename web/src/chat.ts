@@ -9,8 +9,8 @@ import { CHAT_CONFIG, type ChatConfig } from './chat-config.js';
 // ---------------------------------------------------------------------------------------------------------------
 // Reactions
 
-/** The quick set, in this order, then a + that takes any one emoji. */
-export const QUICK_REACTS = ['📡', '📻', '🛰️', '🔊', '⚡', '🔥', '🎈', '✈️', '🎯', '👍', '😂'];
+/** The default quick set, in this order (your favorites and most used go first, see quickStrip). */
+export const QUICK_REACTS = ['❤️', '🔥', '😂', '📡', '👍', '💀', '👀', '⚡', '🛰️', '📻', '🎯'];
 export const REACT_KEY_RE = /^u[0-9a-f]{2,6}(_[0-9a-f]{2,6}){0,7}$/;
 
 /** `u` + the emoji's code points in lowercase hex joined by `_`, FE0F dropped. Null when it can't be a key. */
@@ -73,6 +73,110 @@ export function reactionChips(byKey: Record<string, Record<string, unknown>> | u
   out.sort((a, b) => a.rank - b.rank || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return out.map(({ rank: _r, ...c }) => c);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reaction picker, usage and effects
+
+/** The picker's MAYHEM section, in this order. */
+export const MAYHEM_REACTS = ['📡', '📻', '🛰️', '🔊', '⚡', '🎈', '✈️', '🎯', '🚨', '📶', '🛸', '🚁', '🚀', '🔭', '🎧', '🔋', '🧲', '🔌', '💾', '🧪', '☢️', '🌩️', '🗼', '🏴‍☠️'];
+export const QUICK_SLOTS = 11;
+export const FREQUENT_MAX = 16;
+export const USAGE_MAX = 200;
+
+/** One used reaction: how often you added it and when you last did. */
+export interface Usage { key: string; n: number; last: number }
+
+/** Reads the stored `key|count|lastMs` list, dropping anything that isn't a reaction key. */
+export function parseUsage(raw: string | null | undefined): Usage[] {
+  let list: unknown;
+  try { list = JSON.parse(raw ?? '[]'); } catch { return []; }
+  if (!Array.isArray(list)) return [];
+  const out: Usage[] = [];
+  for (const s of list) {
+    if (typeof s !== 'string') continue;
+    const [key, n, last] = s.split('|');
+    if (!REACT_KEY_RE.test(key) || !(Number(n) > 0)) continue;
+    out.push({ key, n: Math.floor(Number(n)), last: Number(last) || 0 });
+  }
+  return rankUsage(out);
+}
+/** Most used first, the newest wins a tie. */
+export const rankUsage = (u: Usage[]) => [...u].sort((a, b) => b.n - a.n || b.last - a.last);
+/** Counts one add of `key`, keeping at most USAGE_MAX entries. */
+export function bumpUsage(u: Usage[], key: string, now: number): Usage[] {
+  const out = u.filter(x => x.key !== key);
+  const was = u.find(x => x.key === key);
+  out.push({ key, n: (was?.n ?? 0) + 1, last: now });
+  return rankUsage(out).slice(0, USAGE_MAX);
+}
+export const saveUsage = (u: Usage[]) => JSON.stringify(u.map(x => `${x.key}|${x.n}|${x.last}`));
+
+/** The quick strip: favorites, then most used, then the default set, no repeats, QUICK_SLOTS long. */
+export function quickStrip(favs: string[], usage: Usage[], n = QUICK_SLOTS): string[] {
+  const out: string[] = [];
+  const add = (k: string | null) => { if (k && REACT_KEY_RE.test(k) && !out.includes(k) && out.length < n) out.push(k); };
+  favs.forEach(add);
+  rankUsage(usage).forEach(u => add(u.key));
+  QUICK_REACTS.forEach(e => add(reactionKey(e)));
+  return out;
+}
+
+/** Stars or unstars a key, newest favorite last. */
+export const toggleFav = (favs: string[], key: string) => (favs.includes(key) ? favs.filter(k => k !== key) : [...favs, key]);
+
+export type Fx = 'hearts' | 'siren' | 'waves' | 'confetti';
+const FX: Record<Fx, string[]> = {
+  hearts: ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🩷', '🩵', '💖', '💕', '💗', '💓', '💞', '😍', '🥰'],
+  siren: ['🚨', '🚓'],
+  waves: ['📡', '📶', '🛰️'],
+  confetti: ['🎉', '🎊', '🥳'],
+};
+/** The full-chat effect a reaction plays when you add it, if any. */
+export function fxFor(key: string): Fx | null {
+  for (const [fx, list] of Object.entries(FX) as [Fx, string[]][]) if (list.some(e => reactionKey(e) === key)) return fx;
+  return null;
+}
+export const HEART_KEY = reactionKey('❤️')!;
+
+/** One picker entry from emoji.json. */
+export interface EmojiEntry { e: string; n: string; c: number }
+/** Emoji whose name has a word starting with every typed word, in table order. */
+export function searchEmoji(table: EmojiEntry[], q: string, max = 160): EmojiEntry[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const out: EmojiEntry[] = [];
+  for (const x of table) {
+    const nw = x.n.toLowerCase().split(/[\s:,_-]+/);
+    if (words.every(w => nw.some(n => n.startsWith(w)))) { out.push(x); if (out.length >= max) break; }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Message list: grouping and day dividers
+
+export const GROUP_GAP_MS = 5 * 60_000;
+const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+/** Whether `m` sits under the previous message's name row instead of getting its own. */
+export function groupsWith(prev: Msg | null, m: Msg): boolean {
+  if (!prev || prev.uid !== m.uid || prev.name !== m.name || prev.deleted || m.re) return false;
+  if (!prev.ts || !m.ts || m.ts - prev.ts > GROUP_GAP_MS || m.ts < prev.ts) return false;
+  return dayKey(new Date(prev.ts)) === dayKey(new Date(m.ts));
+}
+/** The day divider text: TODAY, YESTERDAY, else "MON, NOV 3", with the year when it isn't this year. */
+export function dayLabel(ts: number, now: number): string {
+  const d = new Date(ts), n = new Date(now);
+  if (dayKey(d) === dayKey(n)) return 'TODAY';
+  const y = new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1);
+  if (dayKey(d) === dayKey(y)) return 'YESTERDAY';
+  const DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+  const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  const s = `${DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}`;
+  return d.getFullYear() === n.getFullYear() ? s : `${s}, ${d.getFullYear()}`;
+}
+/** Whether two timestamps fall on different days (a divider goes between them). */
+export const newDay = (prevTs: number | null, ts: number) => !prevTs || dayKey(new Date(prevTs)) !== dayKey(new Date(ts));
+
 
 // ---------------------------------------------------------------------------------------------------------------
 // Chat names

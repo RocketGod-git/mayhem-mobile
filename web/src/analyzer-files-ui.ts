@@ -16,6 +16,7 @@ import { TARGETS, TARGET_LABEL, targetFits, type Target } from './dsp/analyzer/c
 import type { SourceInfo } from './dsp/analyzer/source.js';
 import { closedNote } from './dsp/analyzer/files.js';
 import { fileViewHelp, traceLevel, type ViewTile } from './dsp/analyzer/fileview.js';
+import { escapeHtml as esc } from './util/html.js';
 
 export interface FilesHost {
   post(msg: Record<string, unknown>, transfer?: Transferable[]): void;
@@ -50,7 +51,6 @@ const RATE_UNITS: [string, number][] = [['Msps', 1e6], ['ksps', 1e3]];
 const FROM_LABEL: Record<string, string> = { header: 'header', meta: 'SigMF', name: 'file name', sniff: 'bytes', user: 'set by hand', guess: 'GUESS', none: 'unknown' };
 type FvTool = 'select' | 'measure' | 'grid' | 'pan';
 
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const rateText = (r: number) => (r >= 1e6 ? `${+(r / 1e6).toFixed(3)} Msps` : `${+(r / 1e3).toFixed(3)} ksps`);
 const hzText = (hz: number) => (Math.abs(hz) >= 1e6 ? `${(hz / 1e6).toFixed(4)} MHz` : Math.abs(hz) >= 1e3 ? `${(hz / 1e3).toFixed(2)} kHz` : `${hz.toFixed(0)} Hz`);
 

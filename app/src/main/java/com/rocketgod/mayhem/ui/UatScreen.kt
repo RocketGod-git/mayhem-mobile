@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -139,6 +140,7 @@ fun UatScreen(accent: Color) {
     var view by rememberSaveable { mutableIntStateOf(0) }
     var sel by rememberSaveable { mutableStateOf("") }
     var focusKey by remember { mutableIntStateOf(0) }
+    var full by remember { mutableStateOf(false) }
     var layers by rememberSaveable { mutableStateOf(setOf("radar", "national", "lightning", "gairmet", "traffic", "airports")) }
     var altFt by rememberSaveable { mutableIntStateOf(8000) }
     fun on(k: String) = k in layers
@@ -284,7 +286,8 @@ fun UatScreen(accent: Color) {
                 legend()
             }
         } else Column(modifier, verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            layerRow()
+            // inline, the layer row stops short of the window's full screen button
+            Box(Modifier.padding(end = if (full) 0.dp else d.dp(36f))) { layerRow() }
             legend()
             map(Modifier.fillMaxWidth().weight(1f))
         }
@@ -308,6 +311,40 @@ fun UatScreen(accent: Color) {
         }
     }
 
+    // the tabs with PAUSE and CLEAR: one switcher, the same inline and full screen
+    @Composable
+    fun bar() {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
+            verticalAlignment = Alignment.CenterVertically) {
+            val tabs = if (wideUat) listOf(1, 2, 3, 4) else listOf(0, 1, 2, 3, 4)
+            ScrollSeg(tabs.map { listOf("MAP", "WEATHER", "NOTICES", "PLANES", "LOG")[it] }, tabs.indexOf(view), accent, Modifier.weight(1f)) { view = tabs[it] }
+            PauseClear(held != null, accent, onPause = { held = if (held == null) liveSnap to logSnap.lines else null }) {
+                Apps.uat.clear(); sel = ""; if (held != null) held = Apps.uat.snapshot() to emptyList()
+            }
+        }
+    }
+
+    /** The selected tab: the map, the cards or the log; the wide layout docks the selection's details above it. */
+    @Composable
+    fun ColumnScope.views(onFull: (() -> Unit)?) {
+        // the wide layout docks the selection's details above the cards; the map beside them shows where it is
+        if (wideUat && sel.isNotEmpty())
+            UatDetail(sel, snap, now, me, accent, altFt, Modifier.fillMaxWidth().heightIn(max = d.dp(320f)).padding(bottom = d.dp(6f)), onMap = null) { sel = "" }
+        FullWindow(onFull, Modifier.fillMaxWidth().weight(1f)) {
+            if (view == 4) LogList(held?.second ?: logSnap.lines, Modifier.fillMaxSize(), total = if (held == null) logSnap.total else null, accent = accent, empty = "listening for FIS-B…") { line ->
+                // a log line opens what it was about
+                val rest = line.substringAfter("AIRCRAFT ", "")
+                when {
+                    rest.isNotEmpty() -> snap.planes.values.firstOrNull { p -> rest.startsWith(p.t.callsign ?: p.t.address) || rest.startsWith(p.t.address) }?.let { sel = "ac:${it.t.address}"; view = 3 }
+                    line.contains("METAR ") -> Regex("METAR (\\w{3,4})").find(line)?.groupValues?.get(1)?.takeIf { snap.metars.containsKey(it) }?.let { sel = "wx:$it"; view = 1 }
+                    line.contains("TOWER") -> snap.towers.keys.firstOrNull()?.let { sel = "tw:$it"; if (!wideUat) view = 0 else focusKey++ }
+                    line.contains("FISB") -> view = 2
+                }
+            }
+            else stage(Modifier.fillMaxSize())
+        }
+    }
+
     val uatPane: (@Composable (Modifier) -> Unit)? = if (wideUat) ({ m -> mapPane(m, true) }) else null
     PacketFrame(accent, Apps.uatLog, tag = "FLIGHT UAT", title = "FLIGHT WEATHER · SMALL PLANES", tunable = false, emptyKey = "uat", waterfall = wf,
         onWaterfall = { Apps.setWaterfall(MayhemApp.UAT, !wf) },
@@ -318,29 +355,14 @@ fun UatScreen(accent: Color) {
         },
         controls = { summary() },
         body = {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
-                verticalAlignment = Alignment.CenterVertically) {
-                val tabs = if (wideUat) listOf(1, 2, 3, 4) else listOf(0, 1, 2, 3, 4)
-                ScrollSeg(tabs.map { listOf("MAP", "WEATHER", "NOTICES", "PLANES", "LOG")[it] }, tabs.indexOf(view), accent, Modifier.weight(1f)) { view = tabs[it] }
-                PauseClear(held != null, accent, onPause = { held = if (held == null) liveSnap to logSnap.lines else null }) {
-                    Apps.uat.clear(); sel = ""; if (held != null) held = Apps.uat.snapshot() to emptyList()
-                }
-            }
-            // the wide layout docks the selection's details above the cards; the map beside them shows where it is
-            if (wideUat && sel.isNotEmpty())
-                UatDetail(sel, snap, now, me, accent, altFt, Modifier.fillMaxWidth().heightIn(max = d.dp(320f)).padding(bottom = d.dp(6f)), onMap = null) { sel = "" }
-            if (view == 4) LogList(held?.second ?: logSnap.lines, Modifier.fillMaxWidth().weight(1f), total = if (held == null) logSnap.total else null, accent = accent, empty = "listening for FIS-B…") { line ->
-                // a log line opens what it was about
-                val rest = line.substringAfter("AIRCRAFT ", "")
-                when {
-                    rest.isNotEmpty() -> snap.planes.values.firstOrNull { p -> rest.startsWith(p.t.callsign ?: p.t.address) || rest.startsWith(p.t.address) }?.let { sel = "ac:${it.t.address}"; view = 3 }
-                    line.contains("METAR ") -> Regex("METAR (\\w{3,4})").find(line)?.groupValues?.get(1)?.takeIf { snap.metars.containsKey(it) }?.let { sel = "wx:$it"; view = 1 }
-                    line.contains("TOWER") -> snap.towers.keys.firstOrNull()?.let { sel = "tw:$it"; if (!wideUat) view = 0 else focusKey++ }
-                    line.contains("FISB") -> view = 2
-                }
-            }
-            else stage(Modifier.fillMaxWidth().weight(1f))
+            bar()
+            views { full = true }
         })
+    // full screen: the same tabs and the selected one at full height
+    if (full) FullscreenPanel("FLIGHT UAT · " + listOf("MAP", "WEATHER", "NOTICES", "PLANES", "LOG").getOrElse(view) { "" }, accent, onClose = { full = false }) {
+        bar()
+        views(null)
+    }
 }
 
 /** Tabs that keep their full labels: as wide as the row when they fit, scrolling sideways when they do not. */

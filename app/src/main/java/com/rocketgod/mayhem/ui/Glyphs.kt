@@ -65,6 +65,14 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 var a = 200.0; var first = true
                 while (a <= 340.0) { val x = 0.5f + 0.2f * cos(Math.toRadians(a)).toFloat(); val y = 0.9f + 0.2f * sin(Math.toRadians(a)).toFloat(); if (first) { path.m(x, y); first = false } else path.l(x, y); a += 10.0 }
             }
+            MayhemApp.PROTOPIRATE -> {
+                // ProtoPirate: a key fob on its ring, four buttons
+                path.m(0.36f, 0.30f); path.l(0.64f, 0.30f); path.q(0.74f, 0.30f, 0.74f, 0.40f); path.l(0.74f, 0.82f); path.q(0.74f, 0.92f, 0.64f, 0.92f)
+                path.l(0.36f, 0.92f); path.q(0.26f, 0.92f, 0.26f, 0.82f); path.l(0.26f, 0.40f); path.q(0.26f, 0.30f, 0.36f, 0.30f); path.close()
+                path.m(0.50f, 0.30f); path.l(0.50f, 0.23f)
+                circles.add(Triple(0.50f, 0.15f, 0.08f))
+                for ((x, y) in listOf(0.41f to 0.50f, 0.59f to 0.50f, 0.41f to 0.70f, 0.59f to 0.70f)) circles.add(Triple(x, y, 0.05f))
+            }
             MayhemApp.DEVICES -> {
                 // a house, and what it says about itself on the air
                 path.m(0.22f, 0.88f); path.l(0.22f, 0.54f); path.l(0.50f, 0.32f); path.l(0.78f, 0.54f); path.l(0.78f, 0.88f); path.close()
@@ -342,6 +350,16 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 path.m(0.26f, 0.34f); path.l(0.84f, 0.34f); path.l(0.74f, 0.64f)
                 circles.add(Triple(0.42f, 0.8f, 0.06f))
                 circles.add(Triple(0.7f, 0.8f, 0.06f))
+            }
+            MayhemApp.EVILCROW -> {
+                // the twin CC1101s: two little radios side by side, each with its antenna and an emanation
+                path.m(0.22f, 0.86f); path.l(0.78f, 0.86f)
+                path.m(0.34f, 0.86f); path.l(0.34f, 0.46f)
+                path.m(0.66f, 0.86f); path.l(0.66f, 0.46f)
+                circles.add(Triple(0.34f, 0.40f, 0.055f))
+                circles.add(Triple(0.66f, 0.40f, 0.055f))
+                path.m(0.34f, 0.35f); path.q(0.2f, 0.26f, 0.24f, 0.12f)
+                path.m(0.66f, 0.35f); path.q(0.8f, 0.26f, 0.76f, 0.12f)
             }
             MayhemApp.SETTINGS -> {
                 circles.add(Triple(0.5f, 0.5f, 0.16f))

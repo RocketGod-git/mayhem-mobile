@@ -26,7 +26,7 @@ data class HeardReading(val at: Long, val data: R433Data, val offsetHz: Int, val
 data class HeardDevice(
     val key: String, val model: String, val num: Int, val what: String, val count: Int,
     val firstSeen: Long, val lastSeen: Long, val data: R433Data, val fsk: Boolean,
-    /** What kind of thing it is: "sensor" (rtl_433), "key" (a car key), "remote" (gate or garage), "weather" (Mayhem's decoders), "zwave" or "radio" (DMR). */
+    /** What kind of thing it is: "sensor" (rtl_433), "key" (a car key), "remote" (gate or garage), "weather" (Mayhem's decoders), "zwave", "ssn" (the Silver Spring mesh) or "radio" (DMR). */
     val family: String = "sensor",
     /** Where it was heard, as an offset from the radio's center in hertz. */
     val offsetHz: Int = 0,
@@ -153,6 +153,10 @@ class R433Processor : IqProcessor {
     private val zw = ZWaveRx { f -> val c = zwCenter; worker.execute { reportZw(f, c) } }
     private var zwCenter = 0L
     val zwNets = ZWaveNets()
+    /** The Silver Spring mesh: every node, link and route heard. */
+    val ssnNets = SsnNets()
+    /** Silver Spring frames reported in the last few seconds of radio time (payload hex), so one read by both paths counts once. Worker only. */
+    private val ssnSeen = HashMap<String, Double>()
     private val _devices = MutableStateFlow<List<HeardDevice>>(emptyList())
     val devices: StateFlow<List<HeardDevice>> = _devices.asStateFlow()
     /** Debug builds only: shows a made-up device, for laying the screen out on an emulator with no radio. */
@@ -225,7 +229,7 @@ class R433Processor : IqProcessor {
     /** Every burst in the span is tuned to on its own, so the span watched is all of it. */
     fun span(): Int = rate
 
-    fun clear() { worker.execute { resetBluelineId(); resetSparsnasSensorId(); heard.clear(); lastPayload.clear(); unconfirmed.clear(); unknownSeen.clear(); zwNets.clear(); narrowFirst.clear(); narrowLast.clear(); dmrChans.clear(); dmrBursts.clear(); _devices.value = emptyList() } }
+    fun clear() { worker.execute { resetBluelineId(); resetSparsnasSensorId(); heard.clear(); lastPayload.clear(); unconfirmed.clear(); unknownSeen.clear(); zwNets.clear(); ssnNets.clear(); ssnSeen.clear(); narrowFirst.clear(); narrowLast.clear(); dmrChans.clear(); dmrBursts.clear(); _devices.value = emptyList() } }
 
     /** Waits until the worker has decoded and reported everything sent to it so far (for the tests). */
     fun settle() { worker.submit {}.get() }
@@ -273,7 +277,11 @@ class R433Processor : IqProcessor {
         val burst = if (s.iqN >= 256) s.iq.copyOf(2 * s.iqN) else null
         val burstN = s.iqN; val fs = ch.rate
         s.iqN = 0
+        val center = centerOf(); val abs = center + chHz
+        val ssnBand = center == 0L || (abs > SSN_LO_HZ && abs < SSN_HI_HZ)
         worker.execute {
+            // Silver Spring: read from the channel's samples (the pulse path reads 100 kb/s poorly at this rate)
+            if (burst != null && ssnBand) for (f in ssnDemod(burst, burstN, fs)) reportSsn(f, chHz, air)
             // wireless M-Bus modes T and C: read by the meter reader, which can (see [meters])
             val tc = WMBUS_TC
             if (burst != null && tc != null) for (h in meters.channel(burst, burstN, fs)) {
@@ -386,6 +394,8 @@ class R433Processor : IqProcessor {
         val e = entry.copy(history = hist)
         heard[e.key] = e
         _devices.value = heard.values.sortedByDescending { it.lastSeen }
+        // every car-key press goes to ProtoPirate too, whichever of the two apps is open
+        if (e.family == "key") ProtoPirate.note(e)
         onReading?.invoke(e)
     }
 
@@ -453,7 +463,39 @@ class R433Processor : IqProcessor {
         Diag.log("r433 unidentified · ${if (shape.fsk) "FSK" else "OOK"} · ${shapeSummary(shape)} · ${shape.coding.ifEmpty { "coding unsettled" }}")
     }
 
+    /**
+     * A Silver Spring frame whose CRC checked: the mesh's card, with every node, link and route, is sent again. One
+     * card for all of it, since nothing on the air names the network. Twin of reportSsn in processor.ts.
+     */
+    private fun reportSsn(f: SsnFrame, chHz: Double, air: Double) {
+        val k = f.hex
+        ssnSeen.entries.removeAll { air - it.value > 3000 }
+        val seen = ssnSeen[k]
+        ssnSeen[k] = air
+        if (seen != null && air - seen < 3000) return
+        val now = System.currentTimeMillis()
+        val net = ssnNets.add(f, now)
+        val key = "SilverSpring-Mesh"
+        val prev = heard[key]
+        val data = R433Data()
+        data["model"] = "SilverSpring-Mesh"; data["nodes"] = net.nodes; data["links"] = net.links; data["collectors"] = net.collectors
+        data["frames"] = net.frames; data["channels"] = net.channels; data["kinds"] = net.kinds; data["kind"] = f.kind
+        data["from"] = if (f.from.isNotEmpty()) ssnShort(f.from) else ""; data["to"] = if (f.to.isNotEmpty()) ssnShort(f.to) else ""
+        data["channel"] = f.channel; data["mhz"] = f.mhz; data["raw"] = k
+        f.level?.let { data["level_dBm"] = it }
+        val off = chHz.roundToInt()
+        put(HeardDevice(key, "SilverSpring-Mesh", 383, "Silver Spring utility mesh", (prev?.count ?: 0) + 1, prev?.firstSeen ?: now, now, data, true, "ssn", off, centerOf() + off), prev)
+    }
+
     private fun report(dev: RDevice, d: R433Data, fsk: Boolean, hz: Double) {
+        // Silver Spring frames go to the mesh's one card (the same frame may also come from the samples)
+        if (d["model"] == "SilverSpring-Mesh") {
+            val hex = d["data"]?.toString() ?: return
+            val psdu = IntArray(hex.length / 2) { hex.substring(2 * it, 2 * it + 2).toInt(16) }
+            val f = ssnParse(psdu, (d["channel"] as? Number)?.toInt() ?: -1, (d["seed"] as? Number)?.toInt() ?: 0)
+            if (f != null) reportSsn(f, hz, airMs)
+            return
+        }
         val model = d["model"]?.toString() ?: dev.name
         val key = keyOf(model, d)
         val now = System.currentTimeMillis()
@@ -502,10 +544,13 @@ private val ZERO_SKIP = setOf("model", "type", "mic", "raw", "protocol")
 private fun allZero(d: R433Data): Boolean = d.entries.all { (k, v) -> k in ZERO_SKIP || (v is Number && v.toDouble() == 0.0) || v == "0" }
 
 /** Car-key decoders whose frames carry too little checking to trust a single one. */
-private val WEAK_KEYS = setOf("Honda Static")
+internal val WEAK_KEYS = setOf("Honda Static")
 /** The most of a burst kept for the meter reader, in samples at the channel rate (about 0.2 s: a frame is a few ms,
  *  and a channel held open longer by a neighbor still has the frame near its start). */
 private const val METER_IQ_MAX = 50_000
+/** Where Silver Spring meshes are heard (the 902-928 MHz band, with a channel's margin). */
+private const val SSN_LO_HZ = 901_500_000L
+private const val SSN_HI_HZ = 928_500_000L
 /** rtl_433's wireless M-Bus modes C and T (protocol 104), the one the meter reader's frames are reported as. */
 private val WMBUS_TC: RDevice? by lazy { R433Registry.all.firstOrNull { it.num == 104 } }
 

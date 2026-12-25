@@ -5,6 +5,7 @@
  * Backspace, Esc, Enter (the value's own unit, or Hz for a long frequency typed out in full), and a unit's first
  * letter (g, m, k, h; s, u for times).
  */
+import { escapeHtml as esc } from './util/html.js';
 export interface KeypadOpts {
   /** The title over the display: FREQUENCY, CENTER, FROM... */
   label: string;
@@ -28,7 +29,6 @@ export const FREQ_UNITS: [string, number][] = [['GHz', 1e9], ['MHz', 1e6], ['kHz
 /** Enter on a frequency: MHz, unless it was typed out in Hz (100000 and up). */
 export const freqAuto = (n: number) => (n >= 1e5 ? 1 : 1e6);
 
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 let wrap: HTMLElement | null = null;
 let cur: (KeypadOpts & { text: string }) | null = null;
 

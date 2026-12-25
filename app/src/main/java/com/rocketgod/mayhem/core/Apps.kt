@@ -42,6 +42,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     AIS("Ships", "AIS · 162 MHz", "Receive"),
     CELL("Cell", "LTE alerts · cell info", "Receive"),
     DEVICES("Devices", "keys · remotes · TPMS", "Receive"),
+    PROTOPIRATE("ProtoPirate", "car key fobs · rolling codes", "Receive"),
     JS8("JS8", "HF chat · groups", "Receive"),
     HAM("Ham Radio", "SSB · CW · repeaters", "Receive"),
     APRS("Ham Map", "APRS · FT8 · JS8", "Receive"),
@@ -64,6 +65,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     LOOKING_GLASS("Looking Glass", "wideband sweep", "Analyze"),
     SEARCH("Search", "find active channels", "Analyze"),
     CAPTURE("Capture", "record raw IQ", "Tools"),
+    EVILCROW("Evil Crow", "signal gen · capture · scan", "Tools"),
     TRANSMIT("Transmit", "OOK · morse · replay", "Transmit"),
     TROLL("Troll", "novelty transmitters", "Transmit"),
     SETTINGS("Settings", "theme · about", "Tools");
@@ -96,6 +98,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         AIS -> "AIS · 161.975 / 162.025 MHZ"
         CELL -> "LTE · SIB · WEA · ETWS"
         DEVICES -> "OOK · FSK · TPMS · Z-WAVE · 315–915 MHZ"
+        PROTOPIRATE -> "OOK · 2-FSK · 315 · 433.92 · 434.25 · 434.42 MHZ"
         JS8 -> "JS8 · 8-FSK · HF USB"
         HAM -> "SSB · CW · FM · FT8 · SSTV"
         HAMPLUS -> "FM · DMR · D-STAR · FUSION · P25 · NXDN · M17"
@@ -117,6 +120,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         LOOKING_GLASS -> "WIDEBAND FFT SWEEP"
         SEARCH -> "SQUELCH SCAN · ACTIVITY SEARCH"
         CAPTURE -> "RAW IQ · SIGNED 8-BIT .C8"
+        EVILCROW -> "EVIL CROW RF V2 · 2× CC1101 · OOK · 2-FSK · GFSK · MSK · 300–928 MHZ"
         // ADS-B transmit is in every build (BuildConfig.INCLUDE_TROLL, see TxScreen)
         TRANSMIT -> "OOK · CW · POCSAG · APRS · RTTY" + if (com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) " · ADS-B" else ""
         TROLL -> "OOK · FM · CW · .SUB REPLAY"
@@ -697,6 +701,8 @@ object Apps {
             MayhemApp.JS8 -> com.rocketgod.mayhem.core.js8.Js8.open()
             MayhemApp.SAT -> com.rocketgod.mayhem.core.sat.Sats.open()
             MayhemApp.DEVICES -> com.rocketgod.mayhem.core.r433.Devices.open()
+            // the Devices decoders, car keys only: the same front end, rate and gains, opening on 433.92
+            MayhemApp.PROTOPIRATE -> com.rocketgod.mayhem.core.r433.ProtoPirate.open()
             // already listening (from the launcher, or back from Settings): carry on exactly where it is
             MayhemApp.AUDIO -> when {
                 // (a channel the launcher left on the radio's spike goes beside it)
@@ -828,6 +834,8 @@ object Apps {
             // the Doppler radar: the waterfall at its rate, on the band it transmits on
             MayhemApp.DOPPLER -> SdrEngine.configure(SdrEngine.Mode.NONE, com.rocketgod.mayhem.core.duplex.DuplexApps.radar.radarMhz * 1_000_000L, com.rocketgod.mayhem.core.duplex.SWEEP_RATE, 24, 24, false, null)
             MayhemApp.CAPTURE -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, recorder)
+            // Evil Crow runs off its own USB serial (a CH340), not the SDR, so it leaves the radio alone
+            MayhemApp.EVILCROW -> {}
             MayhemApp.TRANSMIT -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
             MayhemApp.TROLL -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
             MayhemApp.SETTINGS -> {}

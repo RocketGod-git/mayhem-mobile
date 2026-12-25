@@ -3,6 +3,7 @@
  * DFU recovery for a HackRF that will not start. The progress view follows hackrf.app's firmware manager; the work
  * itself is in firmware.ts and firmware-flow.ts.
  */
+import { escapeHtml as esc } from './util/html.js';
 import {
   DFU_PID, DFU_VID, HACKRF_PID, HACKRF_VID, KIND_BOARD, MAYHEM_SERIAL_PID, NETRF_CHUNK, RELEASES_URL, WONT_BOOT_URL, ZADIG_URL,
   HackRfFlasher, checkImage, checkRestore, dfuDownload, fetchPackage, fetchVersions, identify, isTar, lpcHeaderOk, makeZip,
@@ -11,6 +12,8 @@ import {
 } from './firmware.js';
 import { runBackup, runFlash, type FlowHooks, type FlowResult, type StageId, type StageState, type WriteSummary } from './firmware-flow.js';
 import { deleteBackup, listBackups, storeBackup, type StoredBackup } from './firmware-store.js';
+import { CROW_TARGETS, EVIL_CROW, backupEsp, flashEsp, flashEspBytes, hasWebSerial, type EspTarget } from './esp-flash.js';
+import { crowSelfTest } from './crowlink.js';
 
 export interface FirmwareHost {
   /** Stop the app's own radio and wait until it has let go of the USB device. */
@@ -20,7 +23,6 @@ export interface FirmwareHost {
   log(m: string): void;
 }
 
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const STAGES: [StageId, string][] = [['backup', 'BACKUP'], ['check', 'CHECK'], ['write', 'ERASE AND WRITE'], ['verify', 'VERIFY']];
 const isWindows = () => /Windows/i.test(navigator.userAgent);
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -66,6 +68,8 @@ export class FirmwareUi {
   private stat = { id: '' as StageId | '', t0: 0 };
   private logLines: string[] = [];
   private bound = false;
+  private esp: { pct: number; msg: string; ok: boolean | null } = { pct: 0, msg: '', ok: null };
+  private crowFw: EspTarget = EVIL_CROW;        // which Evil Crow firmware the FLASH button writes
 
   constructor(private root: HTMLElement, private host: FirmwareHost) {}
 
@@ -108,7 +112,7 @@ export class FirmwareUi {
       ${this.runHtml()}
       <div class="sset"><div class="sset-h">LOG</div><pre class="fw-log" id="fw-log">${esc(this.logLines.join('\n'))}</pre></div>
       <div class="fw-links"><a href="${RELEASES_URL}" target="_blank" rel="noopener">Mayhem releases</a><a href="${WONT_BOOT_URL}" target="_blank" rel="noopener">Will not start? (Mayhem wiki)</a><a href="https://hackrf.app" target="_blank" rel="noopener">hackrf.app (PortaRF)</a></div>
-      <input type="file" id="fw-file" accept=".bin,.tar,.ppfw" hidden><input type="file" id="fw-rfile" accept=".bin" hidden>
+      <input type="file" id="fw-file" accept=".bin,.tar,.ppfw" hidden><input type="file" id="fw-rfile" accept=".bin" hidden><input type="file" id="crow-rfile" accept=".bin" hidden>
     </section>${this.confirmAsk ? `<div class="fw-confirm"><div class="fw-confirm-card">${this.confirmAsk.html}<div class="fw-row"><button class="chip" data-fw="no">CANCEL</button><button class="chip primary" data-fw="yes">${esc(this.confirmAsk.yes)}</button></div></div></div>` : ''}`;
     this.root.scrollTop = top;
     const lg = this.root.querySelector<HTMLElement>('#fw-log'); if (lg) lg.scrollTop = lg.scrollHeight;
@@ -156,7 +160,128 @@ export class FirmwareUi {
       </div></div>
       <div class="sset"><div class="sset-h">RECOVERY</div><div class="fw-acts">
         ${act('dfu-view', 'DFU RECOVERY', 'for a HackRF that will not start', this.running ? 'disabled' : '', 'warn')}
-      </div><div class="sset-note">Every write reads a full backup first, saves it, asks you once, then checks every byte it wrote.</div></div>`;
+      </div><div class="sset-note">Every write reads a full backup first, saves it, asks you once, then checks every byte it wrote.</div></div>
+      ${this.espHtml()}`;
+  }
+
+  /** Evil Crow RF (ESP32 + two CC1101) flashing, over Web Serial with esptool-js. Independent of the HackRF path. */
+  private espHtml(): string {
+    const s = this.esp, off = this.running ? 'disabled' : '', ws = hasWebSerial();
+    const note = !ws
+      ? 'This browser has no Web Serial, which the Evil Crow needs. Use Chrome or Edge on a computer, or Chrome on Android.'
+      : this.crowFw.id === 'stock'
+        ? 'Put the original Evil Crow RF firmware back on the board, with its own Wi-Fi web interface. Use this to return to stock after trying CrowLink. Plug the board in, press FLASH, then pick its serial port (CH340).'
+        : 'Flash our CrowLink firmware onto an Evil Crow RF V2 (ESP32 with two CC1101 radios), for sub-GHz receive, transmit and full duplex that feed ProtoPirate. Plug the board in over USB, press FLASH, then pick its serial port (CH340). Back up the current firmware first if you want a way back.';
+    const bar = s.msg
+      ? `<div class="fw-stage ${s.ok === false ? 'err' : s.ok ? 'done' : 'run'}" id="fw-esp"><span>FLASH</span><i><em style="width:${s.pct}%"></em></i><b>${s.ok ? 'OK' : s.ok === false ? 'X' : Math.round(s.pct) + '%'}</b></div><div class="fw-result ${s.ok === false ? 'bad' : s.ok ? 'ok' : ''}">${esc(s.msg)}</div>`
+      : '';
+    const fwPick = CROW_TARGETS.map(t => `<button class="${this.crowFw.id === t.id ? 'on' : ''}" data-fw="crow-fw" data-fwid="${t.id}" ${off}>${esc(t.name.toUpperCase())}</button>`).join('');
+    const flashLabel = this.crowFw.id === 'stock' ? 'FLASH STOCK FIRMWARE' : 'FLASH CROWLINK';
+    return `<div class="sset"><div class="sset-h">OTHER BOARDS &middot; EVIL CROW RF</div>
+      <div class="sset-note">${note}</div>
+      <div class="ctlrow"><span class="rl">FIRMWARE</span><div class="seg">${fwPick}</div></div>
+      <div class="fw-acts">
+      <button class="fw-act primary" data-fw="crow-flash" ${ws ? off : 'disabled'}><b>${flashLabel}</b><small>${esc(this.crowFw.blurb)}</small></button>
+      <button class="fw-act" data-fw="crow-test" ${ws ? off : 'disabled'}><b>TEST CROWLINK</b><small>ping, check both radios, loopback RX and TX</small></button>
+      <button class="fw-act" data-fw="crow-backup" ${ws ? off : 'disabled'}><b>BACK UP CURRENT FIRMWARE</b><small>save the whole 4 MB flash to a file, so you can go back</small></button>
+      <button class="fw-act" data-fw="crow-restore" ${ws ? off : 'disabled'}><b>RESTORE FROM A FILE</b><small>flash a .bin backup you saved earlier</small></button>
+    </div>${bar}</div>`;
+  }
+
+  private async crowTest(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.esp = { pct: 0, ok: null, msg: 'Pick the Evil Crow’s serial port (CH340), then watch the log...' };
+    this.draw();
+    try {
+      const result = await crowSelfTest({ log: m => this.log(m) });
+      this.esp = { pct: 100, ok: true, msg: result };
+    } catch (e) {
+      const err = e as Error;
+      this.esp = { pct: 0, ok: false, msg: err.name === 'NotFoundError' ? 'No serial port was picked. Press TEST again and choose the CH340 port.' : `Test failed: ${err.message}` };
+      this.log(this.esp.msg);
+    } finally {
+      this.running = false;
+      this.draw();
+    }
+  }
+
+  /** Live progress wiring shared by flash, restore and backup, so the bar updates without a full redraw. */
+  private espProgress(verb: string): (written: number, total: number) => void {
+    return (written, total) => {
+      this.esp.pct = total ? (100 * written) / total : 0;
+      this.esp.msg = `${verb} ${kb(written)} of ${kb(total)}...`;
+      const em = this.root.querySelector<HTMLElement>('#fw-esp em'); if (em) em.style.width = `${this.esp.pct}%`;
+      const b = this.root.querySelector<HTMLElement>('#fw-esp b'); if (b) b.textContent = `${Math.round(this.esp.pct)}%`;
+    };
+  }
+
+  private async flashCrow(): Promise<void> {
+    if (this.running) return;
+    const target = this.crowFw;
+    this.running = true;
+    this.esp = { pct: 0, msg: 'Pick the Evil Crow’s serial port (CH340) in the chooser.', ok: null };
+    this.setGuard(true);
+    this.draw();
+    try {
+      await flashEsp(target, { log: m => this.log(m), progress: this.espProgress('Writing') });
+      this.esp = { pct: 100, ok: true, msg: target.id === 'stock'
+        ? 'Stock firmware flashed. The Evil Crow is back on its original firmware and Wi-Fi web interface.'
+        : 'CrowLink flashed. The Evil Crow is ready. Open the Evil Crow tool to use it.' };
+    } catch (e) {
+      const err = e as Error;
+      this.esp.ok = false;
+      this.esp.msg = err.name === 'NotFoundError' ? 'No serial port was picked. Press FLASH again and choose the CH340 port.' : `Flashing stopped: ${err.message}`;
+      this.log(this.esp.msg);
+    } finally {
+      this.running = false;
+      this.setGuard(false);
+      this.draw();
+    }
+  }
+
+  /** Read the whole flash off the board and save it as a .bin, so the current firmware can be put back later. */
+  private async crowBackup(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.esp = { pct: 0, msg: 'Pick the Evil Crow’s serial port (CH340). Reading the flash takes a couple of minutes...', ok: null };
+    this.draw();
+    try {
+      const data = await backupEsp({ log: m => this.log(m), progress: this.espProgress('Read') });
+      const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+      saveFile(data, `evilcrow-backup-${stamp}.bin`);
+      this.esp = { pct: 100, ok: true, msg: `Backup saved to your downloads (${kb(data.length)}). Keep it safe. RESTORE FROM A FILE puts it back.` };
+    } catch (e) {
+      const err = e as Error;
+      this.esp = { pct: 0, ok: false, msg: err.name === 'NotFoundError' ? 'No serial port was picked. Press BACK UP again and choose the CH340 port.' : `Backup stopped: ${err.message}` };
+      this.log(this.esp.msg);
+    } finally {
+      this.running = false;
+      this.draw();
+    }
+  }
+
+  /** Flash a .bin backup the user picked (their own or a stock image) back onto the board at 0x0. */
+  private async crowRestore(file: File): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.esp = { pct: 0, msg: `Restoring ${file.name}. Pick the Evil Crow’s serial port (CH340)...`, ok: null };
+    this.setGuard(true);
+    this.draw();
+    try {
+      const data = new Uint8Array(await file.arrayBuffer());
+      await flashEspBytes(data, { log: m => this.log(m), progress: this.espProgress('Writing') });
+      this.esp = { pct: 100, ok: true, msg: `Restored from ${file.name}. The board is back to that image.` };
+    } catch (e) {
+      const err = e as Error;
+      this.esp.ok = false;
+      this.esp.msg = err.name === 'NotFoundError' ? 'No serial port was picked. Press RESTORE again and choose the CH340 port.' : `Restore stopped: ${err.message}`;
+      this.log(this.esp.msg);
+    } finally {
+      this.running = false;
+      this.setGuard(false);
+      this.draw();
+    }
   }
 
   private restoreHtml(): string {
@@ -500,6 +625,11 @@ export class FirmwareUi {
       case 'dfu-view': this.view = 'dfu'; this.draw(); break;
       case 'dfu-kind': this.dfuKind = t.dataset.kind as BoardKind; this.draw(); break;
       case 'dfu-run': await this.dfuRun(); break;
+      case 'crow-fw': { const f = CROW_TARGETS.find(x => x.id === t.dataset.fwid); if (f) { this.crowFw = f; this.draw(); } break; }
+      case 'crow-flash': await this.flashCrow(); break;
+      case 'crow-test': await this.crowTest(); break;
+      case 'crow-backup': await this.crowBackup(); break;
+      case 'crow-restore': this.root.querySelector<HTMLInputElement>('#crow-rfile')?.click(); break;
       case 'restore-file': this.root.querySelector<HTMLInputElement>('#fw-rfile')?.click(); break;
       case 'restore-last': if (this.lastBackup) await this.restore(this.lastBackup, 'the backup read at the start of the last run'); break;
       case 'restore-id': case 'save-id': case 'del-id': {
@@ -524,10 +654,11 @@ export class FirmwareUi {
   }
   private async onChange(e: Event): Promise<void> {
     const inp = e.target as HTMLInputElement;
-    if (inp.id !== 'fw-file' && inp.id !== 'fw-rfile') return;
+    if (inp.id !== 'fw-file' && inp.id !== 'fw-rfile' && inp.id !== 'crow-rfile') return;
     const f = inp.files?.[0]; inp.value = '';
     if (!f || this.running) return;
     if (inp.id === 'fw-file') await this.flashFile(f);
+    else if (inp.id === 'crow-rfile') await this.crowRestore(f);
     else await this.restore(new Uint8Array(await f.arrayBuffer()), `your backup file ${f.name}`);
   }
 }
