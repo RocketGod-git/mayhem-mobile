@@ -9,8 +9,8 @@ import type { HfgcsSnap } from './dsp/military/hfgcs.js';
 import { HFGCS_FREQS, khz } from './dsp/military/hfgcs.js';
 import type { MilBand } from './dsp/military/engine.js';
 import { hpClock, hpDur } from './hamplus-ui.js';
+import { escapeHtml as esc } from './util/html.js';
 
-const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 export const MIL_BAND_NAMES: Record<MilBand, string> = { hfgcs: 'HFGCS VOICE', ale: 'ALE', uhf: 'MIL AIR UHF' };
 export const MIL_BAND_SUB: Record<MilBand, string> = { hfgcs: 'USB · 4.7–15 MHZ', ale: '2G · ANY HF CHANNEL', uhf: 'AM · 225–400 MHZ' };

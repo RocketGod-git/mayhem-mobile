@@ -61,6 +61,7 @@ internal val EMPTY: Map<String, Triple<MayhemApp, String, List<String>>> = mapOf
     "adsb" to Triple(MayhemApp.ADSB, "No aircraft yet", listOf("Aircraft send on 1090 MHz several times a second: a window with a view of the sky helps", "A 1090 MHz antenna (about 6.9 cm) reaches 100+ miles")),
     "ais" to Triple(MayhemApp.AIS, "No vessels yet", listOf("Ships under way report every 2–10 s, at anchor every 3 minutes", "AIS is VHF: you need a line of sight to the water")),
     "aprs" to Triple(MayhemApp.APRS, "No stations yet", listOf("North America uses 144.390 MHz: cars and digipeaters beacon every few minutes", "An antenna up high hears much farther")),
+    "protopirate" to Triple(MayhemApp.PROTOPIRATE, "No key fobs heard yet", listOf("Press a key fob near the antenna: lock, unlock, trunk or panic", "433.92 also hears Ford on 434.25 and VAG on 434.42; most US cars use 315", "HOP takes turns between 315 and 433.92")),
     "analyzer" to Triple(MayhemApp.ANALYZER, "No bursts yet", listOf("Press a key fob or a remote near the antenna", "Or IMPORT an I/Q, WAV, SigMF or sound recording, a .sub, or a session (.mmanalyzer)")),
     "pager" to Triple(MayhemApp.PAGER, "No pages yet", listOf("US FLEX networks sit around 929–932 MHz: try the presets", "POCSAG is common on 152–158 and 466 MHz")),
 )
@@ -70,7 +71,8 @@ internal val EMPTY: Map<String, Triple<MayhemApp, String, List<String>>> = mapOf
  * title in capitals, the tips each after an accent arrow. A key with no entry shows [title] (or "listening…") alone.
  */
 @Composable
-fun EmptyState(key: String, modifier: Modifier = Modifier, accent: Color = Palette.accent, title: String? = null, tips: List<String>? = null) {
+fun EmptyState(key: String, modifier: Modifier = Modifier, accent: Color = Palette.accent, title: String? = null, tips: List<String>? = null,
+               note: String? = null) {
     val d = rememberDims()
     val e = EMPTY[key]
     // centered in the area it is given; an area too short for it scrolls rather than cutting the tips off
@@ -93,6 +95,9 @@ fun EmptyState(key: String, modifier: Modifier = Modifier, accent: Color = Palet
                 }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), lineHeight = d.sp(16f), textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth())
             }
+            // the app's longer note goes inside the card, so the card stays put and only its text scrolls
+            if (note != null) Text(note, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(14f),
+                modifier = Modifier.widthIn(max = d.dp(420f)).padding(top = d.dp(10f)))
         }
     }
 }

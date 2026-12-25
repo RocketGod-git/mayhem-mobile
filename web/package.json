@@ -5,13 +5,22 @@
   "description": "Mayhem Mobile in the browser: HackRF over WebUSB, DSP in a worker.",
   "type": "module",
   "scripts": {
+    "pp:keys": "python ../tools/pp_keys_gen.py --web src/dsp/pp-keys.gen.ts",
+    "prebuild": "npm run pp:keys",
+    "precheck": "npm run pp:keys",
     "build": "tsc -p tsconfig.json && npm run bundle",
     "bundle": "esbuild app=src/main.ts dsp-worker=src/dsp.worker.ts --bundle --format=esm --target=es2020 --minify --legal-comments=none --outdir=build --log-level=warning",
-    "check": "tsc -p tsconfig.json --noEmit"
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && node --test test/*.test.mjs"
   },
   "devDependencies": {
+    "@types/w3c-web-serial": "^1.0.9",
     "@types/w3c-web-usb": "1.0.10",
     "esbuild": "0.28.2",
+    "jsdom": "31.3.0",
     "typescript": "5.6.3"
+  },
+  "dependencies": {
+    "esptool-js": "^0.7.1"
   }
 }

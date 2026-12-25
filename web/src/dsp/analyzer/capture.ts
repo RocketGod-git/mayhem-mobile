@@ -20,6 +20,7 @@ import type { PulseData } from '../r433/slicers.js';
 import { carrierOf, noiseOf, twoMeans } from './demod.js';
 import { informative } from './group.js';
 import { zwDescribe, zwMatches } from '../r433/zwave.js';
+import { ssnDemod } from '../r433/ssn.js';
 import { Baseband } from '../r433/baseband.js';
 import '../r433/devices/index.js';
 
@@ -105,6 +106,8 @@ interface EndOf {
 export type Runner = (job: () => void) => void;
 
 let nextId = 1;
+/** Silver Spring frames read from a burst's samples carry the label its decoder in the device list gives them. */
+const SSN_LABEL = 'sensor: SilverSpring-Mesh';
 
 /** What a decoder said, in a few words. */
 export function matchLabel(r: KeyReading): string {
@@ -330,6 +333,7 @@ export class AnalyzerCapture implements IqProcessor {
     // the labels in the order they were heard (rtl_433's, run on the worker, are all in by now: it runs in order)
     const matches = new Set<string>([...e.keys, ...e.found.rtl].sort((x, y) => x[0] - y[0]).map(x => x[1]));
     for (const f of zwMatches(e.iq, n, e.rate)) matches.add(`Z-Wave: ${f.home} ${f.src}→${f.dst} ${zwDescribe(f).text}`);
+    if (ssnDemod(e.iq, n, e.rate).length) matches.add(SSN_LABEL);
     const noise = noiseOf(e.env, n, e.rate);
     const on = carrierOf(e.env, n, noise);
     let a = 0, b = n, peak = 0;
@@ -704,6 +708,7 @@ export function burstOf(iq: Int8Array, rate: number, hz: number, t: number, src:
   pd.process(env, fm, n, sink); keys.slicer.process(env, fm, n);
   pd.flush(sink); keys.slicer.flush();
   for (const f of zwMatches(ciq, n, crate)) found.add(`Z-Wave: ${f.home} ${f.src}→${f.dst} ${zwDescribe(f).text}`);
+  if (ssnDemod(ciq, n, crate).length) found.add(SSN_LABEL);
   const matches = uniqueLabels([...found]);
   return {
     id: nextId++, t, wall: Date.now(), hz, rate: crate, n, env, fm, iq: ciq, ms: (b - a) / crate * 1000,

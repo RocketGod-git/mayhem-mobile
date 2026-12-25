@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -57,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -97,10 +96,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 /** Chat over the open app (which keeps running underneath): opened by CHAT in the top bar, closed by it or back. */
 object ChatUi { var open by mutableStateOf(false) }
@@ -136,12 +131,16 @@ fun ChatScreen() {
     val loadedProfile by Chat.profileLoaded.collectAsState()
     val banned by Chat.banned.collectAsState()
     // opaque, and nothing under it takes a touch
-    Column(Modifier.fillMaxSize().background(if (Palette.glass) Glass.paneSolid else Palette.paper).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }.imePadding()) {
-        when {
-            uid != null && banned -> { ChatBar(null); Notice("You can't use Chat") }
-            uid == null || name == null -> SignInScreen(signedIn = uid != null, loading = uid != null && !loadedProfile)
-            else -> Room(uid!!, name!!)
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(if (Palette.glass) Glass.paneSolid else Palette.paper).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }.imePadding()) {
+            when {
+                uid != null && banned -> { ChatBar(null); Notice("You can't use Chat") }
+                uid == null || name == null -> SignInScreen(signedIn = uid != null, loading = uid != null && !loadedProfile)
+                else -> Room(uid!!, name!!)
+            }
         }
+        // hearts, siren and confetti after your add: drawn over everything, never takes a touch
+        ChatFxLayer(Modifier.fillMaxSize())
     }
 }
 
@@ -334,6 +333,7 @@ private fun ColumnScope.Room(me: String, myName: String) {
     var editing by remember { mutableStateOf<Msg?>(null) }
     var sheetFor by remember { mutableStateOf<Msg?>(null) }
     var pickEmojiFor by remember { mutableStateOf<Msg?>(null) }
+    var whoFor by remember { mutableStateOf<Msg?>(null) }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var meSheet by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
@@ -361,10 +361,48 @@ private fun ColumnScope.Room(me: String, myName: String) {
     val onlineCount = remember(onlineTree, now) { ChatLogic.freshNames(onlineTree, now, ChatLogic.ONLINE_FRESH_MS, blocked).size.coerceAtLeast(1) }
     val typingLine = remember(typingTree, now, blocked) { ChatLogic.typingLine(ChatLogic.freshNames(typingTree, now, ChatLogic.TYPING_FRESH_MS, blocked + me)) }
 
+    LaunchedEffect(Unit) { EmojiStore.ensure(ctx) }
+    val table by EmojiStore.table.collectAsState()
+    // grouping and day dividers, worked out oldest first (the list draws newest first)
+    val hour = now / 3_600_000L
+    val rowInfo = remember(visible, hour) {
+        val out = HashMap<String, Pair<Boolean, String?>>(visible.size * 2)
+        var prev: Msg? = null
+        val t = System.currentTimeMillis()
+        for (m in visible) {
+            val day = if (ChatLogic.newDay(prev?.ts, m.ts) && m.ts > 0) ChatLogic.dayLabel(m.ts, t) else null
+            out[m.id] = (!ChatLogic.groupsWith(prev, m)) to day
+            prev = m
+        }
+        out
+    }
+
     val list = rememberLazyListState()
     val atBottom by remember { derivedStateOf { list.firstVisibleItemIndex <= 1 } }
+    // more than about a screen up from the newest
+    val far by remember { derivedStateOf {
+        val info = list.layoutInfo
+        val seen = info.visibleItemsInfo
+        if (list.firstVisibleItemIndex == 0 || seen.isEmpty()) false
+        else list.firstVisibleItemIndex * (seen.sumOf { it.size }.toFloat() / seen.size) + list.firstVisibleItemScrollOffset > info.viewportSize.height
+    } }
+    var unseen by remember { mutableStateOf(0) }
     val newest = visible.lastOrNull()
-    LaunchedEffect(newest?.id) { if (newest != null && (atBottom || newest.uid == me)) runCatching { list.animateScrollToItem(0) } }
+    LaunchedEffect(newest?.id) {
+        if (newest == null) return@LaunchedEffect
+        if (atBottom || newest.uid == me) runCatching { list.animateScrollToItem(0) } else unseen++
+    }
+    LaunchedEffect(atBottom) { if (atBottom) unseen = 0 }
+
+    /** Toggles my [key] on [m]; an add counts toward Frequently used and plays its effect. */
+    fun react(m: Msg, key: String) {
+        val adding = me !in (ChatLogic.reactionsOf(reacts, m.id)[key] ?: emptySet())
+        if (adding && !amMuted) {
+            Chat.recordReactUse(key)
+            ChatFx.play(key, reactEmoji(key, table) ?: "")
+        }
+        scope.launch { say(Chat.toggleReaction(m, key)) }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -401,13 +439,16 @@ private fun ColumnScope.Room(me: String, myName: String) {
     Box(Modifier.weight(1f).fillMaxWidth()) {
         if (!loaded) Notice("Loading…")
         else if (visible.isEmpty()) Notice("No messages yet, say hi")
-        LazyColumn(state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        LazyColumn(state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
             items(shown, key = { it.id }) { m ->
-                MessageRow(m, byId[m.re ?: ""], me, myName, owners, admins, ChatLogic.reactionsOf(reacts, m.id),
+                val (head, day) = rowInfo[m.id] ?: (true to null)
+                MessageRow(m, byId[m.re ?: ""], me, myName, owners, admins, ChatLogic.reactionsOf(reacts, m.id), head, day, table,
+                    canReact = !amMuted,
                     onLong = { if (!m.deleted) sheetFor = m },
                     onQuote = { m.re?.let { jumpTo(it) } },
-                    onReact = { k -> scope.launch { say(Chat.toggleReaction(m, k)) } },
+                    onReact = { k -> react(m, k) },
+                    onWho = { whoFor = m },
+                    onAdd = { pickEmojiFor = m },
                     onPhoto = { viewer = it })
             }
             if (loaded && hasOlder && visible.isNotEmpty()) item(key = "older") {
@@ -418,6 +459,9 @@ private fun ColumnScope.Room(me: String, myName: String) {
                             .padding(horizontal = 14.dp, vertical = 6.dp))
                 }
             }
+        }
+        if (!atBottom && (far || unseen > 0)) JumpButton(unseen, Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 10.dp)) {
+            scope.launch { if (Motion.reduced) list.scrollToItem(0) else runCatching { list.animateScrollToItem(0) } }
         }
     }
     if (typingLine.isNotEmpty()) Text(typingLine, color = Palette.muted, fontFamily = Mono, fontStyle = FontStyle.Italic, fontSize = 12.sp,
@@ -459,7 +503,8 @@ private fun ColumnScope.Room(me: String, myName: String) {
     sheetFor?.let { m ->
         val mine = m.uid == me
         val close = { sheetFor = null }
-        val myKeys = ChatLogic.reactionsOf(reacts, m.id).filterValues { me in it }.keys
+        val msgReacts = ChatLogic.reactionsOf(reacts, m.id)
+        val myKeys = msgReacts.filterValues { me in it }.keys
         val acts = buildList<Triple<String, Boolean, () -> Unit>> {
             add(Triple("Reply", false) { replyTo = m; editing = null; close() })
             if (m.text.isNotEmpty()) add(Triple("Copy", false) {
@@ -486,6 +531,7 @@ private fun ColumnScope.Room(me: String, myName: String) {
                 }
             }
             if (amOwner && m.text.isNotEmpty()) add(Triple("Pin", false) { scope.launch { say(Chat.pinMessage(m) ?: "Pinned") }; close() })
+            if (msgReacts.isNotEmpty()) add(Triple("See who reacted", false) { whoFor = m; close() })
         }
         ActionSheet(onDismiss = close) {
             Column {
@@ -494,12 +540,16 @@ private fun ColumnScope.Room(me: String, myName: String) {
             }
             if (!amMuted) {
                 Text("REACT", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp, modifier = Modifier.padding(top = 4.dp))
-                ReactGrid(myKeys, onPick = { k -> close(); scope.launch { say(Chat.toggleReaction(m, k)) } }, onMore = { close(); pickEmojiFor = m })
+                ReactQuickStrip(myKeys, onPick = { k -> close(); react(m, k) }, onMore = { close(); pickEmojiFor = m })
             }
             ActionList(acts)
         }
     }
-    pickEmojiFor?.let { m -> EmojiDialog(onDismiss = { pickEmojiFor = null }) { k -> pickEmojiFor = null; scope.launch { say(Chat.toggleReaction(m, k)) } } }
+    pickEmojiFor?.let { m ->
+        val mine = ChatLogic.reactionsOf(reacts, m.id).filterValues { me in it }.keys
+        EmojiPickerSheet(mine, onPick = { k -> react(m, k) }, onDismiss = { pickEmojiFor = null })
+    }
+    whoFor?.let { m -> WhoReactedSheet(ChatLogic.reactionsOf(reacts, m.id), me, table, onDismiss = { whoFor = null }) }
 
     if (pinSheet) ActionSheet(onDismiss = { pinSheet = false }) {
         ActionList(listOf(Triple("Unpin", true) { pinSheet = false; confirm = Confirm.Unpin }))
@@ -564,73 +614,72 @@ private fun PinCard(p: Chat.Pin, onLong: () -> Unit) {
     }
 }
 
-@Composable
-private fun RoleBadge(label: String, fill: Color) {
-    Text(label, color = Palette.paper, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 9.sp, letterSpacing = 1.sp,
-        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(fill).padding(horizontal = 5.dp, vertical = 1.dp))
-}
-
-private fun timeLabel(ts: Long): String {
-    if (ts <= 0) return ""
-    val c = Calendar.getInstance(); val t = Calendar.getInstance().apply { timeInMillis = ts }
-    val today = c.get(Calendar.YEAR) == t.get(Calendar.YEAR) && c.get(Calendar.DAY_OF_YEAR) == t.get(Calendar.DAY_OF_YEAR)
-    return SimpleDateFormat(if (today) "h:mm a" else "MMM d, h:mm a", Locale.US).format(Date(ts))
-}
-
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageRow(
     m: Msg, replied: Msg?, me: String, myName: String, owners: Set<String>, admins: Set<String>, reacts: Map<String, Set<String>>,
-    onLong: () -> Unit, onQuote: () -> Unit, onReact: (String) -> Unit, onPhoto: (ImageBitmap) -> Unit,
+    head: Boolean, day: String?, table: EmojiStore.Loaded?, canReact: Boolean,
+    onLong: () -> Unit, onQuote: () -> Unit, onReact: (String) -> Unit, onWho: () -> Unit, onAdd: () -> Unit, onPhoto: (ImageBitmap) -> Unit,
 ) {
     val owner = m.uid in owners
     val mod = !owner && m.uid in admins
     val (abg, afg) = AVATARS[ChatLogic.avatarIndex(m.uid, AVATARS.size)]
-    Row(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = onLong), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.size(36.dp).clip(CircleShape).background(abg), contentAlignment = Alignment.Center) {
-            Text(m.name.take(1).uppercase(), color = afg, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+    var pop by remember(m.id) { mutableStateOf(0) }
+    // double-tap toggles my heart, with a big one popping over the message when it's an add
+    val doubleTap: () -> Unit = {
+        if (canReact && !m.deleted) {
+            val adding = me !in (reacts[ChatLogic.HEART_KEY] ?: emptySet())
+            onReact(ChatLogic.HEART_KEY)
+            if (adding && !Motion.reduced) pop++
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (m.re != null) Row(Modifier.clickable { onQuote() }) {
-                Box(Modifier.width(2.dp).height(16.dp).background(Palette.line))
-                Spacer(Modifier.width(8.dp))
-                Text("↳ ${replied?.name ?: "someone"}: ${ChatLogic.snippet(replied, 40)}", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(m.name, color = if (owner) Palette.danger else if (mod) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp,
-                    modifier = Modifier.weight(1f, fill = false))
-                if (owner) RoleBadge("OWNER", Palette.danger)
-                if (mod) RoleBadge("MOD", Palette.ok)
-                Text(timeLabel(m.ts), color = Palette.muted, fontFamily = Mono, fontSize = 11.sp)
-            }
-            if (m.deleted) Text("message deleted", color = Palette.muted, fontFamily = Mono, fontStyle = FontStyle.Italic, fontSize = 13.sp)
-            else {
-                if (m.img) ChatPhoto(m, onPhoto, onLong)
-                if (m.text.isNotEmpty()) {
-                    val ranges = ChatLogic.mentionRanges(m.text, myName)
-                    val body = buildAnnotatedString {
-                        var at = 0
-                        for (r in ranges) {
-                            append(m.text.substring(at, r.first))
-                            withStyle(SpanStyle(color = Palette.accent, fontWeight = FontWeight.Bold)) { append(m.text.substring(r.first, r.last + 1)) }
-                            at = r.last + 1
+    }
+    Column(Modifier.fillMaxWidth().padding(top = if (day != null) 10.dp else if (head) 14.dp else 4.dp)) {
+        if (day != null) { DayDivider(day); Spacer(Modifier.height(if (head) 10.dp else 4.dp)) }
+        Box(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = onLong, onDoubleClick = doubleTap), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (head) {
+                    val ring = roleRing(owner, mod)
+                    Box(Modifier.size(36.dp).then(if (ring != null) Modifier.border(2.dp, ring, CircleShape).padding(3.dp) else Modifier)
+                        .clip(CircleShape).background(abg), contentAlignment = Alignment.Center) {
+                        Text(m.name.take(1).uppercase(), color = afg, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = if (ring != null) 12.sp else 14.sp)
+                    }
+                } else Spacer(Modifier.width(36.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (m.re != null) Row(Modifier.clickable { onQuote() }) {
+                        Box(Modifier.width(2.dp).height(16.dp).background(Palette.line))
+                        Spacer(Modifier.width(8.dp))
+                        Text("↳ ${replied?.name ?: "someone"}: ${ChatLogic.snippet(replied, 40)}", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp)
+                    }
+                    if (head) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(m.name, color = if (owner) Color(0xFFFFC21A) else if (mod) Color(0xFF5FD8FF) else Color.hsl(ChatLogic.nameHue(m.uid).toFloat(), 0.8f, 0.72f), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                            style = if (owner) androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(RoleGoldLight.copy(alpha = 0.7f), blurRadius = 10f)) else androidx.compose.ui.text.TextStyle.Default,
+                            modifier = Modifier.weight(1f, fill = false))
+                        if (owner || mod) RoleBadge(owner)
+                        Text(ChatLogic.timeOnly(m.ts), color = Palette.muted, fontFamily = Mono, fontSize = 11.sp, softWrap = false)
+                    }
+                    if (m.deleted) Text("message deleted", color = Palette.muted, fontFamily = Mono, fontStyle = FontStyle.Italic, fontSize = 13.sp)
+                    else {
+                        if (m.img) ChatPhoto(m, onPhoto, onLong, doubleTap)
+                        if (m.text.isNotEmpty()) {
+                            val ranges = ChatLogic.mentionRanges(m.text, myName)
+                            val body = buildAnnotatedString {
+                                var at = 0
+                                for (r in ranges) {
+                                    append(m.text.substring(at, r.first))
+                                    withStyle(SpanStyle(color = Palette.accent, fontWeight = FontWeight.Bold)) { append(m.text.substring(r.first, r.last + 1)) }
+                                    at = r.last + 1
+                                }
+                                append(m.text.substring(at))
+                                if (m.edited > 0) withStyle(SpanStyle(color = Palette.muted, fontSize = 11.sp)) { append("  (edited)") }
+                            }
+                            Text(body, color = Palette.ink, fontFamily = Mono, fontSize = 14.sp, lineHeight = 20.sp)
                         }
-                        append(m.text.substring(at))
-                        if (m.edited > 0) withStyle(SpanStyle(color = Palette.muted, fontSize = 11.sp)) { append("  (edited)") }
-                    }
-                    Text(body, color = Palette.ink, fontFamily = Mono, fontSize = 14.sp, lineHeight = 20.sp)
-                }
-                if (reacts.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for ((k, uids) in reacts) {
-                        val emoji = ChatLogic.displayKey(k) ?: continue
-                        val mine = me in uids
-                        Text("$emoji ${uids.size}", color = Palette.ink, fontSize = 12.sp,
-                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Palette.panel)
-                                .border(1.dp, if (mine) Palette.accent else Palette.line, RoundedCornerShape(12.dp))
-                                .clickable { onReact(k) }.padding(horizontal = 8.dp, vertical = 3.dp))
+                        val chips = remember(reacts, me) { reacts.map { (k, uids) -> ReactChip(k, uids.size, me in uids) }.filter { ChatLogic.displayKey(it.key) != null } }
+                        ReactChipRow(chips, table, onToggle = { k -> if (canReact) onReact(k) }, onLong = { onWho() }, onAdd = { if (canReact) onAdd() })
                     }
                 }
             }
+            if (pop > 0) key(pop) { BigPop("❤️", Modifier.align(Alignment.Center)) }
         }
     }
 }
@@ -639,7 +688,7 @@ private val bitmapCache = android.util.LruCache<String, ImageBitmap>(40)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatPhoto(m: Msg, onOpen: (ImageBitmap) -> Unit, onLong: () -> Unit) {
+private fun ChatPhoto(m: Msg, onOpen: (ImageBitmap) -> Unit, onLong: () -> Unit, onDouble: () -> Unit) {
     val bmp by produceState(bitmapCache.get(m.id), m.id) {
         if (value != null) return@produceState
         val b = Chat.photo(m.id) ?: return@produceState
@@ -647,7 +696,7 @@ private fun ChatPhoto(m: Msg, onOpen: (ImageBitmap) -> Unit, onLong: () -> Unit)
     }
     val ratio = if (m.w > 0 && m.h > 0) (m.w.toFloat() / m.h).coerceIn(0.4f, 2.5f) else 4f / 3f
     Box(Modifier.widthIn(max = 240.dp).fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(10.dp)).background(Palette.panel)
-        .combinedClickable(onClick = { bmp?.let(onOpen) }, onLongClick = onLong), contentAlignment = Alignment.Center) {
+        .combinedClickable(onClick = { bmp?.let(onOpen) }, onLongClick = onLong, onDoubleClick = onDouble), contentAlignment = Alignment.Center) {
         val b = bmp
         if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         else Text("photo", color = Palette.muted, fontFamily = Mono, fontSize = 11.sp)
@@ -688,25 +737,6 @@ private fun ActionSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) 
 }
 
 @Composable
-private fun ReactGrid(mine: Set<String>, onPick: (String) -> Unit, onMore: () -> Unit) {
-    val cells = ChatLogic.QUICK.map { it as String? } + listOf(null)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (row in cells.chunked(6)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (e in row) {
-                val key = e?.let { ChatLogic.reactionKey(it) }
-                val on = key != null && key in mine
-                Box(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp)).background(Palette.panel)
-                    .border(1.dp, if (on) Palette.accent else Palette.line, RoundedCornerShape(12.dp))
-                    .clickable { if (key != null) onPick(key) else onMore() }, contentAlignment = Alignment.Center) {
-                    Text(e ?: "+", color = Palette.muted, fontSize = if (e == null) 22.sp else 24.sp)
-                }
-            }
-            repeat(6 - row.size) { Spacer(Modifier.weight(1f)) }
-        }
-    }
-}
-
-@Composable
 private fun ActionList(acts: List<Triple<String, Boolean, () -> Unit>>) {
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
@@ -726,28 +756,6 @@ private fun ConfirmDialog(title: String, body: String, action: String, onCancel:
         text = { Text(body, color = Palette.muted, fontFamily = Mono, fontSize = 13.sp) },
         confirmButton = { TextButton(onClick = onConfirm) { Text(action, color = Palette.danger, fontFamily = Mono) } },
         dismissButton = { TextButton(onClick = onCancel) { Text("Cancel", color = Palette.accent, fontFamily = Mono) } })
-}
-
-/** The + in REACT: any one emoji from the keyboard. */
-@Composable
-private fun EmojiDialog(onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    var v by remember { mutableStateOf("") }
-    val key = if (ChatLogic.looksLikeEmoji(v)) ChatLogic.reactionKey(v) else null
-    AlertDialog(onDismissRequest = onDismiss, containerColor = Palette.surface,
-        title = { Text("React with any emoji", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
-        text = {
-            BasicTextField(v, { v = it.trim().take(32) }, singleLine = true, textStyle = androidx.compose.ui.text.TextStyle(color = Palette.ink, fontSize = 28.sp),
-                cursorBrush = SolidColor(Palette.accent),
-                decorationBox = { inner ->
-                    Box(Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(10.dp)).background(Palette.paper).border(1.dp, Palette.line, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
-                        if (v.isEmpty()) Text("Type one emoji", color = Palette.muted, fontFamily = Mono, fontSize = 14.sp)
-                        inner()
-                    }
-                })
-        },
-        confirmButton = { TextButton(onClick = { key?.let(onPick) }, enabled = key != null) { Text("React", color = if (key != null) Palette.accent else Palette.muted, fontFamily = Mono) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Palette.muted, fontFamily = Mono) } })
 }
 
 @Composable

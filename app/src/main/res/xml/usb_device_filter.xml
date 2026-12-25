@@ -21,6 +21,10 @@
     <!-- ADALM-Pluto, and the Z7010 boards that run its firmware: Analog Devices 0x0456 = 1110, 0xb673 = 46707
          (receive only for now; the app speaks to its IIO interface). -->
     <usb-device vendor-id="1110" product-id="46707" />
+    <!-- Evil Crow RF V2 (ESP32 + 2x CC1101) running our CrowLink firmware, over its CH340 USB-serial bridge:
+         WCH 0x1A86 = 6790, PIDs 0x7523 = 29987 and 0x5523 = 21795. Not an SDR; the Evil Crow app drives it. -->
+    <usb-device vendor-id="6790" product-id="29987" />
+    <usb-device vendor-id="6790" product-id="21795" />
     <!-- NOT listed on purpose: 1d50:6018 is a PortaPack running Mayhem firmware in its USB-CDC SERIAL mode
          (the Mayhem shell path). This app is the HackRF-direct path: put the PortaPack in "HackRF" mode and it
          enumerates as 0x6089 above. -->

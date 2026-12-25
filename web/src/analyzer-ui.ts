@@ -31,6 +31,7 @@ import { cutLast, frameRows, offsetText, rowsCsv, wholeFrames, rowsJson, type Ro
 import { diffProtocols, hexDiff, pairBursts, type SessionBurst } from './dsp/analyzer/diff.js';
 import { bytesOf, checkOf, checkSpecs, fromStart } from './dsp/analyzer/fields.js';
 import { synthesize } from './dsp/analyzer/files.js';
+import { escapeHtml as esc } from './util/html.js';
 
 /** A session read for DIFF: its name, protocols and bursts as DIFF compares them. */
 interface DiffSession { name: string; protocols: Protocol[]; bursts: SessionBurst[] }
@@ -92,7 +93,6 @@ type Fmt = 'bits' | 'hex' | 'ascii';
 const KIND_COLOR: Record<FieldKind, string> = { preamble: '#8d97ab', sync: '#4c8dff', id: '#3fd07a', counter: '#ffaf00', crc: '#ff5d5d', data: '#b48cff' };
 const MOD_COLOR: Record<Mod, string> = { OOK: '#ffb020', ASK: '#b48cff', FSK: '#3fd0c9', '4FSK': '#3fd0c9', BPSK: '#ff6fae', DBPSK: '#ff6fae' };
 
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const two = (n: number) => String(n).padStart(2, '0');
 const clock = (t: number) => { const d = new Date(t); return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`; };
 const mhz = (hz: number) => `${(hz / 1e6).toFixed(3)} MHz`;

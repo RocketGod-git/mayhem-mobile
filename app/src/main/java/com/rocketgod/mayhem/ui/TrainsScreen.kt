@@ -191,11 +191,8 @@ fun TrainsScreen(accent: Color) {
         }
     }, list = {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(d.dp(8f))) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
-                switcher(Modifier.weight(1f).fillMaxHeight())
-                IconBox(FullscreenIcon, "Full screen", Modifier.fillMaxHeight()) { full = true }
-            }
-            stage(Modifier.fillMaxWidth().weight(1f))
+            switcher(Modifier.fillMaxWidth())
+            FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
         }
     })
     if (full) FullscreenPanel("TRAINS", accent, onClose = { full = false }, actions = { switcher(Modifier.weight(3f)) }) {
@@ -694,7 +691,9 @@ private fun ptcFields(s: PtcStation, now: Long): List<Pair<String, String>> {
 internal fun FieldDetail(fields: List<Pair<String, String>>, title: String, kind: String, accent: Color, modifier: Modifier,
                          history: List<Pair<String, String>> = emptyList(),
                          /** A label's explanation, shown when the underlined label is tapped. */
-                         meanings: Map<String, String> = emptyMap(), onClose: () -> Unit) {
+                         meanings: Map<String, String> = emptyMap(),
+                         /** Drawn above the fields (the Silver Spring mesh's route tree). */
+                         top: (@Composable () -> Unit)? = null, onClose: () -> Unit) {
     val d = rememberDims()
     val shape = RoundedCornerShape(d.dp(14f))
     val scroll = rememberScrollState()
@@ -710,6 +709,7 @@ internal fun FieldDetail(fields: List<Pair<String, String>>, title: String, kind
         }
         SelectionContainer {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
+                top?.invoke()
                 FieldGrid(fields, labelWidth = 112f, minColumn = 320f, meanings = meanings) { m -> why = if (why == m) null else m }
                 why?.let { w -> Text(w, color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.clickable { why = null }) }
                 if (history.isNotEmpty()) {

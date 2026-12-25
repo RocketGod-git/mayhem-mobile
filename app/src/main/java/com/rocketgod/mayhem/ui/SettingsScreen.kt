@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import com.rocketgod.mayhem.core.crow.CrowFlash
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -202,6 +203,7 @@ fun SettingsScreen(accent: Color) {
     val lookKeys = "look skin theme colour color waterfall palette $UNITS_KEYS " + Skin.entries.joinToString(" ") { it.title }
     val stationKeys = "station callsign call grid license name dmr aprs ssid"
     val txKeys = "transmit tx enable license dummy load"
+    val firmwareKeys = "evil crow firmware flash flasher crowlink stock esp32 ch340 sub-ghz cc1101 restore update board"
     val howApps = NavBar.all().sortedBy { com.rocketgod.mayhem.core.appGroupOf(it) }   // the bar's default order (web BAR_DEFAULT)
     val logKeys = "log diagnostics share save problem"
     val aboutKeys = "about version license source credits made by rocketgod pirates data sources fcc ised acma ourairports"
@@ -234,6 +236,7 @@ fun SettingsScreen(accent: Color) {
                 }
             }))
         })
+        if (hit(firmwareKeys)) add(SetSec("firmware", "EVIL CROW", "flash CrowLink or stock firmware over USB") { EvilCrowFlashGroup(accent) })
         if (howShown.isNotEmpty() || tipsShown.isNotEmpty()) add(SetSec("how", "HOW IT WORKS", null) {
             for (cat in listOf("Receive", "Analyze", "Transmit", "Tools")) {
                 val apps = howShown.filter { it.category == cat }
@@ -1153,6 +1156,76 @@ private fun StationGroup(accent: Color) {
 }
 
 @Composable
+private fun EvilCrowFlashGroup(accent: Color) {
+    val d = rememberDims()
+    val ctx = LocalContext.current
+    val run by CrowFlash.state.collectAsState()
+    var fw by remember { mutableStateOf(CrowFlash.Firmware.CROWLINK) }
+    val shape = RoundedCornerShape(12.dp)
+
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val app = ctx.applicationContext
+            val name = runCatching {
+                app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            }.getOrNull() ?: (uri.lastPathSegment?.substringAfterLast('/') ?: "backup.bin")
+            kotlin.concurrent.thread(isDaemon = true) {
+                val bytes = runCatching { app.contentResolver.openInputStream(uri)?.use { s -> s.readBytes() } }.getOrNull()
+                CrowFlash.flashBytes(app, bytes ?: ByteArray(0), name)
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().clip(shape).background(Palette.surface).border(1.dp, Palette.line, shape).padding(d.dp(12f))) {
+        Seg(CrowFlash.Firmware.entries.map { it.name to it.label.uppercase() }, fw.name) { v ->
+            CrowFlash.Firmware.entries.firstOrNull { it.name == v }?.let { fw = it }
+        }
+        Text(fw.blurb, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f), modifier = Modifier.padding(top = d.dp(8f)))
+
+        Spacer(Modifier.height(d.dp(12f)))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.gap)) {
+            FlashButton(if (fw == CrowFlash.Firmware.STOCK) "FLASH STOCK" else "FLASH CROWLINK", accent, !run.busy, Modifier.weight(1f)) { CrowFlash.flash(ctx, fw) }
+            FlashButton("RESTORE FILE", Palette.muted, !run.busy, Modifier.weight(1f)) { runCatching { pick.launch(arrayOf("application/octet-stream", "*/*")) } }
+        }
+
+        if (run.busy || run.message.isNotEmpty()) {
+            Spacer(Modifier.height(d.dp(12f)))
+            if (run.busy) {
+                val frac = run.pct
+                Box(Modifier.fillMaxWidth().height(d.dp(8f)).clip(RoundedCornerShape(4.dp)).background(Palette.line)) {
+                    if (frac != null) Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).fillMaxHeight().background(accent))
+                    else Box(Modifier.fillMaxWidth().fillMaxHeight().background(accent.copy(alpha = 0.35f)))
+                }
+                Spacer(Modifier.height(d.dp(6f)))
+            }
+            Text(run.message, color = when (run.ok) { true -> Palette.ok; false -> Palette.danger; else -> Palette.ink },
+                fontFamily = Mono, fontSize = d.sp(11f))
+        }
+
+        Text("Plug the Evil Crow into the USB-OTG port, then press FLASH. Writing takes about a minute; do not unplug the board until it finishes. There is no on-device backup yet, so keep a stock image if you want a way back.",
+            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.padding(top = d.dp(10f)))
+    }
+}
+
+@Composable
+private fun FlashButton(label: String, accent: Color, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(10.dp)
+    Box(modifier.heightIn(min = d.dp(46f)).clip(shape)
+        .background(if (enabled) accent.copy(alpha = 0.14f) else Palette.line.copy(alpha = 0.4f))
+        .border(1.dp, if (enabled) accent.copy(alpha = 0.6f) else Palette.line, shape)
+        .then(if (enabled) Modifier.clickable { onClick() } else Modifier)
+        .padding(horizontal = d.dp(12f)), contentAlignment = Alignment.Center) {
+        Text(label, color = if (enabled) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
+            fontSize = d.sp(11.5f), letterSpacing = 1.sp, maxLines = 1)
+    }
+}
+
+@Composable
 private fun AboutGroup(accent: Color) {
     val d = rememberDims()
     Group(listOf(
@@ -1199,6 +1272,7 @@ private val HOW: Map<MayhemApp, List<String>> = mapOf(
     MayhemApp.HAM to listOf("Amateur radio: FM simplex and repeaters on 2 m and 70 cm, SSB and CW on HF, digital modes and a logbook.", "144–148 · 420–450 · HF below 30 MHz", "HF needs a HackRF, or an RTL-SDR Blog V3 or V4L."),
     MayhemApp.JS8 to listOf("JS8 keyboard-to-keyboard messaging on HF, receive and send. Every JS8 signal in the USB passband is decoded at all four speeds at once, Slow (3.125 baud, 30 s slots), Normal (6.25 baud, 15 s), Fast (10 baud, 10 s) and Turbo (20 baud, 6 s), each 79 tones of 8-FSK with three Costas sync blocks, the (174,87) LDPC code and the 12-bit CRC. Slots follow the device clock, and each station shows its time offset (DT), its drift across the frame and its offset in the passband. Frames join into messages by their first and last flags, directed messages with their command, heartbeat acknowledgments with the signal report, groups such as @TPP as compound frames, and text in JS8's character code or its dictionary. CHAT keeps a conversation per station and per group, GROUPS lists @ALLCALL, @HB, @TPP and any group you add, HEARD lists the stations with SNR, time, offset, grid, distance and bearing, the map places them by grid, the waterfall shows the passband with each decode marked, and INBOX keeps what was sent to you. Stations, messages, groups and follows are kept on the phone. Sending uses your callsign from Settings and the transmit gate. Directed messages, acknowledgments and text go out on the next slot boundary of the chosen speed at the chosen offset, one frame per slot, and HEARTBEAT and CQ go out in the heartbeat part of the passband, 500 to 1000 Hz.", "7.078 · 14.078 · 3.578 · 10.130 · 18.104 · 21.078 MHz USB · 160 m to 2 m", "Tap the waterfall to set the transmit offset. Sending needs a HackRF and your callsign in Settings, STATION."),
     MayhemApp.DEVICES to listOf("Finds every burst in the span and tunes to each one, wherever it lands, then decodes it: car keys, gate and garage remotes, tire sensors, weather stations, alarms and meters. A key that hops between two frequencies is followed on both.", "433.92 · 315 · 868 · 915 MHz", "Press a key fob near the antenna, or leave it listening: sensors report every minute or so."),
+    MayhemApp.PROTOPIRATE to listOf("Car key fobs, one key tag per fob: the make and protocol, its serial, the button (lock, unlock, trunk, panic), the rolling counter and whether the check in the frame passed. Each fob opens to its bits, every press with its counter step and a timeline of its rolling code; a counter heard twice is flagged. Receive only.", "315 · 433.92 · 434.25 Ford · 434.42 VAG", "Press a key fob near the antenna: the button you pressed lights up on the fob."),
     MayhemApp.SAT to listOf("Tracks what is overhead, follows each pass's Doppler shift, and decodes what the satellite sends.", "145.800 ISS · 137 MHz · 437 MHz cubesats", "Passes last 5–15 minutes; an outdoor antenna helps."),
     MayhemApp.MILITARY to listOf("Military follows the bands picked together. HFGCS VOICE hears the US Air Force High Frequency Global Communications System on upper sideband, every picked frequency in the span at once, and keeps each transmission to play back. ALE reads MIL-STD-188-141 2G calls anywhere in the HF span and lists who called whom, where and when, with protected or unreadable words labeled. MIL AIR UHF is the military aviation band, 225 to 400 MHz AM, with 243.000 as GUARD.", "HFGCS 4724 · 6712 · 6739 · 8992 · 11175 · 13200 · 15016 kHz USB · ALE on any HF channel · UHF 225–400 MHz AM", "Tap the band chips to follow several at once, with HF and UHF both picked the radio takes turns and stays while anything is on the air. HF needs a HackRF, or an RTL-SDR with direct sampling or an HF upconverter, and an antenna outside."),
     MayhemApp.AIRBAND to listOf("Airband hears every aviation voice channel inside the span at once, each demodulated as AM with its own squelch on its noise floor. On open it picks the nearest airport with frequencies and centers the span on as many of its tower, ground, approach, departure, ATIS, clearance, CTAF and UNICOM channels as fit; the AIRPORT chip picks another within 150 km, or SCAN BAND for the whole band, where every channel that shows activity gets a row. MILITARY UHF switches to military aviation, 225 to 400 MHz AM, stepping through the band a window at a time and naming 243.000 as GUARD. MIX hears every open channel with the newest talker slightly louder, SOLO hears one.", "118.000–136.975 MHz · 25 kHz channels, 8.33 kHz in Europe · AM · military UHF 225.000–399.975 MHz", "A HackRF at up to 20 MS/s or an RTL-SDR at 2.4 MS/s. Long press a channel for SOLO, tap MUTE to mute it."),
