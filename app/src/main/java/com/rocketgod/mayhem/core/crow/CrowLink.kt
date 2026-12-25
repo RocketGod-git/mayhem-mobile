@@ -102,7 +102,7 @@ class CrowLink(private val transport: CrowTransport) {
         _rxCount.value = _rxCount.value + 1
         runCatching {
             val sub = com.rocketgod.mayhem.core.analyzer.toSub(pulses, rxFreqHz.toDouble(), fsk, if (fsk) 46_000.0 else 0.0)
-            val res = ProtoPirate.openSub(sub, "Evil Crow")
+            val res = ProtoPirate.openSub(sub, "Evil Crow", live = true)
             _status.value = "Captured a burst (${pulses.size} edges). $res"
         }
     }

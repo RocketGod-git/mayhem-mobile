@@ -255,11 +255,10 @@ object ProtoPirate {
         "Ford V0" to CarProto({ s, b, c -> PPEncode.fordV0Encode(s, b, c) }, mapOf(Btn.LOCK to 0x2, Btn.UNLOCK to 0x4, Btn.TRUNK to 0x8, Btn.PANIC to 0x1)),
         "Ford V1" to CarProto({ s, b, c -> PPEncode.fordV1Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x4, Btn.PANIC to 0x8)),
         "Ford V2" to CarProto({ s, b, c -> PPEncode.fordV2Encode(s, b, c) }, mapOf(Btn.LOCK to 0x10, Btn.UNLOCK to 0x11, Btn.TRUNK to 0x13, Btn.PANIC to 0x14)),
-        "Honda Static" to CarProto({ s, b, c -> PPEncode.hondaStaticEncode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x4, Btn.PANIC to 0x8)),
+        // Panic (0x8) is left out: a press built with it does not decode as Honda Static again, so it is not offered
+        "Honda Static" to CarProto({ s, b, c -> PPEncode.hondaStaticEncode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x4)),
         "Honda V1" to CarProto({ s, b, c -> PPEncode.hondaV1Encode(s, b, c) }, mapOf(Btn.LOCK to 0x08, Btn.UNLOCK to 0x00, Btn.TRUNK to 0x09, Btn.PANIC to 0x0A)),
         "Honda V2" to CarProto({ s, b, c -> PPEncode.hondaV2Encode(s, b, c) }, mapOf(Btn.LOCK to 0x02, Btn.UNLOCK to 0x04)),
-        "Land Rover FSK" to CarProto({ s, b, c -> PPEncode.hondaV2Encode(s, b, c) }, mapOf(Btn.LOCK to 0x02, Btn.UNLOCK to 0x04)),
-        "Renault V0" to CarProto({ s, b, c -> PPEncode.renaultV0Encode(s, b, c) }, mapOf(Btn.LOCK to 0x06, Btn.UNLOCK to 0x0A, Btn.TRUNK to 0x05)),
         "Fiat V1" to CarProto({ s, b, c -> PPEncode.fiatV1Encode(s, b, c) }, mapOf(Btn.LOCK to 0x4, Btn.UNLOCK to 0x8, Btn.TRUNK to 0x2, Btn.PANIC to 0x1)),
         "Renault V1" to CarProto({ s, b, c -> PPEncode.renaultV1Encode(s, b, c) }, mapOf(Btn.LOCK to 0x1, Btn.UNLOCK to 0x2, Btn.TRUNK to 0x4, Btn.PANIC to 0x8)),
         "Fiat V0" to CarProto({ s, b, c -> PPEncode.fiatV0Encode(s, b, c) }, emptyMap()),
@@ -269,6 +268,10 @@ object ProtoPirate {
         Regex("vag", RegexOption.IGNORE_CASE).containsMatchIn(model) -> "this VAG fob needs the AUT64 keys, which are not in the keystore yet"
         Regex("chrysler", RegexOption.IGNORE_CASE).containsMatchIn(model) -> "Chrysler V0 sends two serial blocks and a 6-bit seed, not a plain counter, and a single capture does not retain both decrypted blocks needed to build the next press"
         Regex("hyundai|fiat v2|scher", RegexOption.IGNORE_CASE).containsMatchIn(model) -> "this car-key protocol has no encoder (receive only)"
+        // ProtoPirate's "Land Rover V0" is Honda V2; this decoder's key is a different protocol with no encoder
+        Regex("land rover fsk", RegexOption.IGNORE_CASE).containsMatchIn(model) -> "this Land Rover key sends an encrypted 64-bit hop with the button inside it, so a new press cannot be built (receive only)"
+        // the Renault V0 encoder builds the parity bits but not the checksum the key carries, so its presses fail it
+        Regex("renault v0", RegexOption.IGNORE_CASE).containsMatchIn(model) -> "a press built for this Renault key does not pass its checksum, so it would not be accepted (receive only)"
         else -> "this car-key rolling code has no re-encoder yet, so a stepped press cannot be built"
     }
 
@@ -304,7 +307,19 @@ object ProtoPirate {
     private fun buildPressOrThrow(f: Fob, button: Int, counter: Int): Build {
         val serial = serialOf(f)
         val model = f.model
-        if (Regex("princeton|pt2262|smc5326|holtek|came\\b|nice flo\\b|linear\\b|\\bfaac\\b|doorbell|gate tx|clemsa", RegexOption.IGNORE_CASE).containsMatchIn(model))
+        // A PT2262 reading names its code as tri-state symbols (0, 1, F), 8 for the address and 4 for the data pins.
+        // Each symbol is two bits on air (0 = 00, 1 = 11, F = 01), so the code is rebuilt from the symbols, never
+        // read as hex. Its data pins are sent as heard.
+        if (Regex("pt2262", RegexOption.IGNORE_CASE).containsMatchIn(model)) {
+            val tri = f.id.trim() + field(f.data, "button", "btn").ifBlank { f.presses.lastOrNull()?.button ?: "" }.trim()
+            if (!Regex("[01Ff]{12}").matches(tri)) return Build.Err("this PT2262 capture does not hold a full 12-symbol code")
+            var d = 0; for (ch in tri) d = (d shl 2) or when (ch) { '0' -> 0; '1' -> 3; else -> 1 }
+            return Build.Ok("Princeton", PPEncode.princetonEncode(d ushr 4, d and 0xF))
+        }
+        // Only the Princeton (EV1527-style) code goes out as Princeton. Came, Nice Flo, Linear, Faac, Holtek, SMC5326,
+        // Clemsa, Gate TX and the doorbells each have their own frame, so sending them as Princeton would not be the
+        // same remote; they stay receive only until each has its own encoder.
+        if (Regex("princeton", RegexOption.IGNORE_CASE).containsMatchIn(model))
             return Build.Ok("Princeton", PPEncode.princetonEncode(serial and 0xFFFFF, button and 0xF))
         if (Regex("keeloq", RegexOption.IGNORE_CASE).containsMatchIn(model)) {
             val man = field(f.data, "manufacturer", "mf").trim()
@@ -399,13 +414,42 @@ object ProtoPirate {
     }
     fun exportFileName(f: Fob): String = "${f.make.replace(Regex("\\W+"), "_")}_${f.id.ifEmpty { "remote" }}.sub"
 
-    /** Open a Flipper `.sub` (RAW pulses or a decoded key file), decoding it into the list. Returns a status line. */
-    @Synchronized fun openSub(text: String, name: String): String {
+    // Live bursts (the Evil Crow) pass the same checks the SDR path applies in R433Processor.reportKey: a weak decoder
+    // or a gate remote is shown only once the same press is heard twice within 1.5 s, and a press repeated within
+    // 1.2 s counts once. Without them every frame a weak decoder misread showed up as a new remote.
+    private val liveUnconfirmed = HashMap<String, Pair<String, Long>>()
+    private val livePress = HashMap<String, Pair<String, Long>>()
+    private fun livePass(r: com.rocketgod.mayhem.core.r433.KeyReading): Boolean {
+        fun field(n: String) = r.fields.firstOrNull { it.first == n }?.second ?: ""
+        val id = r.id.ifEmpty { field("FIXED") }
+        val press = field("HOP").ifEmpty { field("COUNTER") }.ifEmpty { r.raw }
+        val key = "${r.family}/${r.model}/${id.ifEmpty { r.raw }}"
+        val now = System.currentTimeMillis()
+        if (r.family == "remote" || r.model in WEAK_KEYS) {
+            val seen = liveUnconfirmed[key]
+            if (seen == null || seen.first != press || now - seen.second > 1500) {
+                liveUnconfirmed[key] = press to now
+                if (liveUnconfirmed.size > 500) liveUnconfirmed.clear()
+                return false
+            }
+        }
+        val last = livePress[key]
+        if (last != null && last.first == press && now - last.second < 1200) return false
+        livePress[key] = press to now
+        if (livePress.size > 500) livePress.clear()
+        return true
+    }
+
+    /**
+     * Open a Flipper `.sub` (RAW pulses or a decoded key file), decoding it into the list. Returns a status line.
+     * [live] marks a burst straight off a receiver, which goes through the same checks as the SDR path.
+     */
+    @Synchronized fun openSub(text: String, name: String, live: Boolean = false): String {
         val raw = com.rocketgod.mayhem.core.analyzer.parseSub(text)
         if (raw != null && raw.pulses.isNotEmpty()) {
             var n = 0
             val kd = com.rocketgod.mayhem.core.r433.KeyDecoders { r ->
-                if (r.family == "key" || r.family == "remote") {
+                if ((r.family == "key" || r.family == "remote") && (!live || livePass(r))) {
                     val data = LinkedHashMap<String, Any?>(); data["model"] = r.model; data["id"] = r.id; data["code"] = r.raw; data["bits"] = r.bits
                     for ((k, v) in r.fields) data[k.lowercase().replace(Regex("[^a-z0-9]+"), "_")] = v
                     ingest("file:$name/${r.family}/${r.model}/${r.id.ifEmpty { r.raw }}", r.model, r.family, data, System.currentTimeMillis(), raw.freqHz.toLong()); n++
