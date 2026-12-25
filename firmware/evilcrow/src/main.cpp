@@ -14,7 +14,7 @@
 #include <Arduino.h>
 #include <ELECHOUSE_CC1101_SRC_DRV.h>   // -> SmartRC_CC1101 (v3 driver)
 
-#define FW_VERSION "0.2.4"
+#define FW_VERSION "0.2.5"
 
 // ---- Evil Crow RF V2 pin map (verified from the board's published firmware) ---------------
 static const uint8_t PIN_SCK  = 14;      // shared SPI
@@ -38,6 +38,7 @@ struct Capture {
   volatile uint32_t lastEdgeUs;
   volatile bool     have;     // have a lastEdge reference yet
   bool              active;   // RX running on this radio
+  volatile bool     sq;       // squelch: keep edges only while GDO0 (carrier sense) is high
 };
 static Capture cap[2];
 
@@ -54,7 +55,7 @@ static uint8_t scanCal[2][SCAN_MAX][8];
 // CC1101 registers used directly by the sweep and the idle state.
 static const uint8_t R_IOCFG0 = 0x02, R_FREQ2 = 0x0D, R_FREQ1 = 0x0E, R_FREQ0 = 0x0F, R_MDMCFG4 = 0x10,
                      R_FSCTRL0 = 0x0C, R_MCSM0 = 0x18, R_AGCCTRL2 = 0x1B, R_FSCAL3 = 0x23, R_FSCAL2 = 0x24,
-                     R_FSCAL1 = 0x25, R_TEST0 = 0x2E, R_MARCSTATE = 0x35;
+                     R_FSCAL1 = 0x25, R_TEST0 = 0x2E, R_MARCSTATE = 0x35, R_AGCCTRL1 = 0x17;
 static const uint8_t S_SCAL = 0x33, S_SRX = 0x34, S_SIDLE = 0x36;
 static const uint8_t MARC_IDLE = 0x01, MARC_RX = 0x0D;
 
@@ -77,6 +78,10 @@ static void jamExit(uint8_t r);         // used by startRx/txRaw below; defined 
 
 static inline void edge(uint8_t r) {
   uint32_t now = micros();
+  // Squelched: an FSK demodulator outputs noise edges nonstop with no signal, which filled every burst to MAX_EDGES
+  // and the serial link with noise, so most of a real frame was dropped while noise printed. Outside carrier sense
+  // the edge is discarded and the timing reference reset, so the next real edge starts clean.
+  if (cap[r].sq && !digitalRead(GDO0[r])) { cap[r].have = false; return; }
   uint8_t lvl = (uint8_t)digitalRead(GDO2[r]);   // level AFTER this transition
   if (!cap[r].have) { cap[r].have = true; cap[r].lastEdgeUs = now; return; }
   int32_t dur = (int32_t)(now - cap[r].lastEdgeUs);
@@ -89,6 +94,7 @@ static void IRAM_ATTR isr0() { edge(0); }
 static void IRAM_ATTR isr1() { edge(1); }
 
 // ---- Radio config state ------------------------------------------------------------------
+static const int8_t SQ_OFF = -128;
 struct RadioCfg {
   float    mhz   = 433.92f;
   uint8_t  mod   = 2;       // 0 2-FSK,1 GFSK,2 ASK/OOK,3 4-FSK,4 MSK
@@ -96,6 +102,7 @@ struct RadioCfg {
   float    rxbw  = 203.0f;  // kHz
   float    dev   = 47.0f;   // kHz
   int      pa    = 12;      // dBm; max by default (owner rule: always max TX power)
+  int8_t   sq    = SQ_OFF;  // RX squelch: carrier-sense threshold in dB vs the AGC target (-7..7), or SQ_OFF
   bool     present = false;
 };
 static RadioCfg rc[2];
@@ -159,14 +166,25 @@ static void scanExit(uint8_t r) {
   idleRadio(r);
 }
 
+// Configure radio r for capture and start it. With squelch on, GDO0 becomes the CC1101's carrier-sense output
+// (IOCFG0 0x0E) and AGCCTRL1's absolute threshold sets how far above the AGC target a signal must be. GDO0 is an
+// input to the ESP32 while receiving; idleRadio() tri-states it again (radio 0's GDO0 is the GPIO2 boot strap).
+static void rxArm(uint8_t r) {
+  applyCfg(r);
+  bool sq = rc[r].sq != SQ_OFF;
+  radio[r].SpiWriteReg(R_AGCCTRL1, sq ? (uint8_t)(0x40 | (rc[r].sq & 0x0F)) : 0x40);
+  if (sq) { radio[r].SpiWriteReg(R_IOCFG0, 0x0E); pinMode(GDO0[r], INPUT); }
+  radio[r].SetRx();
+  cap[r].count = 0; cap[r].have = false; cap[r].sq = sq;
+  pinMode(GDO2[r], INPUT);
+  attachInterrupt(digitalPinToInterrupt(GDO2[r]), r == 0 ? isr0 : isr1, CHANGE);
+}
+
 static void startRx(uint8_t r) {
   if (scn[r].on) scanExit(r);
   if (jm[r].on) jamExit(r);
-  applyCfg(r);
-  radio[r].SetRx();
-  cap[r].count = 0; cap[r].have = false; cap[r].active = true;
-  pinMode(GDO2[r], INPUT);
-  attachInterrupt(digitalPinToInterrupt(GDO2[r]), r == 0 ? isr0 : isr1, CHANGE);
+  rxArm(r);
+  cap[r].active = true;
 }
 
 static void stopRx(uint8_t r) {
@@ -250,13 +268,7 @@ static uint32_t txRaw(uint8_t r, int reps, int32_t *list, uint16_t n) {
   }
   digitalWrite(GDO0[r], LOW);
   idleRadio(r);
-  if (wasRx) {                                   // restore capture if it was running
-    applyCfg(r);
-    radio[r].SetRx();
-    cap[r].count = 0; cap[r].have = false;
-    pinMode(GDO2[r], INPUT);
-    attachInterrupt(digitalPinToInterrupt(GDO2[r]), r == 0 ? isr0 : isr1, CHANGE);
-  }
+  if (wasRx) rxArm(r);                           // restore capture if it was running
   return sent;
 }
 
@@ -299,11 +311,16 @@ static void handle(char *s) {
     long bw = getKV(s, "rxbw=", -1);  if (bw >= 0) rc[r].rxbw = bw;
     long dv = getKV(s, "dev=", -1);   if (dv >= 0) rc[r].dev = dv;
     if (strstr(s, "pa=max")) rc[r].pa = 12; else { long pa = getKV(s, "pa=", 99); if (pa != 99) rc[r].pa = pa; }
+    // sq=<dB> squelches capture on carrier sense (-7..7 dB vs the AGC target); sq=off turns it off
+    if (strstr(s, "sq=off")) rc[r].sq = SQ_OFF;
+    else if (strstr(s, "sq=")) { long q = getKV(s, "sq=", 0); if (q < -7) q = -7; if (q > 7) q = 7; rc[r].sq = (int8_t)q; }
     if (scn[r].on) scanExit(r);
     if (jm[r].on) jamExit(r);
-    applyCfg(r);
-    if (!cap[r].active) idleRadio(r);
-    Serial.printf("OK CFG %d f=%.4f mod=%u pa=%d\n", r, rc[r].mhz, rc[r].mod, rc[r].pa);
+    // receiving: re-arm with the new settings (GDO0 and squelch included); otherwise apply them and stay idle
+    if (cap[r].active) { detachInterrupt(digitalPinToInterrupt(GDO2[r])); rxArm(r); }
+    else { applyCfg(r); idleRadio(r); }
+    if (rc[r].sq == SQ_OFF) Serial.printf("OK CFG %d f=%.4f mod=%u pa=%d\n", r, rc[r].mhz, rc[r].mod, rc[r].pa);
+    else Serial.printf("OK CFG %d f=%.4f mod=%u pa=%d sq=%d\n", r, rc[r].mhz, rc[r].mod, rc[r].pa, rc[r].sq);
     return;
   }
   if (!strncmp(s, "RXSTOP", 6)) {
@@ -474,7 +491,11 @@ static void doSweep(uint8_t r) {
 static void flushBursts() {
   for (uint8_t r = 0; r < 2; r++) {
     if (!cap[r].active || cap[r].count == 0) continue;
-    if ((uint32_t)(micros() - cap[r].lastEdgeUs) < GAP_US) continue;
+    // Signed: an edge interrupt between reading micros() and reading lastEdgeUs makes lastEdgeUs the later of the two,
+    // and the unsigned difference then wrapped to ~4e9, which read as a long gap and flushed the burst mid-frame (frames
+    // came out as two pieces, the interval at the split lost, so neither piece decoded).
+    int32_t idle = (int32_t)(micros() - cap[r].lastEdgeUs);
+    if (idle < (int32_t)GAP_US) continue;
     noInterrupts();
     uint16_t n = cap[r].count;
     static int32_t snap[MAX_EDGES];
