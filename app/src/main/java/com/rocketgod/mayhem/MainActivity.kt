@@ -79,8 +79,12 @@ class MainActivity : ComponentActivity() {
                     Diag.log("USB attached: ${HackRfUsb.describe(d)}${if (HackRfUsb.isRadio(d)) "" else " (not a radio this app drives)"}")
                     RadioChoice.changed()
                     if ((HackRfUsb.isRadio(d) || HackRfUsb.isMayhemSerial(d)) && !radioRunning() && !RadioChoice.userOff) autoConnect()
+                    // the Evil Crow is not the SDR: open it on its own link so ProtoPirate and the Evil Crow app can use it
+                    if (com.rocketgod.mayhem.usb.CrowSerial.isEvilCrow(d)) com.rocketgod.mayhem.core.crow.EvilCrow.autoConnect(this@MainActivity)
                 }
-                UsbManager.ACTION_USB_DEVICE_DETACHED -> if (d != null && HackRfUsb.isRadio(d)) {
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> if (d != null && com.rocketgod.mayhem.usb.CrowSerial.isEvilCrow(d)) {
+                    com.rocketgod.mayhem.core.crow.EvilCrow.detached(d)
+                } else if (d != null && HackRfUsb.isRadio(d)) {
                     Diag.log("USB detached: ${HackRfUsb.describe(d)}")
                     RadioChoice.changed()
                     // another radio leaving does not stop the one in use
@@ -241,6 +245,8 @@ class MainActivity : ComponentActivity() {
         }
         if (netOn && !RtlTcp.wanted) RtlTcp.connect()
         if (!handleIntent(intent)) autoConnect()
+        // an Evil Crow already on the port at launch opens too, the same as an SDR does
+        com.rocketgod.mayhem.core.crow.EvilCrow.autoConnect(this)
         debugExtras(intent)
         Geo.request(this)
         AppUpdates.check(this)
@@ -494,6 +500,8 @@ class MainActivity : ComponentActivity() {
         if (i?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return false
         val d = IntentCompat.getParcelableExtra(i, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return false
         Diag.log("USB attached: ${HackRfUsb.describe(d)}")
+        // the Evil Crow is not the SDR: open it on its own link and still let the SDR auto-connect run
+        if (com.rocketgod.mayhem.usb.CrowSerial.isEvilCrow(d)) { com.rocketgod.mayhem.core.crow.EvilCrow.autoConnect(this); return false }
         if (!HackRfUsb.isRadio(d)) return false
         if (RadioChoice.userOff) { Diag.log("USB radio attached, staying off (DISCONNECT): CONNECT or USE in RADIO opens it"); return true }
         if (RtlTcp.wanted) { Diag.log("USB radio attached, staying on the network radio (Disconnect it in RADIO to use USB)"); return true }

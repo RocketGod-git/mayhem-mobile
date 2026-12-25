@@ -79,6 +79,13 @@ class CrowLink(private val transport: CrowTransport) {
         Regex("present=(\\d),(\\d)").find(line)?.let {
             _radios.value = (it.groupValues[1] == "1") to (it.groupValues[2] == "1")
         }
+        // Radio B's FSK config acknowledged: firmware that knows the carrier-sense squelch echoes "sq=", and only then
+        // does B start listening. Older CrowLink would stream FSK noise nonstop and starve radio A's captures.
+        if (fskPending && line.startsWith("OK CFG 1")) {
+            fskPending = false
+            if (listening && line.contains("sq=")) { fskOn = true; send("RX 1"); _status.value = "Listening on %.3f MHz, OOK on radio A and FSK on radio B".format(rxFreqHz / 1e6) }
+            else if (listening) _status.value = "Listening on %.3f MHz, OOK only. Update CrowLink to also hear FSK fobs on radio B.".format(rxFreqHz / 1e6)
+        }
         if (listening) burstRe.find(line)?.let { handleRx(it) }
         scanRe.find(line)?.let {
             _scanRow.value = it.groupValues[2].trim().split(Regex("\\s+")).mapNotNull { s -> s.toIntOrNull() }.toIntArray()
@@ -89,9 +96,12 @@ class CrowLink(private val transport: CrowTransport) {
     private fun handleRx(m: MatchResult) {
         val pulses = m.groupValues[3].trim().split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }.filter { it != 0 }
         if (pulses.size < 8) return
+        // radio B listens FSK: its bursts open as an FSK .sub so the FM decoders run on them
+        val fsk = m.groupValues[1] == "1"
+        if (fsk && !fskOn) return
         _rxCount.value = _rxCount.value + 1
         runCatching {
-            val sub = com.rocketgod.mayhem.core.analyzer.toSub(pulses, rxFreqHz.toDouble(), false, 0.0)
+            val sub = com.rocketgod.mayhem.core.analyzer.toSub(pulses, rxFreqHz.toDouble(), fsk, if (fsk) 46_000.0 else 0.0)
             val res = ProtoPirate.openSub(sub, "Evil Crow")
             _status.value = "Captured a burst (${pulses.size} edges). $res"
         }
@@ -136,13 +146,33 @@ class CrowLink(private val transport: CrowTransport) {
 
     private fun cfg(radio: Int, hz: Long) = send("CFG $radio f=$hz mod=ASK drate=5000 rxbw=203 pa=max")
 
+    /**
+     * Radio B's FSK receive profile. A CC1101 demodulates one way at a time, so the two radios split the work: A
+     * listens OOK, B listens 2-FSK on the same frequency, and both feed ProtoPirate. ±23 kHz deviation in a 102 kHz
+     * filter, measured on the bench to pass a 315 MHz FSK key fob frame for frame; async RX timing is quantized to
+     * 1/(8 x data rate), so the data rate is set for timing resolution, not to match a protocol. sq=0 gates capture on
+     * carrier sense: an FSK demodulator outputs noise nonstop with no signal, which would flood the serial link.
+     */
+    private fun cfgFsk(radio: Int, hz: Long) = send("CFG $radio f=$hz mod=2FSK drate=7812 rxbw=102 dev=23 sq=0")
+
+    /** Radio B is listening FSK (the firmware acknowledged the squelch). */
+    @Volatile private var fskOn = false
+    /** Radio B's FSK config is sent and its acknowledgement not yet seen. */
+    @Volatile private var fskPending = false
+
     fun startRx(hz: Long) {
         rxFreqHz = hz; listening = true
         cfg(0, hz); send("RX 0")
+        fskOn = false; fskPending = true
+        cfgFsk(1, hz)   // RX 1 follows only if the firmware acknowledges sq= (see onLine)
         _status.value = "Listening on %.3f MHz".format(hz / 1e6)
     }
 
-    fun stopRx() { listening = false; send("RXSTOP 0"); _status.value = "Receive stopped" }
+    fun stopRx() {
+        listening = false; fskPending = false
+        send("RXSTOP 0"); if (fskOn) send("RXSTOP 1"); fskOn = false
+        _status.value = "Receive stopped"
+    }
 
     /** Replay a captured burst (signed-us) on radio 1 at max power. */
     fun txRaw(hz: Long, pulses: List<Int>, reps: Int = 5) {
@@ -166,6 +196,7 @@ class CrowLink(private val transport: CrowTransport) {
         if (!ping()) return "No reply. Pick the Evil Crow port and make sure CrowLink is flashed."
         val (a, b) = _radios.value
         val wasListening = listening; listening = false
+        if (fskOn) { send("RXSTOP 1"); fskOn = false }; fskPending = false
         var m = mark(); cfg(0, 433_920_000L); await("OK CFG 0", 1500, m)
         m = mark(); cfg(1, 433_920_000L); await("OK CFG 1", 1500, m)
         m = mark(); send("RX 0"); await("OK RX 0", 1500, m)
@@ -173,7 +204,9 @@ class CrowLink(private val transport: CrowTransport) {
         send("TXRAW 1 reps=6 +500 -500 +500 -500 +1000 -1000 +500 -1500 +500 -500")
         await("OK TX 1", 3000, capFrom)
         val burst = awaitRe(Regex("RX 0 \\d+ "), 2000, capFrom)
-        send("RXSTOP 0"); listening = wasListening
+        send("RXSTOP 0")
+        // the test borrowed both radios: put a running listen (OOK on A, FSK on B) back the way it was
+        if (wasListening) startRx(rxFreqHz)
         val radios = "Radio A ${if (a) "OK" else "not found"}, Radio B ${if (b) "OK" else "not found"}"
         val loop = if (burst != null) "Loopback passed, radio 0 heard radio 1. Receive, transmit and full duplex all work."
                    else "Loopback: radio 0 did not hear radio 1. Firmware and radios are fine, check the antennas are on."

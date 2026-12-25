@@ -157,6 +157,9 @@ fun ProtoPirateScreen(accent: Color) {
     LaunchedEffect(hop) { while (hop) { delay(ProtoPirate.HOP_MS); ProtoPirate.hopNext() } }
     // never leave the Evil Crow receiving after the screen is gone
     DisposableEffect(crow) { onDispose { if (crowListen) crow?.stopRx() } }
+    // Listening through the Crow with no SDR: both CC1101s are receiving (A OOK, B FSK) and neither is an SDR, so there
+    // is no spectrum to draw. The SDR waterfall would sit empty, so it is left out until an SDR is connected.
+    val crowOnly = crowListen && !connected && crow != null
 
     // Back out of the open card, the same order the web backs out of it: emulate, then the detail, then the map.
     BackHandler(enabled = emuKey != null || sel != null || mapOn) {
@@ -205,7 +208,7 @@ fun ProtoPirateScreen(accent: Color) {
     }
 
     AdaptivePane(
-        share = true, noVisual = !wf,
+        share = true, noVisual = !wf || crowOnly,
         slimVisual = if (d.wide) null else d.dp(130f),
         face = {
             FreqCard(accent, tag = "PROTOPIRATE", title = "CAR FOBS · GARAGE · GATE · ROLLING CODES",

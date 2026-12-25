@@ -61,14 +61,37 @@ object EvilCrow {
         mgr.requestPermission(d, pi)
     }
 
+    /**
+     * Plugged in (or already on the port at launch): open it without waiting for CONNECT, so ProtoPirate and the Evil
+     * Crow app can use it straight away. Skipped while the Firmware tool is flashing, which owns the port then.
+     */
+    fun autoConnect(ctx: Context) {
+        if (_link.value != null || CrowFlash.state.value.busy) return
+        if (find(ctx.applicationContext) == null) return
+        connect(ctx)
+    }
+
+    /** The Evil Crow left the port: drop the link so the apps go back to "connect an Evil Crow". */
+    fun detached(d: UsbDevice) {
+        if (!CrowSerial.isEvilCrow(d) || _link.value == null) return
+        disconnect()
+        _status.value = "Evil Crow unplugged."
+    }
+
+    @Volatile private var opening = false
+
     /** CrowSerial.open does blocking USB control transfers and a reset pulse (~1 s), so open off the main thread. */
     private fun openDevice(app: Context, d: UsbDevice) {
+        // the attach broadcast and the manifest's attach intent can both arrive for one plug-in: open it once
+        synchronized(this) { if (opening || _link.value != null) return; opening = true }
         _status.value = "Opening the Evil Crow…"
         thread(isDaemon = true, name = "crow-open") {
-            val serial = CrowSerial.open(app, d)
-            if (serial == null) { _status.value = "Could not open the Evil Crow. Replug and try again."; return@thread }
-            _link.value = CrowLink(serial)
-            _status.value = ""
+            try {
+                val serial = CrowSerial.open(app, d)
+                if (serial == null) { _status.value = "Could not open the Evil Crow. Replug and try again."; return@thread }
+                _link.value = CrowLink(serial)
+                _status.value = ""
+            } finally { opening = false }
         }
     }
 

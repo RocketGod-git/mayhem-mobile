@@ -32,7 +32,7 @@ object CrowFlash {
 
     /** Firmware the FLASH button can write: a merged image at 0x0 on the live site, mirrored across two hosts. */
     enum class Firmware(val label: String, val file: String, val blurb: String) {
-        CROWLINK("CrowLink (ours)", "crowlink-evilcrow-v2-0.2.4.bin",
+        CROWLINK("CrowLink (ours)", "crowlink-evilcrow-v2-0.2.5.bin",
             "Our CrowLink firmware: sub-GHz receive, transmit and full duplex that feed the Evil Crow app. Back up the stock firmware first if you want a clean way back."),
         STOCK("Stock Evil Crow RF", "evilcrow-stock-v2-4m.bin",
             "The original Evil Crow RF firmware and its own Wi-Fi web interface. Use this to go back to stock after trying CrowLink."),

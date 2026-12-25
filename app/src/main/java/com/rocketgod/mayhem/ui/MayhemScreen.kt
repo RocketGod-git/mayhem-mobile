@@ -109,6 +109,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
     val accent = Palette.accent
     val d = rememberDims()
     val current by Apps.current.collectAsState()
+    val crowOn = com.rocketgod.mayhem.core.crow.EvilCrow.link.collectAsState().value != null
     var faves by remember { mutableStateOf(false) }
     SideEffect { RadioStatus.text = status; RadioStatus.connected = connected }
     BackHandler(enabled = current != null) { Apps.back() }
@@ -162,7 +163,8 @@ fun MayhemScreen(status: String, connected: Boolean) {
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         // book pose: the notice of no radio sits on the page after the fold, beside the bar; the Evil
                         // Crow app runs off its own USB serial, not the SDR, so it never shows the "no radio" notice
-                        if (!connected && current != MayhemApp.EVILCROW) RadioMissing(status, if (book) Modifier.foldSide(start = false, inner = if (Palette.glass) d.dp(8f) else 0.dp) else Modifier)
+                        // nor does ProtoPirate while an Evil Crow is connected: it receives fobs through the Crow
+                        if (!connected && current != MayhemApp.EVILCROW && !(crowOn && current == MayhemApp.PROTOPIRATE)) RadioMissing(status, if (book) Modifier.foldSide(start = false, inner = if (Palette.glass) d.dp(8f) else 0.dp) else Modifier)
                         // a little air under the bar: the readout's top chevrons sat right against it
                         val padTop = d.dp(if (d.cls != ScreenClass.COMPACT) 6f else 10f)
                         // book pose: an app laid out in two halves (FoldPanes) takes the full height and keeps itself
