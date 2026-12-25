@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rocketgod.mayhem.core.Apps
 import com.rocketgod.mayhem.core.MayhemApp
+import com.rocketgod.mayhem.core.crow.CrowFlash
 import com.rocketgod.mayhem.core.crow.CrowLink
 import com.rocketgod.mayhem.core.crow.EvilCrow
 import com.rocketgod.mayhem.core.r433.ProtoPirate
@@ -108,6 +109,16 @@ fun EvilCrowScreen(accent: Color) {
             Text("CrowLink ${fw.ifBlank { "…" }} · Radio A ${if (radios.first) "ok" else "off"} · Radio B ${if (radios.second) "ok" else "off"}",
                 color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(4f)))
             if (crowStatus.isNotBlank()) Text(crowStatus, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(4f)))
+            // firmware update: when the board runs an older CrowLink than the app hosts, offer to flash the new one
+            val flashRun by CrowFlash.state.collectAsState()
+            if (flashRun.busy || flashRun.ok != null) {
+                Text(flashRun.message, color = if (flashRun.ok == false) Palette.danger else Palette.accent2, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(8f)))
+            } else if (fw.isNotBlank() && CrowFlash.isOutdated(fw)) {
+                Column(Modifier.padding(top = d.dp(10f))) {
+                    Text("CrowLink ${CrowFlash.LATEST} is available, this board has $fw", color = Palette.accent2, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(bottom = d.dp(6f)))
+                    ActionButton("UPDATE CROWLINK", Palette.accent2, Modifier.fillMaxWidth()) { CrowFlash.flash(ctx, CrowFlash.Firmware.CROWLINK) }
+                }
+            }
             Box(Modifier.padding(top = d.dp(10f))) { ActionButton("DISCONNECT", Palette.muted, Modifier.fillMaxWidth()) {
                 l.jamStop(0); l.jamStop(1); l.scanStop(0); l.stopRx(); EvilCrow.disconnect()
             } }
@@ -136,6 +147,9 @@ private fun EcIdle(status: String, onConnect: () -> Unit) {
         Text("Plug an Evil Crow RF V2 into the USB-OTG port. It needs our CrowLink firmware first, flash it in the Firmware tool, then come back here.",
             color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(top = d.dp(8f)))
         if (status.isNotBlank()) Text(status, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(8f)))
+        // a firmware update flashes through CrowFlash, which drops the link, so the write progress shows here too
+        val flashRun by CrowFlash.state.collectAsState()
+        if (flashRun.busy || flashRun.ok != null) Text(flashRun.message, color = if (flashRun.ok == false) Palette.danger else accent, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(top = d.dp(8f)))
         Box(Modifier.padding(top = d.dp(12f))) { ActionButton("CONNECT", accent, Modifier.fillMaxWidth()) { onConnect() } }
     }
 }

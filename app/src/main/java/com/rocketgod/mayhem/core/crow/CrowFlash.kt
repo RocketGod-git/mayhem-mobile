@@ -54,6 +54,18 @@ object CrowFlash {
         b.size in 0x1000..FLASH_SIZE &&
             ((b[0].toInt() and 0xFF) == 0xE9 || (b.size > 0x1000 && (b[0x1000].toInt() and 0xFF) == 0xE9))
 
+    /** The CrowLink version this app hosts, read from the firmware file name (one source of truth with the flash). */
+    val LATEST: String = Regex("v2-([0-9][0-9.]*)").find(Firmware.CROWLINK.file)?.groupValues?.get(1).orEmpty()
+
+    /** Whether a board reporting firmware [fw] is older than [LATEST], so the app can offer to update it. */
+    fun isOutdated(fw: String): Boolean {
+        val have = fw.trim().split('.').mapNotNull { it.toIntOrNull() }
+        val latest = LATEST.split('.').mapNotNull { it.toIntOrNull() }
+        if (have.isEmpty() || latest.isEmpty()) return false
+        for (i in latest.indices) { val h = have.getOrElse(i) { 0 }; if (h != latest[i]) return h < latest[i] }
+        return false
+    }
+
     /** The whole run, for the UI. [pct] is 0..1 or null (indeterminate); [ok] is null while idle/running. */
     data class Run(val busy: Boolean = false, val stage: String = "", val pct: Float? = null, val message: String = "", val ok: Boolean? = null)
 
