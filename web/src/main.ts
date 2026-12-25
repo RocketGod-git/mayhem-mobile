@@ -986,11 +986,10 @@ function configure(mode: Mode, freq: number, rate: number, lna: number, vga: num
   // is one, no app starts below 32 on either stage; each app's own amplifier choice still stands.
   const pref = currentGainPref();
   if (pref) { lna = pref.lna; vga = pref.vga; amp = pref.amp; state.agc = pref.agc; }
-  // Before the user has touched gain: floor both stages at 32 and, on a HackRF, run the front-end amp on. It is a
-  // receive-safe preamp and AGC (on by default) trims the stages if a strong signal would clip, so the whole app
-  // set starts sensitive; the moment they tap AMP off it is saved and honoured everywhere. Not on an RTL-SDR,
-  // whose "amp" can be a bias-tee (DC out the antenna).
-  else { lna = Math.max(lna, 32); vga = Math.max(vga, 32); if (radio && radio.kind === 'hackrf') amp = true; }
+  // Before the user has touched gain: floor both stages at 32 and leave the front-end amp OFF. The +14 dB amp
+  // overloads easily on a strong local signal, so it stays off until asked for; tap AMP and the choice is saved
+  // and honored everywhere (per board). The AGC (on by default) still trims the stages if a signal would clip.
+  else { lna = Math.max(lna, 32); vga = Math.max(vga, 32); }
   setGains(lna, vga, amp);
   worker?.postMessage({ type: 'config', mode, rate, offsetHz: freq - lo });
   worker?.postMessage({ type: 'app', app, ...extra });
@@ -12486,12 +12485,17 @@ function renderSettings(view: HTMLElement): void {
   const over = settingsOver;
   const radioLine = radio ? (radio.kind === 'rtlsdr' ? radio.label : radio.kind === 'pluto' ? `${radio.label}${state.firmware ? ' · fw ' + state.firmware : ''}` : `HackRF · ${state.board || 'HackRF'}${state.firmware ? ' · fw ' + state.firmware : ''}`) : 'No radio attached';
   const appRows = thisAppRows(over);
-  const jumps: [string, string][] = [...(appRows ? [['app', over ? appName(over) : 'APP'] as [string, string]] : []), ['radio', 'RADIO'], ['bar', 'BAR'], ['look', 'LOOK'], ['station', 'STATION'], ['tx', 'TRANSMIT'], ['how', 'HOW IT WORKS'], ['log', 'LOG'], ['about', 'ABOUT']];
   view.innerHTML = `
     <section class="controls settings-page">
     <input id="set-search" class="txin set-search" placeholder="Search settings" autocomplete="off" spellcheck="false">
     <div class="radiocard ${radio ? 'on' : ''}"><div id="set-radiocard">${radioCardHtml(radioLine)}</div>${radio ? '' : '<button id="set-connect" class="act">CONNECT</button>'}</div>
-    <div class="set-jumps">${hsHtml(`<div class="tiles">${jumps.map(([id, l]) => `<button class="pill" data-jump="${id}">${l}</button>`).join('')}</div>`)}</div>
+    ${radio ? `<div class="set-gain" id="set-gain" data-keys="gain amp agc lna vga bias tee amplifier">
+      <button id="agc" class="tog" title="automatic gain"></button>
+      <div class="stepper" id="set-lna-step"><button id="lna-minus" aria-label="LNA down">&minus;</button><span id="lna"></span><button id="lna-plus" aria-label="LNA up">+</button></div>
+      <div class="stepper" id="set-vga-step"><button id="vga-minus" aria-label="gain down">&minus;</button><span id="vga"></span><button id="vga-plus" aria-label="gain up">+</button></div>
+      <button id="amp" class="tog"></button>
+      <button id="biast" class="tog" hidden></button>
+    </div>` : ''}
     ${secHtml('app', `THIS APP · ${over ? appName(over) : ''}`, appRows)}
     <section class="sset fold link" id="sec-radio" data-keys="radio gain lna vga amp agc bias tee ppm sample rate filter"><div class="sset-h">RADIO</div></section>
     <section class="sset" id="sec-bar" data-keys="bar order apps reorder drag ${esc(APPS.map(a => a.title + ' ' + a.blurb).join(' ').toLowerCase())}"><div class="sset-h">BAR</div>
@@ -12611,12 +12615,6 @@ function bindSettings(view: HTMLElement): void {
     h.setAttribute('aria-expanded', String(setOpen.has(sec.id)));
     h.onclick = flip;
     h.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } };
-  });
-  qa<HTMLButtonElement>('[data-jump]', view).forEach(b => b.onclick = () => {
-    const sec = q<HTMLElement>(`#sec-${b.dataset.jump}`, view); if (!sec) return;
-    if (sec.classList.contains('link')) { openRadioPanel(); return; }
-    setOpen.add(sec.id); fold(sec);
-    sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
   const search = q<HTMLInputElement>('#set-search', view);
   if (search) search.oninput = () => {
@@ -13992,7 +13990,7 @@ function bindDesktop(): void {
       case 'ArrowUp': stepIdx = Math.max(0, stepIdx - 1); log(`tune step ${STEPS[stepIdx] / 1e6} MHz`); e.preventDefault(); break;
       case 'ArrowDown': stepIdx = Math.min(STEPS.length - 1, stepIdx + 1); log(`tune step ${STEPS[stepIdx] / 1e6} MHz`); e.preventDefault(); break;
       case 'm': case 'M': if (state.app === 'audio') { const modes: Mode[] = ['WFM', 'NFM', 'AM', 'USB', 'LSB']; setMode(modes[(modes.indexOf(state.mode) + 1) % modes.length]); } break;
-      case 'a': case 'A': setGains(state.lna, state.vga, !state.amp); break;
+      case 'a': case 'A': setGains(state.lna, state.vga, !state.amp); saveGains(); break;
       case '[': manualGains(state.lna - 8, state.vga, state.amp); break; case ']': manualGains(state.lna + 8, state.vga, state.amp); break;
       case '-': case '_': manualGains(state.lna, state.vga - 2, state.amp); break; case '=': case '+': manualGains(state.lna, state.vga + 2, state.amp); break;
       case 'g': case 'G': setAgc(!state.agc); break;

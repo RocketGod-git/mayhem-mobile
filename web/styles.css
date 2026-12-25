@@ -1207,7 +1207,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .radiocard .rc-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .radiocard .rc-badge { font-size: 9px; letter-spacing: 1px; color: var(--muted); border: 1px solid var(--line); border-radius: var(--r); padding: 3px 6px; white-space: nowrap; }
 .radiocard .rc-badge.hot { color: var(--accent2); border-color: var(--accent2); }
-.set-jumps { margin: 8px 0 4px; }
+/* Essential radio controls kept at the top of Settings for quick access (gain, amp, bias). */
+.set-gain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; margin: 8px 0 4px; }
+.set-gain > .tog { flex: none; }
+.set-gain > .stepper { flex: 1 1 120px; min-width: 110px; }
 .pill { flex: none; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 12px; font-size: 10px; letter-spacing: 1.5px; font-weight: 700; cursor: pointer; }
 .sset { margin-top: 14px; scroll-margin-top: 8px; }
 .sset-h { color: var(--accent); font-weight: 900; letter-spacing: 3px; font-size: 11px; margin: 0 2px 6px; }
@@ -2388,13 +2391,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 /* ---- Settings at desktop widths: a wider card, the section list down the left, the sections beside it ---- */
 @media (min-width: 1100px) {
   #setmodal .setcard { width: min(1280px, 100%); }
-  #setview .settings-page { max-width: none; display: grid; grid-template-columns: 210px minmax(0, 1fr); column-gap: 20px; align-items: start; }
-  #setview .settings-page > * { grid-column: 2; }
-  #setview .settings-page > .set-jumps { grid-column: 1; grid-row: 1 / span 40; position: sticky; top: 0; margin: 0; }
-  #setview .set-jumps .hs::before, #setview .set-jumps .hs::after { display: none; }
-  #setview .set-jumps .hs-in { overflow: visible; }
-  #setview .set-jumps .tiles { display: flex; flex-direction: column; gap: 6px; }
-  #setview .set-jumps .pill { text-align: left; padding: 11px 14px; border-radius: var(--r); font-size: 11px; }
+  #setview .settings-page { max-width: 1040px; margin: 0 auto; }
   /* rows two to a line inside an open section, so a wide window is not one long thin list */
   #setview .sset-in { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; align-content: start; }
   #setview .sset-in > :not(.srow) { grid-column: 1 / -1; }
