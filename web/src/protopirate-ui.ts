@@ -19,7 +19,7 @@ import {
   princetonEncode, keeloqEncode, keeloqLearnedKey, secplusV1Encode, secplusV2Encode, reverse32, toBase3,
   kiaV0Encode, kiaV1Encode, kiaV2Encode, kiaV3V4Encode, kiaV5Encode, kiaV6Encode, kiaV7Encode,
   subaruEncode, mazdaV0Encode, fordV0Encode, fordV1Encode, fordV2Encode, hondaStaticEncode, fiatV0Encode,
-  hondaV1Encode, hondaV2Encode, renaultV0Encode, fiatV1Encode, renaultV1Encode, starLineEncode, psaEncode, type PPTx,
+  hondaV1Encode, hondaV2Encode, fiatV1Encode, renaultV1Encode, starLineEncode, psaEncode, type PPTx,
 } from './dsp/ism/pirate/pp-encode.js';
 import { mfcodes } from './dsp/ism/keeloq-keystore.js';
 import { brandLogo } from './brand-logos.js';
@@ -216,14 +216,12 @@ const CAR_ENCODERS: Record<string, CarProto> = {
   'Ford V0': { encode: fordV0Encode, buttons: { lock: 0x2, unlock: 0x4, trunk: 0x8, panic: 0x1 } },
   'Ford V1': { encode: fordV1Encode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8 } },
   'Ford V2': { encode: fordV2Encode, buttons: { lock: 0x10, unlock: 0x11, trunk: 0x13, panic: 0x14 } },
-  'Honda Static': { encode: hondaStaticEncode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4, panic: 0x8 } },
+  // Panic (0x8) is left out: a press built with it does not decode as Honda Static again, so it is not offered.
+  'Honda Static': { encode: hondaStaticEncode, buttons: { lock: 0x1, unlock: 0x2, trunk: 0x4 } },
   'Honda V1': { encode: hondaV1Encode, buttons: { lock: 0x08, unlock: 0x00, trunk: 0x09, panic: 0x0A } },
-  // Honda V2 carries only Lock and Unlock (a 24-bit command signature); Land Rover (ProtoPirate "Land Rover V0")
-  // emulates as Honda V2, so its captures reach the same encoder here.
+  // Honda V2 carries only Lock and Unlock (a 24-bit command signature). ProtoPirate's "Land Rover V0" is this same
+  // protocol. "Land Rover FSK" is a different key (encrypted 64-bit hop, button inside it) and has no encoder.
   'Honda V2': { encode: hondaV2Encode, buttons: { lock: 0x02, unlock: 0x04 } },
-  'Land Rover FSK': { encode: hondaV2Encode, buttons: { lock: 0x02, unlock: 0x04 } },
-  // Renault V0's checksum gate (C1) depends on the serial, so a real capture's own serial re-encodes cleanly.
-  'Renault V0': { encode: renaultV0Encode, buttons: { lock: 0x06, unlock: 0x0A, trunk: 0x05 } },
   // Fiat V1 (BCM Hitag2): emulation resolves the fob's known key from the captured authenticator in a dedicated
   // buildPress branch; this generic entry (for the button picker) uses the first known key as a fallback.
   'Fiat V1': { encode: (s, b, c) => fiatV1Encode(s, b, c), buttons: { lock: 0x4, unlock: 0x8, trunk: 0x2, panic: 0x1 } },
@@ -238,6 +236,9 @@ function carDisabledReason(model: string): string {
   if (/vag/i.test(model)) return 'this VAG fob needs the AUT64 keys, which are not in the keystore yet';
   if (/chrysler/i.test(model)) return 'Chrysler V0 sends two serial blocks and a 6-bit seed, not a plain counter, and a single capture does not retain both decrypted blocks needed to build the next press';
   if (/hyundai|fiat v2|scher/i.test(model)) return 'this car-key protocol has no encoder (receive only)';
+  if (/land rover fsk/i.test(model)) return 'this Land Rover key sends an encrypted 64-bit hop with the button inside it, so a new press cannot be built (receive only)';
+  // the Renault V0 encoder builds the parity bits but not the checksum the key carries, so its presses fail it
+  if (/renault v0/i.test(model)) return 'a press built for this Renault key does not pass its checksum, so it would not be accepted (receive only)';
   return 'this car-key rolling code has no re-encoder yet, so a stepped press cannot be built';
 }
 
@@ -677,8 +678,19 @@ export class ProtoPirateUi {
   /** Build the next press for a remote and button, or say why it cannot. Counter is stepped on by the caller. */
   private buildPress(f: Fob, button: number, counter: number): { protocol: string; tx: PPTx } | { error: string } {
     const serial = parseInt(String(f.id || '0').replace(/^0x/i, ''), 16) || 0;
-    // fixed-code remotes (Princeton and the EV1527 family): sent as heard
-    if (/princeton|pt2262|smc5326|holtek|came\b|nice flo\b|linear\b|\bfaac\b|doorbell|gate tx|clemsa/i.test(f.model)) {
+    // A PT2262 reading names its code as tri-state symbols (0, 1, F), 8 for the address and 4 for the data pins.
+    // Each symbol is two bits on air (0 = 00, 1 = 11, F = 01), so the code is rebuilt from the symbols, never read
+    // as hex. Its data pins are sent as heard.
+    if (/pt2262/i.test(f.model)) {
+      const tri = (String(f.id ?? '').trim() + String(f.data.button ?? f.presses[f.presses.length - 1]?.button ?? '').trim());
+      if (!/^[01Ff]{12}$/.test(tri)) return { error: 'this PT2262 capture does not hold a full 12-symbol code' };
+      let d = 0; for (const ch of tri) d = (d << 2) | (ch === '0' ? 0 : ch === '1' ? 3 : 1);
+      return { protocol: 'Princeton', tx: princetonEncode(d >>> 4, d & 0xF) };
+    }
+    // Only the Princeton (EV1527-style) code goes out as Princeton. Came, Nice Flo, Linear, Faac, Holtek, SMC5326,
+    // Clemsa, Gate TX and the doorbells each have their own frame, so sending them as Princeton would not be the same
+    // remote; they stay receive only until each has its own encoder.
+    if (/princeton/i.test(f.model)) {
       return { protocol: 'Princeton', tx: princetonEncode(serial & 0xFFFFF, button & 0xF) };
     }
     // KeeLoq: re-encrypt the hop with the manufacturer key (only when the capture named a known manufacturer)

@@ -544,7 +544,7 @@ private val ZERO_SKIP = setOf("model", "type", "mic", "raw", "protocol")
 private fun allZero(d: R433Data): Boolean = d.entries.all { (k, v) -> k in ZERO_SKIP || (v is Number && v.toDouble() == 0.0) || v == "0" }
 
 /** Car-key decoders whose frames carry too little checking to trust a single one. */
-private val WEAK_KEYS = setOf("Honda Static")
+internal val WEAK_KEYS = setOf("Honda Static")
 /** The most of a burst kept for the meter reader, in samples at the channel rate (about 0.2 s: a frame is a few ms,
  *  and a channel held open longer by a neighbor still has the frame near its start). */
 private const val METER_IQ_MAX = 50_000
