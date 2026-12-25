@@ -710,7 +710,6 @@ function setGains(lna: number, vga: number, amp: boolean): void {
   radio?.setGain(state.lna, state.vga, state.amp);
   // Say who is driving these. With the automatic gain on they are an output, not a setting, and a value typed in
   // by hand lasts until the next second — which is exactly what it looks like when they spring back to maximum.
-  for (const a of qa('#amp')) { a.textContent = state.amp ? 'AMP +14' : 'AMP OFF'; a.classList.toggle('on', state.amp); }
   refreshAgcChip();
   refreshGainUi();
   if (state.app === 'spectrum') spectrumUi.gainChanged();
@@ -725,7 +724,11 @@ function setGains(lna: number, vga: number, amp: boolean): void {
 function refreshGainUi(): void {
   const rtl = radio?.kind === 'rtlsdr', one = oneGain(), pl = plutoRadio();
   for (const l of qa('#lna')) { const st = l.closest('.stepper') as HTMLElement | null; if (st) st.hidden = one; }
-  for (const amp of qa('#amp')) amp.hidden = one;
+  for (const amp of qa('#amp')) {
+    amp.hidden = one;
+    amp.textContent = state.amp ? 'AMP +14' : 'AMP OFF';
+    amp.classList.toggle('on', state.amp);
+  }
   // Bias tee is an RTL-SDR Blog feature; it takes the slot the (hidden) amp button leaves on a dongle.
   for (const biast of qa('#biast')) { biast.hidden = !rtl; biast.classList.toggle('on', state.biast); biast.textContent = state.biast ? 'BIAS-T ON' : 'BIAS-T'; }
   for (const cap of qa('#gain-cap')) cap.textContent = rtl ? 'GAIN · AGC / TUNER · 0–48.8 dB' : pl ? `GAIN · AGC · ${Math.max(0, pl.gainRangeDb[0])}–${pl.gainRangeDb[1]} dB` : 'GAIN';
@@ -986,11 +989,10 @@ function configure(mode: Mode, freq: number, rate: number, lna: number, vga: num
   // is one, no app starts below 32 on either stage; each app's own amplifier choice still stands.
   const pref = currentGainPref();
   if (pref) { lna = pref.lna; vga = pref.vga; amp = pref.amp; state.agc = pref.agc; }
-  // Before the user has touched gain: floor both stages at 32 and, on a HackRF, run the front-end amp on. It is a
-  // receive-safe preamp and AGC (on by default) trims the stages if a strong signal would clip, so the whole app
-  // set starts sensitive; the moment they tap AMP off it is saved and honoured everywhere. Not on an RTL-SDR,
-  // whose "amp" can be a bias-tee (DC out the antenna).
-  else { lna = Math.max(lna, 32); vga = Math.max(vga, 32); if (radio && radio.kind === 'hackrf') amp = true; }
+  // Before the user has touched gain: floor both stages at 32 and leave the front-end amp OFF. The +14 dB amp
+  // overloads easily on a strong local signal, so it stays off until asked for; tap AMP and the choice is saved
+  // and honored everywhere (per board). The AGC (on by default) still trims the stages if a signal would clip.
+  else { lna = Math.max(lna, 32); vga = Math.max(vga, 32); }
   setGains(lna, vga, amp);
   worker?.postMessage({ type: 'config', mode, rate, offsetHz: freq - lo });
   worker?.postMessage({ type: 'app', app, ...extra });
@@ -12490,6 +12492,13 @@ function renderSettings(view: HTMLElement): void {
     <section class="controls settings-page">
     <input id="set-search" class="txin set-search" placeholder="Search settings" autocomplete="off" spellcheck="false">
     <div class="radiocard ${radio ? 'on' : ''}"><div id="set-radiocard">${radioCardHtml(radioLine)}</div>${radio ? '' : '<button id="set-connect" class="act">CONNECT</button>'}</div>
+    ${radio ? `<div class="set-gain" id="set-gain" data-keys="gain amp agc lna vga bias tee amplifier">
+      <button id="agc" class="tog" title="automatic gain"></button>
+      <div class="stepper" id="set-lna-step"><button id="lna-minus" aria-label="LNA down">&minus;</button><span id="lna"></span><button id="lna-plus" aria-label="LNA up">+</button></div>
+      <div class="stepper" id="set-vga-step"><button id="vga-minus" aria-label="gain down">&minus;</button><span id="vga"></span><button id="vga-plus" aria-label="gain up">+</button></div>
+      <button id="amp" class="tog"></button>
+      <button id="biast" class="tog" hidden></button>
+    </div>` : ''}
     <nav class="set-nav" aria-label="Settings sections"></nav>
     <div class="set-pane">
     ${secHtml('app', `THIS APP · ${over ? appName(over) : ''}`, appRows)}
@@ -14005,7 +14014,7 @@ function bindDesktop(): void {
       case 'ArrowUp': stepIdx = Math.max(0, stepIdx - 1); log(`tune step ${STEPS[stepIdx] / 1e6} MHz`); e.preventDefault(); break;
       case 'ArrowDown': stepIdx = Math.min(STEPS.length - 1, stepIdx + 1); log(`tune step ${STEPS[stepIdx] / 1e6} MHz`); e.preventDefault(); break;
       case 'm': case 'M': if (state.app === 'audio') { const modes: Mode[] = ['WFM', 'NFM', 'AM', 'USB', 'LSB']; setMode(modes[(modes.indexOf(state.mode) + 1) % modes.length]); } break;
-      case 'a': case 'A': setGains(state.lna, state.vga, !state.amp); break;
+      case 'a': case 'A': setGains(state.lna, state.vga, !state.amp); saveGains(); break;
       case '[': manualGains(state.lna - 8, state.vga, state.amp); break; case ']': manualGains(state.lna + 8, state.vga, state.amp); break;
       case '-': case '_': manualGains(state.lna, state.vga - 2, state.amp); break; case '=': case '+': manualGains(state.lna, state.vga + 2, state.amp); break;
       case 'g': case 'G': setAgc(!state.agc); break;

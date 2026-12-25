@@ -17,10 +17,19 @@ export class CrowLink {
   private buf = '';
   private lines: string[] = [];
   private closed = false;
+  // Receive state for startRx/stopRx: a CC1101 demodulates one way at a time, so radio A (0) listens OOK and radio B
+  // (1) listens 2-FSK on the same frequency, both feeding the burst callback. B starts only once the firmware
+  // acknowledges its carrier-sense squelch, or an FSK demodulator would stream noise nonstop and starve A's captures.
+  private listening = false;
+  private rxFreqHz = 433_920_000;
+  private fskOn = false;        // radio B is listening FSK (the firmware acknowledged the squelch)
+  private fskPending = false;   // radio B's FSK config is sent and its acknowledgement not yet seen
   /** Called with each RSSI sweep row ("SCAN <r> <dbm>...") for the waterfall. */
   onScan: ((rssi: number[]) => void) | null = null;
-  /** Called with each captured OOK burst ("RX <r> <count> <signed us>...") for live capture. */
-  onBurst: ((radio: number, edges: number[]) => void) | null = null;
+  /** Called with each captured burst ("RX <r> <count> <signed us>..."); fsk marks a radio-B 2-FSK burst in listen mode. */
+  onBurst: ((radio: number, edges: number[], fsk: boolean) => void) | null = null;
+  /** Called with a human status line as receive is (re)configured (listen start/stop, FSK squelch gating). */
+  onStatus: ((msg: string) => void) | null = null;
 
   constructor(private hooks: CrowHooks) {}
 
@@ -59,12 +68,15 @@ export class CrowLink {
           this.buf = this.buf.slice(i + 1);
           if (ln) {
             this.lines.push(ln);
+            // Radio B's FSK config acknowledged: only a firmware that knows the squelch echoes "sq=", and only then
+            // does B start listening. Older CrowLink would stream FSK noise nonstop, so there we stay OOK only.
+            if (this.fskPending && ln.startsWith('OK CFG 1')) this.onFskAck(ln);
             // A capture burst is "RX <r> <count> <signed us>..."; the "OK RX 0 f=..." ack starts with "OK", so a bare
             // "RX <digit> <digit> " is a real burst. A sweep row is "SCAN <r> <dbm>..."; its "OK SCAN 0 start=..." ack
             // has no number after "SCAN r ", so skip it.
             const bm = this.onBurst ? /^RX (\d+) (\d+) (.+)$/.exec(ln) : null;
             const sm = !bm && this.onScan ? /SCAN \d+ (-?\d[-\d ]*)/.exec(ln) : null;
-            if (bm) this.onBurst!(Number(bm[1]), bm[3].trim().split(/\s+/).map(Number).filter(n => !isNaN(n)));
+            if (bm) { const radio = Number(bm[1]); this.onBurst!(radio, bm[3].trim().split(/\s+/).map(Number).filter(n => !isNaN(n)), radio === 1 && this.fskOn); }
             else if (sm) this.onScan!(sm[1].trim().split(/\s+/).map(Number).filter(n => !isNaN(n)));
             else this.hooks.log(ln);
           }
@@ -110,7 +122,39 @@ export class CrowLink {
     return this.lines.slice(from).filter(l => re.test(l));
   }
 
+  private cfg(radio: number, hz: number): void { void this.send(`CFG ${radio} f=${Math.round(hz)} mod=ASK drate=5000 rxbw=203 pa=max`); }
+
+  /**
+   * Radio B's 2-FSK receive profile. A CC1101 demodulates one way at a time, so the two radios split the work: A
+   * listens OOK, B listens 2-FSK on the same frequency, and both feed [onBurst]. 23 kHz deviation in a 102 kHz
+   * filter, measured on the bench to pass a 315 MHz FSK fob frame for frame; the data rate only sets the async timing
+   * resolution. sq=0 gates capture on carrier sense, so an FSK demodulator does not flood the link with noise.
+   */
+  private cfgFsk(radio: number, hz: number): void { void this.send(`CFG ${radio} f=${Math.round(hz)} mod=2FSK drate=7812 rxbw=102 dev=23 sq=0`); }
+
+  private onFskAck(line: string): void {
+    this.fskPending = false;
+    if (this.listening && line.includes('sq=')) { this.fskOn = true; void this.send('RX 1'); this.onStatus?.(`Listening on ${(this.rxFreqHz / 1e6).toFixed(3)} MHz, OOK on radio A and FSK on radio B`); }
+    else if (this.listening) this.onStatus?.(`Listening on ${(this.rxFreqHz / 1e6).toFixed(3)} MHz, OOK only. Update CrowLink to also hear FSK fobs on radio B.`);
+  }
+
+  /** Listen for fobs on one frequency: OOK on radio A, 2-FSK on radio B (B starts only once the firmware acks sq=). */
+  startRx(hz: number): void {
+    this.rxFreqHz = hz; this.listening = true;
+    this.cfg(0, hz); void this.send('RX 0');
+    this.fskOn = false; this.fskPending = true;
+    this.cfgFsk(1, hz);   // RX 1 follows only if the firmware acknowledges sq= (see onFskAck)
+    this.onStatus?.(`Listening on ${(hz / 1e6).toFixed(3)} MHz`);
+  }
+
+  stopRx(): void {
+    this.listening = false; this.fskPending = false;
+    void this.send('RXSTOP 0'); if (this.fskOn) void this.send('RXSTOP 1'); this.fskOn = false;
+    this.onStatus?.('Receive stopped');
+  }
+
   async close(): Promise<void> {
+    this.listening = false;
     this.closed = true;
     try { await this.reader?.cancel(); } catch { /* already gone */ }
     try { this.reader?.releaseLock(); } catch { /* already released */ }
