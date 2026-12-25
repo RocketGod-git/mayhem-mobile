@@ -14,8 +14,13 @@
     "test": "tsc -p tsconfig.json && node --test test/*.test.mjs"
   },
   "devDependencies": {
+    "@types/w3c-web-serial": "^1.0.9",
     "@types/w3c-web-usb": "1.0.10",
     "esbuild": "0.28.2",
+    "jsdom": "31.3.0",
     "typescript": "5.6.3"
+  },
+  "dependencies": {
+    "esptool-js": "^0.7.1"
   }
 }

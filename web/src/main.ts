@@ -13,9 +13,11 @@ import { APP_NEEDS, RATE_CHOICES, blockedBecause, canSample, canTune, cleanWides
 import type { Gap } from './delivery.js';
 import type { DmrStatus } from './dsp/ham/dmr.js';
 import type { P25Status } from './dsp/ham/p25.js';
-import { lookupCall, offlineInfo, latLonToGrid, gridToLatLon, distanceBearing, toAdif, fromAdif, bandOfHz, parseCall, type Qso, type CallInfo } from './callsign.js';
+import { lookupCall, offlineInfo, latLonToGrid, gridToLatLon, distanceBearing, toAdif, fromAdif, logCsv, bandOfHz, parseCall, type Qso, type CallInfo } from './callsign.js';
 import { SKINS, applySkin, currentSkin, loadSkin } from './theme.js';
 import { initGlassMotion } from './glass.js';
+import { escapeHtml as esc, escapeAttr } from './util/html.js';
+import { dmrSlotHtml, ft8RowHtml, packetRowHtml, qsoRowHtml } from './ham-rows.js';
 import { glyph } from './glyphs.js';
 import { Scope, WF_ICON, centredLabels, rangeLabels, rowToSpec, setWaterfallLut } from './scope.js';
 import { btleChannelFreq } from './dsp/btle.js';
@@ -48,6 +50,7 @@ import { SWEEP_RATE, TONE_OFFSET } from './duplex.js';
 import { EYE_RATE } from './dsp/liveeye/engine.js';
 import { SpectrumUi } from './spectrum-ui.js';
 import { FirmwareUi } from './firmware-ui.js';
+import { EvilCrowUi } from './evilcrow-ui.js';
 import type { Burst } from './dsp/analyzer/capture.js';
 import { Tx, type SigMode } from './tx.js';
 import * as Apps from './tx-apps.js';
@@ -145,7 +148,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'firmware' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'evilcrow' | 'firmware' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -191,6 +194,7 @@ const APPS: AppDef[] = [
   { id: 'capture', title: 'Capture', blurb: 'record raw IQ', cat: 'Tools' },
   { id: 'transmit', title: 'Transmit', blurb: 'OOK · morse · replay', cat: 'Transmit' },
   { id: 'troll', title: 'Troll', blurb: 'novelty transmitters', cat: 'Transmit' },
+  { id: 'evilcrow', title: 'Evil Crow', blurb: 'signal gen · capture · scan', cat: 'Tools' },
   { id: 'firmware', title: 'Firmware', blurb: 'update · back up · recover', cat: 'Tools' },
   { id: 'settings', title: 'Settings', blurb: 'theme · about', cat: 'Tools' },
 ];
@@ -211,7 +215,7 @@ const FAMILY: Record<AppId, Family> = {
   spectrum: 'tool', analyzer: 'tool', liveeye: 'tool', lookingglass: 'tool', search: 'tool',
   duplex: 'duplex', doppler: 'duplex',
   transmit: 'tx', troll: 'tx',
-  capture: 'util', firmware: 'util', settings: 'util',
+  capture: 'util', evilcrow: 'util', firmware: 'util', settings: 'util',
 };
 /** The families in the order the launcher groups them and the bar first lists them, each under its name. */
 const FAMILY_GROUPS: { fam: Family; title: string }[] = [
@@ -1179,6 +1183,7 @@ function open(app: AppId | null): void {
   if (hiddenApp(app)) app = null;                         // an app this radio hides (TX and Troll on an RTL-SDR) opens Home instead
   if (app === 'settings') { openSettings(); return; }
   if (app === 'firmware') { void openFirmware(); return; }
+  if (app === 'evilcrow') { void openEvilCrow(); return; }
   noteOpened(app);
   if (app === 'acars' || app === 'vdl2' || app === 'hfdl') { try { localStorage.setItem(FLIGHT_MSGS_KEY, app); } catch { /* no storage */ } }
   if (state.capturing) { worker?.postMessage({ type: 'capture', cmd: 'stop' }); state.capturing = false; }
@@ -2791,7 +2796,6 @@ const js8Host: Js8Host = {
   refreshReadout: () => refreshReadout(),
   segHtml: (b, c) => segHtml(b, c),
   hsHtml: (i, c) => hsHtml(i, c),
-  esc: s => esc(s).replace(/"/g, '&quot;'),
   log: s => log(s),
   station: () => ({ call: state.ham.station.call.trim().toUpperCase(), grid: myGrid() }),
   home: () => state.home ?? (myGrid() ? gridToLatLon(myGrid()) : null),
@@ -2843,8 +2847,7 @@ function refreshDmr(): void {
     const el = q(`#dmr-s${i + 1}`), sl = s.slots[i]; if (!el) continue;
     el.classList.toggle('voice', sl.voice);
     el.classList.toggle('on', s.locked && s.audioSlot === i + 1);
-    const who = sl.tg || sl.src ? `${sl.group ? 'TG' : 'ID'} ${sl.tg} ← ${sl.src}${sl.alias ? ` “${sl.alias}”` : ''}` : 'no call seen';
-    el.innerHTML = `<b>SLOT ${i + 1}${sl.voice ? ' · ▶ VOICE' : ''}${s.locked && s.audioSlot === i + 1 ? ' · 🔊' : ''}</b><span>${who}</span><span class="dim">${sl.last || (s.locked ? 'idle' : '—')}${sl.cc >= 0 ? ` · CC ${sl.cc}` : ''}${sl.errs > 0.02 ? ` · ${(sl.errs * 100).toFixed(0)}% frame errors` : ''}</span>${sl.gps ? `<span class="dim">GPS ${sl.gps.lat.toFixed(5)}, ${sl.gps.lon.toFixed(5)}</span>` : ''}`;
+    el.innerHTML = dmrSlotHtml(i + 1, sl, s.locked, s.audioSlot);
   }
 }
 /** P25 Phase 1: which system, which kind of frame, and who is talking. */
@@ -2862,7 +2865,7 @@ function refreshP25(): void {
 }
 function refreshFt8(): void {
   const g = state.ham.digi, el = q('#ft8-list'); if (!el) return;
-  el.innerHTML = g.ft8.length ? g.ft8.slice(0, 60).map((r, i) => `<div class="li tap ${i % 2 ? 'alt' : ''} ${/^CQ /.test(r.text) ? 'gold' : ''}" data-ft8i="${i}"><span class="row2"><span>${r.utc}  ${String(r.snr).padStart(3)}  ${r.dt.toFixed(1)}  ${r.hz}</span><span>${r.text}</span></span></div>`).join('') : '<div class="empty">FT8 decodes appear every 15 s — tune a band\'s FT8 frequency in USB (the FT8 chip does that) · tap a decode to log the station</div>';
+  el.innerHTML = g.ft8.length ? g.ft8.slice(0, 60).map(ft8RowHtml).join('') : '<div class="empty">FT8 decodes appear every 15 s — tune a band\'s FT8 frequency in USB (the FT8 chip does that) · tap a decode to log the station</div>';
   qa<HTMLElement>('[data-ft8i]', el).forEach(row => row.onclick = () => { const r = g.ft8[Number(row.dataset.ft8i)]; if (!r) return; const tok = r.text.replace(/^CQ (DX|POTA|SOTA|[A-Z]{2}) /, 'CQ ').split(/\s+/); const call = tok[0] === 'CQ' ? tok[1] : tok[1] ?? tok[0]; const grid = tok.find(x => /^[A-R]{2}\d{2}$/.test(x)) ?? ''; logPrefill({ call: (call ?? '').replace(/^<|>$/g, ''), grid, rstR: String(r.snr), rstS: '', mode: 'FT8', notes: r.text }); });
 }
 let ft8Timer = 0;
@@ -3081,7 +3084,7 @@ function renderHam(view: HTMLElement): void {
           <div class="ctlrow"><span class="rl">HEAR</span>${segHtml([['0', 'LATEST'], ['1', 'SLOT 1'], ['2', 'SLOT 2']].map(([v, l]) => `<button data-dmrslot="${v}">${l}</button>`))}</div><div class="note">Both time slots are decoded; you hear one.</div></div>
         <div class="ctlrow"><span class="rl">PSK Hz</span>${segHtml([500, 1000, 1500, 2000].map(f => `<button data-pskhz="${f}">${f}</button>`))}</div>
         <div class="ctlrow"><span class="rl">RTTY</span>${segHtml([['45.45', '170'], ['50', '170'], ['75', '170'], ['45.45', '450'], ['50', '850']].map(([b, s]) => `<button data-rtty="${b}/${s}">${b === '45.45' ? '45' : b}/${s}</button>`), 'tight')}<button id="rtty-rev" class="tog">REV</button></div>
-        <div class="caption">TEXT</div><pre id="digi-text" class="panel digitext">${g.text}</pre>
+        <div class="caption">TEXT</div><pre id="digi-text" class="panel digitext">${esc(g.text)}</pre>
         <div id="sstv-panel" hidden>${imgPanelHtml()}${hsHtml(`<div class="tiles wide">${[['20m 14.230', 14_230_000, 'USB'], ['20m 14.233', 14_233_000, 'USB'], ['10m 28.680', 28_680_000, 'USB'], ['40m 7.171', 7_171_000, 'LSB'], ['ISS 145.800', 145_800_000, 'NFM']].map(([l, f, md]) => `<button class="tl" data-sstvf="${f}" data-sstvm="${md}"><b>${String(l).split(' ')[1]}</b><small>SSTV · ${String(l).split(' ')[0]} ${md}</small></button>`).join('')}</div>`)}</div>
         <div id="ft8-panel"><div class="caption">FT8 · <span id="ft8-clock"></span> · UTC  SNR  DT  Hz  message</div><div id="ft8-list" class="panel list"></div>
           ${hsHtml(`<div class="tiles">${Object.entries(FT8_DIALS).map(([l, f]) => `<button class="tl" data-ft8f="${f}"><b>${l}</b><small>${(f / 1e6).toFixed(3)}</small></button>`).join('')}</div>`)}</div>
@@ -3314,7 +3317,7 @@ function renderSat(view: HTMLElement, tabs: string): void {
       <div id="sat-note" class="note"></div>
       <div class="ctlrow"><button id="sat-track" class="act grow">LISTEN · TRACK DOPPLER</button><button id="sat-refresh" class="tog">TLE ↻</button></div>
       <div class="ctlrow" title="FM squelch: OFF hears everything, even a signal too weak to open it"><span class="rl">SQL</span>${segHtml([0, 3, 6, 10, 15].map(d => `<button data-satsq="${d}">${d ? d : 'OFF'}</button>`))}</div>
-      <div id="sat-status" class="note">${s.status}</div>
+      <div id="sat-status" class="note">${esc(s.status)}</div>
       <button id="sat-ptt" class="chip ptt" hidden>PUSH TO TALK · UPLINK</button>
       <div id="sat-rxonly" class="rxonly" hidden><b>RTL-SDR RECEIVES ONLY</b><span>Transmitting needs a HackRF. Everything that listens works on this radio.</span></div>
       <div id="tx-status" class="health"></div>
@@ -3342,7 +3345,7 @@ function renderSat(view: HTMLElement, tabs: string): void {
   geo = new GeoMap($('sat-map'), { home: state.home, onPick: () => undefined, log }); satTrackAt = 0;
   clearInterval(satTimer); satTimer = window.setInterval(() => { if (!q('#sat-now')) { clearInterval(satTimer); return; } satRefresh(); }, 1000);
   refreshHamUi(); satApplyService(); satRefresh(true);
-  const pk = q('#sat-packet-list'); if (pk) { pk.innerHTML = s.packets.map((p, i) => `<div class="li tap ${i % 2 ? 'alt' : ''}">${p}</div>`).join(''); pk.onclick = (ev) => { const li = (ev.target as HTMLElement).closest('.li'); const m = li?.textContent?.match(/^\S+\s+([A-Z0-9-]+)>/); if (m) logPrefill({ call: m[1].replace(/-\d+$/, ''), mode: 'APRS', notes: li!.textContent!.slice(9) }); }; }
+  const pk = q('#sat-packet-list'); if (pk) { pk.innerHTML = s.packets.map((p, i) => packetRowHtml(p, i, true)).join(''); pk.onclick = (ev) => { const li = (ev.target as HTMLElement).closest('.li'); const m = li?.textContent?.match(/^\S+\s+([A-Z0-9-]+)>/); if (m) logPrefill({ call: m[1].replace(/-\d+$/, ''), mode: 'APRS', notes: li!.textContent!.slice(9) }); }; }
 }
 
 // ---- Logbook: contacts, callsign details, ADIF -------------------------------------------------------------------
@@ -3374,17 +3377,17 @@ function callInfoHtml(info: CallInfo | null, call: string): string {
   const worked = state.ham.log.entries.filter(q => parseCall(q.call).base === p.base).sort((a, b) => b.ts - a.ts);
   const parts: string[] = [];
   if (info) {
-    parts.push(`<b>${info.base}</b>${info.prefix && info.prefix !== info.base.slice(0, info.prefix.length) ? ` (operating from ${info.prefix})` : ''}`);
-    if (info.name) parts.push(info.name + (info.class ? ` · ${info.class}` : ''));
-    if (info.country) parts.push(`${info.country}${info.continent ? ` · ${info.continent}` : ''}${info.cq ? ` · CQ ${info.cq}` : ''}${info.itu ? ` · ITU ${info.itu}` : ''}${info.utc !== undefined ? ` · UTC${-info.utc >= 0 ? '+' : '−'}${Math.abs(info.utc)}` : ''}`);
-    if (info.qth) parts.push(info.qth);
+    parts.push(`<b>${esc(info.base)}</b>${info.prefix && info.prefix !== info.base.slice(0, info.prefix.length) ? ` (operating from ${esc(info.prefix)})` : ''}`);
+    if (info.name) parts.push(esc(info.name + (info.class ? ` · ${info.class}` : '')));
+    if (info.country) parts.push(`${esc(info.country)}${info.continent ? ` · ${esc(info.continent)}` : ''}${info.cq ? ` · CQ ${info.cq}` : ''}${info.itu ? ` · ITU ${info.itu}` : ''}${info.utc !== undefined ? ` · UTC${-info.utc >= 0 ? '+' : '−'}${Math.abs(info.utc)}` : ''}`);
+    if (info.qth) parts.push(esc(info.qth));
     const here = myLatLon();
     const there = info.grid ? gridToLatLon(info.grid) : info.lat !== undefined && info.lon !== undefined ? { lat: info.lat, lon: info.lon } : null;
-    if (here && there) { const d = distanceBearing(here.lat, here.lon, there.lat, there.lon); parts.push(`${info.grid ? `grid ${info.grid} · ` : ''}${U.fmtDist(d.km)} · bearing ${d.deg.toFixed(0)}°${d.km > 500 ? ` (long path ${((d.deg + 180) % 360).toFixed(0)}°)` : ''}`); }
-    else if (info.grid) parts.push(`grid ${info.grid}`);
-    parts.push(`<span class="dim">${info.source}</span>`);
+    if (here && there) { const d = distanceBearing(here.lat, here.lon, there.lat, there.lon); parts.push(`${info.grid ? `grid ${esc(info.grid)} · ` : ''}${U.fmtDist(d.km)} · bearing ${d.deg.toFixed(0)}°${d.km > 500 ? ` (long path ${((d.deg + 180) % 360).toFixed(0)}°)` : ''}`); }
+    else if (info.grid) parts.push(`grid ${esc(info.grid)}`);
+    parts.push(`<span class="dim">${esc(info.source)}</span>`);
   }
-  if (worked.length) { const w = worked[0]; parts.push(`<span class="gold">worked ${worked.length}× · last ${new Date(w.ts).toISOString().slice(0, 10)} ${bandOfHz(w.freq)} ${w.mode}${w.name ? ` · ${w.name}` : ''}</span>`); }
+  if (worked.length) { const w = worked[0]; parts.push(`<span class="gold">worked ${worked.length}× · last ${new Date(w.ts).toISOString().slice(0, 10)} ${bandOfHz(w.freq)} ${esc(w.mode)}${w.name ? ` · ${esc(w.name)}` : ''}</span>`); }
   else parts.push('<span class="dim">new one — not in the log yet</span>');
   return parts.join('<br>');
 }
@@ -3453,7 +3456,7 @@ function logRefreshList(): void {
   const h = state.ham, list = q('#log-list'), stats = q('#log-stats'); if (!list) return;
   const e = h.log.entries;
   if (stats) { const calls = new Set(e.map(x => parseCall(x.call).base)).size, ents = new Set(e.map(x => x.country ?? offlineInfo(x.call).country).filter(Boolean)).size; stats.textContent = e.length ? `${e.length} QSO${e.length === 1 ? '' : 's'} · ${calls} callsign${calls === 1 ? '' : 's'} · ${ents} entit${ents === 1 ? 'y' : 'ies'}` : 'empty'; }
-  list.innerHTML = e.length ? e.slice(0, 300).map((x, i) => { const d = new Date(x.ts); return `<div class="li tap ${i % 2 ? 'alt' : ''} ${x.id === h.log.editing ? 'gold' : ''}" data-qso="${x.id}"><span class="row2"><span><b>${x.call}</b> ${d.toISOString().slice(0, 16).replace('T', ' ')}z · ${(x.freq / 1e6).toFixed(4)} ${x.mode}${x.rstS || x.rstR ? ` · ${x.rstS || '—'}/${x.rstR || '—'}` : ''}</span><span>${[x.name, x.qth, x.grid, x.country].filter(Boolean).join(' · ')} <button class="x" data-del="${x.id}" title="delete">✕</button></span></span></div>`; }).join('') : '<div class="empty">no contacts yet — work someone and LOG IT, or import an ADIF</div>';
+  list.innerHTML = e.length ? e.slice(0, 300).map((x, i) => qsoRowHtml(x, i, h.log.editing)).join('') : '<div class="empty">no contacts yet — work someone and LOG IT, or import an ADIF</div>';
   qa<HTMLElement>('[data-qso]', list).forEach(r => r.onclick = (ev) => { if ((ev.target as HTMLElement).dataset.del) return; logEdit(r.dataset.qso!); });
   logMap();
   qa<HTMLElement>('[data-del]', list).forEach(b => b.onclick = (ev) => { ev.stopPropagation(); logDelete(b.dataset.del!); });
@@ -3472,7 +3475,7 @@ function renderLog(view: HTMLElement, tabs: string): void {
       <div class="hamline"><span id="ham-seg" class="seg"></span><span id="ham-tone" class="sq">—</span></div>
       <div id="scope" class="panel"></div></section>
     <section class="controls">${tabs}
-      <div class="caption">STATION · ${s.call ? `${s.call}${s.name ? ` · ${s.name}` : ''} · grid ${myGrid() || '?'}` : 'set your callsign and grid in Settings'}${s.license ? ` · ${s.license}` : ''}</div>
+      <div class="caption">STATION · ${s.call ? `${esc(s.call)}${s.name ? ` · ${esc(s.name)}` : ''} · grid ${esc(myGrid() || '?')}` : 'set your callsign and grid in Settings'}${s.license ? ` · ${esc(s.license)}` : ''}</div>
       <div class="caption">CONTACT · <span id="log-when"></span></div>
       <div class="row"><input id="q-call" class="txin" style="flex:2" placeholder="CALLSIGN" autocapitalize="characters" spellcheck="false" autocomplete="off"><button id="q-lookup" class="tog">LOOKUP</button><button id="q-qrz" class="tog">QRZ ↗</button></div>
       <div id="q-info" class="panel about small"></div>
@@ -3496,7 +3499,7 @@ function renderLog(view: HTMLElement, tabs: string): void {
   $('q-save').onclick = logSave;
   $('q-clear').onclick = () => { h.log.editing = ''; Object.assign(h.log.draft, { call: '', rstS: '', rstR: '', name: '', qth: '', grid: '', notes: '', mode: '' }); h.log.info = null; renderLogForm(); logRefreshList(); };
   $('log-export').onclick = () => download(`mayhem-log-${new Date().toISOString().slice(0, 10)}.adi`, toAdif(h.log.entries, s.call, myGrid()));
-  $('log-csv').onclick = () => download(`mayhem-log-${new Date().toISOString().slice(0, 10)}.csv`, 'call,utc,freq_mhz,band,mode,rst_sent,rst_rcvd,name,qth,grid,country,notes\n' + h.log.entries.map(x => [x.call, new Date(x.ts).toISOString(), (x.freq / 1e6).toFixed(6), bandOfHz(x.freq), x.mode, x.rstS, x.rstR, x.name, x.qth, x.grid, x.country ?? '', x.notes].map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n') + '\n', 'text/csv');
+  $('log-csv').onclick = () => download(`mayhem-log-${new Date().toISOString().slice(0, 10)}.csv`, logCsv(h.log.entries), 'text/csv');
   $('log-import').onclick = () => ($('log-file') as HTMLInputElement).click();
   ($('log-file') as HTMLInputElement).onchange = async (e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (!f) return; const got = fromAdif(await f.text()); const have = new Set(h.log.entries.map(x => x.id)); let n = 0; for (const x of got) if (!have.has(x.id)) { h.log.entries.push(x); n++; } h.log.entries.sort((a, b) => b.ts - a.ts); saveLog(); logRefreshList(); log(`imported ${n} contacts from ${f.name}`); };
   $('log-wipe').onclick = () => { if (confirm(`Delete all ${h.log.entries.length} contacts? Export an ADIF first if you want to keep them.`)) { h.log.entries = []; saveLog(); logRefreshList(); } };
@@ -7017,8 +7020,6 @@ function saveTgNames(): void { try { localStorage.setItem(NAMES_KEY, JSON.string
 const flTgName = (sys: string, tg: number) => tgNameOf(fleetUi.names, sys, tg);
 /** A talkgroup as everything shows it: 'NAME · TG 1234' when it has a name, else 'TG 1234'. */
 const flTgLabel = (sys: string, tg: number) => tgLabel(flTgName(sys, tg), tgText(sys, tg));
-/** An attribute value: quotes too. */
-const escAttr = (v: string) => esc(v).replace(/"/g, '&quot;');
 /** REC on or off: remembered on the device, and the worker hands every call that ends to [dispatchRecCall]. */
 function dispatchRec(on: boolean): void {
   fleetUi.rec = on;
@@ -7077,9 +7078,9 @@ const dispatchRecWho = (r: RecRow) => !r.tg ? 'UNKNOWN TALKGROUP' : r.group ? tg
 /** One recorded call in the RECORDED list: time, talkgroup, unit, system and site, length, ▶ when it has audio. */
 function dispatchRecRow(r: RecRow): string {
   const sel = fleetUi.sel?.kind === 'rec' && fleetUi.sel.key === r.id, why = recNoAudio(r);
-  return `<div class="fl-call fl-recrow ${r.emergency ? 'emerg' : ''} ${sel ? 'sel' : ''}" data-flsel="rec:${escAttr(r.id)}" style="--sys:${r.sys ? fleetColor(r.sys) : 'var(--muted)'}"><i></i><span class="fl-gt">${dispatchRecWhen(r.startMs)}</span><span class="fl-proto">${protoLabel(r.proto as FleetCall['proto'], r.tdma)}</span><b class="fl-tg">${esc(dispatchRecWho(r))}</b>`
+  return `<div class="fl-call fl-recrow ${r.emergency ? 'emerg' : ''} ${sel ? 'sel' : ''}" data-flsel="rec:${escapeAttr(r.id)}" style="--sys:${r.sys ? fleetColor(r.sys) : 'var(--muted)'}"><i></i><span class="fl-gt">${dispatchRecWhen(r.startMs)}</span><span class="fl-proto">${protoLabel(r.proto as FleetCall['proto'], r.tdma)}</span><b class="fl-tg">${esc(dispatchRecWho(r))}</b>`
     + `${r.agency ? `<span class="fl-cag">${esc(r.agency)}</span>` : ''}<span class="fl-src">${r.unit || r.unitAlias ? `← ${r.unitAlias ? `<b>${esc(r.unitAlias)}</b>${r.unit ? ` ${r.unit}` : ''}` : r.unit}` : ''}</span><span class="fl-rsys">${esc([r.system, r.site ? `SITE ${r.site}` : ''].filter(Boolean).join(' · '))}</span><span class="fl-cd">${flDur(r.ms)}</span>`
-    + `<span class="fl-gf">${r.emergency ? flPill('EMERG', 'red') : ''}${why ? flPill(why, r.encrypted ? 'acc' : '') : ''}${r.audioMs ? `<button class="chip" data-flrecplay="${escAttr(r.id)}" title="play">▶</button>` : ''}</span></div>`;
+    + `<span class="fl-gf">${r.emergency ? flPill('EMERG', 'red') : ''}${why ? flPill(why, r.encrypted ? 'acc' : '') : ''}${r.audioMs ? `<button class="chip" data-flrecplay="${escapeAttr(r.id)}" title="play">▶</button>` : ''}</span></div>`;
 }
 /** The RECORDED section: the header line with EXPORT and CLEAR, then every recorded call, newest first. */
 function dispatchRecHtml(): string {
@@ -7092,7 +7093,7 @@ function dispatchRecHtml(): string {
 /** The detail card of a recorded call: every field kept, and ▶ PLAY. */
 function dispatchRecDetail(r: RecRow, kv: (f: [string, string | number | null | undefined | false][]) => string, head: (id: string, kind: string, label: string, color: string, chips: string, extra?: string) => string): string {
   const why = recNoAudio(r), chips = (r.emergency ? `<span class="flc-chip red">EMERGENCY</span>` : '') + `<span class="flc-chip ${r.encrypted ? 'acc' : why ? '' : 'ok'}">${esc(why || 'AUDIO KEPT')}</span>`;
-  const play = r.audioMs ? `<button class="chip" data-flrecplay="${escAttr(r.id)}">▶ PLAY</button>` : '';
+  const play = r.audioMs ? `<button class="chip" data-flrecplay="${escapeAttr(r.id)}">▶ PLAY</button>` : '';
   const d = new Date(r.startMs);
   const rhex = (v: number | undefined, n: number) => v !== undefined && v >= 0 ? `0x${v.toString(16).toUpperCase().padStart(n, '0')}` : '';
   const rCodecLabel = (id?: string) => !id ? '' : ({ imbe: 'IMBE (P25 Phase 1)', ambe2: 'AMBE+2 (half rate)', tetra: 'TETRA ACELP', fm: 'analog FM', provoice: 'ProVoice' })[id] ?? id;
@@ -7267,8 +7268,8 @@ function agencySectionHtml(x: FleetSystem): string {
   const named = agencyPrefs.name[x.key] ?? '';
   if (!atlasNow && !named) return '';
   const pin = agencyPrefs.pin[x.key]?.key ?? '', ms = agencyMatches(x);
-  const list = ms.map(m => `<button class="fl-agc ${pin === m.key ? 'on' : ''}" data-flagpin="${escAttr(x.key)}|${escAttr(m.key)}" title="${pin === m.key ? 'pinned to this system, tap to unpin' : 'pin this agency to the system'}"><b>${esc(m.name)}</b><span>${esc(agencyFacts(m))}</span><em>${pin === m.key ? 'PINNED' : 'PIN'}</em></button>`).join('');
-  return `${list ? `<div class="fl-agl">${list}</div>` : ''}<div class="ctlrow fl-name"><span class="rl">NAME</span><input class="txin" data-flagname="${escAttr(x.key)}" value="${escAttr(named)}" placeholder="name this agency" maxlength="80" enterkeyhint="done" aria-label="agency name"></div>`;
+  const list = ms.map(m => `<button class="fl-agc ${pin === m.key ? 'on' : ''}" data-flagpin="${escapeAttr(x.key)}|${escapeAttr(m.key)}" title="${pin === m.key ? 'pinned to this system, tap to unpin' : 'pin this agency to the system'}"><b>${esc(m.name)}</b><span>${esc(agencyFacts(m))}</span><em>${pin === m.key ? 'PINNED' : 'PIN'}</em></button>`).join('');
+  return `${list ? `<div class="fl-agl">${list}</div>` : ''}<div class="ctlrow fl-name"><span class="rl">NAME</span><input class="txin" data-flagname="${escapeAttr(x.key)}" value="${escapeAttr(named)}" placeholder="name this agency" maxlength="80" enterkeyhint="done" aria-label="agency name"></div>`;
 }
 /** A lone carrier's AGENCY section: its candidates, read only (nothing without a position or an atlas). */
 function agencyCarrierHtml(hz: number): string {
@@ -7297,7 +7298,7 @@ function fleetSystemsHtml(s: FleetSnap, now: number): string {
     const busy = air.sort((p, q2) => count(q2) - count(p) || q2.startMs - p.startMs)[0];
     const last = Math.max(...g.map(y => y.lastMs));
     const live = busy ? `<span class="fl-agair" data-flsel="tg:${esc(busy.sys)}/${busy.tg}"><i></i>${esc(flTgLabel(busy.sys, busy.tg))}</span>` : `<span class="mt-live ${now - last < 15_000 ? 'on' : ''}"><i></i>${now - last < 15_000 ? 'LIVE' : fleetAgo(now - last)}</span>`;
-    out.push(`<div class="fl-agh ${folded ? 'folded' : ''}" data-flag="${escAttr(a.key)}" role="button" aria-expanded="${!folded}"><i class="fl-chev">${folded ? '›' : '⌄'}</i><b>${esc(name)}</b><span>${g.length} systems · ${calls.length} ${calls.length === 1 ? 'call' : 'calls'}</span>${folded ? live : ''}</div>`);
+    out.push(`<div class="fl-agh ${folded ? 'folded' : ''}" data-flag="${escapeAttr(a.key)}" role="button" aria-expanded="${!folded}"><i class="fl-chev">${folded ? '›' : '⌄'}</i><b>${esc(name)}</b><span>${g.length} systems · ${calls.length} ${calls.length === 1 ? 'call' : 'calls'}</span>${folded ? live : ''}</div>`);
     if (!folded) out.push(`<div class="fl-agg">${g.map(y => fleetSystemCard(y, now, labels.get(y.key) ?? null)).join('')}</div>`);
   }
   return out.join('');
@@ -7961,8 +7962,8 @@ function dispatchKeysDialog(): void {
   el.innerHTML = `<div class="modal-card"><h3>DECRYPTION KEYS</h3><p>Enter keys to decrypt live calls. TEA1 is 80 bits (20 hex) or 32 bits (8 hex, the collapsed key register). NXDN scrambler is 0–32767. P25 ADP is 40 bits (10 hex). P25 DES is 64 bits (16 hex); set its key ID (4 hex, from the call's ENCRYPTION SYNC) so it decrypts only matching calls and leaves the rest encrypted — or leave the key ID empty to try it on any DES call. Leave a field empty to clear it.</p>
     <div class="ctlrow"><span class="rl">TEA1</span><input id="fl-key-tea1" class="txin" placeholder="80-bit hex or 32-bit register" value="${fleetUi.tea1Key !== undefined ? fleetUi.tea1Key.toString(16).toUpperCase().padStart(8, '0') : ''}"></div>
     <div class="ctlrow"><span class="rl">NXDN</span><input id="fl-key-nxdn" class="txin" inputmode="numeric" placeholder="0–32767" value="${fleetUi.nxdnKey !== undefined ? fleetUi.nxdnKey : ''}"></div>
-    <div class="ctlrow"><span class="rl">ADP</span><input id="fl-key-adp" class="txin" placeholder="40-bit hex (10 chars)" value="${fleetUi.adpKey ?? ''}"></div>
-    <div class="ctlrow"><span class="rl">DES</span><input id="fl-key-des" class="txin" placeholder="64-bit hex (16 chars)" value="${fleetUi.desKey ?? ''}"><input id="fl-key-deskid" class="txin" style="max-width:88px" placeholder="key ID" value="${fleetUi.desKid !== undefined ? fleetUi.desKid.toString(16).toUpperCase().padStart(4, '0') : ''}"></div>
+    <div class="ctlrow"><span class="rl">ADP</span><input id="fl-key-adp" class="txin" placeholder="40-bit hex (10 chars)" value="${escapeAttr(fleetUi.adpKey ?? '')}"></div>
+    <div class="ctlrow"><span class="rl">DES</span><input id="fl-key-des" class="txin" placeholder="64-bit hex (16 chars)" value="${escapeAttr(fleetUi.desKey ?? '')}"><input id="fl-key-deskid" class="txin" style="max-width:88px" placeholder="key ID" value="${fleetUi.desKid !== undefined ? fleetUi.desKid.toString(16).toUpperCase().padStart(4, '0') : ''}"></div>
     <div id="fl-keys-err" class="note" hidden></div>
     <div class="modal-actions"><button id="fl-keys-apply" class="chip on">APPLY</button><button id="fl-keys-clear" class="chip">CLEAR ALL</button><button id="fl-keys-close" class="chip">CLOSE</button></div>
     <hr style="border:none;border-top:1px solid var(--line,#333);margin:12px 0"><h4 style="margin:0 0 6px">TEA1 KEY SIEVE</h4><div id="fl-tea1" class="tea1sec"></div></div>`;
@@ -8360,7 +8361,7 @@ function fleetDetail(snap: FleetSnap | null, now: number): string {
     const sys = sysOf(c.sys), r = fleetUi.recRows.find(x => x.id === c.key), d = new Date(c.startMs), ag = callAgency(c, s);
     const hex = (v: number, n: number) => v >= 0 ? `0x${v.toString(16).toUpperCase().padStart(n, '0')}` : '';
     const chips = (c.onAir ? chip(s.playing === c.key ? 'PLAYING' : 'ON THE AIR', 'ok live') : '') + (c.emergency ? chip('EMERGENCY', 'red') : '') + (secText(c) ? chip(secText(c), c.encrypted ? 'acc' : 'ok') : '');
-    const play = r && r.audioMs ? `<button class="chip" data-flrecplay="${escAttr(r.id)}">▶ PLAY RECORDING</button>` : c.audioMs ? `<button class="chip" data-flplay="${esc(c.key)}">▶ REPLAY</button>` : '';
+    const play = r && r.audioMs ? `<button class="chip" data-flrecplay="${escapeAttr(r.id)}">▶ PLAY RECORDING</button>` : c.audioMs ? `<button class="chip" data-flplay="${esc(c.key)}">▶ REPLAY</button>` : '';
     const open = [c.tg ? `<span data-flsel="${c.group ? `tg:${esc(dispatchKey(c))}` : `unit:${esc(c.sys)}/${c.tg}`}"><b>${esc(c.group ? 'TALKGROUP' : 'UNIT CALLED')}</b><i>${esc(dispatchWho(c))}</i></span>` : '',
       ...c.srcs.slice(0, 12).map(u => `<span data-flsel="unit:${esc(c.sys)}/${u}"><b>UNIT</b><i>${u}</i></span>`),
       c.sys ? `<span data-flsel="sys:${esc(c.sys)}"><b>SYSTEM</b><i>${esc(sys ? fleetSysTitle(sys) : c.sys)}</i></span>` : ''].join('');
@@ -8471,7 +8472,7 @@ function fleetDetail(snap: FleetSnap | null, now: number): string {
     const stats = `<div class="flc-stats">${big(`${t.grants}`, 'GRANTS')}${big(`${t.recent.length}`, 'IN 10 MIN')}${big(`${calls.length}`, 'CALLS KEPT')}${big(`${units.length}`, 'UNITS')}</div>`;
     const times = [...t.history.map(g => g.ms), ...t.recent, ...calls.map(c => c.startMs)];
     return `<div class="flc">${head(flTgLabel(t.sys, t.tg), 'TALKGROUP', sys ? fleetSysTitle(sys) : t.sys, col, chips)}<div class="pc-m fl-prefs">${dispatchPrefButtons(t.key)}</div>`
-      + `<div class="ctlrow fl-name"><span class="rl">NAME</span><input class="txin" data-flname="${escAttr(t.sys)}|${t.tg}" value="${escAttr(flTgName(t.sys, t.tg))}" placeholder="name this talkgroup" maxlength="80" enterkeyhint="done" aria-label="talkgroup name"></div><div class="flc-grid">`
+      + `<div class="ctlrow fl-name"><span class="rl">NAME</span><input class="txin" data-flname="${escapeAttr(t.sys)}|${t.tg}" value="${escapeAttr(flTgName(t.sys, t.tg))}" placeholder="name this talkgroup" maxlength="80" enterkeyhint="done" aria-label="talkgroup name"></div><div class="flc-grid">`
       + sec('NOW', stats + kv([['TALKGROUP', `${t.tg} · 0x${t.tg.toString(16).toUpperCase()}`], ['SYSTEM', sys ? `${fleetSysTitle(sys)} · ${fleetSysType(sys, s)}` : ''], ['FIRST HEARD', fleetClock(t.firstMs)], ['LAST HEARD', `${fleetClock(t.lastMs)} · ${agoShort(now - t.lastMs)} ago`]]), true)
       + sec('RECENT CALLS', callList(calls, 14)) + sec(`UNITS · ${units.length}`, map + unitTags) + sec('ACTIVITY', spark(times))
       + sec('GRANTS', t.history.length ? `<div class="fl-hist">${t.history.map(g => fleetGrantRow(g, now)).join('')}</div>` : '', true) + `</div></div>`;
@@ -8510,7 +8511,7 @@ function fleetDetail(snap: FleetSnap | null, now: number): string {
     const lp = x.lpcns.length ? `<div class="fl-lcn">${x.lpcns.map(l => `<span><b>${x.proto === 'NXDN' ? (x.trunk === 'TYPE-D' ? 'REPEATER' : 'CH') : 'LPCN'} ${l.lpcn}</b><i>${fleetMhz(l.hz)} · ${l.votes} heard</i></span>`).join('')}</div>` : '';
     const times = [...s.grants.filter(g => g.sys === x.key).map(g => g.ms), ...calls.map(c => c.startMs)];
     const named = Object.keys(fleetUi.names[x.key] ?? {}).length;
-    const imp = `<div class="ctlrow fl-import"><button class="chip" data-flimport="${escAttr(x.key)}" title="import talkgroup names from a CSV (RadioReference, Uniden, Trunk-Recorder, SDRTrunk, or number,name)">IMPORT NAMES</button><span>${named ? `${named} ${named === 1 ? 'talkgroup' : 'talkgroups'} named` : 'name the talkgroups from a CSV file'}</span></div>`;
+    const imp = `<div class="ctlrow fl-import"><button class="chip" data-flimport="${escapeAttr(x.key)}" title="import talkgroup names from a CSV (RadioReference, Uniden, Trunk-Recorder, SDRTrunk, or number,name)">IMPORT NAMES</button><span>${named ? `${named} ${named === 1 ? 'talkgroup' : 'talkgroups'} named` : 'name the talkgroups from a CSV file'}</span></div>`;
     return `<div class="flc">${head(fleetSysTitle(x), 'SYSTEM', x.label, col, chips)}<div class="flc-grid">`
       + sec('OVERVIEW', stats + facts + imp, true) + sec('AGENCY', agencySectionHtml(x), true) + sec('SITES AND CHANNELS', sites + lp) + sec('BUSIEST TALKGROUPS', tgTags) + sec('COVERAGE', area)
       + sec(`UNITS · ${units.length}`, units.length ? `<div class="flc-tags">${[...units].sort((a, b) => b.lastMs - a.lastMs).slice(0, 40).map(u => `<span data-flsel="unit:${esc(u.key)}"><b>${u.id}</b><i>${agoShort(now - u.lastMs)}</i></span>`).join('')}${units.length > 40 ? `<span class="more"><i>${units.length - 40} more</i></span>` : ''}</div>` : '') + sec('ACTIVITY', spark(times))
@@ -8654,7 +8655,7 @@ function dispatchRecentHtml(s: FleetSnap, now: number): string {
   return `<div class="fl-rech2"><span>ENDED</span><small>${ended.length} · newest first · tap one for details</small></div>` + ended.map(c => {
     const r = recs.get(c.key), sel = `call:${esc(c.key)}`;
     const ag = callAgency(c, s)?.name ?? '', who = callAlias(c, s) || (c.src ? String(c.src) : '');
-    const btn = r && r.audioMs ? `<button class="chip fl-rrec" data-flrecplay="${escAttr(r.id)}" title="play the recording"><i></i>REC ▶</button>`
+    const btn = r && r.audioMs ? `<button class="chip fl-rrec" data-flrecplay="${escapeAttr(r.id)}" title="play the recording"><i></i>REC ▶</button>`
       : c.audioMs ? `<button class="chip" data-flplay="${esc(c.key)}" title="replay from memory">▶</button>`
       : c.encrypted ? flPill(secText(c).replace(/^ENCRYPTED/, 'ENC') || 'ENC', 'acc') : '';
     return `<div class="fl-rcall ${c.emergency ? 'emerg' : ''}" data-flsel="${sel}" style="--sys:${c.sys ? fleetColor(c.sys) : 'var(--muted)'}"><span class="fl-gt">${fleetClock(c.startMs)}</span><span class="fl-proto">${protoLabel(c.proto, c.tdma)}</span>`
@@ -9327,7 +9328,7 @@ function hdDetail(now: number): string {
   return `<div class="hd-dh"><b>${esc(HD_KIND[o.kind] ?? 'FILE')}</b><button class="chip" data-hdsave="${esc(o.key)}">SAVE</button><button class="chip" data-hddo="close">✕</button></div>`
     + (o.mime.startsWith('image/') ? `<div class="hd-big"><img src="${o.url}" alt=""></div>` : '') + (text ? `<pre class="hd-text">${esc(text)}</pre>` : '')
     + (!text && !o.mime.startsWith('image/') ? `<pre class="hd-text">${esc(hdHexDump(o.bytes))}</pre>` : '')
-    + `<div class="mt-fields">${f.map(([k, v]) => `<div><b>${k}</b><span>${esc(v)}</span></div>`).join('')}</div>`;
+    + `<div class="mt-fields">${f.map(([k, v]) => `<div><b>${esc(k)}</b><span>${esc(v)}</span></div>`).join('')}</div>`;
 }
 /** The map's layers: every station's transmitter, the newest traffic tiles and radar image on their corners. */
 function hdMapLayers(): void {
@@ -12291,12 +12292,12 @@ function renderTx(view: HTMLElement): void {
       const nb = $('p-num'); nb.onclick = () => { numeric = !numeric; nb.classList.toggle('on', numeric); nb.textContent = numeric ? 'numeric' : 'alpha'; };
       $('p-send').onclick = () => tx.pocsagTx(parseInt(($('p-addr') as HTMLInputElement).value || '0', 10), 3, ($('p-msg') as HTMLInputElement).value, numeric ? 1 : 0, baud, state.freq);
     } else if (tab === 3) {
-      body.innerHTML = `<input id="r-text" class="txin" value="RYRYRY DE ${state.ham.station.call || 'MAYHEM'}" maxlength="120"><div class="row" style="margin-top:6px"><button class="chip" id="r-shift">170 Hz</button><button class="chip primary" id="r-send" style="flex:1.4">▶ SEND 45 bd</button></div><div class="caption">ITA2 Baudot 45.45 baud — decodes in fldigi etc.</div>`;
+      body.innerHTML = `<input id="r-text" class="txin" value="RYRYRY DE ${escapeAttr(state.ham.station.call || 'MAYHEM')}" maxlength="120"><div class="row" style="margin-top:6px"><button class="chip" id="r-shift">170 Hz</button><button class="chip primary" id="r-send" style="flex:1.4">▶ SEND 45 bd</button></div><div class="caption">ITA2 Baudot 45.45 baud — decodes in fldigi etc.</div>`;
       let shift = 170;
       $('r-shift').onclick = () => { shift = shift === 170 ? 425 : shift === 425 ? 850 : 170; $('r-shift').textContent = `${shift} Hz`; };
       $('r-send').onclick = () => tx.rtty(($('r-text') as HTMLInputElement).value, 45, shift, state.freq);
     } else if (tab === 4) {
-      body.innerHTML = `<input id="a-call" class="txin" value="${aprsCall()}" maxlength="9"><input id="a-info" class="txin" value="!4903.50N/07201.75W-Mayhem Mobile" maxlength="120" style="margin-top:6px"><div class="caption">Bell 202 AX.25 UI frame — APRS app / any TNC. Ham license on 144.39.</div><button class="chip primary" id="a-send" style="margin-top:6px;width:100%">▶ BEACON</button>`;
+      body.innerHTML = `<input id="a-call" class="txin" value="${escapeAttr(aprsCall())}" maxlength="9"><input id="a-info" class="txin" value="!4903.50N/07201.75W-Mayhem Mobile" maxlength="120" style="margin-top:6px"><div class="caption">Bell 202 AX.25 UI frame — APRS app / any TNC. Ham license on 144.39.</div><button class="chip primary" id="a-send" style="margin-top:6px;width:100%">▶ BEACON</button>`;
       $('a-send').onclick = () => tx.aprs(($('a-call') as HTMLInputElement).value, ($('a-info') as HTMLInputElement).value, state.freq);
     } else if (tab === 5) {
       body.innerHTML = `<input id="tx-msg" class="txin" value="CQ DE ${state.ham.station.call || 'MAYHEM'}" maxlength="80"><div class="row" style="margin-top:6px"><span id="tx-wpm" class="info">20 WPM</span><button class="chip" id="wpm-">−</button><button class="chip" id="wpm+">+</button><button class="chip on" id="tx-fm">FM tone</button></div><button class="chip primary" id="tx-send" style="margin-top:6px;width:100%">▶ SEND</button>`;
@@ -12560,9 +12561,9 @@ function renderSettings(view: HTMLElement): void {
     ${srow('Units', 'Temperature, wind, rain, pressure, tire pressure and distances on land. Flights keep feet and knots, Ships keep knots.', segHtml((['metric', 'imperial'] as const).map(u => `<button data-setunits="${u}" class="${U.units() === u ? 'on' : ''}">${u === 'metric' ? 'METRIC' : 'IMPERIAL'}</button>`)), 'units metric imperial celsius fahrenheit km miles mph psi kpa hpa inhg')}</section>
     <section class="sset" id="sec-station"><div class="sset-h">STATION</div>
     <div class="panel about" id="station">
-      <div class="row"><input class="txin" data-st="call" placeholder="CALLSIGN" value="${state.ham.station.call}" autocapitalize="characters" spellcheck="false"><input class="txin" data-st="license" placeholder="license class (Technician, General…)" value="${state.ham.station.license}"></div>
-      <div class="row"><input class="txin" data-st="name" placeholder="name" value="${state.ham.station.name}"><input class="txin" data-st="grid" placeholder="${state.home ? `grid ${latLonToGrid(state.home.lat, state.home.lon)} (from GPS)` : 'grid square, e.g. DM04og'}" value="${state.ham.station.grid}" autocapitalize="characters"></div>
-      <div class="row"><input class="txin" data-st="dmrId" placeholder="DMR ID (radioid.net)" value="${state.ham.station.dmrId}" inputmode="numeric"><input class="txin" data-st="aprsSsid" placeholder="APRS SSID (9 = mobile)" value="${state.ham.station.aprsSsid}" inputmode="numeric"></div>
+      <div class="row"><input class="txin" data-st="call" placeholder="CALLSIGN" value="${escapeAttr(state.ham.station.call)}" autocapitalize="characters" spellcheck="false"><input class="txin" data-st="license" placeholder="license class (Technician, General…)" value="${escapeAttr(state.ham.station.license)}"></div>
+      <div class="row"><input class="txin" data-st="name" placeholder="name" value="${escapeAttr(state.ham.station.name)}"><input class="txin" data-st="grid" placeholder="${state.home ? `grid ${latLonToGrid(state.home.lat, state.home.lon)} (from GPS)` : 'grid square, e.g. DM04og'}" value="${escapeAttr(state.ham.station.grid)}" autocapitalize="characters"></div>
+      <div class="row"><input class="txin" data-st="dmrId" placeholder="DMR ID (radioid.net)" value="${escapeAttr(state.ham.station.dmrId)}" inputmode="numeric"><input class="txin" data-st="aprsSsid" placeholder="APRS SSID (9 = mobile)" value="${escapeAttr(state.ham.station.aprsSsid)}" inputmode="numeric"></div>
       <div class="kv"><span>Where it goes</span><span>ADIF STATION_CALLSIGN / MY_GRIDSQUARE, the APRS beacon source, CW and RTTY message defaults, the logbook's distance and bearing. Nothing is sent anywhere else.</span></div>
     </div></section>
     <section class="sset" id="sec-tx"><div class="sset-h">TRANSMIT</div>
@@ -13197,7 +13198,8 @@ function acRowFill(row: HTMLElement, a: Aircraft): void {
   const photo = info?.photo ?? '';
   if (th.dataset.src !== photo) {
     th.dataset.src = photo;
-    th.innerHTML = photo ? `<img src="${esc(photo)}" alt="" loading="lazy" onerror="this.parentElement.dataset.src='';this.remove()">` : glyph('adsb', 'currentColor', 26);
+    th.innerHTML = photo ? `<img src="${esc(photo)}" alt="" loading="lazy">` : glyph('adsb', 'currentColor', 26);
+    th.querySelector('img')?.addEventListener('error', function (this: HTMLImageElement) { if (this.parentElement) this.parentElement.dataset.src = ''; this.remove(); });
   }
   const call = (a.flight ?? '').trim();
   set('call', call || a.icao.toUpperCase());
@@ -13410,7 +13412,7 @@ function renderAcCard(a: Aircraft | undefined): void {
     // the squawk, and what 7500, 7600 and 7700 mean, in red
     if (a.squawk) { const why = squawkMeaning(a.squawk); lines.push(`<div class="accard-sq${why ? ' alert' : ''}">squawk ${esc(a.squawk)}${why ? ` · ${why}` : ''}</div>`); }
     if (!lines.length) lines.push(`<div class="accard-country">${info && !info.done ? 'looking up the registry…' : info?.done ? 'not in the registry' : ''}</div>`);
-    const side = info?.photo ? `<img class="accard-photo" src="${esc(info.photo)}" alt="" onerror="this.remove()">` : '';
+    const side = info?.photo ? `<img class="accard-photo" src="${esc(info.photo)}" alt="">` : '';
     card.innerHTML = `
       <div class="accard-bar">
         <b>${esc(call || a.icao.toUpperCase())}</b><span class="accard-hex">${call ? esc(a.icao.toUpperCase()) : 'no callsign yet'}</span>
@@ -13423,6 +13425,7 @@ function renderAcCard(a: Aircraft | undefined): void {
       <div class="accard-grid">
         ${['ALTITUDE', 'GROUND SPEED', 'TRACK', 'CLIMB', 'POSITION', 'FROM YOU', 'HEARD', 'FIRST HEARD'].map(k => `<div><span class="k">${k}</span><span class="v" data-f="${k}">—</span></div>`).join('')}
       </div>`;
+    card.querySelector('.accard-photo')?.addEventListener('error', function (this: HTMLImageElement) { this.remove(); });
     qa<HTMLButtonElement>('[data-acclose]', card).forEach(b => b.onclick = () => { state.adsbSel = ''; refreshAdsb(); });
     qa<HTMLButtonElement>('[data-acfly]', card).forEach(b => b.onclick = () => {
       state.adsbView = 'map'; refreshAdsb();
@@ -13462,7 +13465,7 @@ function refreshCapture(): void {
   const b = q('#rec'), info = q('#rec-info'), el = q('#captures');
   if (b) { b.textContent = state.capturing ? '■ STOP' : '● REC'; b.classList.toggle('rec', state.capturing); }
   if (info) info.textContent = state.capturing ? `${(state.captureBytes / 1e6).toFixed(1)} MB · ${state.captureName}` : `${state.rate / 1e6} Msps · ${(state.rate * 2 / 1e6).toFixed(1)} MB/s`;
-  if (el) el.innerHTML = state.captures.length ? state.captures.map((f, i) => `<div class="li row2 ${i % 2 ? 'alt' : ''}"><span class="tap" data-dl="${f.name}">${f.name}  ${(f.size / 1e6).toFixed(1)} MB</span><button class="link" data-del="${f.name}">✕</button></div>`).join('') : emptyState('capture');
+  if (el) el.innerHTML = state.captures.length ? state.captures.map((f, i) => `<div class="li row2 ${i % 2 ? 'alt' : ''}"><span class="tap" data-dl="${escapeAttr(f.name)}">${esc(f.name)}  ${(f.size / 1e6).toFixed(1)} MB</span><button class="link" data-del="${escapeAttr(f.name)}">✕</button></div>`).join('') : emptyState('capture');
   qa<HTMLElement>('[data-dl]').forEach(d => d.onclick = () => worker?.postMessage({ type: 'capture', cmd: 'get', name: d.dataset.dl }));
   qa<HTMLElement>('[data-del]').forEach(d => d.onclick = () => askDeleteCapture(d.dataset.del!));
 }
@@ -13480,16 +13483,18 @@ function askDeleteCapture(name: string): void {
   $('cap-keep').onclick = close;
   $('cap-delete').onclick = () => { worker?.postMessage({ type: 'capture', cmd: 'remove', name }); close(); };
 }
-function esc(s: string): string { return s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!)); }
 
 // ---- worker / audio / radio -----------------------------------------------------------------------------------
+const supportHooks = new URLSearchParams(location.search).has('debug');
 function ensureWorker(): Worker {
   if (worker) return worker;
   worker = new Worker('./build/dsp-worker.js', { type: 'module' });
-  (window as unknown as { mmFeed: (m: unknown) => void }).mmFeed = (m) => worker!.onmessage!({ data: m } as MessageEvent);   // support hook: inject a worker message
-  (window as unknown as { mmWorker: (m: unknown) => void }).mmWorker = (m) => worker!.postMessage(m);                             // support hook: send the worker a message
-  (window as unknown as { mmTune: (hz: number) => void }).mmTune = (hz) => tune(hz);                                               // support hook: tune the radio
-  (window as unknown as { mmGeo: (lat: number, lon: number) => void }).mmGeo = (lat, lon) => { state.home = { lat, lon }; geo?.setHome(state.home); };   // support hook: set the position stamped on captures
+  if (supportHooks) {
+    (window as unknown as { mmFeed: (m: unknown) => void }).mmFeed = (m) => worker!.onmessage!({ data: m } as MessageEvent);   // support hook: inject a worker message
+    (window as unknown as { mmWorker: (m: unknown) => void }).mmWorker = (m) => worker!.postMessage(m);                             // support hook: send the worker a message
+    (window as unknown as { mmTune: (hz: number) => void }).mmTune = (hz) => tune(hz);                                               // support hook: tune the radio
+    (window as unknown as { mmGeo: (lat: number, lon: number) => void }).mmGeo = (lat, lon) => { state.home = { lat, lon }; geo?.setHome(state.home); };   // support hook: set the position stamped on captures
+  }
   worker.onmessage = (e: MessageEvent) => {
     const m = e.data;
     switch (m.type) {
@@ -13503,7 +13508,7 @@ function ensureWorker(): Worker {
       // a sweep steers its gain from the 'sweep' message instead: see there
       case 'health': { const lost = radio?.delivery.note(performance.now()) ?? '', pops = audioHealthNote(); const extra = [lost, pops].filter(Boolean).join(' · '); lastHealth = extra ? `${m.line} · ${extra}` : m.line; } loraDelivery(); lastLevel = m.levelDb; loraGain.level = state.app === 'lora' ? m.lora ?? null : null; refreshReadout(); if (state.app !== 'lookingglass' && state.app !== 'search' && state.app !== 'spectrum') agcStep(m.rms as number); log(`${state.board || 'HackRF'} ${lastHealth}`); if (m.audio) log(`audio: peak=${Math.round(m.audioPeak)}/32000 ${m.audioPeak > 2500 ? '- demod producing audio' : '- silent (no modulation / no signal)'}`); break;
       case 'log': log(m.line); break;
-      case 'packet': { if (state.app === 'ham') { const s = state.ham.sat; s.packets.unshift(`${new Date().toTimeString().slice(0, 8)} ${m.line as string}`); if (s.packets.length > 100) s.packets.length = 100; const pk = q('#sat-packet-list'); if (pk) pk.innerHTML = s.packets.map((p, i) => `<div class="li ${i % 2 ? 'alt' : ''}">${p}</div>`).join(''); break; }
+      case 'packet': { if (state.app === 'ham') { const s = state.ham.sat; s.packets.unshift(`${new Date().toTimeString().slice(0, 8)} ${m.line as string}`); if (s.packets.length > 100) s.packets.length = 100; const pk = q('#sat-packet-list'); if (pk) pk.innerHTML = s.packets.map((p, i) => packetRowHtml(p, i, false)).join(''); break; }
         const id = state.app ?? 'x', list = (logs[id] ??= []);
         // a repeat that completed a partial page takes the old line's place rather than adding a second
         const was = typeof m.replaces === 'string' ? list.indexOf(m.replaces) : -1;
@@ -13518,7 +13523,7 @@ function ensureWorker(): Worker {
       case 'hdobj': hdOnObject(m); break;
       case 'ble': onBleAdv(m as { pdu: number[]; db: number; ch: number }); break;
       case 'rds': lastRds = m as typeof lastRds; drawRds(); break;
-      case 'hd': lastHd = m as typeof lastHd; console.log('[hd]', JSON.stringify(m)); drawHd(); break;
+      case 'hd': lastHd = m as typeof lastHd; if (supportHooks) console.log('[hd]', JSON.stringify(m)); drawHd(); break;
       case 'same': onSameAlert(m); break;
       case 'nfmId': onNfmId(m as unknown as NfmId); break;
       case 'table': state.aisTable = m.rows; refreshAis(); break;
@@ -13564,7 +13569,7 @@ function ensureWorker(): Worker {
       case 'atscExport': atscExport(m.csv as string, m.json as string); break;
       case 'atscState': atscSave(m.state); break;
       case 'measured': ppmMeasured?.(m as { offsetHz: number; snrDb: number }); break;
-      case 'fmTap': (window as unknown as { mmFmTap: unknown }).mmFmTap = { rate: m.rate, samples: m.samples }; log(`fm tap: ${(m.samples as Float32Array).length} samples @ ${m.rate}`); break;
+      case 'fmTap': if (supportHooks) (window as unknown as { mmFmTap: unknown }).mmFmTap = { rate: m.rate, samples: m.samples }; log(`fm tap: ${(m.samples as Float32Array).length} samples @ ${m.rate}`); break;
       case 'aircraft': state.aircraft = m.list; state.frames = m.frames; journalAndAnnounce(m.list); refreshAdsb(); break;
       case 'huntPage': onHuntPage(m); break;
       case 'huntState': onHuntState(m); break;
@@ -13637,7 +13642,7 @@ function ensureWorker(): Worker {
       }
       case 'sq': if (m.open !== state.sqOpen) { state.sqOpen = m.open; refreshSquelch(); } break;
       case 'signals': if (scope && state.app === 'lora') scope.setSignals(loraScopeLabels());
-        else if (scope && state.app !== 'lookingglass' && state.app !== 'search') { const c = spanCenter(); lastSignals = m.list as SeenSignal[]; (window as unknown as { mmSignals: SeenSignal[] }).mmSignals = lastSignals; launchAutoPick(); audioAutoPick(); if (state.app === 'prowl') refreshProwlTiles(); scope.setSignals((m.list as { hz: number; db: number; cls: string; conf: number; val: number }[]).map(s => ({ frac: 0.5 + (s.hz - c) / state.rate, val: s.val, text: `${(s.hz / 1e6).toFixed(3)}${s.cls ? ` ${s.cls}${s.conf < 0.6 ? '?' : ''}` : ''} ${Math.round(s.db)}dB` }))); } break;
+        else if (scope && state.app !== 'lookingglass' && state.app !== 'search') { const c = spanCenter(); lastSignals = m.list as SeenSignal[]; if (supportHooks) (window as unknown as { mmSignals: SeenSignal[] }).mmSignals = lastSignals; launchAutoPick(); audioAutoPick(); if (state.app === 'prowl') refreshProwlTiles(); scope.setSignals((m.list as { hz: number; db: number; cls: string; conf: number; val: number }[]).map(s => ({ frac: 0.5 + (s.hz - c) / state.rate, val: s.val, text: `${(s.hz / 1e6).toFixed(3)}${s.cls ? ` ${s.cls}${s.conf < 0.6 ? '?' : ''}` : ''} ${Math.round(s.db)}dB` }))); } break;
       case 'monitor': onMonitor(m); break;
       case 'digi': { const g = state.ham.digi; g.text += m.text as string; if (g.text.length > 4000) g.text = g.text.slice(-3000); const el = q('#digi-text'); if (el) { el.textContent = g.text; el.scrollTop = el.scrollHeight; } break; }
       case 'digiStatus': {
@@ -13779,7 +13784,7 @@ function syncKeepAwake(): void {
 }
 document.addEventListener('visibilitychange', () => { syncKeepAwake(); playerNode?.port.postMessage({ type: 'cushion', sec: document.hidden ? 0.6 : 0.2 }); });
 setInterval(syncKeepAwake, 2_000);
-(window as unknown as { mmAwake: () => unknown }).mmAwake = () => ({ running: !!radio?.running, lock: !!awakeRelease, asked: awakeAsked, tone: !!awakeTone, audio: audioCtx?.state ?? 'none' });   // support hook: keep-awake state
+if (supportHooks) (window as unknown as { mmAwake: () => unknown }).mmAwake = () => ({ running: !!radio?.running, lock: !!awakeRelease, asked: awakeAsked, tone: !!awakeTone, audio: audioCtx?.state ?? 'none' });   // support hook: keep-awake state
 /** Called from anything that means "the user wants to hear this now". */
 function wakeAudio(): void {
   if (audioCtx && audioCtx.state !== 'running') void audioCtx.resume();
@@ -14025,6 +14030,7 @@ function bindDesktop(): void {
   window.addEventListener('keydown', (e) => {
     // The Firmware tool owns the HackRF while it is open: no shortcut may reach the radio (C would CONNECT).
     if (firmwareOpen()) { if (e.key === 'Escape') void closeFirmware(); return; }
+    if (evilCrowOpen()) { if (e.key === 'Escape') void closeEvilCrow(); return; }
     if (state.app === 'analyzer' && analyzerUi.onKey(e)) { e.preventDefault(); return; }
     if (state.app === 'spectrum' && spectrumUi.onKey(e)) { e.preventDefault(); return; }
     // Any field you type into keeps its keys: a textarea or select passing a 'c' through would toggle CONNECT and
@@ -14051,7 +14057,7 @@ function bindDesktop(): void {
       case ' ': if (state.app === 'audio') { setScanning(!state.scanning); e.preventDefault(); } break;
       case 'l': case 'L': $('log-toggle').click(); break;
       case 'x': case 'X': toggleMute(); break;
-      case 'Escape': if (radioPanelOpen()) closeRadioPanel(); else if (settingsOpen()) closeSettings(); else if (adsbFull && state.app === 'adsb') setAdsbFull(false); else if (meters.full && state.app === 'ert') setMetersFull(false); else if (fleetUi.full && state.app === 'fleet') setFleetFull(false); else if (loraUi.full && state.app === 'lora') setLoraFull(false); else if (sondeUi.full && state.app === 'sondes') setSondeFull(false); else if (trainsUi.full && state.app === 'trains') setTrainsFull(false); else if (state.app) open(null); break;
+      case 'Escape': if (radioPanelOpen()) closeRadioPanel(); else if (settingsOpen()) closeSettings(); else if (adsbFull && state.app === 'adsb') setAdsbFull(false); else if (meters.full && state.app === 'ert') setMetersFull(false); else if (fleetUi.full && state.app === 'fleet') setFleetFull(false); else if (loraUi.full && state.app === 'lora') setLoraFull(false); else if (sondeUi.full && state.app === 'sondes') setSondeFull(false); else if (trainsUi.full && state.app === 'trains') setTrainsFull(false); else if (state.app === 'protopirate' && ppUi.handleEscape()) { /* ProtoPirate closed its own card or left full screen */ } else if (state.app) open(null); break;
     }
   });
   // chip strips, the app strips and lists scroll with a held mouse button (touch already pans natively); a real drag
@@ -14166,7 +14172,7 @@ let versionText = 'dev build', releaseUrl = 'https://github.com/RocketGod-git/ma
 
 // ---- the phone shell: the Android app's bars ---------------------------------------------------------------------
 /** Every app the bar can hold, in the native apps' default order: by what they do (receive, analyze, transmit, tools). */
-const BAR_DEFAULT: AppId[] = FAMILY_GROUPS.flatMap(g => APPS.filter(a => FAMILY[a.id] === g.fam && a.id !== 'settings' && a.id !== 'firmware' && !MERGED_INTO[a.id]).map(a => a.id));
+const BAR_DEFAULT: AppId[] = FAMILY_GROUPS.flatMap(g => APPS.filter(a => FAMILY[a.id] === g.fam && a.id !== 'settings' && a.id !== 'firmware' && a.id !== 'evilcrow' && !MERGED_INTO[a.id]).map(a => a.id));
 const BAR_KEY = 'mm.bar';
 /** Settings, BAR: the order dragged, the apps ticked, and where Mayhem opens. */
 const barPrefs: BarState = (() => { try { return loadBar(localStorage.getItem(BAR_KEY), BAR_DEFAULT, groupOf); } catch { return loadBar(null, BAR_DEFAULT); } })();
@@ -14219,6 +14225,8 @@ function initShell(): void {
   $('set-close').onclick = closeSettings;
   $('fw-close').onclick = () => void closeFirmware();
   $('fwmodal').onclick = (e) => { if (e.target === $('fwmodal')) void closeFirmware(); };
+  $('ec-close').onclick = () => void closeEvilCrow();
+  $('ecmodal').onclick = (e) => { if (e.target === $('ecmodal')) void closeEvilCrow(); };
   $('setmodal').onclick = (e) => { if (e.target === $('setmodal')) closeSettings(); };
   $('nav-mute').onclick = toggleMute;
   $('nav-faves').onclick = () => showFaves(true);
@@ -14294,6 +14302,23 @@ async function closeFirmware(): Promise<void> {
   await firmwareUi?.close();
   $('fwmodal').hidden = true;
   radioUserOff = fwPrevUserOff;
+  refreshShell();
+}
+// ---- EVIL CROW: the functional sub-apps (signal gen, capture, scan) for a CrowLink board (evilcrow-ui.ts). It talks
+// to the CH340 over Web Serial, independent of the HackRF, so it does not take the radio the way Firmware does.
+const evilCrowOpen = () => !$('ecmodal').hidden;
+let evilCrowUi: EvilCrowUi | null = null;
+async function openEvilCrow(): Promise<void> {
+  closeSettings(); closeRadioPanel();
+  $('ecmodal').hidden = false;
+  evilCrowUi ??= new EvilCrowUi($('ecview'), { log });
+  refreshShell();
+  await evilCrowUi.open();
+}
+async function closeEvilCrow(): Promise<void> {
+  if (!evilCrowOpen() || evilCrowUi?.busy) return;
+  await evilCrowUi?.close();
+  $('ecmodal').hidden = true;
   refreshShell();
 }
 function closeSettings(): void {

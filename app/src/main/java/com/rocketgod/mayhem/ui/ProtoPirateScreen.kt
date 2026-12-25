@@ -1,5 +1,6 @@
 package com.rocketgod.mayhem.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
@@ -44,6 +45,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -88,6 +90,7 @@ import com.rocketgod.mayhem.core.Apps
 import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.SdrEngine
 import com.rocketgod.mayhem.core.Tx
+import com.rocketgod.mayhem.core.crow.EvilCrow
 import com.rocketgod.mayhem.core.r433.BrandLogos
 import com.rocketgod.mayhem.core.r433.Devices
 import com.rocketgod.mayhem.core.r433.ProtoPirate
@@ -131,6 +134,12 @@ fun ProtoPirateScreen(accent: Color) {
     val hop by ProtoPirate.hop.collectAsState()
     val txOn by Tx.enabled.collectAsState()
     val connected = RadioStatus.connected
+    // An Evil Crow on the USB port is a sub-GHz receiver in its own right: ProtoPirate can listen through it even with
+    // no SDR radio. Its captures already decode into this same list (CrowLink feeds ProtoPirate.openSub), so here we
+    // only drive its receive and show it as the source.
+    val crow by EvilCrow.link.collectAsState()
+    var crowListen by remember { mutableStateOf(false) }
+    var crowBand by rememberSaveable { mutableStateOf(1) }
     var paused by remember { mutableStateOf<List<Fob>?>(null) }
     val fobs = paused ?: live
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
@@ -146,6 +155,20 @@ fun ProtoPirateScreen(accent: Color) {
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }.value
 
     LaunchedEffect(hop) { while (hop) { delay(ProtoPirate.HOP_MS); ProtoPirate.hopNext() } }
+    // never leave the Evil Crow receiving after the screen is gone
+    DisposableEffect(crow) { onDispose { if (crowListen) crow?.stopRx() } }
+    // Listening through the Crow with no SDR: both CC1101s are receiving (A OOK, B FSK) and neither is an SDR, so there
+    // is no spectrum to draw. The SDR waterfall would sit empty, so it is left out until an SDR is connected.
+    val crowOnly = crowListen && !connected && crow != null
+
+    // Back out of the open card, the same order the web backs out of it: emulate, then the detail, then the map.
+    BackHandler(enabled = emuKey != null || sel != null || mapOn) {
+        when {
+            emuKey != null -> emuKey = null
+            sel != null -> sel = null
+            else -> mapOn = false
+        }
+    }
 
     val ctx = LocalContext.current
     val opener = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -185,7 +208,7 @@ fun ProtoPirateScreen(accent: Color) {
     }
 
     AdaptivePane(
-        share = true, noVisual = !wf,
+        share = true, noVisual = !wf || crowOnly,
         slimVisual = if (d.wide) null else d.dp(130f),
         face = {
             FreqCard(accent, tag = "PROTOPIRATE", title = "CAR FOBS · GARAGE · GATE · ROLLING CODES",
@@ -194,10 +217,11 @@ fun ProtoPirateScreen(accent: Color) {
                     when {
                         hop -> Lamp("HOPPING", Palette.accent2, blink = true)
                         fobs.isNotEmpty() -> Lamp("${fobs.size} HEARD", Palette.ok)
+                        crowListen && !connected -> Lamp("VIA EVIL CROW", Palette.accent2, blink = true)
                         else -> Lamp("LISTENING", Palette.accent2, blink = true)
                     }
                 },
-                footer = { FobCluster(live, connected) })
+                footer = { FobCluster(live, connected || crowListen) })
         },
         visual = { m ->
             Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) {
@@ -219,6 +243,28 @@ fun ProtoPirateScreen(accent: Color) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                     ToggleBox("HOP", hop, accent, Modifier.weight(1f).heightIn(min = 44.dp)) { ProtoPirate.setHop(!hop) }
                     ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.weight(1f).heightIn(min = 44.dp)) { paused = if (paused == null) live else null }
+                }
+            }
+            val cl = crow
+            if (cl != null) {
+                val cs = RoundedCornerShape(d.dp(10f))
+                Column(Modifier.fillMaxWidth().clip(cs).background(pp.copy(alpha = 0.07f)).border(1.dp, pp.copy(alpha = 0.5f), cs)
+                    .padding(horizontal = d.dp(10f), vertical = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                        Text("EVIL CROW", color = pp, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.5.sp)
+                        Text(if (crowListen) "listening on ${ProtoPirate.BANDS[crowBand].first}" else "receive fobs on the Evil Crow's radio",
+                            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
+                        if (crowListen) Lamp("RX", pp, blink = true)
+                    }
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                        ProtoPirate.BANDS.forEachIndexed { i, b ->
+                            Chip(b.first.split(" · ")[0], crowBand == i) { crowBand = i; if (crowListen) cl.startRx(b.second) }
+                        }
+                    }
+                    ActButton(if (crowListen) "■ STOP EVIL CROW" else "▶ LISTEN VIA EVIL CROW", crowListen, true) {
+                        if (crowListen) { cl.stopRx(); crowListen = false } else { cl.startRx(ProtoPirate.BANDS[crowBand].second); crowListen = true }
+                    }
                 }
             }
             filters(Modifier.fillMaxWidth())

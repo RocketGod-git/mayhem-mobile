@@ -20,7 +20,7 @@ val MayhemApp.family: AppFamily get() = when (this) {
     MayhemApp.SPECTRUM, MayhemApp.ANALYZER, MayhemApp.LIVE_EYE, MayhemApp.LOOKING_GLASS, MayhemApp.SEARCH -> AppFamily.TOOL
     MayhemApp.DUPLEX, MayhemApp.DOPPLER -> AppFamily.DUPLEX
     MayhemApp.TRANSMIT, MayhemApp.TROLL -> AppFamily.TX
-    MayhemApp.CAPTURE, MayhemApp.SETTINGS -> AppFamily.UTIL
+    MayhemApp.CAPTURE, MayhemApp.EVILCROW, MayhemApp.SETTINGS -> AppFamily.UTIL
 }
 
 /** Where an app's family sits among the groups (web groupOf). */

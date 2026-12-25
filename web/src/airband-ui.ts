@@ -8,8 +8,8 @@ import { airMhz } from './dsp/airband/plan.js';
 import type { HpTile } from './dsp/hamplus/tracker.js';
 import { hpHeard, hpDur, type HpNamer } from './hamplus-ui.js';
 import type { Airport } from './atlas.js';
+import { escapeHtml as esc } from './util/html.js';
 
-const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 /** A channel by its label: the airport's name for it when known, else the frequency. */
 export function airNamer(label: (hz: number) => string): HpNamer {
