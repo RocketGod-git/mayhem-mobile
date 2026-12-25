@@ -4,7 +4,7 @@
  * IqProcessor (raw IQ + the NFM discriminator tap for the FM-borne packet modes).
  */
 import { CarrierMeter } from './dsp/ppm.js';
-import { fft, hann, loadIqAt, accumulatePower, powerDbFrom } from './fft.js';
+import { fft, hann, loadIq, loadIqAt, accumulatePower, powerDbFrom } from './fft.js';
 import type { Emit, IqProcessor } from './dsp/core.js';
 import { AdsbDecoder } from './dsp/adsb.js';
 import { AisDecoder } from './dsp/ais.js';
@@ -15,11 +15,9 @@ import { MeshDecoder, MetersProcessor } from './dsp/mesh.js';
 import { LoraHub } from './dsp/lora/hub.js';
 import { setLocalChannels, type LocalChannel } from './dsp/lora/plan.js';
 import { POOL_WORKER_NAME, WorkerPool, startPoolWorker } from './dsp/lora/pool.js';
-import { PocsagDecoder } from './dsp/pocsag.js';
 import { PagerSingle } from './dsp/pagersingle.js';
 import { PagerHunter } from './dsp/pagerhunt.js';
 import { SweepProcessor } from './dsp/sweep.js';
-import { TpmsDecoder } from './dsp/tpms.js';
 import { AcarsDecoder } from './dsp/acars.js';
 import { Vdl2Decoder } from './dsp/vdl2.js';
 import { HfdlDecoder } from './dsp/hfdl/decoder.js';
@@ -31,12 +29,11 @@ import { CellProcessor } from './dsp/cell/cell.js';
 import { setCellRegion, type CellRegion } from './dsp/cell/bands.js';
 import { AtscProcessor } from './dsp/atsc/atsc.js';
 import { AtscPool, ATSC_POOL_NAME, startAtscPoolWorker } from './dsp/atsc/pool.js';
-import { WlanCensus } from './dsp/wlan/census.js';
+import { WlanCensus, ZbBank } from './dsp/wlan/census.js';
 import { ZbRemote, ZB_WORKER_NAME, startZbWorker } from './dsp/wlan/zbworker.js';
 import { TEA1_SIEVE_NAME, startTea1SieveWorker } from './tea1crack.js';
 import { SondeProcessor } from './dsp/sonde/front.js';
 import { UatProcessor } from './dsp/uat/demod.js';
-import { IsmDecoder } from './dsp/ism/ism.js';
 import { R433Processor, protocolList } from './dsp/r433/index.js';
 import { AnalyzerProcessor, burstOf, captureFile, captureSource, REGION_LEAD_S, type Burst } from './dsp/analyzer/capture.js';
 import { blobReader, openFile, openPcm, type OpenOpts, type Source } from './dsp/analyzer/source.js';
@@ -76,6 +73,7 @@ import { AptDecoder } from './dsp/ham/apt.js';
 import { LrptDecoder } from './dsp/ham/lrpt.js';
 import type { FmTap } from './dsp/ham/demod.js';
 import { ChannelDecimator } from './dsp/ham/filters.js';
+import { SquelchFloor } from './dsp/squelch.js';
 import { AudioRateConverter, audioPlan } from './dsp/audiorate.js';
 
 type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
@@ -101,7 +99,6 @@ let lastProcRate = 0;
 const adsb = new AdsbDecoder(emit);
 const ais = new AisDecoder(emit);
 const aprs = new AprsDecoder(emit);
-const pocsag = new PocsagDecoder(emit);
 /** Pager SINGLE: the tuned channel into FLEX and POCSAG. */
 const pager = new PagerSingle(emit);
 /** The pager app's MULTI: up to four channels across the span at once, the heard one through the speaker. */
@@ -139,7 +136,6 @@ function loraPoolFor(r: number): WorkerPool | null {
   return loraPool.failed ? null : loraPool;
 }
 const btle = new BtleDecoder(emit);
-const tpms = new TpmsDecoder(emit);
 const acars = new AcarsDecoder(emit);
 const vdl2 = new Vdl2Decoder(emit);
 // every frame, ACARS or not, for the per-address aircraft and ground stations (posted before the frame's ACARS line)
@@ -186,11 +182,16 @@ function wlanOpen(): WlanCensus {
   wlan.setCenter(centreHz); wlan.zb.setCenter(centreHz);
   return wlan;
 }
+let poolIdle = 0;
+function closeIdlePools(): void {
+  if (processor !== lora && loraPool) { lora.scanner.pool = null; loraPool.close(); loraPool = null; }
+  if (processor !== atsc && atscPool) { atsc.pool = null; atscPool.close(); atscPool = null; }
+  if (processor !== wlan && wlanZbRemote) { wlan.zb.close?.(); wlan.zb = new ZbBank(f => wlan.onZb(f)); wlanZbRemote = false; }
+}
 /** Sondes: every carrier in the 400–406 MHz band (or 1680 MHz), every sonde type on each. */
 const sonde = new SondeProcessor(emit);
 /** UAT on 978 MHz: FIS-B weather uplinks and aircraft downlinks. */
 const uat = new UatProcessor(emit);
-const ism = new IsmDecoder(emit);
 /** The rtl_433 port: every registered protocol, run over every burst found anywhere in the sampled span. */
 const r433 = new R433Processor(emit);
 /** The Analyzer: the same burst front end, every burst kept whole for the interface to read. */
@@ -299,6 +300,7 @@ const hamRec = {
     if (fmTapN >= fmTap.length || performance.now() > fmBurstEnd) { const a = fmTap.slice(0, fmTapN); fmTap = null; post({ type: 'fmTap', rate: fmTapRate, samples: a }, [a.buffer]); }
   },
 };
+const analogMuted = () => digiMode === 'dmr' || digiMode === 'p25' || satKind === 'lrpt';
 function applyTaps(): void { ham.setFmTaps([...(digiMode === 'dmr' || digiMode === 'p25' || (digiMode === 'auto' && !autoSettled) ? [dmr] : []), ...satTaps, hamRec]); }
 function setSatService(kind: string): void {
   satKind = kind;
@@ -308,7 +310,7 @@ function setSatService(kind: string): void {
   if (kind === 'g3ruh') g3ruh.reset();
   if (kind === 'geoscan') geoscan.reset();
   if (kind === 'lrpt') { lrpt.reset(); ham.iqTaps = [lrpt]; } else ham.iqTaps = [];
-  ham.analogMute = digiMode === 'dmr' || kind === 'lrpt';
+  ham.analogMute = analogMuted();
   applyTaps();
 }
 function setDigital(mode: string, opts: Record<string, unknown>): void {
@@ -317,8 +319,7 @@ function setDigital(mode: string, opts: Record<string, unknown>): void {
   dmr.p25On = mode === 'p25' || mode === 'auto';
   digiMode = mode; autoSettled = false; autoCarrierSince = 0; applyTaps();
   if (typeof opts.dmrSlot === 'number') dmr.slotSel = opts.dmrSlot;
-  digiMode = mode;
-  ham.analogMute = mode === 'dmr' || mode === 'p25' || satKind === 'lrpt';
+  ham.analogMute = analogMuted();
   if (typeof opts.pitch === 'number') cw.setPitch(opts.pitch);
   if (typeof opts.pskHz === 'number') psk.setCenter(opts.pskHz);
   if (typeof opts.rttyBaud === 'number') rtty.configure(opts.rttyMark as number ?? 2125, opts.rttyShift as number ?? 170, opts.rttyBaud, !!opts.rttyRev);
@@ -414,7 +415,8 @@ let fmTap: Float32Array | null = null, fmTapN = 0, fmTapRate = 0;
 let fmBurst = false, fmBurstEnd = 0, fmPre = new Float32Array(0), fmPreN = 0, fmHold = 0, fmAcc = 0, fmAccN = 0, fmFloor = 0, fmBurstCount = 0;
 let prevMode: Mode | null = null;
 // squelch: channel power vs a slow noise-floor tracker
-let squelchDb = 0, sqFloor = NaN, sqOpen = true, sqLastReport = 0, chPow = 0, chN = 0;
+let squelchDb = 0, sqOpen = true, sqLastReport = 0, chPow = 0, chN = 0;
+const sq = new SquelchFloor();
 // Is what we are hearing actually a person? The hunting app needs this to tell a dispatcher from a data link.
 const voice = new VoiceDetector();
 let voiceOn = false, voiceLast = 0;
@@ -463,24 +465,31 @@ self.onmessage = (e: MessageEvent) => {
     }
     // samples the radio sent never arrived, `back` samples before the newest one sent here
     case 'gap': if (processor === lora) lora.gap((m.back as number) - queuedSamples(), m.slack as number); break;
-    case 'config':
+    case 'config': {
+      const wasHz = centreHz + offsetHz, wasRate = rate, wasMode = mode;
       if (processor === lora && typeof m.rate === 'number' && m.rate !== rate) dropQueued();
       if (processor === lora && typeof m.centreHz === 'number' && m.centreHz !== centreHz) { dropQueued(); lora.gap(0); }
       if (typeof m.rate === 'number') rate = m.rate;
       if (typeof m.specBins === 'number') setSpecBins(m.specBins);
       if (typeof m.centreHz === 'number') { centreHz = m.centreHz; if (processor === sonde) sonde.setCenter(centreHz); if (processor === wlan) wlan.setCenter(centreHz); }
+      if (typeof m.offsetHz === 'number') offsetHz = m.offsetHz;
       // The channel being demodulated is the span center plus the offset, not the span center.
       orbcomm.channelHz = centreHz + offsetHz;
-      if (typeof m.offsetHz === 'number') offsetHz = m.offsetHz;
       // a retune starts the ID reader fresh, so an ID is never put on the channel after it
       if (ids && centreHz + offsetHz !== idsHz) { ids.reset(); idsN = 0; }
       idsHz = centreHz + offsetHz;
       if (m.mode) mode = m.mode as Mode;
+      if (centreHz + offsetHz !== wasHz || rate !== wasRate || mode !== wasMode) sq.retuned();
       if (typeof m.squelch === 'number') { squelchDb = m.squelch; if (squelchDb === 0) sqOpen = true; }
       if (typeof m.voice === 'boolean') { voiceOn = m.voice; if (!voiceOn) voice.reset(); }
       break;
+    }
     case 'audioPort': audioPort = m.port as MessagePort; break;
-    case 'app': demodHold = false; if (m.app !== 'js8') js8On = false; processor = makeProcessor(m.app as string, m); break;
+    case 'app':
+      demodHold = false; if (m.app !== 'js8') js8On = false; processor = makeProcessor(m.app as string, m);
+      // configure() sends 'none' just before every app, so the pools are closed only once another app has stayed
+      clearTimeout(poolIdle); poolIdle = setTimeout(closeIdlePools, 2000) as unknown as number;
+      break;
     case 'geo': adsb.ref = { lat: m.lat as number, lon: m.lon as number }; fleet.setRef(m.lat as number, m.lon as number); break;
     case 'fleetRef': fleet.setRef(m.lat as number, m.lon as number); break;
     case 'fleet':
@@ -507,8 +516,6 @@ self.onmessage = (e: MessageEvent) => {
       }
       break;
     case 'btleChannel': btle.channel = m.ch as number; break;
-    case 'trainsBand': trains.band = m.band === 'PTC' ? 'PTC' : 'EOT'; break;
-    case 'trainsClear': trains.clear(); break;
     case 'satcom': if (m.cmd === 'mode') satcom.mode = m.mode as SatcomMode; else if (m.cmd === 'clear') satcom.clear(); break;
     case 'cell':
       if (m.cmd === 'detail') { const d = cell.detail(m.key as string); if (d) emit({ type: 'cellDetail', ...d }); }
@@ -542,7 +549,6 @@ self.onmessage = (e: MessageEvent) => {
     case 'nfmIds': idsOn = !!m.on; idsN = 0; ids = null; break;
     case 'pager': pager.select(m.which); break;
     case 'hunt': hunter.command(m.cmd as string, m.hz as number | undefined); break;
-    case 'ismFamilies': ism.weather = !!m.weather; ism.remotes = !!m.remotes; ism.cars = !!m.cars; break;
     // Every list screen's CLEAR: whichever decoder is running forgets its table, if it keeps one.
     case 'clear': (processor as { clear?: () => void } | null)?.clear?.(); break;
     // The radio has confirmed the frequency the sweep asked for (see ackTune in main).
@@ -619,13 +625,11 @@ function makeProcessor(app: string, m: Record<string, unknown>): IqProcessor | n
     case 'orbcomm': orbcomm.channelHz = centreHz + offsetHz; return orbcomm;
     case 'ais': return ais;
     case 'aprs': return aprs;
-    case 'pocsag': return pocsag;
     case 'pager': return pager;
     case 'pagerhunt': hunter.reset(); return hunter;
     case 'ert': mesh.centerHz = centreHz; mesh.flush(); return meters;
     case 'lora': lora.setCenter(centreHz); lora.flush(); return lora;
     case 'btle': return btle;
-    case 'tpms': return tpms;
     case 'acars': return acars;
     case 'vdl2': vdl2.centerHz = centreHz; return vdl2;
     case 'hfdl': hfdl.centerHz = centreHz; if (Array.isArray(m.khz)) hfdl.setChannels(m.khz as number[]); return hfdl;
@@ -638,7 +642,6 @@ function makeProcessor(app: string, m: Record<string, unknown>): IqProcessor | n
     case 'fleet': fleet.centerHz = centreHz; return fleet;
     case 'atsc': atsc.centerHz = centreHz; return atsc;
     case 'wlan': return wlanOpen();
-    case 'subghz': return ism;
     case 'r433': r433.centerHz = centreHz; return r433;
     case 'analyzer': return analyzer;
     case 'liveeye': return liveEye;
@@ -691,8 +694,7 @@ function process(iq: Int8Array): void {
   const skip = Math.max(1, Math.round(rate / 2_400_000));
   if (nSamp >= fftN) { for (let off = 0; off + fftN <= nSamp; off += fftN * skip) { loadIqAt(iq, off, fre, fim, win); fft(fre, fim); accumulatePower(fre, fim, acc); frames++; } }
   else if (frames === 0) {
-    fre.fill(0); fim.fill(0);
-    for (let k = 0; k < nSamp; k++) { fre[k] = iq[2 * k] * win[k]; fim[k] = iq[2 * k + 1] * win[k]; }
+    loadIq(iq, nSamp, fre, fim);
     fft(fre, fim); accumulatePower(fre, fim, acc); frames = 1;
   }
   if (now - lastSpec > SPEC_INTERVAL_MS && frames > 0) {
@@ -845,11 +847,11 @@ function process(iq: Int8Array): void {
           if (mode === 'NFM') { dcFmI += 2e-3 * (ci - dcFmI); dcFmQ += 2e-3 * (cq - dcFmQ); fi = ci - dcFmI; fq = cq - dcFmQ; }
           s = Math.atan2(fq * prevI - fi * prevQ, fi * prevI + fq * prevQ); prevI = fi; prevQ = fq;
         }
-        if (wantFm) { fmBuf[fmN++] = s; if (fmN >= fmBuf.length) { p!.onFm!(fmBuf, fmN, interRate); fmN = 0; } }
-        if (rdsOn && mode === 'WFM') { rdsBuf[rdsN++] = s; if (rdsN >= rdsBuf.length) { rds.push(rdsBuf, rdsN, interRate); rdsN = 0; } }
+        if (wantFm) { fmBuf[fmN++] = s; if (fmN >= fmBuf.length) { const n = fmN; fmN = 0; fmTapRun('processor', () => p!.onFm!(fmBuf, n, interRate)); } }
+        if (rdsOn && mode === 'WFM') { rdsBuf[rdsN++] = s; if (rdsN >= rdsBuf.length) { const n = rdsN; rdsN = 0; fmTapRun('RDS', () => rds.push(rdsBuf, n, interRate)); } }
         // weather alerts and radio IDs ride on the plain receiver only, never under an app of its own
-        if (sameOn && !p && mode === 'NFM') { if (sameRate !== interRate) { same.reset(interRate); sameRate = interRate; } sameBuf[sameN++] = s; if (sameN >= sameBuf.length) { same.onFm(sameBuf, sameN, interRate); sameN = 0; } }
-        if (idsOn && !p && mode === 'NFM') { idsBuf[idsN++] = s; if (idsN >= idsBuf.length) { idsAt(interRate).push(idsBuf, idsN); idsN = 0; } }
+        if (sameOn && !p && mode === 'NFM') { if (sameRate !== interRate) { same.reset(interRate); sameRate = interRate; } sameBuf[sameN++] = s; if (sameN >= sameBuf.length) { const n = sameN; sameN = 0; fmTapRun('SAME', () => same.onFm(sameBuf, n, interRate)); } }
+        if (idsOn && !p && mode === 'NFM') { idsBuf[idsN++] = s; if (idsN >= idsBuf.length) { const n = idsN; idsN = 0; fmTapRun('radio ID', () => idsAt(interRate).push(idsBuf, n)); } }
         if (fmTap) {
           fmTapRate = interRate;
           if (!fmBurst) { if (fmTapN < fmTap.length) fmTap[fmTapN++] = s; else { const t = fmTap; fmTap = null; post({ type: 'fmTap', rate: fmTapRate, samples: t }, [t.buffer]); } }
@@ -880,14 +882,13 @@ function process(iq: Int8Array): void {
       }
     }
     if (ars && rsN > 0) audioRsFlush(ars);
-    if (wantFm && fmN > 0) { p!.onFm!(fmBuf, fmN, interRate); fmN = 0; }
+    if (wantFm && fmN > 0) { const n = fmN; fmN = 0; fmTapRun('processor', () => p!.onFm!(fmBuf, n, interRate)); }
     if (audioLen > 0) flushAudio();
     if (voiceOn && now - voiceLast > 250) { voiceLast = now; post({ type: 'voice', ...voice.read() }); }
     if (chN > 0) {
       const db = 10 * Math.log10(chPow / chN + 1e-9); chPow = 0; chN = 0;
-      sqFloor = Number.isNaN(sqFloor) ? db : db < sqFloor ? sqFloor + 0.2 * (db - sqFloor) : sqFloor + 0.002 * (db - sqFloor);
-      const open = squelchDb === 0 || db > sqFloor + squelchDb;
-      if (open !== sqOpen || now - sqLastReport > 250) { sqOpen = open; sqLastReport = now; post({ type: 'sq', open, db, floor: sqFloor }); }
+      const open = sq.update(db, nSamp / rate, squelchDb);
+      if (open !== sqOpen || now - sqLastReport > 250) { sqOpen = open; sqLastReport = now; post({ type: 'sq', open, db, floor: sq.floor }); }
     }
   }
   if (p === hunter) hunter.centerHz = centreHz;
@@ -905,6 +906,10 @@ function process(iq: Int8Array): void {
   if (p === hdApp) { hdApp.centerHz = centreHz; hdApp.offsetHz = offsetHz; }
   if (p === satcom) { satcom.centerHz = centreHz; satcom.channelHz = centreHz + offsetHz; }
   if (p) { try { p.onIq(iq, rate); } catch (e) { emit({ type: 'log', line: `processor error: ${(e as Error).message}` }); } }
+}
+
+function fmTapRun(what: string, f: () => void): void {
+  try { f(); } catch (e) { emit({ type: 'log', line: `${what} error: ${(e as Error).message}` }); }
 }
 
 function flushAudio(): void {
@@ -960,6 +965,7 @@ function sendFileBurst(src: Source, b: Burst): void {
 async function analyzerFiles(m: Record<string, unknown>): Promise<void> {
   const fid = m.fid as number;
   const f = anFiles.get(fid);
+  let job = m.cmd as string;
   try {
     switch (m.cmd) {
       case 'open': {
@@ -975,7 +981,7 @@ async function analyzerFiles(m: Record<string, unknown>): Promise<void> {
         if (typeof src === 'string') { emit({ type: 'anfile', fid, name: (m.name as string) ?? files[0]?.name, error: src }); return; }
         anFiles.set(fid, { src, files, job: 0, view: 0 });
         emit({ type: 'anfile', fid, info: src.info, captureRate: src.captureRate });
-        if (m.scan !== false) await analyzerScan(fid);
+        if (m.scan !== false) { job = 'scan'; await analyzerScan(fid); }
         return;
       }
       case 'scan': await analyzerScan(fid); return;
@@ -1014,7 +1020,11 @@ async function analyzerFiles(m: Record<string, unknown>): Promise<void> {
       }
     }
   } catch (e) {
-    emit({ type: 'anfile', fid, name: f?.src.info.name ?? (m.name as string) ?? '', error: (e as Error).message });
+    const error = (e as Error).message, name = anFiles.get(fid)?.src.info.name ?? (m.name as string) ?? '';
+    // only a file that failed to open is marked failed; a failed job clears its own progress
+    if (job === 'open') { emit({ type: 'anfile', fid, name, error }); return; }
+    emit({ type: 'log', line: `Analyzer ${job}: ${name}: ${error}` });
+    emit({ type: 'anprog', fid, what: job, done: 0, total: 0, stopped: true, error });
   }
 }
 

@@ -157,9 +157,10 @@ export class AnalyzerFiles {
         this.drawPanel();
         break;
       case 'anprog': {
-        const p = m as unknown as { what: string; done: number; total: number; finished?: boolean; stopped?: boolean };
+        const p = m as unknown as { what: string; done: number; total: number; finished?: boolean; stopped?: boolean; error?: string };
+        if (p.error) this.host.flash(`${f.name}: ${p.error.toUpperCase()}`);
         if (p.what === 'scan') f.scan = { done: p.done, total: p.total, on: !p.finished && !p.stopped };
-        else f.conv = { ...f.conv, done: p.done, total: p.total, on: !p.stopped };
+        else if (p.what === 'convert') f.conv = { ...f.conv, done: p.done, total: p.total, on: !p.stopped };
         this.drawPanel(false);
         break;
       }

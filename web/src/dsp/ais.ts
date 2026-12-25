@@ -41,6 +41,10 @@ export class AisDecoder implements IqProcessor {
     const r = new BitReader(f);
     const dataBits = (f.length - 2) * 8;
     const type = r.read(0, 6), mmsi = r.read(8, 30);
+    // a frame of the wrong length for its type adds nothing, so it must not add an empty row either
+    const fits = (type >= 1 && type <= 4) || type === 9 || type === 18 ? dataBits === 168 : type === 5 ? dataBits === 424
+      : type === 19 ? dataBits >= 312 : type === 21 ? dataBits >= 272 : type === 24 ? dataBits >= 160 : true;
+    if (!fits) return;
     const now = Date.now();
     let v = this.vessels.get(mmsi);
     if (!v) { v = { mmsi, cls: '', msgs: 0, firstMs: now, lastMs: now }; this.vessels.set(mmsi, v); }
@@ -51,7 +55,6 @@ export class AisDecoder implements IqProcessor {
     let line: string;
     switch (type) {
       case 1: case 2: case 3: {
-        if (dataBits !== 168) return;
         v.cls = 'A'; v.navStatus = r.read(38, 4);
         const rot = r.readSigned(42, 8); v.rot = rot === -128 ? undefined : Math.sign(rot) * Math.pow(rot / 4.733, 2);
         const sog = r.read(50, 10); v.sog = sog === 1023 ? undefined : sog / 10; v.accuracy = r.read(60, 1) === 1;
@@ -59,12 +62,10 @@ export class AisDecoder implements IqProcessor {
         line = `T${type} MMSI ${mmsi} ${this.pos(v)} ${v.sog?.toFixed(1) ?? '?'}kn COG ${v.cog?.toFixed(0) ?? '?'} HDG ${v.hdg ?? '?'}`; break;
       }
       case 4: {
-        if (dataBits !== 168) return;
         v.cls = 'base'; pos(79, 107);
         line = `T4 base station MMSI ${mmsi} ${this.pos(v)}`; break;
       }
       case 5: {
-        if (dataBits !== 424) return;
         v.cls = 'A'; const imo = r.read(40, 30); v.imo = imo || undefined; v.callsign = this.text(r, 70, 7); v.name = this.text(r, 112, 20); v.shipType = r.read(232, 8); dims(240);
         const month = r.read(274, 4), day = r.read(278, 5), hour = r.read(283, 5), minute = r.read(288, 6);
         if (month) v.eta = { month, day, hour, minute };
@@ -72,28 +73,23 @@ export class AisDecoder implements IqProcessor {
         line = `T5 MMSI ${mmsi} name '${v.name}' callsign '${v.callsign}' → '${v.dest}'`; break;
       }
       case 9: {
-        if (dataBits !== 168) return;
         v.cls = 'SAR'; const alt = r.read(38, 12); v.alt = alt === 4095 ? undefined : alt; const sog = r.read(50, 10); v.sog = sog === 1023 ? undefined : sog; pos(61, 89); const cog = r.read(116, 12); v.cog = cog === 3600 ? undefined : cog / 10;
         line = `T9 SAR aircraft MMSI ${mmsi} ${this.pos(v)} ${v.alt ?? '?'} m`; break;
       }
       case 18: {
-        if (dataBits !== 168) return;
         v.cls = 'B'; const sog = r.read(46, 10); v.sog = sog === 1023 ? undefined : sog / 10; v.accuracy = r.read(56, 1) === 1; pos(57, 85); const cog = r.read(112, 12); v.cog = cog === 3600 ? undefined : cog / 10; hdg(124);
         line = `T18 class B MMSI ${mmsi} ${this.pos(v)} ${v.sog?.toFixed(1) ?? '?'}kn COG ${v.cog?.toFixed(0) ?? '?'}`; break;
       }
       case 19: {
-        if (dataBits < 312) return;
         v.cls = 'B'; const sog = r.read(46, 10); v.sog = sog === 1023 ? undefined : sog / 10; pos(57, 85); const cog = r.read(112, 12); v.cog = cog === 3600 ? undefined : cog / 10; hdg(124);
         v.name = this.text(r, 143, 20); v.shipType = r.read(263, 8); dims(271);
         line = `T19 class B MMSI ${mmsi} '${v.name}' ${this.pos(v)}`; break;
       }
       case 21: {
-        if (dataBits < 272) return;
         v.cls = 'AtoN'; v.atonType = r.read(38, 5); v.name = this.text(r, 43, 20); v.accuracy = r.read(163, 1) === 1; pos(164, 192); dims(219); v.virtualAton = r.read(269, 1) === 1;
         line = `T21 AtoN MMSI ${mmsi} '${v.name}' ${this.pos(v)}`; break;
       }
       case 24: {
-        if (dataBits < 160) return;
         v.cls = v.cls || 'B';
         if (r.read(38, 2) === 0) { v.name = this.text(r, 40, 20); line = `T24A MMSI ${mmsi} name '${v.name}'`; }
         else { v.shipType = r.read(40, 8); v.vendor = this.text(r, 48, 3); v.callsign = this.text(r, 90, 7); if (dataBits >= 168) dims(132); line = `T24B MMSI ${mmsi} callsign '${v.callsign}'`; }
