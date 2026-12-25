@@ -280,11 +280,8 @@ export async function fetchGroup(group: string): Promise<Tle[]> {
     if (c) stale = c.list as Tle[];
   } catch { /* ignore */ }
   // off-grid, an older set still places the satellites well enough to name them
-  let res: Response;
-  try { res = await fetch(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=TLE`); } catch (e) { if (stale) return stale; throw e; }
-  const lines = (await res.text()).split(/\r?\n/).map(l => l.trimEnd()).filter(Boolean);
-  const out: Tle[] = [];
-  for (let i = 0; i + 2 < lines.length; i += 3) out.push({ name: lines[i].trim(), line1: lines[i + 1], line2: lines[i + 2] });
+  let out: Tle[];
+  try { out = await fetchTleText(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=TLE`); } catch (e) { if (stale) return stale; throw e; }
   try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), list: out })); } catch { /* ignore */ }
   return out;
 }
@@ -294,22 +291,53 @@ export async function fetchGroup(group: string): Promise<Tle[]> {
 export async function fetchTles(ids: number[]): Promise<Map<number, Tle>> {
   const key = 'mayhem.tle', out = new Map<number, Tle>();
   const stale = new Map<number, Tle>();
-  try { const c = JSON.parse(localStorage.getItem(key) ?? 'null'); if (c) { const fresh = Date.now() - c.at < 86_400_000; for (const t of c.list as (Tle & { norad: number })[]) (fresh ? out : stale).set(t.norad, t); if (fresh && ids.every(i => out.has(i) || (c.absent ?? []).includes(i))) return out; } } catch { /* ignore */ }
+  try { const c = JSON.parse(localStorage.getItem(key) ?? 'null'); if (c) { const fresh = Date.now() - c.at < (c.ttl ?? 86_400_000); for (const t of c.list as (Tle & { norad: number })[]) (fresh ? out : stale).set(t.norad, t); if (fresh && ids.every(i => out.has(i) || (c.absent ?? []).includes(i))) return out; } } catch { /* ignore */ }
   // off-grid, the last set (however old) still predicts passes, a little less exactly each day
-  let res: Response;
-  try { res = await fetch('https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=TLE'); } catch (e) { if (out.size || stale.size) return out.size ? out : stale; throw e; }
-  const text = await res.text();
-  const lines = text.split(/\r?\n/).map(l => l.trimEnd()).filter(Boolean);
-  for (let i = 0; i + 2 < lines.length; i += 3) { const norad = Number(lines[i + 1].substring(2, 7)); out.set(norad, { name: lines[i].trim(), line1: lines[i + 1], line2: lines[i + 2] }); }
+  let amateur: Tle[];
+  try { amateur = await fetchTleText('https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=TLE'); } catch (e) { if (out.size || stale.size) return out.size ? out : stale; throw e; }
+  for (const t of amateur) out.set(noradOf(t), t);
   // the ISS lives in 'stations', the weather birds in 'weather'
+  let groupDown = false;
   for (const group of ['stations', 'weather']) {
     if (ids.every(i => out.has(i))) break;
     try {
-      const r2 = await fetch(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=TLE`);
-      const t2 = (await r2.text()).split(/\r?\n/).map(l => l.trimEnd()).filter(Boolean);
-      for (let i = 0; i + 2 < t2.length; i += 3) { const norad = Number(t2[i + 1].substring(2, 7)); out.set(norad, { name: t2[i].trim(), line1: t2[i + 1], line2: t2[i + 2] }); }
-    } catch { /* one group down is not fatal */ }
+      for (const t of await fetchTleText(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=TLE`)) out.set(noradOf(t), t);
+    } catch { groupDown = true; /* one group down is not fatal */ }
   }
-  try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), absent: ids.filter(i => !out.has(i)), list: [...out.entries()].map(([norad, t]) => ({ norad, ...t })) })); } catch { /* ignore */ }
+  // a group that did not answer keeps its last set
+  if (groupDown) for (const i of ids) { const t = stale.get(i); if (!out.has(i) && t) out.set(i, t); }
+  // CelesTrak refuses a repeat download of a group within about 2 h, so a partial set is retried after 3 h
+  const ttl = groupDown ? 3 * 3_600_000 : undefined;
+  try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), ttl, absent: ids.filter(i => !out.has(i)), list: [...out.entries()].map(([norad, t]) => ({ norad, ...t })) })); } catch { /* ignore */ }
   return out;
+}
+
+const noradOf = (t: Tle): number => Number(t.line1.substring(2, 7));
+
+function tleChecksumOk(line: string): boolean {
+  if (line.length < 69) return false;
+  let sum = 0;
+  for (let i = 0; i < 68; i++) { const c = line[i]; if (c >= '0' && c <= '9') sum += c.charCodeAt(0) - 48; else if (c === '-') sum += 1; }
+  return String(sum % 10) === line[68];
+}
+
+export function parseTles(text: string): Tle[] {
+  const lines = text.split(/\r?\n/).map(l => l.trimEnd()).filter(Boolean);
+  const out: Tle[] = [];
+  for (let i = 0; i + 2 < lines.length;) {
+    const l1 = lines[i + 1], l2 = lines[i + 2];
+    if (l1.startsWith('1 ') && l2.startsWith('2 ') && l1.substring(2, 7) === l2.substring(2, 7) && tleChecksumOk(l1) && tleChecksumOk(l2)) {
+      out.push({ name: lines[i].trim(), line1: l1, line2: l2 }); i += 3;
+    } else i++;
+  }
+  return out;
+}
+
+// CelesTrak answers a rate limit with 403 and an HTML page: throwing keeps the caller on the set it already has
+async function fetchTleText(url: string): Promise<Tle[]> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`CelesTrak answered ${res.status}`);
+  const list = parseTles(await res.text());
+  if (!list.length) throw new Error('CelesTrak sent no element sets');
+  return list;
 }

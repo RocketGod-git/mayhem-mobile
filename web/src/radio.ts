@@ -185,6 +185,15 @@ export const APP_NEEDS: Record<string, AppNeeds> = {
   transmit: { tx: true },
 };
 
+function rateMiss(lim: RadioLimits, hz: number): string {
+  const msps = (x: number) => +(x / 1e6).toFixed(3);
+  const top = Math.max(...lim.rates.map(([, hi]) => hi)), bottom = Math.min(...lim.rates.map(([lo]) => lo));
+  if (hz > top) return `above this radio's ${(top / 1e6).toFixed(1)} Msps`;
+  if (hz < bottom) return `below this radio's ${msps(bottom)} Msps`;
+  const near = nearestRate(lim, hz), [lo, hi] = lim.rates.find(([a, b]) => near >= a && near <= b) ?? [bottom, top];
+  return `between this radio's ranges, nearest ${msps(lo)}–${msps(hi)} Msps`;
+}
+
 /** Why an app is not worth opening on this radio, or an empty string when it is. */
 export function blockedBecause(n: AppNeeds | undefined, lim: RadioLimits): string {
   if (!n) return '';
@@ -192,10 +201,7 @@ export function blockedBecause(n: AppNeeds | undefined, lim: RadioLimits): strin
   if (n.freqHz !== undefined && !canTune(lim, n.freqHz)) {
     return `it lives at ${(n.freqHz / 1e6).toFixed(3)} MHz, outside this radio's ${(lim.minHz / 1e6).toFixed(0)}–${(lim.maxHz / 1e6).toFixed(0)} MHz`;
   }
-  if (n.rateHz !== undefined && !canSample(lim, n.rateHz)) {
-    const top = Math.max(...lim.rates.map(([, hi]) => hi));
-    return `it needs ${(n.rateHz / 1e6).toFixed(2)} Msps, above this radio's ${(top / 1e6).toFixed(1)}`;
-  }
+  if (n.rateHz !== undefined && !canSample(lim, n.rateHz)) return `it needs ${(n.rateHz / 1e6).toFixed(2)} Msps, ${rateMiss(lim, n.rateHz)}`;
   return '';
 }
 
@@ -204,9 +210,6 @@ export function whyNot(r: RadioLimits, freqHz: number, rateHz: number): string {
   if (!canTune(r, freqHz)) {
     return `needs ${(freqHz / 1e6).toFixed(3)} MHz, outside this radio's ${(r.minHz / 1e6).toFixed(0)}–${(r.maxHz / 1e6).toFixed(0)} MHz`;
   }
-  if (!canSample(r, rateHz)) {
-    const top = Math.max(...r.rates.map(([, hi]) => hi));
-    return `needs ${(rateHz / 1e6).toFixed(3)} Msps, above this radio's ${(top / 1e6).toFixed(1)} Msps`;
-  }
+  if (!canSample(r, rateHz)) return `needs ${(rateHz / 1e6).toFixed(3)} Msps, ${rateMiss(r, rateHz)}`;
   return '';
 }
