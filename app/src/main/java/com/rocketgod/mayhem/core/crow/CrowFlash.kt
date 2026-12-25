@@ -44,6 +44,16 @@ object CrowFlash {
     )
     private const val FLASH_SIZE = 4 * 1024 * 1024
 
+    /**
+     * A classic-ESP32 merged image written at 0x0. The ESP image magic 0xE9 is the bootloader's first byte, and on a
+     * classic ESP32 the bootloader lives at 0x1000, so a merged-at-0x0 image is 0xFF padding for its first 0x1000 bytes
+     * and the magic sits at 0x1000 (chips that boot from 0x0 have it at byte 0). Accept either so a real CrowLink or
+     * stock image is never rejected as "not valid".
+     */
+    private fun isEspImage(b: ByteArray): Boolean =
+        b.size in 0x1000..FLASH_SIZE &&
+            ((b[0].toInt() and 0xFF) == 0xE9 || (b.size > 0x1000 && (b[0x1000].toInt() and 0xFF) == 0xE9))
+
     /** The whole run, for the UI. [pct] is 0..1 or null (indeterminate); [ok] is null while idle/running. */
     data class Run(val busy: Boolean = false, val stage: String = "", val pct: Float? = null, val message: String = "", val ok: Boolean? = null)
 
@@ -57,8 +67,7 @@ object CrowFlash {
 
     /** RESTORE: write a .bin the user picked (their own backup or a stock image) back at 0x0. */
     fun flashBytes(ctx: Context, data: ByteArray, name: String) = begin(ctx) {
-        if (data.size !in 0x1000..FLASH_SIZE || (data[0].toInt() and 0xFF) != 0xE9)
-            throw EspFlash.FlashError("$name isn't a valid Evil Crow image.")
+        if (!isEspImage(data)) throw EspFlash.FlashError("$name isn't a valid Evil Crow image.")
         data to "Restored from $name."
     }
 
@@ -123,8 +132,7 @@ object CrowFlash {
         for (site in SITES) {
             try {
                 val b = httpGet("$site/${fw.file}?t=${System.currentTimeMillis()}")
-                if (b.size !in 0x1000..FLASH_SIZE || (b[0].toInt() and 0xFF) != 0xE9)
-                    throw EspFlash.FlashError("The downloaded ${fw.label} image isn't valid. Try again.")
+                if (!isEspImage(b)) throw EspFlash.FlashError("The downloaded ${fw.label} image isn't valid. Try again.")
                 return b
             } catch (e: Exception) { last = e; Diag.log("crow flash: $site failed (${e.message})") }
         }
