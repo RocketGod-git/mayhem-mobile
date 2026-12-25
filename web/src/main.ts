@@ -53,6 +53,7 @@ import { FirmwareUi } from './firmware-ui.js';
 import { EvilCrowUi } from './evilcrow-ui.js';
 import type { Burst } from './dsp/analyzer/capture.js';
 import { Tx, type SigMode } from './tx.js';
+import { PttGate } from './ptt-gate.js';
 import * as Apps from './tx-apps.js';
 import { squawkMeaning, type Aircraft } from './dsp/adsb.js';
 import { classifyNotable, NOTABLE_CAT, type NotableHit, type NotableCat } from './dsp/adsb-notable.js';
@@ -3458,40 +3459,64 @@ function renderLog(view: HTMLElement, tabs: string): void {
 // ---- PTT (FM voice from the microphone) ----------------------------------------------------------------------------
 let micNode: AudioWorkletNode | null = null; let micRing: Float32Array | null = null; let micR = 0; let micW = 0;
 let micStream: MediaStream | null = null;
-async function ensureMic(): Promise<boolean> {
-  if (micNode) return true;
+let micGen = 0; let micOpening: Promise<boolean> | null = null;
+function ensureMic(): Promise<boolean> {
+  if (micNode) return Promise.resolve(true);
+  if (micOpening) return micOpening;
+  const p = openMic(micGen); micOpening = p;
+  void p.finally(() => { if (micOpening === p) micOpening = null; });
+  return p;
+}
+async function openMic(gen: number): Promise<boolean> {
+  let stream: MediaStream | null = null;
   try {
-    const stream = micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
     await ensureAudio();
     const ctx = audioCtx!;
     await ctx.audioWorklet.addModule('./mic-worklet.js');
+    // released while opening: this stream is nobody's, so it is closed here
+    if (gen !== micGen) { stream.getTracks().forEach(t => t.stop()); return false; }
+    micStream = stream;
     const src = ctx.createMediaStreamSource(stream);
     micNode = new AudioWorkletNode(ctx, 'mayhem-mic', { numberOfOutputs: 0 });
     micRing = new Float32Array(48_000 * 2); micR = 0; micW = 0;
     micNode.port.onmessage = (e) => { const a = e.data as Float32Array; for (let i = 0; i < a.length; i++) { micRing![micW] = a[i]; micW = (micW + 1) % micRing!.length; } };
     src.connect(micNode);
     return true;
-  } catch (e) { log(`mic: ${(e as Error).message}`); return false; }
+  } catch (e) { stream?.getTracks().forEach(t => t.stop()); log(`mic: ${(e as Error).message}`); return false; }
 }
 /** The microphone is open only while talking: held open, Windows and the browser show it in use all the time. */
 function releaseMic(): void {
+  micGen++; micOpening = null;
   micStream?.getTracks().forEach(t => t.stop()); micStream = null;
+  // the worklet's port still delivers blocks queued before the release, and micRing is gone
+  if (micNode) micNode.port.onmessage = null;
   micNode?.disconnect(); micNode = null; micRing = null; micR = micW = 0;
 }
 const micReader = { read: () => { if (!micRing || micR === micW) return 0; const v = micRing[micR]; micR = (micR + 1) % micRing.length; return v; } };
 let pttButton: HTMLElement | null = null;
+// a common transceiver time-out timer: a stuck key or a lost pointerup cannot hold the transmitter on
+const PTT_TIMEOUT_MS = 180_000;
+const pttGate = new PttGate({
+  openMic: ensureMic, releaseMic,
+  unkey: () => { tx.stop(); state.ham.ptt.on = false; const b = pttButton; if (b) { b.classList.remove('on'); b.textContent = b.id === 'sat-ptt' ? 'PUSH TO TALK · UPLINK' : 'PUSH TO TALK'; } },
+  onTimeout: () => txStatus('TX time-out after 3 minutes: release, then press again'),
+  timeoutMs: PTT_TIMEOUT_MS,
+});
 function pttStart(freqHz?: number, toneHz?: number, button?: HTMLElement): void {
-  const h = state.ham; if (h.ptt.on) return;
+  const h = state.ham;
   if (tx.needsPrompt) { showTxSafetyPrompt(); return; }
-  void ensureMic().then(ok => {
-    if (!ok) { txStatus('no microphone'); return; }
+  void pttGate.down(() => {
     micR = micW;                                             // drop whatever buffered while idle
     const f = freqHz ?? (h.rev ? h.freq : (repeaterInput(h.freq) ?? h.freq));   // talk on the repeater input when listening to an output
     const tone = toneHz ?? h.ptt.tone;
-    if (tx.fmVoice(f, h.ptt.dev, tone, micReader)) { h.ptt.on = true; pttButton = button ?? q('#ptt'); if (pttButton) { pttButton.classList.add('on'); pttButton.textContent = `TX ${(f / 1e6).toFixed(4)}${tone ? ` · ${tone.toFixed(1)} Hz` : ''}`; } }
-  });
+    if (!tx.active) tx.onStatus = txStatus;
+    if (!tx.fmVoice(f, h.ptt.dev, tone, micReader)) return false;
+    h.ptt.on = true; pttButton = button ?? q('#ptt'); if (pttButton) { pttButton.classList.add('on'); pttButton.textContent = `TX ${(f / 1e6).toFixed(4)}${tone ? ` · ${tone.toFixed(1)} Hz` : ''}`; }
+    return true;
+  }, () => txStatus('no microphone'));
 }
-function pttStop(): void { const h = state.ham; releaseMic(); if (!h.ptt.on) return; tx.stop(); h.ptt.on = false; const b = pttButton; if (b) { b.classList.remove('on'); b.textContent = b.id === 'sat-ptt' ? 'PUSH TO TALK · UPLINK' : 'PUSH TO TALK'; } }
+function pttStop(): void { pttGate.up(); }
 /** The digital decoders as tiles, with what each one is for. */
 const DIGI_TILES: [string, string][] = [['auto', 'picks one'], ['cw', 'morse'], ['rtty', 'teletype'], ['psk31', 'keyboard chat'], ['ft8', '15 s slots'], ['sstv', 'pictures'],
   ['dmr', 'digital voice'], ['p25', 'digital voice'], ['off', 'audio only']];
@@ -3917,6 +3942,8 @@ const duplexHost: DuplexHost = {
   toneOff: () => { duplexTone = false; tx.stop(); },
   txBusy: () => tx.active,
   needsPrompt: () => tx.needsPrompt,
+  toneRefusal: (hz) => tx.refusal([hz + TONE_OFFSET]),
+  allowProtected: () => tx.allowProtected,
   tap: (f, gap) => { duplexTap = f; duplexGap = f ? gap ?? null : null; },
   holdGain: (db) => {
     const pl = radio?.kind === 'pluto' ? radio as PlutoSdr : null;
@@ -12021,8 +12048,8 @@ function cartSound(brand: 'gatekeeper' | 'rocateq', action: string): void {
 function renderTroll(view: HTMLElement): void {
   tx.onStatus = txStatus;
   if (!tx.enabled) {
-    view.innerHTML = `<div class="notice tx-off"><b>Transmit is switched off in Settings.</b> Most Troll tricks transmit, so turn it back on there — the shopping-cart one is phone audio and works regardless.<div class="row" style="margin-top:10px"><button id="tx-settings" class="chip">OPEN SETTINGS</button><button id="tr-cart-only" class="chip">CART · UNLOCK</button></div></div>`;
-    $('tx-settings').onclick = () => open('settings');
+    view.innerHTML = `<div class="notice tx-off"><b>Transmit is switched off in Settings.</b> Most Troll tricks transmit, so turn it on there — the shopping-cart one is phone audio and works regardless.<div class="row" style="margin-top:10px"><button id="tx-settings" class="chip">OPEN SETTINGS</button><button id="tr-cart-only" class="chip">CART · UNLOCK</button></div></div>`;
+    $('tx-settings').onclick = openTxSettings;
     $('tr-cart-only').onclick = () => cartSound('gatekeeper', 'unlock');
     return;
   }
@@ -12090,8 +12117,10 @@ function renderTroll(view: HTMLElement): void {
   ctl.addEventListener('click', (e) => { const c = (e.target as HTMLElement).closest('.trollcard'); if (c) activeCard = c as HTMLElement; }, true);
   tx.onStatus = (s) => {
     const st = q('#tx-status'); if (st) st.textContent = s;
-    if (tx.active) { (activeCard ?? ctl).appendChild(runStrip); runStrip.hidden = false; }
+    // a refused or failed send stays on screen in the card tapped; only a finished one hides the strip
+    if (tx.active || !s.startsWith('done')) { (activeCard ?? ctl).appendChild(runStrip); runStrip.hidden = false; }
     else runStrip.hidden = true;
+    (runStrip.querySelector('#tx-stop') as HTMLElement).hidden = !tx.active;
   };
 
   $('tr-tesla-us').onclick = () => { tune(315_000_000); tx.teslaChargePort(315_000_000); };
@@ -12190,13 +12219,33 @@ async function replayCapture(name: string): Promise<void> {
     tx.replay(name, iq, hz, rate);
   } catch (e) { txStatus(`${name}: ${(e as Error).message}`); }
 }
+function openTxSettings(): void {
+  open('settings');
+  const sec = q<HTMLElement>('#sec-tx'); if (!sec) return;
+  if (sec.classList.contains('fold')) q<HTMLElement>('.sset-h', sec)?.click();
+  sec.scrollIntoView({ block: 'start' });
+}
+function txField(id: string, name: string, max: number, hex = false, min = 0): number | null {
+  const v = ($(id) as HTMLInputElement).value.trim();
+  const n = (hex ? /^[0-9a-f]{1,8}$/i : /^\d{1,10}$/).test(v) ? parseInt(v, hex ? 16 : 10) : NaN;
+  if (n >= min && n <= max) return n;
+  const fmt = (x: number) => (hex ? x.toString(16).toUpperCase() : String(x));
+  txStatus(`${name}: ${hex ? 'hex' : 'a whole number'} from ${fmt(min)} to ${fmt(max)}`);
+  return null;
+}
+function txHex(id: string, name: string, digits: number): string | null {
+  const v = ($(id) as HTMLInputElement).value.trim();
+  if (new RegExp(`^[0-9a-f]{1,${digits}}$`, 'i').test(v)) return v;
+  txStatus(`${name}: 1 to ${digits} hex digits`);
+  return null;
+}
 /** TX gain as one bar, IF 0–47 dB, with the +14 dB amp beside it. */
 const txGainHtml = () => `<div class="ctlrow"><span class="rl">GAIN</span>${segHtml([0, 10, 20, 30, 47].map(g => `<button data-txg="${g}">${g}</button>`))}<button id="tx-amp" class="tog" title="the amp adds +14 dB">AMP</button></div>`;
 function renderTx(view: HTMLElement): void {
   tx.onStatus = txStatus;
   if (!tx.enabled) {
-    view.innerHTML = `<div class="notice tx-off"><b>Transmit is switched off in Settings.</b> Turn it back on there when you want to use it.<div class="row" style="margin-top:10px"><button id="tx-settings" class="chip">OPEN SETTINGS</button></div></div>`;
-    $('tx-settings').onclick = () => open('settings');
+    view.innerHTML = `<div class="notice tx-off"><b>Transmit is switched off in Settings.</b> Turn it on there when you want to use it.<div class="row" style="margin-top:10px"><button id="tx-settings" class="chip">OPEN SETTINGS</button></div></div>`;
+    $('tx-settings').onclick = openTxSettings;
     return;
   }
   if (tx.needsPrompt) showTxSafetyPrompt();
@@ -12234,7 +12283,7 @@ function renderTx(view: HTMLElement): void {
       let baud = 1200, numeric = false;
       $('p-baud').onclick = () => { baud = baud === 1200 ? 2400 : baud === 2400 ? 512 : 1200; $('p-baud').textContent = `${baud} bd`; };
       const nb = $('p-num'); nb.onclick = () => { numeric = !numeric; nb.classList.toggle('on', numeric); nb.textContent = numeric ? 'numeric' : 'alpha'; };
-      $('p-send').onclick = () => tx.pocsagTx(parseInt(($('p-addr') as HTMLInputElement).value || '0', 10), 3, ($('p-msg') as HTMLInputElement).value, numeric ? 1 : 0, baud, state.freq);
+      $('p-send').onclick = () => { const addr = txField('p-addr', 'POCSAG address', 0x1FFFFF); if (addr !== null) tx.pocsagTx(addr, 3, ($('p-msg') as HTMLInputElement).value, numeric ? 1 : 0, baud, state.freq); };
     } else if (tab === 3) {
       body.innerHTML = `<input id="r-text" class="txin" value="RYRYRY DE ${escapeAttr(state.ham.station.call || 'MAYHEM')}" maxlength="120"><div class="row" style="margin-top:6px"><button class="chip" id="r-shift">170 Hz</button><button class="chip primary" id="r-send" style="flex:1.4">▶ SEND 45 bd</button></div><div class="caption">ITA2 Baudot 45.45 baud — decodes in fldigi etc.</div>`;
       let shift = 170;
@@ -12259,7 +12308,10 @@ function renderTx(view: HTMLElement): void {
       $('tx-ooksend').onclick = () => tx.ookPrinceton(state.freq, parseInt(($('tx-hex') as HTMLInputElement).value || '0', 16) >>> 0, bits, te, 8);
     } else if (tab === 7) {
       body.innerHTML = `<div class="row"><input id="m-op" class="txin" value="01" maxlength="2" style="flex:1"><input id="m-arg" class="txin" value="00" maxlength="2" style="flex:1"><input id="m-unit" class="txin" value="1234" maxlength="4" style="flex:2"></div><div class="caption">MDC-1200 Motorola PTT-ID · op / arg (hex) / 16-bit unit ID (hex) · 1200 bd AFSK</div><button class="chip primary" id="m-send" style="margin-top:6px;width:100%">▶ PTT-ID</button>`;
-      $('m-send').onclick = () => tx.mdc1200(parseInt(($('m-op') as HTMLInputElement).value || '0', 16), parseInt(($('m-arg') as HTMLInputElement).value || '0', 16), parseInt(($('m-unit') as HTMLInputElement).value || '0', 16), state.freq);
+      $('m-send').onclick = () => {
+        const op = txField('m-op', 'MDC op', 0xFF, true), arg = op === null ? null : txField('m-arg', 'MDC arg', 0xFF, true), unit = arg === null ? null : txField('m-unit', 'MDC unit ID', 0xFFFF, true);
+        if (op !== null && arg !== null && unit !== null) tx.mdc1200(op, arg, unit, state.freq);
+      };
     } else if (tab === 8) {
       body.innerHTML = `<div class="row"><input id="q-a" class="txin" value="1122.5" style="flex:1"><input id="q-b" class="txin" value="1465.5" style="flex:1"></div><div class="caption">Motorola Quick-Call II two-tone paging · tone A 1 s + tone B 3 s + 26 s carrier tail</div><button class="chip primary" id="q-send" style="margin-top:6px;width:100%">▶ PAGE QC-II</button>`;
       $('q-send').onclick = () => tx.quickCall2(parseFloat(($('q-a') as HTMLInputElement).value || '0'), parseFloat(($('q-b') as HTMLInputElement).value || '0'), state.freq);
@@ -12274,10 +12326,20 @@ function renderTx(view: HTMLElement): void {
       let reps = 3;
       $('k-repm').onclick = () => { reps = Math.max(1, reps - 1); $('k-rep').textContent = `×${reps}`; };
       $('k-repp').onclick = () => { reps = Math.min(8, reps + 1); $('k-rep').textContent = `×${reps}`; };
-      $('k-send').onclick = () => tx.keeloqTx(BigInt('0x' + (($('k-key') as HTMLInputElement).value || '0')), parseInt(($('k-serial') as HTMLInputElement).value || '0', 16), parseInt(($('k-btn') as HTMLInputElement).value || '0', 10), parseInt(($('k-cnt') as HTMLInputElement).value || '0', 10), state.freq, reps);
+      $('k-send').onclick = () => {
+        const key = txHex('k-key', 'KeeLoq key', 16), serial = key === null ? null : txField('k-serial', 'KeeLoq serial', 0xFFFFFFF, true);
+        const btn = serial === null ? null : txField('k-btn', 'KeeLoq button', 15), cnt = btn === null ? null : txField('k-cnt', 'KeeLoq counter', 0xFFFFFFF);
+        if (key !== null && serial !== null && btn !== null && cnt !== null) tx.keeloqTx(BigInt('0x' + key), serial, btn, cnt, state.freq, reps);
+      };
     } else if (tab === 11) {
       body.innerHTML = `<div class="row"><input id="n-chip" class="txin" value="100" style="flex:1"><input id="n-sec" class="txin" value="3" style="flex:1"></div><div class="caption">Pseudo-random OOK · chipUs µs per chip, [seconds] total · authorized RF-lab work on your own gear</div><button class="chip primary" id="n-send" style="margin-top:6px;width:100%">▶ NOISE</button>`;
-      $('n-send').onclick = () => tx.ookNoise(parseInt(($('n-chip') as HTMLInputElement).value || '0', 10), parseInt(($('n-sec') as HTMLInputElement).value || '0', 10), state.freq);
+      $('n-send').onclick = () => {
+        const chip = txField('n-chip', 'Noise chip µs', 1_000_000, false, 1), sec = chip === null ? null : txField('n-sec', 'Noise seconds', 60, false, 1);
+        if (chip === null || sec === null) return;
+        // ookNoise holds one array entry per chip: past 1M chips (seconds × 1e6 / chip µs) the tab runs out of memory
+        if (sec * 1e6 / chip > 1e6) { txStatus(`Noise chip µs: at least ${sec} for ${sec} seconds`); return; }
+        tx.ookNoise(chip, sec, state.freq);
+      };
     } else if (tab === 12) {
       body.innerHTML = `<div class="row"><input id="b-bits" class="txin" value="24" style="flex:1"><input id="b-from" class="txin" value="0" style="flex:1"><input id="b-to" class="txin" value="255" style="flex:1"></div><input id="b-te" class="txin" value="350" style="margin-top:6px"><div class="caption">Princeton PT2262 brute-force · bits (12/24/32), start-end (decimal), te µs · a gate you own on ISM</div><button class="chip primary" id="b-send" style="margin-top:6px;width:100%">▶ BRUTE</button>`;
       $('b-send').onclick = () => tx.ookBrute(parseInt(($('b-bits') as HTMLInputElement).value || '24', 10), parseInt(($('b-from') as HTMLInputElement).value || '0', 10), parseInt(($('b-to') as HTMLInputElement).value || '0', 10), parseInt(($('b-te') as HTMLInputElement).value || '350', 10), state.freq);
@@ -12291,9 +12353,8 @@ function renderTx(view: HTMLElement): void {
       }
       $('h-send').onclick = () => {
         const lo = Number($('h-lo').dataset.hz), hi = Number($('h-hi').dataset.hz);
-        const n = parseInt(($('h-count') as HTMLInputElement).value || '16', 10);
-        const d = parseInt(($('h-dwell') as HTMLInputElement).value || '20', 10);
-        tx.frequencyHopper(Apps.hopList(lo, hi, n), d);
+        const n = txField('h-count', 'Hop count', 1000, false, 1), d = n === null ? null : txField('h-dwell', 'Hop dwell ms', 60_000, false, 1);
+        if (n !== null && d !== null) tx.frequencyHopper(Apps.hopList(lo, hi, n), d);
       };
     } else if (tab === TX_REPLAY) {
       // the Capture app's recordings, each sent back on the frequency and at the rate it was recorded
@@ -12303,13 +12364,14 @@ function renderTx(view: HTMLElement): void {
         : '<div class="caption">No captures. Record raw IQ in the Capture app first; its sidecar carries the frequency to replay on.</div>';
       qa<HTMLButtonElement>('[data-replay]', body).forEach(b => b.onclick = () => { if (!tx.active) void replayCapture(b.dataset.replay!); });
     } else {
-      body.innerHTML = `<input id="a-icao" class="txin" value="A19E43" maxlength="6"><input id="a-me" class="txin" value="58C382C82F4D4A" maxlength="14" style="margin-top:6px"><div class="caption">Mode-S DF17 Extended Squitter · ICAO 24-bit hex + ME 56-bit hex · dummy load only, real airspace is illegal</div><button class="chip primary" id="a-send" style="margin-top:6px;width:100%">▶ SQUITTER</button>`;
+      body.innerHTML = `<input id="a-icao" class="txin" value="" placeholder="ICAO 24-bit hex" maxlength="6"><input id="a-me" class="txin" value="58C382C82F4D4A" maxlength="14" style="margin-top:6px"><div class="caption">Mode-S DF17 Extended Squitter · ICAO 24-bit hex + ME 56-bit hex · dummy load only, real airspace is illegal</div><button class="chip primary" id="a-send" style="margin-top:6px;width:100%">▶ SQUITTER</button>`;
       $('a-send').onclick = () => {
-        const icao = parseInt(($('a-icao') as HTMLInputElement).value || '0', 16);
-        const meStr = (($('a-me') as HTMLInputElement).value || '').padStart(14, '0');
+        const me = txHex('a-me', 'ADS-B ME', 14);
+        if (me === null) return;
+        const meStr = me.padStart(14, '0');
         const meHi = parseInt(meStr.slice(0, 6), 16);
         const meLo = parseInt(meStr.slice(6, 14), 16);
-        tx.adsb(icao, meLo, meHi);
+        tx.adsb(($('a-icao') as HTMLInputElement).value, meLo, meHi);
       };
     }
   };
@@ -12512,6 +12574,7 @@ function renderSettings(view: HTMLElement): void {
     </div></section>
     <section class="sset" id="sec-tx"><div class="sset-h">TRANSMIT</div>
       ${srow('Transmit', 'The transmit apps. Most bands need a license: use a dummy load or an antenna rated for the frequency.', swHtml('tx-toggle', tx.enabled), 'tx enable')}
+      ${srow('Allow protected bands', 'Off: the transmit apps refuse GNSS, aviation, emergency beacon and cellular downlink frequencies. ADS-B needs this on.', swHtml('tx-protected', tx.allowProtected), 'tx protected bands gnss gps aviation adsb cellular override')}
     </section>
     <section class="sset" id="sec-how"><div class="sset-h">HOW IT WORKS</div>${howHtml(over)}</section>
     <section class="sset" id="sec-fw" data-keys="firmware update mayhem stable nightly netrf iphone flash backup restore dfu recovery brick"><div class="sset-h">FIRMWARE</div>${srow('Firmware', 'Update Mayhem, add iPhone support, back up and restore the flash, or recover a HackRF that will not start', '<button id="set-fw" class="tog">OPEN</button>')}</section>
@@ -12546,6 +12609,7 @@ function renderSettings(view: HTMLElement): void {
   qa<HTMLButtonElement>('[data-devalert]', view).forEach(b => b.onclick = () => { const c = b.dataset.devalert as DevCat; devAlerts[c] = !devAlerts[c]; saveDevAlerts(); b.classList.toggle('on', devAlerts[c]); b.setAttribute('aria-pressed', String(devAlerts[c])); });
   qa<HTMLButtonElement>('[data-notalert]', view).forEach(b => b.onclick = () => { const c = b.dataset.notalert as NotableCat; notableAlerts[c] = !notableAlerts[c]; saveNotableAlerts(); b.classList.toggle('on', notableAlerts[c]); b.setAttribute('aria-pressed', String(notableAlerts[c])); });
   const tg = q('#tx-toggle'); if (tg) tg.onclick = () => { tx.setEnabled(!tx.enabled); refreshSettings(); };
+  const tp = q('#tx-protected'); if (tp) tp.onclick = () => { tx.setAllowProtected(!tx.allowProtected); refreshSettings(); };
   const fs = q('#fs-toggle'); if (fs) fs.onclick = () => { setFsWanted(!fsOn()); setTimeout(refreshSettings, 300); };
   // the app under Settings redraws at once in the new units
   qa<HTMLButtonElement>('[data-setunits]', view).forEach(b => b.onclick = () => { U.setUnits(b.dataset.setunits as U.UnitSystem); refreshSettings(); if (settingsOver) redraw(settingsOver); });

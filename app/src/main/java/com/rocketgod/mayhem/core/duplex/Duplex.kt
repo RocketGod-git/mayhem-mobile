@@ -1,6 +1,7 @@
 package com.rocketgod.mayhem.core.duplex
 
 import com.rocketgod.mayhem.core.Dsp
+import com.rocketgod.mayhem.core.TxBands
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
@@ -74,6 +75,20 @@ fun sweepFreqs(start: Long, stop: Long, points: Int): LongArray {
     return LongArray(n) { i -> (start + (stop - start).toDouble() * i / (n - 1)).roundToLong() }
 }
 
+/** A test for the steps a sweep leaves out: those whose tone lands in a protected band, unless they are allowed. */
+fun sweepSkip(allowProtected: () -> Boolean): (Long) -> Boolean = { hz -> !allowProtected() && TxBands.blocked(hz + TONE_OFFSET) != null }
+
+/** Where a sweep starts its tone: the first step it does not leave out, or null when it leaves out every step. */
+fun sweepStart(freqs: LongArray, skip: (Long) -> Boolean): Long? = freqs.firstOrNull { !skip(it) }
+
+/** The line that says which steps a sweep leaves out, by the protected bands their tones land in ("" for none). */
+fun leftOutNote(left: List<Long>): String {
+    if (left.isEmpty()) return ""
+    val names = left.mapNotNull { TxBands.blocked(it + TONE_OFFSET)?.name }.distinct()
+    val named = if (names.size > 3) "${names.take(3).joinToString(", ")} and ${names.size - 3} more" else names.joinToString(", ")
+    return "${if (left.size == 1) "1 step in a protected band" else "${left.size} steps in protected bands"} left out ($named). Allow protected bands in Settings to include them."
+}
+
 /** Return loss (positive dB) to SWR. */
 fun swrFromRl(rlDb: Double): Double {
     val g = 10.0.pow(-abs(rlDb) / 20)
@@ -134,6 +149,8 @@ fun antennaMatch(pts: List<SweepValue>, limit: Double = 2.0): AntennaMatch? {
  */
 class NetSweep(private val radio: SweepRadio, private val rate: Int, private val settleBlocks: Int = 3, private val average: Int = 2) {
     @Volatile var running = false; private set
+    /** The indexes the last run left out. */
+    var skipped: List<Int> = emptyList(); private set
     @Volatile private var stopFlag = false
     private val lock = Any()
     private var waitFor = 0L
@@ -159,17 +176,28 @@ class NetSweep(private val radio: SweepRadio, private val rate: Int, private val
         synchronized(lock) { val g = got; got = null; g?.complete(Double.NaN) }
     }
 
-    fun run(freqs: LongArray, onPoint: (SweepPoint, Int) -> Unit): List<SweepPoint> {
+    /** [skip]: steps not to tune or measure. Each still gets a point with no value, so a whole sweep has one per step. */
+    fun run(freqs: LongArray, skip: (Long) -> Boolean = { false }, onPoint: (SweepPoint, Int) -> Unit): List<SweepPoint> {
         running = true
         val points = ArrayList<SweepPoint>()
+        val left = ArrayList<Int>()
+        skipped = left
+        var tuned = 0
         try {
             var i = 0
             while (i < freqs.size && !stopFlag) {
+                if (skip(freqs[i])) {
+                    val p = SweepPoint(freqs[i], Double.NaN)
+                    points.add(p); left.add(i)
+                    onPoint(p, i)
+                    i++
+                    continue
+                }
                 val mark = radio.tuneBoth(freqs[i])
                 val f = CompletableFuture<Double>()
                 synchronized(lock) {
                     // the first step also waits out the transmitter starting (its buffers on their way, about 0.2 s)
-                    waitFor = mark + settleBlocks + (if (i == 0) 10 else 0)
+                    waitFor = mark + settleBlocks + (if (tuned++ == 0) 10 else 0)
                     acc.clear()
                     got = if (stopFlag) null else f
                 }

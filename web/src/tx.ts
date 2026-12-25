@@ -6,6 +6,7 @@ import * as Apps from './tx-apps.js';
 import * as Weather from './dsp/tx-weather.js';
 import { rampAt } from './dsp/js8/synth.js';
 import * as Ble from './tx-ble.js';
+import { blockedBand, blockedMessage } from './tx-bands.js';
 export type { BleTarget } from './tx-ble.js';
 
 const RATE = 2_000_000, OFFSET = 100_000, AMP = 100;
@@ -19,8 +20,22 @@ const MORSE: Record<string, string> = {
 
 export type SigMode = 'cw' | 'fm' | 'am' | 'sweep';
 
+// two biquads at the same corner with Q 0.5412 and 1.3066 make a 4th-order Butterworth response
+function lowpass4(fc: number, fs: number): (x: number) => number {
+  const w = 2 * Math.PI * fc / fs, cs = Math.cos(w);
+  const stages = [0.5412, 1.3066].map(q => {
+    const al = Math.sin(w) / (2 * q), a0 = 1 + al;
+    return { b0: (1 - cs) / 2 / a0, b1: (1 - cs) / a0, a1: -2 * cs / a0, a2: (1 - al) / a0, z1: 0, z2: 0 };
+  });
+  return (x) => {
+    for (const st of stages) { const y = st.b0 * x + st.z1; st.z1 = st.b1 * x - st.a1 * y + st.z2; st.z2 = st.b0 * x - st.a2 * y; x = y; }
+    return x;
+  };
+}
+
 export class Tx {
-  enabled = true;   // default on; a session-scoped safety modal confirms the antenna before the first send
+  enabled = false;   // off until switched on in Settings; a session-scoped safety modal then confirms the antenna before the first send
+  allowProtected = false;
   active = false;
   gain = 20;
   amp = false;
@@ -29,12 +44,22 @@ export class Tx {
 
   constructor(private radioGetter: () => TxRadio | null) {
     try { const v = localStorage.getItem('mayhem.tx'); if (v !== null) this.enabled = v === '1'; } catch { /* ignore */ }
+    try { this.allowProtected = localStorage.getItem('mayhem.tx.protected') === '1'; } catch { /* ignore */ }
   }
   setEnabled(on: boolean): void { this.enabled = on; try { localStorage.setItem('mayhem.tx', on ? '1' : '0'); } catch { /* ignore */ } if (!on) this.stop(); }
+  refusal(freqs: number[], halfSpanHz = 0): string {
+    if (!this.enabled) return 'transmit is switched off in Settings';
+    if (!this.allowProtected) for (const f of freqs) { const b = blockedBand(f - halfSpanHz, f + halfSpanHz); if (b) return blockedMessage(b); }
+    return '';
+  }
+  setAllowProtected(on: boolean): void { this.allowProtected = on; try { localStorage.setItem('mayhem.tx.protected', on ? '1' : '0'); } catch { /* ignore */ } }
   acknowledgeSafety(): void { this.needsPrompt = false; }
 
-  private begin(label: string, freqHz: number, rateHz: number, offsetHz: number, fill: (buf: Int8Array) => number, txVgaDb = this.gain, amp = this.amp): boolean {
-    if (!this.enabled) { this.onStatus('transmit is switched off in Settings'); return false; }
+  /** hops: every frequency the job retunes to. halfSpanHz: how far the signal reaches either side of freqHz. */
+  private begin(label: string, freqHz: number, rateHz: number, offsetHz: number, fill: (buf: Int8Array) => number, txVgaDb = this.gain, amp = this.amp,
+    hops?: number[], halfSpanHz = 0): boolean {
+    const why = this.refusal(hops ?? [freqHz], halfSpanHz);
+    if (why) { this.onStatus(why); return false; }
     if (this.needsPrompt) { this.onStatus('confirm the safety prompt first'); return false; }
     const radio = this.radioGetter();
     if (!radio || !radio.running) { this.onStatus('no radio that can transmit'); return false; }
@@ -56,12 +81,17 @@ export class Tx {
    */
   fmVoice(freqHz: number, devHz: number, ctcssHz: number, mic: { read: () => number }): boolean {
     const R = 1_920_000, UP = 40;
-    let ph = 0, tph = 0, hold = 0, sub = 0, pre = 0;
+    let ph = 0, tph = 0, hold = 0, sub = 0, prevA = 0;
     const inc = 2 * Math.PI * OFFSET / R, tInc = 2 * Math.PI * ctcssHz / R;
+    // 530 µs (a 300 Hz corner) undoes the receivers' NFM de-emphasis (dsp/ham/demod.ts), and unity gain at 1 kHz keeps the set deviation
+    const p = Math.exp(-1 / (R / UP * 530e-6)), w1k = 2 * Math.PI * 1000 / (R / UP);
+    const norm = 1 / Math.hypot(1 - p * Math.cos(w1k), p * Math.sin(w1k));
+    // splatter filter after the limiter: 3.3 kHz meets the TIA-603 mask of 60*log10(f/3 kHz) dB from 3 to 15 kHz
+    const splatter = lowpass4(3300, R / UP);
     return this.begin(`FM voice ${(freqHz / 1e6).toFixed(4)} MHz`, freqHz, R, OFFSET, (buf) => {
       const n = buf.length >> 1;
       for (let i = 0; i < n; i++) {
-        if (sub === 0) { const a = mic.read(); pre = 0.7 * pre + (a - 0.7 * pre); hold = Math.max(-1, Math.min(1, pre * 2.5)); }   // pre-emphasis + limiter
+        if (sub === 0) { const a = mic.read(), pre = (a - p * prevA) * norm; prevA = a; hold = splatter(Math.max(-1, Math.min(1, pre * 2.5))); }   // pre-emphasis + limiter + splatter filter
         if (++sub >= UP) sub = 0;
         const tone = ctcssHz > 0 ? 0.12 * Math.sin(tph) : 0;
         tph += tInc; if (tph > 2 * Math.PI) tph -= 2 * Math.PI;
@@ -187,7 +217,7 @@ export class Tx {
       const n = Math.min(buf.length, iq.length - pos);
       buf.set(iq.subarray(pos, pos + n)); pos += n;
       return n;
-    });
+    }, undefined, undefined, undefined, rateHz / 2);
   }
 
   ookPrinceton(freqHz: number, code: number, bits: number, teUs: number, repeats: number): boolean {
@@ -397,23 +427,20 @@ export class Tx {
   /** Frequency hopper: dwell [dwellMs] on each of [freqs] in order, sending a CW carrier the whole time. */
   frequencyHopper(freqs: number[], dwellMs: number): boolean {
     if (!freqs.length) { this.onStatus('empty hop list'); return false; }
-    let hi = 0, samplesLeft = Math.floor(dwellMs * RATE / 1000);
+    // whole 512-byte USB packets: a short packet mid-stream ends the HackRF's transfer early and it sends stale samples
+    const dwell = Math.max(256, Math.round(dwellMs * RATE / 1000 / 256) * 256);
+    let hi = 0, samplesLeft = dwell;
     return this.begin(`hop ×${freqs.length} · ${dwellMs}ms`, freqs[0], RATE, 0, (buf) => {
-      if (hi >= freqs.length) return 0;
-      const n = buf.length >> 1;
-      const radio = this.radioGetter();
-      for (let i = 0; i < n; i++) {
-        if (samplesLeft <= 0) {
-          hi++;
-          if (hi >= freqs.length) { for (let k = i; k < n; k++) { buf[2 * k] = 0; buf[2 * k + 1] = 0; } return n * 2; }
-          samplesLeft = Math.floor(dwellMs * RATE / 1000);
-          radio?.retuneTx?.(freqs[hi]);
-        }
-        samplesLeft--;
-        buf[2 * i] = AMP; buf[2 * i + 1] = 0;
+      if (samplesLeft <= 0) {
+        hi++; samplesLeft = dwell;
+        if (hi < freqs.length) this.radioGetter()?.retuneTx?.(freqs[hi]);
       }
+      if (hi >= freqs.length) return 0;
+      const n = Math.min(buf.length >> 1, samplesLeft);
+      for (let i = 0; i < n; i++) { buf[2 * i] = AMP; buf[2 * i + 1] = 0; }
+      samplesLeft -= n;
       return n * 2;
-    });
+    }, undefined, undefined, freqs);
   }
 
   // ---- BLE spam via HackRF at 2.4 GHz ----------------------------------------------------------------
@@ -463,7 +490,9 @@ export class Tx {
   }
 
   /** ADS-B DF17 short broadcast at 1090 MHz — illegal to rebroadcast in most places. */
-  adsb(icao: number, meLo: number, meHi: number): boolean {
+  adsb(icaoHex: string, meLo: number, meHi: number): boolean {
+    const icao = /^[0-9a-f]{6}$/i.test(icaoHex.trim()) ? parseInt(icaoHex.trim(), 16) : 0;
+    if (!icao) { this.onStatus('ICAO address: enter 6 hex digits, 000001 to FFFFFF'); return false; }
     const frame = Apps.adsbFrame(icao, meLo, meHi);
     const slots = Apps.adsbSymbols(frame);
     const rate = 8_000_000;
