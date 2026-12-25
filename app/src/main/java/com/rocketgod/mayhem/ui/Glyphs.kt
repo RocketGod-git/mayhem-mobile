@@ -351,6 +351,16 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 circles.add(Triple(0.42f, 0.8f, 0.06f))
                 circles.add(Triple(0.7f, 0.8f, 0.06f))
             }
+            MayhemApp.EVILCROW -> {
+                // the twin CC1101s: two little radios side by side, each with its antenna and an emanation
+                path.m(0.22f, 0.86f); path.l(0.78f, 0.86f)
+                path.m(0.34f, 0.86f); path.l(0.34f, 0.46f)
+                path.m(0.66f, 0.86f); path.l(0.66f, 0.46f)
+                circles.add(Triple(0.34f, 0.40f, 0.055f))
+                circles.add(Triple(0.66f, 0.40f, 0.055f))
+                path.m(0.34f, 0.35f); path.q(0.2f, 0.26f, 0.24f, 0.12f)
+                path.m(0.66f, 0.35f); path.q(0.8f, 0.26f, 0.76f, 0.12f)
+            }
             MayhemApp.SETTINGS -> {
                 circles.add(Triple(0.5f, 0.5f, 0.16f))
                 for (k in 0 until 8) {

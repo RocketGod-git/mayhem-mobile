@@ -160,8 +160,9 @@ fun MayhemScreen(status: String, connected: Boolean) {
                 Row(Modifier.fillMaxSize()) {
                     if (rail) TopBar(current, connected, accent, favesOpen = faves, vertical = true) { faves = true }
                     Column(Modifier.weight(1f).fillMaxHeight()) {
-                        // book pose: the notice of no radio sits on the page after the fold, beside the bar
-                        if (!connected) RadioMissing(status, if (book) Modifier.foldSide(start = false, inner = if (Palette.glass) d.dp(8f) else 0.dp) else Modifier)
+                        // book pose: the notice of no radio sits on the page after the fold, beside the bar; the Evil
+                        // Crow app runs off its own USB serial, not the SDR, so it never shows the "no radio" notice
+                        if (!connected && current != MayhemApp.EVILCROW) RadioMissing(status, if (book) Modifier.foldSide(start = false, inner = if (Palette.glass) d.dp(8f) else 0.dp) else Modifier)
                         // a little air under the bar: the readout's top chevrons sat right against it
                         val padTop = d.dp(if (d.cls != ScreenClass.COMPACT) 6f else 10f)
                         // book pose: an app laid out in two halves (FoldPanes) takes the full height and keeps itself
@@ -218,6 +219,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
                                     MayhemApp.DOPPLER -> RadarScreen(accent)
                                     MayhemApp.SPECTRUM -> SpectrumScreen(accent)
                                     MayhemApp.CAPTURE -> CaptureScreen(accent)
+                                    MayhemApp.EVILCROW -> EvilCrowScreen(accent)
                                     MayhemApp.TRANSMIT -> TxScreen(accent)
                                     MayhemApp.TROLL -> TrollScreen(accent)
                                     MayhemApp.SETTINGS -> SettingsScreen(accent)

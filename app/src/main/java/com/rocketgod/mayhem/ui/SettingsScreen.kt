@@ -2,6 +2,7 @@ package com.rocketgod.mayhem.ui
 
 import com.rocketgod.mayhem.core.UnitSystem
 import com.rocketgod.mayhem.core.Units
+import com.rocketgod.mayhem.core.crow.CrowFlash
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -201,6 +202,7 @@ fun SettingsScreen(accent: Color) {
     val lookKeys = "look skin theme colour color waterfall palette $UNITS_KEYS " + Skin.entries.joinToString(" ") { it.title }
     val stationKeys = "station callsign call grid license name dmr aprs ssid"
     val txKeys = "transmit tx enable license dummy load"
+    val firmwareKeys = "evil crow firmware flash flasher crowlink stock esp32 ch340 sub-ghz cc1101 restore update board"
     val howApps = NavBar.all().sortedBy { com.rocketgod.mayhem.core.appGroupOf(it) }   // the bar's default order (web BAR_DEFAULT)
     val logKeys = "log diagnostics share save problem"
     val aboutKeys = "about version license source credits made by rocketgod pirates data sources fcc ised acma ourairports"
@@ -210,7 +212,7 @@ fun SettingsScreen(accent: Color) {
     val keys = buildList {
         if (over != null && appRows.isNotEmpty()) add("app" to over.title.uppercase())
         add("radio" to "RADIO"); add("bar" to "BAR"); add("look" to "LOOK"); add("station" to "STATION")
-        add("transmit" to "TRANSMIT"); add("how" to "HOW IT WORKS"); add("log" to "LOG"); add("about" to "ABOUT")
+        add("transmit" to "TRANSMIT"); add("firmware" to "EVIL CROW"); add("how" to "HOW IT WORKS"); add("log" to "LOG"); add("about" to "ABOUT")
     }
     val desk = d.widthDp >= 1100
     @Composable
@@ -258,6 +260,8 @@ fun SettingsScreen(accent: Color) {
                     }
                 }))
             }
+
+            if (hit(firmwareKeys)) SectionHead("firmware", "EVIL CROW", "flash CrowLink or stock firmware over USB", tops, folds) { EvilCrowFlashGroup(accent) }
 
             val howShown = howApps.filter { a -> hit("how it works help " + a.title + " " + a.blurb + " " + (HOW[a]?.joinToString(" ") ?: "")) }
             val tipsShown = TIPS.filter { (k, v) -> hit("tips field notes $k $v") }
@@ -1100,6 +1104,76 @@ private fun StationGroup(accent: Color) {
         }
         Text("Goes into the ADIF log (STATION_CALLSIGN, MY_GRIDSQUARE) and the logbook's distance and bearing. Nothing is sent anywhere else.",
             color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.padding(top = d.dp(6f)))
+    }
+}
+
+@Composable
+private fun EvilCrowFlashGroup(accent: Color) {
+    val d = rememberDims()
+    val ctx = LocalContext.current
+    val run by CrowFlash.state.collectAsState()
+    var fw by remember { mutableStateOf(CrowFlash.Firmware.CROWLINK) }
+    val shape = RoundedCornerShape(12.dp)
+
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val app = ctx.applicationContext
+            val name = runCatching {
+                app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            }.getOrNull() ?: (uri.lastPathSegment?.substringAfterLast('/') ?: "backup.bin")
+            kotlin.concurrent.thread(isDaemon = true) {
+                val bytes = runCatching { app.contentResolver.openInputStream(uri)?.use { s -> s.readBytes() } }.getOrNull()
+                CrowFlash.flashBytes(app, bytes ?: ByteArray(0), name)
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().clip(shape).background(Palette.surface).border(1.dp, Palette.line, shape).padding(d.dp(12f))) {
+        Seg(CrowFlash.Firmware.entries.map { it.name to it.label.uppercase() }, fw.name) { v ->
+            CrowFlash.Firmware.entries.firstOrNull { it.name == v }?.let { fw = it }
+        }
+        Text(fw.blurb, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f), modifier = Modifier.padding(top = d.dp(8f)))
+
+        Spacer(Modifier.height(d.dp(12f)))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.gap)) {
+            FlashButton(if (fw == CrowFlash.Firmware.STOCK) "FLASH STOCK" else "FLASH CROWLINK", accent, !run.busy, Modifier.weight(1f)) { CrowFlash.flash(ctx, fw) }
+            FlashButton("RESTORE FILE", Palette.muted, !run.busy, Modifier.weight(1f)) { runCatching { pick.launch(arrayOf("application/octet-stream", "*/*")) } }
+        }
+
+        if (run.busy || run.message.isNotEmpty()) {
+            Spacer(Modifier.height(d.dp(12f)))
+            if (run.busy) {
+                val frac = run.pct
+                Box(Modifier.fillMaxWidth().height(d.dp(8f)).clip(RoundedCornerShape(4.dp)).background(Palette.line)) {
+                    if (frac != null) Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).fillMaxHeight().background(accent))
+                    else Box(Modifier.fillMaxWidth().fillMaxHeight().background(accent.copy(alpha = 0.35f)))
+                }
+                Spacer(Modifier.height(d.dp(6f)))
+            }
+            Text(run.message, color = when (run.ok) { true -> Palette.ok; false -> Palette.danger; else -> Palette.ink },
+                fontFamily = Mono, fontSize = d.sp(11f))
+        }
+
+        Text("Plug the Evil Crow into the USB-OTG port, then press FLASH. Writing takes about a minute; do not unplug the board until it finishes. There is no on-device backup yet, so keep a stock image if you want a way back.",
+            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.padding(top = d.dp(10f)))
+    }
+}
+
+@Composable
+private fun FlashButton(label: String, accent: Color, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val d = rememberDims()
+    val shape = RoundedCornerShape(10.dp)
+    Box(modifier.heightIn(min = d.dp(46f)).clip(shape)
+        .background(if (enabled) accent.copy(alpha = 0.14f) else Palette.line.copy(alpha = 0.4f))
+        .border(1.dp, if (enabled) accent.copy(alpha = 0.6f) else Palette.line, shape)
+        .then(if (enabled) Modifier.clickable { onClick() } else Modifier)
+        .padding(horizontal = d.dp(12f)), contentAlignment = Alignment.Center) {
+        Text(label, color = if (enabled) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
+            fontSize = d.sp(11.5f), letterSpacing = 1.sp, maxLines = 1)
     }
 }
 
