@@ -823,6 +823,8 @@ object SdrEngine {
 
     /** A radio arrived or left: hold the rate and gain to what it can do, so the screen never shows what it is not doing. */
     fun onRadio(kind: Radio.Kind) {
+        // before the kind changes, so the screen's resume on that change finds Antenna and Radar already stopped
+        if (kind == Radio.Kind.NONE) { com.rocketgod.mayhem.core.duplex.DuplexApps.duplex.close(); com.rocketgod.mayhem.core.duplex.DuplexApps.radar.close() }
         Radio.attached(kind)
         wideScan = false
         _rateHz.value = Radio.nearestRate(Radio.limits, _rateHz.value)

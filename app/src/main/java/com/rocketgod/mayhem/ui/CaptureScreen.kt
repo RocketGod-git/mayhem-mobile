@@ -71,9 +71,9 @@ fun CaptureScreen(accent: Color) {
         face = {
             val bytes = rec?.bytes?.collectAsState()?.value ?: 0L
             val level by SdrEngine.levelDb.collectAsState()
-            FreqCard(recTint, tag = "CAPTURE", title = "%d MSPS · .C8 IQ".format(rate / 1_000_000), freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level),
+            FreqCard(recTint, tag = "CAPTURE", title = "%d MSPS · .C8 IQ".format(rate / 1_000_000), freq = freq, meter = level / 40f, left = orDash("SIGNAL +%.0f dB".format(level), "SIGNAL"),
                 right = "%.1f MB/s to disk".format(rate * 2 / 1e6),
-                lamp = { if (recording) Lamp("REC %.1f MB".format(bytes.toLong() / 1e6), Palette.danger, blink = true) else Lamp("READY", Palette.ok) })
+                lamp = { if (recording) Lamp("REC %.1f MB".format(bytes.toLong() / 1e6), Palette.danger, blink = true) else if (!radioUp()) NoRadioLamp() else Lamp("READY", Palette.ok) })
         },
         visual = { m ->
             Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, if (recording) Palette.danger else Palette.line, RoundedCornerShape(d.dp(12f)))) {

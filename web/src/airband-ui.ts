@@ -84,9 +84,9 @@ export function airBandHtml(band: 'vhf' | 'uhf'): string {
   return `<div class="seg ab-band">${([['vhf', 'CIVIL VHF'], ['uhf', 'MILITARY UHF']] as const).map(([k, t]) => `<button data-abband="${k}" class="${band === k ? 'on' : ''}" aria-pressed="${band === k}">${t}</button>`).join('')}</div>`;
 }
 /** SCAN BAND on UHF: which window of the band the span is on, and when it moves on (or that it is paused there). */
-export function milScanHtml(idx: number, n: number, left: number, paused: boolean, lo: number, hi: number, held: boolean): string {
+export function milScanHtml(idx: number, n: number, left: number, paused: boolean, lo: number, hi: number, held: boolean, noRadio = false): string {
   const where = `${(lo / 1e6).toFixed(3)} to ${(hi / 1e6).toFixed(3)} MHz`;
-  const what = n < 2 ? `${where} · the whole band in one span` : paused ? `PAUSED · window ${idx + 1} of ${n} · ${where}` : held ? `window ${idx + 1} of ${n} · ${where} · staying while a channel is on the air` : `window ${idx + 1} of ${n} · ${where} · next in ${left} s`;
+  const what = n < 2 ? `${where} · the whole band in one span` : paused ? `PAUSED · window ${idx + 1} of ${n} · ${where}` : noRadio ? `window ${idx + 1} of ${n} · ${where} · NO RADIO` : held ? `window ${idx + 1} of ${n} · ${where} · staying while a channel is on the air` : `window ${idx + 1} of ${n} · ${where} · next in ${left} s`;
   return `<div class="ab-scan"><span>${esc(what)}</span>${n > 1 ? `<button class="chip ${paused ? 'on' : ''}" data-abscan="pause" aria-pressed="${paused}">${paused ? 'RESUME SCAN' : 'PAUSE HERE'}</button><button class="chip" data-abscan="next">NEXT WINDOW</button>` : ''}</div>`;
 }
 /**

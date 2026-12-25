@@ -173,10 +173,10 @@ internal fun PacketFrame(accent: Color, log: PacketLog, tag: String, title: Stri
         slimVisual = slimWaterfall?.let { d.dp(it) },
         face = {
             FreqCard(accent, tag = tag, title = title, freq = shownHz ?: (freq - shift), meter = (burstDb ?: level) / 40f,
-                left = if (burstDb != null) "BURST +%.0f dB".format(burstDb) else "SIGNAL +%.0f dB".format(level),
-                right = right ?: if (snap.total > 0) "${snap.total} decoded" else "nothing decoded yet",
+                left = if (burstDb != null) orDash("BURST +%.0f dB".format(burstDb), "BURST") else orDash("SIGNAL +%.0f dB".format(level), "SIGNAL"),
+                right = right ?: if (snap.total > 0) orDash("${snap.total} decoded") else "nothing decoded yet",
                 onTune = if (tunable) ({ f: Long -> tuneTo(f) }) else null,
-                lamp = lamp ?: { if (snap.total > 0) Lamp("${snap.total} DECODED", Palette.ok) else Lamp("LISTENING", Palette.accent2, blink = true) },
+                lamp = lamp ?: { if (snap.total > 0 && radioUp()) Lamp("${snap.total} DECODED", Palette.ok) else ListenLamp() },
                 titleRow = titleRow)
         },
         visual = { m ->
@@ -202,16 +202,17 @@ internal fun PacketFrame(accent: Color, log: PacketLog, tag: String, title: Stri
                 log.clear(); onClear?.invoke(); if (held != null) held = emptyList()
             }
         }
+        val decodedTitle = "${orDash("${snap.total}")} DECODED"
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = d.dp(8f), bottom = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("${snap.total} DECODED", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
+            Text(decodedTitle, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
             logActions()
         }
         if (list != null) { if (listWeight != null) Box(Modifier.fillMaxWidth().weight(listWeight)) { list() } else list() }
         FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) {
             LogList(held ?: snap.lines, Modifier.fillMaxSize(), total = if (held == null) snap.total else null, accent = accent, emptyKey = emptyKey)
         }
-        if (full) FullscreenPanel("${snap.total} DECODED", accent, onClose = { full = false }, actions = { Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) { logActions() } }) {
+        if (full) FullscreenPanel(decodedTitle, accent, onClose = { full = false }, actions = { Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) { logActions() } }) {
             LogList(held ?: snap.lines, Modifier.fillMaxWidth().weight(1f), total = if (held == null) snap.total else null, accent = accent, emptyKey = emptyKey)
         }
     }
@@ -315,22 +316,23 @@ private fun HunterFace(accent: Color, freq: Long, status: PagerEngine.Status, ch
     val decoding = channels.count { it.listening && it.protocol.isNotEmpty() }
     val alerts = remember(messages) { messages.count { it.alert } }
     val level by SdrEngine.levelDb.collectAsState()
-    FreqCard(accent, tag = if (status.hunting) "HUNT" else if (status.pinned > 0) "PINNED" else "MANUAL", title = "PAGER MESSAGES", freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level),
-        right = status.text,
+    FreqCard(accent, tag = if (status.hunting) "HUNT" else if (status.pinned > 0) "PINNED" else "MANUAL", title = "PAGER MESSAGES", freq = freq, meter = level / 40f, left = orDash("SIGNAL +%.0f dB".format(level), "SIGNAL"),
+        right = orDash(status.text),
         lamp = {
             when {
                 !status.hunting && status.pinned > 0 -> Lamp("PINNED ${status.pinned}", Palette.ok)
                 !status.hunting -> Lamp("AUTO OFF", Palette.accent2)
+                !radioUp() -> NoRadioLamp()
                 decoding > 0 -> Lamp("DECODING $decoding", Palette.ok)
                 else -> Lamp("HUNTING", Palette.accent2, blink = true)
             }
         },
         footer = {
             Row(Modifier.fillMaxWidth().padding(top = d.dp(8f)), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                StatTile("${messages.size}", "PAGES", accent, Modifier.weight(1f))
-                StatTile("$capcodes", "CAPCODES", accent, Modifier.weight(1f))
-                StatTile("$alerts", "CALL-OUTS", Palette.danger, Modifier.weight(1f))
-                StatTile("$decoding / ${channels.size}", "CHANNELS", accent, Modifier.weight(1f))
+                StatTile(orDash("${messages.size}"), "PAGES", accent, Modifier.weight(1f))
+                StatTile(orDash("$capcodes"), "CAPCODES", accent, Modifier.weight(1f))
+                StatTile(orDash("$alerts"), "CALL-OUTS", Palette.danger, Modifier.weight(1f))
+                StatTile(orDash("$decoding / ${channels.size}"), "CHANNELS", accent, Modifier.weight(1f))
             }
             if (spark) ActivityStrip(messages, accent, Modifier.fillMaxWidth().padding(top = d.dp(6f)))
         })

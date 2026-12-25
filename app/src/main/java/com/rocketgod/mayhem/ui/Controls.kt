@@ -171,7 +171,7 @@ fun SectionLabel(text: String) {
 /** Peak-over-floor level meter, 0..45 dB → full width. */
 @Composable
 fun LevelBar(levelDb: Float, accent: Color, modifier: Modifier = Modifier) {
-    val frac = (levelDb / 45f).coerceIn(0f, 1f)
+    val frac = liveFrac((levelDb / 45f).coerceIn(0f, 1f))
     Box(modifier.clip(RoundedCornerShape(2.dp)).background(Palette.line)) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(frac).background(accent))
     }
@@ -260,7 +260,7 @@ fun LogList(lines: List<String>, modifier: Modifier = Modifier, empty: String = 
         if (lines.isEmpty() && emptyKey != null && EMPTY.containsKey(emptyKey)) {
             EmptyState(emptyKey, Modifier.fillMaxSize(), accent)
         } else if (lines.isEmpty()) {
-            Text(empty, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(d.dp(10f)))
+            Text(if (radioUp()) empty else "NO RADIO", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(d.dp(10f)))
         } else {
             val follow = rememberFollowNewest(state, (total ?: 0).toLong(), enabled = total != null)
             // each line keeps its own stripe (by its place in the whole log, not on screen, so stripes hold still as

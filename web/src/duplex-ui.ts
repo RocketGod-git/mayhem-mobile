@@ -15,6 +15,7 @@ import { DopplerRadar, NetSweep, SWEEP_RATE, TONE_OFFSET, antennaMatch, passband
 import { alpha, colors } from './analyzer-paint.js';
 import { heat } from './wf-palette.js';
 import { fmtSpeedMs } from './units.js';
+import { hasRadio } from './util/live.js';
 
 export interface Host {
   /** The full-duplex radio, or null. */
@@ -425,7 +426,7 @@ export class DuplexUi {
         html = `<span class="dx-head">${esc(words.join(' · '))}</span>${this.motionHtml()}${this.note ? `<div class="dx-why">${esc(this.note)}</div>` : ''}`;
       } else {
         const step = (this.stopHz - this.startHz) / Math.max(1, this.points - 1);
-        const words = [`${this.points} points`, `${step >= 1e6 ? `${(step / 1e6).toFixed(2)} MHz` : `${Math.round(step / 1e3)} kHz`} steps`, this.calFor() ? 'CALIBRATED' : 'NOT CALIBRATED', this.live ? 'LIVE' : 'PAUSED'];
+        const words = [`${this.points} points`, `${step >= 1e6 ? `${(step / 1e6).toFixed(2)} MHz` : `${Math.round(step / 1e3)} kHz`} steps`, this.calFor() ? 'CALIBRATED' : 'NOT CALIBRATED', !this.live ? 'PAUSED' : hasRadio() ? 'LIVE' : 'NO RADIO'];
         html = `<span class="dx-head">${esc(words.join(' · '))}</span>${this.note ? `<div class="dx-why">${esc(this.note)}</div>` : ''}`;
       }
       if (st.innerHTML !== html) st.innerHTML = html;

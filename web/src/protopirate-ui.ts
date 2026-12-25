@@ -350,7 +350,7 @@ export class ProtoPirateUi {
     return `<div class="pp-cluster"><div class="pp-fob"><i class="pp-ring"></i><div class="pp-fobbody">${btns}</div></div>`
       + `<div class="pp-gauges"><div class="pp-odo"><small>LAST COUNTER</small><div class="pp-drums" id="pp-drums">${this.drumsHtml(null)}</div><em id="pp-odo-who">no press yet</em></div>`
       + `<div class="pp-stats"><div><b id="pp-keys">0</b><small>REMOTES HEARD</small></div><div><b id="pp-presses">0</b><small>PRESSES</small></div></div>`
-      + `<div class="pp-tells"><span class="pp-tell" id="pp-t-listen"><i></i>LISTENING</span><span class="pp-tell amber" id="pp-t-key"><i></i>PRESS</span><span class="pp-tell red" id="pp-t-rep"><i></i>REPLAY</span></div></div></div>`;
+      + `<div class="pp-tells"><span class="pp-tell" id="pp-t-listen"><i></i><span id="pp-listen-label">${this.host.connected() ? 'LISTENING' : 'NO RADIO'}</span></span><span class="pp-tell amber" id="pp-t-key"><i></i>PRESS</span><span class="pp-tell red" id="pp-t-rep"><i></i>REPLAY</span></div></div></div>`;
   }
 
   private drumsHtml(n: number | null): string {
@@ -517,7 +517,9 @@ export class ProtoPirateUi {
     const presses = all.reduce((n, f) => n + f.presses.length, 0);
     const set = (id: string, t: string) => { const e = v.querySelector('#' + id); if (e && e.textContent !== t) e.textContent = t; };
     set('pp-keys', String(all.length)); set('pp-presses', String(presses));
-    v.querySelector('#pp-t-listen')?.classList.toggle('on', this.host.connected());
+    const connected = this.host.connected();
+    set('pp-listen-label', connected ? 'LISTENING' : 'NO RADIO');
+    v.querySelector('#pp-t-listen')?.classList.toggle('on', connected);
     v.querySelector('#pp-t-rep')?.classList.toggle('on', all.some(f => f.presses.some(p => p.repeat)));
     const recent = all.slice().sort((a, b) => b.last - a.last)[0];
     const top = recent?.presses[recent.presses.length - 1];

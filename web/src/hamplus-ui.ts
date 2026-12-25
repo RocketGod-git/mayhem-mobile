@@ -10,6 +10,7 @@ import { HEAT_SLOTS, cwCallsign } from './dsp/hamplus/tracker.js';
 import { MODE_BADGE, codeText, identWho, isDigital, type HamIdent } from './dsp/hamid/ident.js';
 import type { HamIdResolver, Resolved } from './dsp/hamid/resolve.js';
 import { escapeHtml as esc } from './util/html.js';
+import { hasRadio, orDash } from './util/live.js';
 
 /** A station's color, by its letter (A is 0): the same color everywhere it shows. */
 export const HP_COLORS = ['#4C8DFF', '#FFAF00', '#3DDC84', '#FF5BD2', '#00D5FF', '#FF7A45', '#B18CFF', '#E8E14A', '#FF5B52', '#52FFB8'];
@@ -126,9 +127,9 @@ export const HP_AUTO_LABELS = ['AUTO', 'SCAN ON', 'RESUME'];
 export function hpHeadHtml(s: HpSnap | null, scan: string): string {
   const c = s?.centerHz ?? 0, band = hpBandOf(c) ?? HP_BANDS.find(b => c >= b.lo - 4e6 && c <= b.hi + 4e6);
   const tiles = s?.tiles ?? [], onAir = s?.stats.onAir ?? 0, nets = tiles.filter(t => t.net).length;
-  const cell = (n: string | number, l: string, on = false) => `<div class="${on ? 'on' : ''}"><b>${n}</b><small>${l}</small></div>`;
+  const cell = (n: string | number, l: string, on = false) => `<div class="${on ? 'on' : ''}"><b>${orDash(n)}</b><small>${l}</small></div>`;
   return `<div class="hp-hl"><b>${band ? esc(band.name.toUpperCase()) : ''}</b>${s && s.rate ? `<span>${(s.spanLo / 1e6).toFixed(3)}–${(s.spanHi / 1e6).toFixed(3)} MHz</span>` : ''}<span class="hp-scan">${esc(scan)}</span></div>`
-    + `<div class="hp-stats">${cell(tiles.length, 'CHANNELS')}${cell(onAir, 'ON AIR', onAir > 0)}${cell(s?.stats.stations ?? 0, 'STATIONS')}${cell(s?.convs.length ?? 0, 'CONVOS')}${cell(nets, 'NETS')}${cell(Math.floor((s?.stats.clipS ?? 0) / 60), 'MIN KEPT')}</div>`
+    + `<div class="hp-stats">${cell(tiles.length, 'CHANNELS')}${cell(onAir, 'ON AIR', onAir > 0 && hasRadio())}${cell(s?.stats.stations ?? 0, 'STATIONS')}${cell(s?.convs.length ?? 0, 'CONVOS')}${cell(nets, 'NETS')}${cell(Math.floor((s?.stats.clipS ?? 0) / 60), 'MIN KEPT')}</div>`
     + (s ? `<div class="hp-cost">demodulating ${s.stats.probes} now · this device keeps up with ${s.stats.cap} at once${s.stats.costMs > 0 ? ` (${Math.round(s.stats.costMs)} ms a channel a second)` : ''} · time machine ${s.stats.clipMB} of ${s.stats.capMB} MB${hpSteadyText(s.stats.steady ?? 0, s.stats.own ?? [])}</div>` : '');
 }
 /** The carriers open with no voice on them, as the cost line names them ('' when none). */
@@ -156,7 +157,7 @@ export function hpListenHtml(hold: string, mode: 'mix' | 'newest'): string {
 }
 
 /** The live bar: a replay (with STOP), else a short note (a tap with nothing to replay), else what is heard right now, else LISTENING. Always one height. */
-export function hpLiveHtml(s: HpSnap | null, now: number, audioOn: boolean, hold: string, note = '', nm: HpNamer = HAM_NAMER, res: HamIdResolver | null = null): { cls: string; html: string; col: string } {
+export function hpLiveHtml(s: HpSnap | null, now: number, audioOn: boolean, hold: string, note = '', nm: HpNamer = HAM_NAMER, res: HamIdResolver | null = null, connected = true): { cls: string; html: string; col: string } {
   const rp = s?.replay;
   if (note && !rp?.active) return { cls: 'on note', col: 'var(--accent2)', html: `<div class="hp-lb1"><span class="fl-np-l">REPLAY</span><b>${esc(note)}</b></div><div class="hp-lb2"><span class="hp-lbt">a transmission can be replayed as soon as it ends</span></div>` };
   if (rp?.active) {
@@ -169,6 +170,7 @@ export function hpLiveHtml(s: HpSnap | null, now: number, audioOn: boolean, hold
   if (!r) {
     const fl = hpFloodText(s?.flood ?? null);
     if (fl) return { cls: 'on note', col: 'var(--accent2)', html: `<div class="hp-lb1"><span class="fl-np-l">WIDEBAND</span><b>${esc(fl.head)}</b></div><div class="hp-lb2"><span class="hp-lbt">${esc(fl.sub)}</span></div>` };
+    if (!connected) return { cls: '', col: 'var(--line)', html: `<div class="hp-lb1"><span class="fl-np-l">NO RADIO</span></div><div class="hp-lb2"><span class="hp-lbt">${!audioOn ? 'audio is off · every channel is still recorded' : ''}</span></div>` };
     return { cls: '', col: 'var(--line)', html: `<div class="hp-lb1"><span class="fl-np-l">LISTENING</span></div><div class="hp-lb2"><span class="hp-lbt">${!audioOn ? 'audio is off · every channel is still recorded' : hold ? `waiting for ${nm.waiting(hold)} to key up` : 'nothing on the air · every channel is heard the moment it keys up'}</span></div>` };
   }
   const t = s!.tiles.find(x => x.hz === r.hz);
@@ -196,7 +198,7 @@ export function sparkSvg(spark: number[], live: boolean): string {
 /** The channel tiles: ALL first, then every channel heard (live first). A tap follows one, the i opens its card. */
 export function hpTilesHtml(s: HpSnap | null, now: number, hold: string, emptyHtml: string, res: HamIdResolver | null = null): string {
   const tiles = s?.tiles ?? [];
-  const all = `<div class="fl-tile all hp-tile ${hold ? '' : 'fol'}" role="button" data-hpfollow=""><b>ALL</b><small>EVERY CHANNEL</small><span>${hold ? 'tap to hear them all' : `hearing all ${tiles.length}`}</span></div>`;
+  const all = `<div class="fl-tile all hp-tile ${hold ? '' : 'fol'}" role="button" data-hpfollow=""><b>ALL</b><small>EVERY CHANNEL</small><span>${hold ? 'tap to hear them all' : `hearing all ${orDash(tiles.length)}`}</span></div>`;
   return `<div class="fl-tilegrid hp-grid">${all}${tiles.map(t => {
     const playing = s?.playing.includes(t.key);
     const line = [hpModeText(t), hpTone(t.tone, t.dcs), t.kind === 'REPEATER' || t.use === 'output' ? t.offset : ''].filter(Boolean).join(' · ');

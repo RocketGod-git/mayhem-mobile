@@ -224,13 +224,14 @@ private fun TunerFace(accent: Color, freq: Long, mode: SdrEngine.Mode, rdsTitle:
     val preview = Tuning.previewHz
     FreqCard(accent, tag = mode.name, title = if (preview != null) bandTitle(preview) else rdsTitle ?: bandTitle(freq), freq = freq,
         meter = channelDb / METER_DB, tick = if (squelch > 0) squelch / METER_DB else null,
-        left = "+%.0f dB over the noise".format(channelDb), right = if (squelch > 0) "SQL $squelch dB" else "SQL OFF",
+        left = orDash("+%.0f dB over the noise".format(channelDb), "SIGNAL"), right = if (squelch > 0) "SQL $squelch dB" else "SQL OFF",
         lamp = { SquelchLamp(squelch, sqOpen, scanning) })
 }
 
 /** OPEN (green), SQUELCHED (hollow) or SCAN (amber, blinking): the one word that says whether you'd hear anything. */
 @Composable
 private fun SquelchLamp(squelch: Int, open: Boolean, scanning: Boolean) = when {
+    !radioUp() -> NoRadioLamp()
     scanning -> Lamp(if (open && squelch > 0) "SCAN · SIGNAL" else "SCAN", Palette.accent2, blink = true)
     squelch > 0 && !open -> Lamp("SQUELCHED", Palette.muted)
     else -> Lamp("OPEN", Palette.ok)
@@ -250,13 +251,13 @@ private fun StationStrip(r: RdsState?, accent: Color) {
             fontSize = d.sp(19f), letterSpacing = 3.sp)
         Column(Modifier.weight(1f).padding(start = d.dp(10f))) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Pill(if (locked) "LOCKED" else "LISTENING", if (locked) Palette.ok else Palette.muted)
+                Pill(orDash(if (locked) "LOCKED" else "LISTENING"), if (locked) Palette.ok else Palette.muted)
                 if (r != null && r.ptyName.isNotEmpty() && r.ptyName != "None") Pill(r.ptyName.uppercase(), Palette.muted)
                 if (r?.tp == true) Pill("TP", accent)
                 r?.pi?.let { Pill("PI %04X".format(it), Palette.muted) }
             }
             val rt = r?.rt?.trim().orEmpty()
-            Text(rt.ifEmpty { if (locked) "no radiotext from this station" else "reading the station's data…" }, color = Palette.muted, fontFamily = Mono,
+            Text(rt.ifEmpty { orDash(if (locked) "no radiotext from this station" else "reading the station's data…") }, color = Palette.muted, fontFamily = Mono,
                 fontSize = d.sp(11f), modifier = Modifier.padding(top = 3.dp).basicMarquee(iterations = Int.MAX_VALUE))
         }
     }

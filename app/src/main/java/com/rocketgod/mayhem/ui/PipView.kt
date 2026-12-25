@@ -62,7 +62,7 @@ fun PipView(app: MayhemApp?, accent: Color) {
             Text(" MHz $m", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, modifier = Modifier.padding(bottom = 3.dp))
         }
         WaterfallView(spec, SdrEngine.SPEC_BINS, accent, Modifier.fillMaxWidth().weight(1f).padding(vertical = 2.dp), rows = 40, traceFrac = 0.4f)
-        Text(pipLine(app), color = Palette.accent2, fontFamily = Mono, fontSize = 9.sp)
+        Text(orDash(pipLine(app)), color = Palette.accent2, fontFamily = Mono, fontSize = 9.sp)
     }
 }
 

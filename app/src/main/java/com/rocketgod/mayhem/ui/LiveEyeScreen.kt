@@ -124,10 +124,10 @@ fun LiveEyeScreen(accent: Color) {
     val st = s?.state ?: EyeState.SEARCHING
 
     val face: @Composable () -> Unit = {
-        FreqCard(accent, tag = "LIVE EYE", title = "EYE DIAGRAM · I×Q", freq = chan, meter = level / 40f, left = "SIGNAL +%.0f dB".format(Locale.US, level),
-            right = s?.takeIf { it.mod.isNotEmpty() }?.let { "${it.mod} · ${eyeRateWords(it.symRate)} symbols a second" } ?: "",
+        FreqCard(accent, tag = "LIVE EYE", title = "EYE DIAGRAM · I×Q", freq = chan, meter = level / 40f, left = orDash("SIGNAL +%.0f dB".format(Locale.US, level), "SIGNAL"),
+            right = orDash(s?.takeIf { it.mod.isNotEmpty() }?.let { "${it.mod} · ${eyeRateWords(it.symRate)} symbols a second" } ?: ""),
             lamp = {
-                when (st) {
+                if (!radioUp()) NoRadioLamp() else when (st) {
                     EyeState.LOCKED -> Lamp("LOCKED", Palette.ok)
                     EyeState.HOLDING -> Lamp("HOLDING", Palette.accent2, blink = true)
                     EyeState.SEARCHING -> Lamp("SEARCHING", Palette.muted, blink = true)
@@ -257,7 +257,7 @@ private fun StatusLine(s: EyeSnap?, frozen: Boolean) {
             if (frozen) EyePill("FROZEN", Palette.accent, Palette.accent, Palette.surface)
             if (read.isNotEmpty()) Text(read, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(12f))
         }
-        Text((s?.why?.ifEmpty { null } ?: "listening") + (s?.let { handWords(it) }?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
+        Text(orDash((s?.why?.ifEmpty { null } ?: "listening") + (s?.let { handWords(it) }?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")),
             color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))
     }
 }

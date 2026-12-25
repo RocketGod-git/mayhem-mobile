@@ -120,6 +120,24 @@ fun Lamp(label: String, c: Color, blink: Boolean = false) {
     }
 }
 
+// connected alone: every real radio attaches a Radio.kind first, and the debug demo and replay feeds attach none
+fun radioUp(): Boolean = RadioStatus.connected
+
+@Composable
+fun NoRadioLamp() = Lamp("NO RADIO", Palette.muted)
+
+@Composable
+fun ListenLamp() { if (radioUp()) Lamp("LISTENING", Palette.accent2, blink = true) else NoRadioLamp() }
+
+const val DASH = "—"
+const val NO_RADIO_HINT = "plug in a HackRF, RTL-SDR or PlutoSDR"
+
+fun dashText(up: Boolean, text: String, label: String = ""): String = if (up) text else if (label.isEmpty()) DASH else "$label $DASH"
+
+fun orDash(text: String, label: String = ""): String = dashText(radioUp(), text, label)
+
+fun liveFrac(frac: Float): Float = if (radioUp()) frac else 0f
+
 /**
  * The glowing digits across the card's whole width, and a warning under them when the radio can't reach the
  * frequency. A waterfall gesture in progress shows where it would land, in the second accent. ☆ and ⌨ are
@@ -417,6 +435,8 @@ fun FreqCard(
     titleRow: Boolean = false,
     /** The technical line under the header; null takes the open app's own (MayhemApp.tech). */
     tech: String? = null,
+    // false when the meter shows a setting (transmit gain), which stays drawn with no radio
+    radioMeter: Boolean = true,
 ) {
     val d = rememberDims()
     val open by com.rocketgod.mayhem.core.Apps.current.collectAsState()
@@ -476,7 +496,7 @@ fun FreqCard(
                 else -> FreqDigits(freq, true, accent, false, glow = accent, modifier = Modifier.fillMaxWidth(), onTune = null)
             }
         }
-        LedMeter(meter, accent, Modifier.fillMaxWidth().padding(top = d.dp(6f)), tick = tick)
+        LedMeter(if (radioMeter) liveFrac(meter) else meter, accent, Modifier.fillMaxWidth().padding(top = d.dp(6f)), tick = tick)
         if (scale.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().height(d.dp(12f)).padding(top = 2.dp)) {
             val w = maxWidth
             for ((at, label) in scale) {
