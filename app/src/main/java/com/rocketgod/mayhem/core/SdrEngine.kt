@@ -520,8 +520,8 @@ object SdrEngine {
 
     /**
      * The active app's output gain for the apps that play the built-in demod straight to the speaker - Audio, HD
-     * Radio and Home. It scales that audio in software (0 to 1.5), after the squelch so the gate still reads the raw
-     * signal. Every other app drives its own level in its processor, so the UI sets this to 1 for them. The top-bar
+     * Radio and Home. It scales that audio in software (0 to 1.5) once, at the output (emit, emitHd), so it reaches
+     * both the 48 kHz path and the resampled one. Every other app drives its own level in its processor, so the UI sets this to 1 for them. The top-bar
      * MUTE (muteNow) is separate and downstream; a per-app mute is this set to 0.
      */
     @Volatile private var appGainNow = 1f
@@ -1191,7 +1191,9 @@ object SdrEngine {
             val ch = trackCh
             if (stereoOut.size < ch * n) stereoOut = ShortArray(ch * n)
             if (ch > 2) stereoOut.fill(0, 0, ch * n)
-            for (i in 0 until n) { val v = buf[i]; stereoOut[ch * i] = v; stereoOut[ch * i + 1] = v }
+            val g = appGainNow
+            if (g == 1f) for (i in 0 until n) { val v = buf[i]; stereoOut[ch * i] = v; stereoOut[ch * i + 1] = v }
+            else for (i in 0 until n) { val v = (buf[i] * g).toInt().coerceIn(-32767, 32767).toShort(); stereoOut[ch * i] = v; stereoOut[ch * i + 1] = v }
             emitFrames(stereoOut, n)
         }
         // A network radio's audio is not on the phone's clock (see DriftResampler): it is stretched or squeezed to
@@ -1245,9 +1247,7 @@ object SdrEngine {
                 val sampI = rsOut[i].coerceIn(-32000f, 32000f).toInt()
                 val am = if (sampI < 0) -sampI else sampI; if (am > audioPeak) audioPeak = am
                 if (voiceOn) voiceDet.push(sampI / 32768f)      // judged before the squelch gates it
-                // the per-app volume scales the audio here, after the squelch has read the raw level
-                val gated = if (sqOpen) (sampI * appGainNow).toInt().coerceIn(-32767, 32767) else 0
-                audioBuf[audioLen++] = gated.toShort()
+                audioBuf[audioLen++] = if (sqOpen) sampI.toShort() else 0
                 if (audioLen >= audioBuf.size) { emitAudio(audioBuf, audioLen); audioLen = 0 }
             }
         }
