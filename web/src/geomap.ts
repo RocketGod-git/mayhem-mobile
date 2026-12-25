@@ -199,6 +199,8 @@ export class GeoMap {
   locate(): void {
     const pts = this.plottedPts(), home = this.home ?? this.opts.home ?? null;
     const a = locateNext(pts.length, !!home, this.lastLocate);
+    // with no position of the user the app can offer its location card again (after "Not now")
+    if (!home) this.host.dispatchEvent(new CustomEvent('geo-nohome', { bubbles: true }));
     this.lastLocate = a;
     if (a === 'fit') { this.follow = true; this.btn.classList.add('on'); this.opts.onFollow?.(true); this.fitAll(pts); return; }
     const at = a === 'home' ? home : this.opts.fallback?.() ?? (this.opts.start ? { lat: this.opts.start.lat, lon: this.opts.start.lon } : null);

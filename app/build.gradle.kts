@@ -109,6 +109,8 @@ dependencies {
     implementation("androidx.credentials:credentials:1.6.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
+    // credentials -> biometric puts fragment 1.2.5 on the compile classpath; registerForActivityResult needs 1.3.0+ (the APK already ships 1.5.7)
+    constraints { implementation("androidx.fragment:fragment:1.5.7") }
     implementation("androidx.browser:browser:1.10.0")
     // Foldables: the fold's position, orientation and state for the window (book and tabletop layouts)
     implementation("androidx.window:window:1.5.0")

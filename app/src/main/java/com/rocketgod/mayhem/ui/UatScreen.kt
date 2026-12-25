@@ -144,7 +144,7 @@ fun UatScreen(accent: Color) {
     var layers by rememberSaveable { mutableStateOf(setOf("radar", "national", "lightning", "gairmet", "traffic", "airports")) }
     var altFt by rememberSaveable { mutableIntStateOf(8000) }
     fun on(k: String) = k in layers
-    LaunchedEffect(Unit) { Geo.start(ctx); Airports.load(ctx) }
+    LaunchedEffect(Unit) { Airports.load(ctx) }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }.value
     val liveSnap = remember(version, now / 2000, airportsLoaded) { Apps.uat.snapshot() }
     // PAUSE holds the map, the cards and the log still for reading; decoding carries on and RESUME catches up

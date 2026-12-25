@@ -122,7 +122,6 @@ fun Js8Screen(accent: Color) {
     var focusAt by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var jump by remember { mutableStateOf<String?>(null) }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(250); value = System.currentTimeMillis() } }.value
-    LaunchedEffect(Unit) { Geo.start(ctx) }
     // frames go out on their slot boundaries while the screen is up
     LaunchedEffect(Unit) { while (true) { delay(100); Js8.pump() } }
     LaunchedEffect(Unit) { Js8.loadDictionary() }

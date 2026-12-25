@@ -1083,8 +1083,9 @@ private fun PPMap(fobs: List<Fob>, sel: String?, onSel: (String?) -> Unit) {
             GeoItem(f.key, pl.lat, pl.lon, f.make, GeoItem.Kind.DEVICE, color = logo?.hex?.toInt(), alpha = if (f.saved) 1f else 0.9f)
         }
     }
-    GeoMapView(items, pp, Modifier.fillMaxSize(), home = com.rocketgod.mayhem.core.Geo.lastKnownPos(), selected = sel,
-        start = mapStart(com.rocketgod.mayhem.core.Geo.lastKnownPos()), fitPins = true,
+    val home = com.rocketgod.mayhem.core.Geo.captureLocation()
+    GeoMapView(items, pp, Modifier.fillMaxSize(), home = home, selected = sel,
+        start = mapStart(home), fitPins = true,
         emptyTitle = if (fobs.isEmpty()) "No places yet" else "", emptySub = "Captures plot here when location is allowed.",
         onPick = { onSel(it) })
 }
