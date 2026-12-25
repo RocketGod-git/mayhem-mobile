@@ -314,7 +314,11 @@ object EspFlash {
             } catch (e: Exception) { throw FlashError("The board's flash didn't respond. Try again.") }
 
             onProgress(Stage.ERASING, null)
-            val eraseMs = perMb(30_000, eraseSize) + 5_000
+            // FLASH_DEFL_BEGIN erases the whole target region before it acks, and the classic ESP32 ROM loader (no
+            // stub) does that erase itself, sector by sector, which can take far longer than a stub would. Budget
+            // generously (~45 s floor for a small image, scaling up for the 4 MB stock restore) so a slow but healthy
+            // chip is not cut off mid-erase.
+            val eraseMs = maxOf(45_000L, perMb(60_000, eraseSize)) + 5_000
             try {
                 checked(0x10, words(eraseSize, blocks, BLOCK, at), timeoutMs = eraseMs)   // FLASH_DEFL_BEGIN, ESP32 takes 4 words
             } catch (e: FlashError) { throw e
