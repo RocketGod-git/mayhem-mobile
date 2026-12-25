@@ -118,7 +118,7 @@ object Dispatch {
         _collapsed.value = p.getStringSet(K_COLLAPSED, null)?.toSet() ?: emptySet()
         agenciesFile = File(c.filesDir, "fleet_agencies.json")
         runCatching { agenciesFile?.takeIf { it.exists() }?.readText() }.getOrNull()?.let { Agencies.load(it) }
-        Agencies.onChange = { val f = agenciesFile; val t = Agencies.toJson(); if (f != null) Thread { runCatching { val tmp = File(f.path + ".tmp"); tmp.writeText(t); tmp.renameTo(f) } }.start() }
+        Agencies.onChange = { val f = agenciesFile; val t = Agencies.toJson(); if (f != null) FileSave.later(f) { t } }
         DispatchRec.init(c)
     }
     /** Folds an agency header shut, or open again. */
@@ -456,7 +456,7 @@ object Dispatch {
         val file = knownFile ?: return
         val k = runCatching { Apps.fleet.known() }.getOrNull() ?: return
         if (k.systems.isEmpty() && k.units.isEmpty() && k.plans.isEmpty()) return
-        Thread { runCatching { val tmp = File(file.path + ".tmp"); tmp.writeText(k.toJson().toString()); tmp.renameTo(file) } }.start()
+        FileSave.later(file) { k.toJson().toString() }
     }
     /** A Type II channel plan entered (or forgotten, null) for the control channel on [ccHz]: kept on the phone at once. */
     fun setPlan(ccHz: Long, plan: SmartNet.Custom?) { Apps.fleet.setOswPlan(ccHz, plan); saveKnown() }

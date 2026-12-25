@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- allowBackup="false" does not stop an Android 12+ device-to-device transfer: the chat token and last position stay here. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="mm_chat.xml" />
+        <exclude domain="sharedpref" path="geo.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="mm_chat.xml" />
+        <exclude domain="sharedpref" path="geo.xml" />
+    </device-transfer>
+</data-extraction-rules>

@@ -80,6 +80,8 @@ object Fisb {
             val id = r.take(11)
             val seg = r.take(1)
             val tOpt = r.take(2)
+            // a short or truncated APDU ends before its time fields
+            if (data.size * 8 < 17 + (if (tOpt >= 2) 9 else 0) + 11 + (if (tOpt and 1 == 1) 6 else 0)) continue
             var month: Int? = null; var day: Int? = null
             if (tOpt >= 2) { month = r.take(4); day = r.take(5) }
             val hh = r.take(5); val mm = r.take(6)

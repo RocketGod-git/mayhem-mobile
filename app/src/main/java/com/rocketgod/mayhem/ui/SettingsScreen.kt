@@ -113,8 +113,9 @@ private class SRow(val keys: String, val content: @Composable () -> Unit)
 @Composable
 private fun NotableAlertsRow() {
     val d = rememberDims()
-    var tick by remember { mutableStateOf(0) }
-    @Suppress("UNUSED_EXPRESSION") tick
+    fun alertedNow() = com.rocketgod.mayhem.core.AircraftNotableCat.entries.filter { com.rocketgod.mayhem.core.AdsbJournal.isAlerted(it) }.toSet()
+    // AdsbJournal's toggles are not observable: this copy is what the chips draw from
+    var alerted by remember { mutableStateOf(alertedNow()) }
     Column(Modifier.fillMaxWidth().padding(horizontal = d.dp(14f), vertical = d.dp(8f))) {
         Text("Notable alerts", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Medium, fontSize = d.sp(13f))
         Text("A banner and chime the first time each kind is heard this session. Tap a color to turn it off.",
@@ -123,14 +124,14 @@ private fun NotableAlertsRow() {
         val sc = rememberScrollState()
         Row(Modifier.horizontalScroll(sc), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
             for (c in com.rocketgod.mayhem.core.AircraftNotableCat.entries) {
-                val on = com.rocketgod.mayhem.core.AdsbJournal.isAlerted(c)
+                val on = c in alerted
                 val col = Color(c.colorArgb)
                 val shape = RoundedCornerShape(6.dp)
                 Text(c.label, color = if (on) inkOn(col) else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Black, fontSize = d.sp(9f), 
                     modifier = Modifier.clip(shape)
                         .background(if (on) col else Color.Transparent)
                         .border(1.dp, if (on) col else col.copy(alpha = 0.45f), shape)
-                        .clickable { com.rocketgod.mayhem.core.AdsbJournal.setAlerted(c, !on); tick++ }
+                        .clickable { com.rocketgod.mayhem.core.AdsbJournal.setAlerted(c, !on); alerted = alertedNow() }
                         .padding(horizontal = d.dp(8f), vertical = d.dp(4f)))
             }
         }
@@ -1292,8 +1293,9 @@ private fun HowRow(app: MayhemApp, open: Boolean, accent: Color, onToggle: () ->
             Text(what, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), lineHeight = d.sp(16f))
             Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 if (where.isNotEmpty()) Badge(where)
-                val needs = app == MayhemApp.BTLE || app == MayhemApp.WLAN || app == MayhemApp.TRANSMIT || app == MayhemApp.TROLL
-                Badge(if (needs) "NEEDS A HACKRF" else "RTL-SDR OR HACKRF", hot = needs)
+                val pluto = Radio.NEEDS[app]?.fullDuplex == true
+                val needs = pluto || Radio.blockedBecause(app, Radio.RTLSDR).isNotEmpty()
+                Badge(if (pluto) "NEEDS A PLUTOSDR" else if (needs) "NEEDS A HACKRF" else "RTL-SDR OR HACKRF", hot = needs)
             }
             if (tip.isNotEmpty()) Text(tip, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(15f))
             SmallButton("OPEN ${app.title.uppercase()}", accent) {

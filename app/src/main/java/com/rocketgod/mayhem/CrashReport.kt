@@ -44,7 +44,7 @@ object CrashReport {
     private fun report(thread: Thread, error: Throwable): String {
         val trace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
         val screen = runCatching { com.rocketgod.mayhem.core.Apps.current.value?.name ?: "home" }.getOrDefault("?")
-        val log = runCatching { Diag.lines.value.takeLast(LOG_TAIL) }.getOrDefault(emptyList())
+        val log = runCatching { Diag.snapshot().takeLast(LOG_TAIL) }.getOrDefault(emptyList())
         var root = error
         while (root.cause != null && root.cause !== root) root = root.cause!!
         return buildString {

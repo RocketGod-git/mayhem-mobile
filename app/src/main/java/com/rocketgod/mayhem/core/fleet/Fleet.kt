@@ -1247,7 +1247,7 @@ class FleetProcessor(private val log: PacketLog?) : IqProcessor {
     /** A key recovered by an auto-crack (proto to value), for the UI to persist and reflect. */
     val recovered: StateFlow<Pair<String, Long>?> = _recovered.asStateFlow()
     /** A snapshot of the captured encrypted slots for the sieve to run over. */
-    fun tea1SlotsSnapshot(): Array<Tea1Slot> = tea1Slots.toTypedArray()
+    @Synchronized fun tea1SlotsSnapshot(): Array<Tea1Slot> = tea1Slots.toTypedArray()
     private fun tea1Gather(sys: String, c2: IntArray, hn: Int, mn: Int, fn: Int, tn: Int) {
         if (sys != tea1SlotsSys) { tea1SlotsSys = sys; tea1Slots = ArrayList() }
         val iv = tea1SlotIv(hn, mn, fn, tn, 0)

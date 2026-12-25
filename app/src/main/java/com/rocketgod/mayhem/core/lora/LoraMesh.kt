@@ -2,6 +2,8 @@ package com.rocketgod.mayhem.core.lora
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.rocketgod.mayhem.Diag
+import com.rocketgod.mayhem.core.FileSave
 import com.rocketgod.mayhem.core.PacketLog
 import com.rocketgod.mayhem.core.Radio
 import com.rocketgod.mayhem.core.Station
@@ -45,6 +47,7 @@ object LoraHistory {
     val nodes: StateFlow<List<LoraNode>> = _nodes.asStateFlow()
     private var next = 1L
     private val lock = Any()
+    private val flushLock = Any()
     private var file: File? = null
     private var log: PacketLog? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -118,13 +121,17 @@ object LoraHistory {
     /** Write what is kept now (the app going to the background). */
     fun flush() {
         val f = file ?: return
+        synchronized(flushLock) { write(f) }
+    }
+
+    private fun write(f: File) {
         val j = synchronized(lock) {
             JSONObject().put("next", next)
                 .put("msgs", JSONArray().also { a -> for (m in _msgs.value) a.put(msgJson(m)) })
                 .put("nodes", JSONArray().also { a -> for (n in _nodes.value) a.put(nodeJson(n)) })
         }
         log?.snapshot?.value?.let { s -> j.put("log", JSONArray(s.lines.take(MAX_LOG))).put("logCount", s.total) }
-        runCatching { val tmp = File(f.path + ".tmp"); tmp.writeText(j.toString()); tmp.renameTo(f) || run { f.writeText(j.toString()); true } }
+        runCatching { FileSave.atomic(f, j.toString()) }.onFailure { Diag.log("mesh history save failed: ${it.message}") }
     }
 
     private fun load() {
