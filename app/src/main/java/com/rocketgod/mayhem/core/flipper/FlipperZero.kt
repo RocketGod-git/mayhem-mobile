@@ -1,0 +1,101 @@
+package com.rocketgod.mayhem.core.flipper
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import com.rocketgod.mayhem.usb.FlipperSerial
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Finds a Flipper Zero on the USB-OTG port and opens a [FlipperLink] to it, the same way [com.rocketgod.mayhem.core.crow.EvilCrow]
+ * does for the Evil Crow: its own USB-permission action and a short-lived receiver, never touching MainActivity's SDR
+ * flow. The Flipper is a sub-GHz radio front end, not an SDR; ProtoPirate and the Flipper app watch [link].
+ */
+object FlipperZero {
+    private const val ACTION_PERMISSION = "com.rocketgod.mayhem.FLIPPER_USB_PERMISSION"
+
+    private val _link = MutableStateFlow<FlipperLink?>(null)
+    val link: StateFlow<FlipperLink?> = _link.asStateFlow()
+    private val _status = MutableStateFlow("")
+    val status: StateFlow<String> = _status.asStateFlow()
+    @Volatile private var asking = false
+    @Volatile private var opening = false
+    /** Runs the link's CLI calls (handshake, listen, stop) off the main thread. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun usb(ctx: Context) = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
+
+    fun find(ctx: Context): UsbDevice? = runCatching { usb(ctx).deviceList.values.firstOrNull { FlipperSerial.isFlipper(it) } }.getOrNull()
+
+    /** Open the Flipper, asking for USB permission first if needed. Safe to call again while connected. */
+    fun connect(ctx: Context) {
+        if (_link.value != null) return
+        val app = ctx.applicationContext
+        val d = find(app)
+        if (d == null) { _status.value = "No Flipper Zero found. Plug it into the USB-OTG port with a data cable."; return }
+        val mgr = usb(app)
+        if (mgr.hasPermission(d)) { openDevice(app, d); return }
+        if (asking) return
+        asking = true
+        _status.value = "Asking for USB permission"
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                asking = false
+                runCatching { app.unregisterReceiver(this) }
+                val dev = IntentCompat.getParcelableExtra(i, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                if (dev != null && i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) openDevice(app, dev)
+                else _status.value = "USB permission denied. Replug and try again."
+            }
+        }
+        ContextCompat.registerReceiver(app, rx, IntentFilter(ACTION_PERMISSION), ContextCompat.RECEIVER_NOT_EXPORTED)
+        val pi = PendingIntent.getBroadcast(app, 1, Intent(ACTION_PERMISSION).setPackage(app.packageName), PendingIntent.FLAG_MUTABLE)
+        mgr.requestPermission(d, pi)
+    }
+
+    /** Plugged in, or already on the port at launch: open it without waiting for CONNECT. */
+    fun autoConnect(ctx: Context) {
+        if (_link.value != null) return
+        if (find(ctx.applicationContext) == null) return
+        connect(ctx)
+    }
+
+    fun detached(d: UsbDevice) {
+        if (!FlipperSerial.isFlipper(d) || _link.value == null) return
+        disconnect()
+        _status.value = "Flipper Zero unplugged."
+    }
+
+    private fun openDevice(app: Context, d: UsbDevice) {
+        // the attach broadcast and the manifest's attach intent can both arrive for one plug-in: open it once
+        synchronized(this) { if (opening || _link.value != null) return; opening = true }
+        _status.value = "Opening the Flipper Zero"
+        scope.launch {
+            try {
+                val serial = FlipperSerial.open(app, d)
+                if (serial == null) { _status.value = "Could not open the Flipper Zero. Replug it and try again."; return@launch }
+                val link = FlipperLink(serial)
+                if (!link.handshake()) { _status.value = link.status.value; link.close(); return@launch }
+                _link.value = link
+                _status.value = ""
+            } finally { opening = false }
+        }
+    }
+
+    fun disconnect() {
+        _link.value?.close()
+        _link.value = null
+        _status.value = ""
+    }
+}

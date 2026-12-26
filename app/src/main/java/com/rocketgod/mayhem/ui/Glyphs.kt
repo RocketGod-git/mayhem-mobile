@@ -361,6 +361,13 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 path.m(0.34f, 0.35f); path.q(0.2f, 0.26f, 0.24f, 0.12f)
                 path.m(0.66f, 0.35f); path.q(0.8f, 0.26f, 0.76f, 0.12f)
             }
+            MayhemApp.FLIPPER -> {
+                // a handheld with its round D-pad on the right and a little screen on the left
+                path.m(0.14f, 0.32f); path.l(0.86f, 0.32f); path.l(0.86f, 0.74f); path.l(0.14f, 0.74f); path.l(0.14f, 0.32f)
+                path.m(0.22f, 0.42f); path.l(0.5f, 0.42f); path.l(0.5f, 0.62f); path.l(0.22f, 0.62f); path.l(0.22f, 0.42f)
+                circles.add(Triple(0.69f, 0.53f, 0.1f))
+                circles.add(Triple(0.69f, 0.53f, 0.035f))
+            }
             MayhemApp.SETTINGS -> {
                 circles.add(Triple(0.5f, 0.5f, 0.16f))
                 for (k in 0 until 8) {

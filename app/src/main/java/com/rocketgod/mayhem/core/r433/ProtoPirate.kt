@@ -449,16 +449,36 @@ object ProtoPirate {
         if (raw != null && raw.pulses.isNotEmpty()) {
             var n = 0
             val kd = com.rocketgod.mayhem.core.r433.KeyDecoders { r ->
-                if ((r.family == "key" || r.family == "remote") && (!live || livePass(r))) {
-                    val data = LinkedHashMap<String, Any?>(); data["model"] = r.model; data["id"] = r.id; data["code"] = r.raw; data["bits"] = r.bits
-                    for ((k, v) in r.fields) data[k.lowercase().replace(Regex("[^a-z0-9]+"), "_")] = v
-                    ingest("file:$name/${r.family}/${r.model}/${r.id.ifEmpty { r.raw }}", r.model, r.family, data, System.currentTimeMillis(), raw.freqHz.toLong()); n++
-                }
+                if ((r.family == "key" || r.family == "remote") && (!live || livePass(r))) { ingestReading(r, name, raw.freqHz.toLong()); n++ }
             }
             kd.feedPulses(raw.pulses, raw.fsk)
             return "$name decoded $n reading${if (n == 1) "" else "s"}"
         }
         return openKeySub(text, name)
+    }
+
+    private fun ingestReading(r: com.rocketgod.mayhem.core.r433.KeyReading, name: String, hz: Long) {
+        val data = LinkedHashMap<String, Any?>(); data["model"] = r.model; data["id"] = r.id; data["code"] = r.raw; data["bits"] = r.bits
+        for ((k, v) in r.fields) data[k.lowercase().replace(Regex("[^a-z0-9]+"), "_")] = v
+        ingest("file:$name/${r.family}/${r.model}/${r.id.ifEmpty { r.raw }}", r.model, r.family, data, System.currentTimeMillis(), hz)
+    }
+
+    /**
+     * A live receiver that hands over its demodulated level stream rather than bursts (the Flipper Zero's rx_raw): every
+     * interval (signed us, + carrier) goes into one long-lived set of decoders, the way the SDR slicer feeds them, and an
+     * idle of [gapUs] or more starts a fresh burst. Splitting into frames instead would cut the keys whose own gaps run
+     * long (Chrysler, Fiat V0, Ford V0, Kia V1). Readings pass the same live gate as the Evil Crow's bursts. Returns the
+     * feed; call it from one thread (the receiver's).
+     */
+    fun liveStream(name: String, freqHz: () -> Long, gapUs: Int = 100_000): (Int) -> Unit {
+        val kd = com.rocketgod.mayhem.core.r433.KeyDecoders { r ->
+            synchronized(this) { if ((r.family == "key" || r.family == "remote") && livePass(r)) ingestReading(r, name, freqHz()) }
+        }
+        return { us ->
+            val d = kotlin.math.abs(us)
+            kd.ook(us > 0, d)
+            if (d >= gapUs) kd.reset()
+        }
     }
     private fun openKeySub(text: String, name: String): String {
         val kv = HashMap<String, String>(); var lat: Double? = null; var lon: Double? = null; var freq = 433_920_000L

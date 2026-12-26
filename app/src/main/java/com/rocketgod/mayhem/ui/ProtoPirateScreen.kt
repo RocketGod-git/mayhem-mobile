@@ -101,6 +101,7 @@ import com.rocketgod.mayhem.core.r433.ProtoPirate.Kind
 import com.rocketgod.mayhem.core.r433.ProtoPirate.Seg
 import com.rocketgod.mayhem.core.r433.fmtValue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -140,6 +141,11 @@ fun ProtoPirateScreen(accent: Color) {
     val crow by EvilCrow.link.collectAsState()
     var crowListen by remember { mutableStateOf(false) }
     var crowBand by rememberSaveable { mutableStateOf(1) }
+    // A Flipper Zero is one more such receiver: its rx_raw stream runs through ProtoPirate's own decoders
+    // (ProtoPirate.liveStream), never the Flipper's, so remotes its firmware cannot name still land here.
+    val flip by com.rocketgod.mayhem.core.flipper.FlipperZero.link.collectAsState()
+    val flipListen = flip?.listening?.collectAsState()?.value == true
+    var flipBand by rememberSaveable { mutableStateOf(1) }
     var paused by remember { mutableStateOf<List<Fob>?>(null) }
     val fobs = paused ?: live
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
@@ -157,9 +163,12 @@ fun ProtoPirateScreen(accent: Color) {
     LaunchedEffect(hop) { while (hop) { delay(ProtoPirate.HOP_MS); ProtoPirate.hopNext() } }
     // never leave the Evil Crow receiving after the screen is gone
     DisposableEffect(crow) { onDispose { if (crowListen) crow?.stopRx() } }
+    // nor the Flipper
+    DisposableEffect(flip) { onDispose { flip?.let { f -> com.rocketgod.mayhem.core.flipper.FlipperZero.scope.launch { f.stopRx() } } } }
     // Listening through the Crow with no SDR: both CC1101s are receiving (A OOK, B FSK) and neither is an SDR, so there
-    // is no spectrum to draw. The SDR waterfall would sit empty, so it is left out until an SDR is connected.
-    val crowOnly = crowListen && !connected && crow != null
+    // is no spectrum to draw. The SDR waterfall would sit empty, so it is left out until an SDR is connected. The same
+    // goes for a Flipper (one CC1101).
+    val crowOnly = (crowListen && crow != null || flipListen) && !connected
 
     // Back out of the open card, the same order the web backs out of it: emulate, then the detail, then the map.
     BackHandler(enabled = emuKey != null || sel != null || mapOn) {
@@ -218,10 +227,11 @@ fun ProtoPirateScreen(accent: Color) {
                         hop -> Lamp("HOPPING", Palette.accent2, blink = true)
                         fobs.isNotEmpty() -> Lamp("${fobs.size} HEARD", Palette.ok)
                         crowListen && !connected -> Lamp("VIA EVIL CROW", Palette.accent2, blink = true)
+                        flipListen && !connected -> Lamp("VIA FLIPPER", Palette.accent2, blink = true)
                         else -> Lamp("LISTENING", Palette.accent2, blink = true)
                     }
                 },
-                footer = { FobCluster(live, connected || crowListen) })
+                footer = { FobCluster(live, connected || crowListen || flipListen) })
         },
         visual = { m ->
             Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) {
@@ -265,6 +275,33 @@ fun ProtoPirateScreen(accent: Color) {
                     ActButton(if (crowListen) "■ STOP EVIL CROW" else "▶ LISTEN VIA EVIL CROW", crowListen, true) {
                         if (crowListen) { cl.stopRx(); crowListen = false } else { cl.startRx(ProtoPirate.BANDS[crowBand].second); crowListen = true }
                     }
+                }
+            }
+            val fl = flip
+            if (fl != null) {
+                val fs = RoundedCornerShape(d.dp(10f))
+                val fStatus by fl.status.collectAsState()
+                Column(Modifier.fillMaxWidth().clip(fs).background(pp.copy(alpha = 0.07f)).border(1.dp, pp.copy(alpha = 0.5f), fs)
+                    .padding(horizontal = d.dp(10f), vertical = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+                        Text("FLIPPER ZERO", color = pp, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.5.sp)
+                        Text(if (flipListen) "listening on ${ProtoPirate.BANDS[flipBand].first}" else "receive fobs on the Flipper's radio",
+                            color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
+                        if (flipListen) Lamp("RX", pp, blink = true)
+                    }
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
+                        ProtoPirate.BANDS.forEachIndexed { i, b ->
+                            Chip(b.first.split(" · ")[0], flipBand == i) {
+                                flipBand = i
+                                if (flipListen) com.rocketgod.mayhem.core.flipper.FlipperZero.scope.launch { fl.startRx(b.second) }
+                            }
+                        }
+                    }
+                    ActButton(if (flipListen) "■ STOP FLIPPER" else "▶ LISTEN VIA FLIPPER", flipListen, true) {
+                        com.rocketgod.mayhem.core.flipper.FlipperZero.scope.launch { if (flipListen) fl.stopRx() else fl.startRx(ProtoPirate.BANDS[flipBand].second) }
+                    }
+                    if (fStatus.isNotBlank() && !flipListen) Text(fStatus, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
                 }
             }
             filters(Modifier.fillMaxWidth())

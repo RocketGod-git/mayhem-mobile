@@ -81,9 +81,13 @@ class MainActivity : ComponentActivity() {
                     if ((HackRfUsb.isRadio(d) || HackRfUsb.isMayhemSerial(d)) && !radioRunning() && !RadioChoice.userOff) autoConnect()
                     // the Evil Crow is not the SDR: open it on its own link so ProtoPirate and the Evil Crow app can use it
                     if (com.rocketgod.mayhem.usb.CrowSerial.isEvilCrow(d)) com.rocketgod.mayhem.core.crow.EvilCrow.autoConnect(this@MainActivity)
+                    // so is a Flipper Zero: its own link, for ProtoPirate and the Flipper Zero app
+                    if (com.rocketgod.mayhem.usb.FlipperSerial.isFlipper(d)) com.rocketgod.mayhem.core.flipper.FlipperZero.autoConnect(this@MainActivity)
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> if (d != null && com.rocketgod.mayhem.usb.CrowSerial.isEvilCrow(d)) {
                     com.rocketgod.mayhem.core.crow.EvilCrow.detached(d)
+                } else if (d != null && com.rocketgod.mayhem.usb.FlipperSerial.isFlipper(d)) {
+                    com.rocketgod.mayhem.core.flipper.FlipperZero.detached(d)
                 } else if (d != null && HackRfUsb.isRadio(d)) {
                     Diag.log("USB detached: ${HackRfUsb.describe(d)}")
                     RadioChoice.changed()
@@ -247,6 +251,7 @@ class MainActivity : ComponentActivity() {
         if (!handleIntent(intent)) autoConnect()
         // an Evil Crow already on the port at launch opens too, the same as an SDR does
         com.rocketgod.mayhem.core.crow.EvilCrow.autoConnect(this)
+        com.rocketgod.mayhem.core.flipper.FlipperZero.autoConnect(this)
         debugExtras(intent)
         Geo.request(this)
         AppUpdates.check(this)
@@ -502,6 +507,7 @@ class MainActivity : ComponentActivity() {
         Diag.log("USB attached: ${HackRfUsb.describe(d)}")
         // the Evil Crow is not the SDR: open it on its own link and still let the SDR auto-connect run
         if (com.rocketgod.mayhem.usb.CrowSerial.isEvilCrow(d)) { com.rocketgod.mayhem.core.crow.EvilCrow.autoConnect(this); return false }
+        if (com.rocketgod.mayhem.usb.FlipperSerial.isFlipper(d)) { com.rocketgod.mayhem.core.flipper.FlipperZero.autoConnect(this); return false }
         if (!HackRfUsb.isRadio(d)) return false
         if (RadioChoice.userOff) { Diag.log("USB radio attached, staying off (DISCONNECT): CONNECT or USE in RADIO opens it"); return true }
         if (RtlTcp.wanted) { Diag.log("USB radio attached, staying on the network radio (Disconnect it in RADIO to use USB)"); return true }
