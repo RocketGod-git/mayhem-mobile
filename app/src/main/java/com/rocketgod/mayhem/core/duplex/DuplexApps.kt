@@ -432,14 +432,14 @@ class DuplexCtl(val radarApp: Boolean) {
     }
 
     /** The status line's head: what is running, in words. */
-    fun head(): String = if (mode == DuplexMode.MOTION)
+    fun head(up: Boolean = true): String = if (mode == DuplexMode.MOTION)
         listOf("$radarMhz MHz", String.format(Locale.US, "λ %.1f cm", LIGHT_SPEED / (radarMhz * 1e6) * 100),
             if (radar != null) "ON" else if (starting) "STARTING" else "OFF").joinToString(" · ")
     else {
         val step = (stopHz - startHz).toDouble() / max(1, points - 1)
         val steps = if (step >= 1e6) String.format(Locale.US, "%.2f MHz", step / 1e6) else "${Math.round(step / 1e3)} kHz"
         listOf("$points points", "$steps steps",
-            if (calFor() != null) "CALIBRATED" else "NOT CALIBRATED", if (live) "LIVE" else "PAUSED").joinToString(" · ")
+            if (calFor() != null) "CALIBRATED" else "NOT CALIBRATED", if (!live) "PAUSED" else if (up) "LIVE" else "NO RADIO").joinToString(" · ")
     }
 
     /** Whether a sweep is running now (the progress bar over the plot). */

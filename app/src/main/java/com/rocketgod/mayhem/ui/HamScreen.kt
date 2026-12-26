@@ -189,7 +189,7 @@ internal fun HamReadout(accent: Color, meter: Boolean = true) {
         title = (segmentOf(s.channel).ifEmpty { "outside the amateur bands" } + if (s.rev) " · reverse" else "").uppercase(),
         freq = s.channel, meter = Ham.meterFrac(dbm, s.channel),
         scale = listOf(at(6f) to "S1", at(18f) to "3", at(30f) to "5", at(42f) to "7", at(54f) to "9", at(74f) to "+20", at(94f) to "+40", 1f to "+60"),
-        left = "%s · %.0f dBm".format(Ham.sUnits(dbm, s.channel), dbm), right = Ham.statusLine(m, s),
+        left = orDash("%s · %.0f dBm".format(Ham.sUnits(dbm, s.channel), dbm), "SIGNAL"), right = orDash(Ham.statusLine(m, s)),
         rightColor = if (s.mode == Mode.NFM && m.open) accent else Palette.muted,
         onTune = { Ham.tune(it) },
         actions = {
@@ -198,6 +198,7 @@ internal fun HamReadout(accent: Color, meter: Boolean = true) {
         },
         lamp = {
             when {
+                !radioUp() -> NoRadioLamp()
                 s.mode == Mode.NFM && Ham.sql(s) > 0 && !m.open -> Lamp("SQUELCHED", Palette.muted)
                 s.mode == Mode.NFM && Ham.sql(s) > 0 -> Lamp("OPEN", Palette.ok)
                 else -> Lamp("RX", Palette.ok)

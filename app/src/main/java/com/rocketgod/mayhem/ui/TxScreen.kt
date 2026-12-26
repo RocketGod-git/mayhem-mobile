@@ -72,7 +72,7 @@ fun TxScreen(defaultAccent: Color) {
             return@ScrollColumn
         }
 
-        FreqCard(accent, tag = "TX", title = status.ifEmpty { "idle" }.uppercase(), freq = freq, meter = gain / 47f, scale = listOf(0f to "0", 10f / 47f to "10", 20f / 47f to "20", 30f / 47f to "30", 1f to "47 dB"),
+        FreqCard(accent, tag = "TX", title = status.ifEmpty { "idle" }.uppercase(), freq = freq, meter = gain / 47f, radioMeter = false, scale = listOf(0f to "0", 10f / 47f to "10", 20f / 47f to "20", 30f / 47f to "30", 1f to "47 dB"),
             left = "GAIN $gain dB", right = if (amp) "AMP +14 dB" else "AMP off", rightColor = if (amp) accent else Palette.muted,
             lamp = { if (active) Lamp("ON AIR", accent, blink = true) else Lamp("IDLE", Palette.muted) })
 

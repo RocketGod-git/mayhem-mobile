@@ -190,8 +190,8 @@ fun AirbandScreen(accent: Color) {
         onWaterfall = { Apps.setWaterfall(MayhemApp.AIRBAND, !wf) }, retune = { Airband.retune(it) },
         lamp = {
             if (s?.replay?.active == true) Lamp("REPLAYING", Palette.accent2, blink = true)
-            else if (onAir > 0) Lamp("$onAir ON AIR", Palette.ok, blink = true)
-            else Lamp("LISTENING", Palette.accent2, blink = true)
+            else if (onAir > 0 && radioUp()) Lamp("$onAir ON AIR", Palette.ok, blink = true)
+            else ListenLamp()
         },
         controls = {
             SegBar(listOf("CIVIL VHF", "MILITARY UHF"), if (uhf) 1 else 0, accent, Modifier.fillMaxWidth()) { Airband.setBand(it == 1) }
@@ -213,7 +213,7 @@ fun AirbandScreen(accent: Color) {
             val span = if (s != null && s.rate > 0) "%.3f to %.3f MHz".format(java.util.Locale.US, s.spanLo / 1e6, s.spanHi / 1e6) else if (uhf) "225.000 to 399.975 MHz" else "118.000 to 136.975 MHz"
             Text((if (uhf) "MILITARY UHF · " else "AIRBAND · ") + if (scan) "$span · channels show as they are heard" else "$span · ${rows.size} ${if (rows.size == 1) "channel" else "channels"}",
                 color = Glass.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
-            if (s != null) Text("demodulating ${s.stats.probes} now · this device keeps up with ${s.stats.cap} at once", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
+            if (s != null) Text("demodulating ${orDash("${s.stats.probes}")} now · this device keeps up with ${s.stats.cap} at once", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
             val sv = scanView
             if (uhf && scan && sv != null) MilScanLine(sv, accent)
             var dragging by remember { mutableStateOf<Float?>(null) }
@@ -311,16 +311,16 @@ private fun AirRowLine(r: AirRow, now: Double, muted: Boolean, soloed: Boolean, 
 private fun MilScanLine(v: Airband.UhfScanView, accent: Color) {
     val d = rememberDims()
     val where = "%.3f to %.3f MHz".format(java.util.Locale.US, v.lo / 1e6, v.hi / 1e6)
-    Text(milScanText(v.idx, v.n, v.left, v.paused, where, v.held), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
+    Text(milScanText(v.idx, v.n, orDash("${v.left} s"), v.paused, where, v.held), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
     if (v.n > 1) Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
         Chip(if (v.paused) "RESUME SCAN" else "PAUSE HERE", v.paused, accent) { Airband.scanCtl("pause") }
         Chip("NEXT WINDOW", false, accent) { Airband.scanCtl("next") }
     }
 }
 /** The scan line's words (web milScanHtml). */
-internal fun milScanText(idx: Int, n: Int, left: Int, paused: Boolean, where: String, held: Boolean): String = when {
+internal fun milScanText(idx: Int, n: Int, left: String, paused: Boolean, where: String, held: Boolean): String = when {
     n < 2 -> "$where · the whole band in one span"
     paused -> "PAUSED · window ${idx + 1} of $n · $where"
     held -> "window ${idx + 1} of $n · $where · staying while a channel is on the air"
-    else -> "window ${idx + 1} of $n · $where · next in $left s"
+    else -> "window ${idx + 1} of $n · $where · next in $left"
 }

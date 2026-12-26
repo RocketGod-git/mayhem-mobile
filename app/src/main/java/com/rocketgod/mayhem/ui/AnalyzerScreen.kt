@@ -369,11 +369,12 @@ fun AnalyzerScreen(accent: Color) {
         }
     }
     val face: @Composable () -> Unit = {
-        FreqCard(accent, tag = "ANALYZER", title = "CAPTURE · DEMOD · COMPARE", freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level),
+        FreqCard(accent, tag = "ANALYZER", title = "CAPTURE · DEMOD · COMPARE", freq = freq, meter = level / 40f, left = orDash("SIGNAL +%.0f dB".format(level), "SIGNAL"),
             right = "${txs.size} transmission${if (txs.size == 1) "" else "s"}",
             lamp = {
                 when {
                     !capturing -> Lamp("CAPTURE OFF", Palette.muted)
+                    !radioUp() -> NoRadioLamp()
                     (stats?.channels ?: 0) > 0 -> Lamp("CAPTURING", Palette.ok, blink = true)
                     else -> Lamp("WATCHING", Palette.accent2, blink = true)
                 }

@@ -256,7 +256,7 @@ private fun SatPacket(accent: Color) {
                 color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
         }
         Row(Modifier.fillMaxWidth().padding(top = d.gap), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("${Sats.g3ruh.heard} FRAME${if (Sats.g3ruh.heard == 1) "" else "S"}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
+            Text("${orDash("${Sats.g3ruh.heard}")} FRAME${if (Sats.g3ruh.heard == 1) "" else "S"}", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f))
             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 ToggleBox(if (paused) "RESUME" else "PAUSE", paused, accent, Modifier.fillMaxHeight()) { frozen = if (paused) null else frames }
                 IconBox(ClearIcon, "Clear", Modifier.fillMaxHeight()) { Sats.clearFrames(); if (paused) frozen = emptyList() }
@@ -289,7 +289,7 @@ private fun SatOrbcomm(accent: Color) {
         Text(if (o.frames > 0) "${o.frames} frames · ${o.packets} packets, ${o.packets - o.bad} good · %.4f MHz".format(o.channel / 1e6) + if (o.sats.isEmpty()) " · decoding, waiting for a position report" else ""
             else "nothing decoded yet on %.4f MHz · a pass lasts about ten minutes and there is often nothing overhead · look for a narrow line on the waterfall".format(o.channel / 1e6),
             color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(4f)))
-        SectionLabel("${o.sats.size} SATELLITE${if (o.sats.size == 1) "" else "S"}")
+        SectionLabel("${orDash("${o.sats.size}")} SATELLITE${if (o.sats.size == 1) "" else "S"}")
         Column(Modifier.fillMaxWidth().panel().padding(d.dp(6f))) {
             if (o.sats.isEmpty()) Text("nothing yet — try FIND A BUSY CHANNEL, or wait for a pass", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))
             for (s in o.sats) {

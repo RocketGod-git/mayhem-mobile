@@ -254,9 +254,9 @@ fun CbScreen(accent: Color) {
         onWaterfall = { Apps.setWaterfall(MayhemApp.CB, !wf) },
         lamp = {
             if (s?.replay?.active == true) Lamp("REPLAYING", Palette.accent2, blink = true)
-            else if (onAir > 0) Lamp("$onAir ON AIR", Palette.ok, blink = true)
-            else if (tiles.isNotEmpty()) Lamp("${tiles.size} CHANNEL${if (tiles.size == 1) "" else "S"}", Palette.ok)
-            else Lamp("LISTENING", Palette.accent2, blink = true)
+            else if (onAir > 0 && radioUp()) Lamp("$onAir ON AIR", Palette.ok, blink = true)
+            else if (tiles.isNotEmpty() && radioUp()) Lamp("${tiles.size} CHANNEL${if (tiles.size == 1) "" else "S"}", Palette.ok)
+            else ListenLamp()
         },
         controls = {}, body = {
             if (!wide) {
@@ -312,14 +312,14 @@ private fun CbHead(s: CbSnap?, accent: Color) {
             val steady = s?.chans?.count { it.steady } ?: 0
             val mins = (s?.stats?.clipS ?: 0L) / 60
             for ((n, l) in listOf("${tiles.size}" to "HEARD", "$onAir" to "ON AIR", "${s?.stats?.stations ?: 0}" to "TALKERS", "${s?.convs?.size ?: 0}" to "CONVOS", "$steady" to "CARRIERS", "$mins" to "MIN KEPT")) {
-                val air = l == "ON AIR" && onAir > 0
+                val air = l == "ON AIR" && onAir > 0 && radioUp()
                 Column(Modifier.weight(1f).panel(if (air) Palette.ok else Palette.line).padding(horizontal = d.dp(3f), vertical = d.dp(4f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(n, color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f))
+                    Text(if (l == "MIN KEPT") n else orDash(n), color = if (air) Palette.ok else Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f))
                     Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7f), letterSpacing = 0.5.sp)
                 }
             }
         }
-        if (s != null) Text("demodulating ${s.stats.probes} now · this device keeps up with ${s.stats.cap} at once${if (s.stats.costMs > 0) " (%.0f ms a channel a second)".format(java.util.Locale.US, s.stats.costMs) else ""} · time machine ${s.stats.clipMB} of ${s.stats.capMB} MB",
+        if (s != null) Text("demodulating ${orDash("${s.stats.probes}")} now · this device keeps up with ${s.stats.cap} at once${if (s.stats.costMs > 0) " (%.0f ms a channel a second)".format(java.util.Locale.US, s.stats.costMs) else ""} · time machine ${s.stats.clipMB} of ${s.stats.capMB} MB",
             color = Palette.muted, fontFamily = Mono, fontSize = d.sp(8.5f))
     }
 }

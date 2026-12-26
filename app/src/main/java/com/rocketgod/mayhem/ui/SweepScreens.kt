@@ -88,8 +88,8 @@ private fun SweepFace(accent: Color, tag: String, s: SweepProcessor?, progress: 
     FreqCard(accent, tag = tag, title = note ?: if (s == null) "NO SWEEP" else "SWEEPING THE RANGE", titleColor = if (note != null) Palette.accent2 else Palette.muted,
         freq = 0L, onTune = null, meter = if (s != null && s.steps > 0) progress.toFloat() / s.steps else 0f,
         scale = listOf(0f to "0", 0.5f to "50%", 1f to "100%"),
-        left = if (s == null) "—" else "SLICE $progress / ${s.steps}", right = if (s == null) "" else "%.1f MHz wide".format((s.endHz - s.startHz) / 1e6),
-        lamp = { if (s == null) Lamp("IDLE", Palette.muted) else if (sweeps == 0) Lamp("FIRST PASS", Palette.accent2, blink = true) else Lamp("PASS ${sweeps + 1}", Palette.ok) },
+        left = if (s == null) "—" else orDash("SLICE $progress / ${s.steps}", "SLICE"), right = if (s == null) "" else "%.1f MHz wide".format((s.endHz - s.startHz) / 1e6),
+        lamp = { if (!radioUp()) NoRadioLamp() else if (s == null) Lamp("IDLE", Palette.muted) else if (sweeps == 0) Lamp("FIRST PASS", Palette.accent2, blink = true) else Lamp("PASS ${sweeps + 1}", Palette.ok) },
         // a sweep has a range, not one frequency: the range in the dial's place, the same size and glow
         digits = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {

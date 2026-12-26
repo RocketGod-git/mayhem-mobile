@@ -10,6 +10,7 @@
 import { EYE_DEMODS, type EyeDemod, type EyeSnap } from './dsp/liveeye/engine.js';
 import { paintLiveEye, paintLiveIq } from './liveeye-paint.js';
 import { escapeHtml as esc } from './util/html.js';
+import { NO_DATA, hasRadio } from './util/live.js';
 
 export interface Host {
   /** Send to the DSP worker. */
@@ -124,7 +125,7 @@ export class LiveEyeUi {
     const status = root.querySelector<HTMLElement>('#le-status');
     if (status) {
       const read = s ? readingOf(s) : '';
-      const html = `<span class="le-pill le-${st}">${STATE_WORD[st]}</span>${this.frozen ? '<span class="le-pill le-frozen">FROZEN</span>' : ''}${read ? `<span class="le-read">${esc(read)}</span>` : ''}<div class="le-why">${esc(s?.why || 'listening')}${s && handWords(s) ? ` · ${handWords(s)}` : ''}</div>`;
+      const html = !hasRadio() ? `<span class="le-pill">NO RADIO</span><div class="le-why">${NO_DATA}</div>` : `<span class="le-pill le-${st}">${STATE_WORD[st]}</span>${this.frozen ? '<span class="le-pill le-frozen">FROZEN</span>' : ''}${read ? `<span class="le-read">${esc(read)}</span>` : ''}<div class="le-why">${esc(s?.why || 'listening')}${s && handWords(s) ? ` · ${handWords(s)}` : ''}</div>`;
       if (status.innerHTML !== html) status.innerHTML = html;
     }
     const eye = root.querySelector<HTMLCanvasElement>('#le-eye'), iq = root.querySelector<HTMLCanvasElement>('#le-iqcv');

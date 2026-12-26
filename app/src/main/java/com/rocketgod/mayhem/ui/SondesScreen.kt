@@ -164,8 +164,8 @@ fun SondesScreen(accent: Color) {
     PacketFrame(accent, Apps.sondesLog, tag = "BALLOONS", title = "WEATHER BALLOONS", emptyKey = "sondes", waterfall = wf,
         onWaterfall = { Apps.setWaterfall(MayhemApp.SONDES, !wf) },
         lamp = {
-            if (live.isNotEmpty()) Lamp("${live.size} SONDE${if (live.size == 1) "" else "S"}", Palette.ok)
-            else Lamp("LISTENING", Palette.accent2, blink = true)
+            if (live.isNotEmpty() && radioUp()) Lamp("${live.size} SONDE${if (live.size == 1) "" else "S"}", Palette.ok)
+            else ListenLamp()
         },
         controls = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
@@ -221,7 +221,7 @@ private fun SondeSummary(snap: SondeSnap?, bandId: String, accent: Color) {
     val ch = snap?.channels?.size ?: 0
     val text = if (n > 0) "$n SONDE${if (n == 1) "" else "S"} · $hunt"
         else hunt + if (ch > 0) " · trying $ch carrier${if (ch == 1) "" else "s"}" else ""
-    Text(text, color = if (n > 0) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
+    Text(orDash(text), color = if (n > 0) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
 }
 
 /** Each carrier with a channel: its frequency, lit with the type while it decodes, and its frame count. */

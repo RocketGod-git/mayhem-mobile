@@ -215,7 +215,7 @@ fun UatScreen(accent: Color) {
             "$towers TOWER${if (towers == 1) "" else "S"} · ${Math.round(snap.up / mins)} UPLINKS/MIN · ${snap.metars.size} AIRPORTS · ${snap.planes.size} AIRCRAFT" +
                 (if (snap.radarTime.isNotEmpty()) " · RADAR ${snap.radarTime}" else "")
         else "listening on 978 MHz for FIS-B towers and aircraft"
-        Text(text, color = if (snap.up > 0 || snap.down > 0) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
+        Text(orDash(text), color = if (snap.up > 0 || snap.down > 0) accent else Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold,
             fontSize = d.sp(10f), letterSpacing = 1.sp)
     }
 
@@ -350,8 +350,8 @@ fun UatScreen(accent: Color) {
         onWaterfall = { Apps.setWaterfall(MayhemApp.UAT, !wf) },
         widePane = uatPane,
         lamp = {
-            if (snap.up > 0 || snap.down > 0) Lamp("RECEIVING", Palette.ok)
-            else Lamp("LISTENING", Palette.accent2, blink = true)
+            if ((snap.up > 0 || snap.down > 0) && radioUp()) Lamp("RECEIVING", Palette.ok)
+            else ListenLamp()
         },
         controls = { summary() },
         body = {

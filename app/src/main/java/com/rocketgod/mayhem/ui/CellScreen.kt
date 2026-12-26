@@ -331,9 +331,9 @@ fun CellScreen(accent: Color) {
             val live = s?.cells?.count { now - it.lastMs < 10_000 } ?: 0
             when {
                 s?.alerts?.any { it.complete && now - it.lastMs < 600_000 } == true -> Lamp("ALERT", Palette.danger, blink = true)
+                !radioUp() -> NoRadioLamp()
                 live > 0 -> Lamp("$live CELL${if (live == 1) "" else "S"}", Palette.ok)
                 s?.lte == true -> Lamp("LTE HEARD", Palette.accent2, blink = true)
-                kind == Radio.Kind.NONE -> Lamp("NO RADIO", Palette.muted)
                 else -> Lamp("SEARCHING", Palette.accent2, blink = true)
             }
         },
@@ -381,12 +381,12 @@ private fun CellHead(s: CellSnap?, scan: Apps.CellScan, freq: Long, kind: Radio.
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(d.dp(10f))).background(Palette.danger).clickable { onBanner() }.padding(horizontal = d.dp(10f), vertical = d.dp(8f)))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
             Text("${if (band != null) "${band.label} · " else ""}${clMhz(freq)} MHz", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 2.sp)
-            Text((if (here.isNotEmpty()) here.joinToString(" · ") { "PCI ${it.pci}" } else if (s?.lte == true) "LTE heard, reading the MIB" else "no LTE cell on this center") +
+            Text(orDash((if (here.isNotEmpty()) here.joinToString(" · ") { "PCI ${it.pci}" } else if (s?.lte == true) "LTE heard, reading the MIB" else "no LTE cell on this center") +
                 (if (nrHere.isNotEmpty()) " · 5G " + nrHere.joinToString(", ") { "n${it.band} PCI ${it.pci}" } else "") +
-                (if ((s?.cpuMs ?: 0) > 0) " · ${s!!.cpuMs} ms per block" else ""),
+                (if ((s?.cpuMs ?: 0) > 0) " · ${s!!.cpuMs} ms per block" else "")),
                 color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.weight(1f))
             val pc = if (on) Palette.ok else Palette.muted
-            Text(status, color = pc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp, 
+            Text(orDash(status), color = pc, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), letterSpacing = 1.5.sp, 
                 modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, pc.copy(alpha = if (on) 1f else 0.4f), RoundedCornerShape(50)).padding(horizontal = d.dp(8f), vertical = d.dp(3f)))
         }
         val tc = when (tone) { 2 -> Palette.ok; 1 -> Palette.accent2; else -> Palette.muted }
@@ -397,7 +397,7 @@ private fun CellHead(s: CellSnap?, scan: Apps.CellScan, freq: Long, kind: Radio.
                 val al = l == "ALERTS" && alerts > 0
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(d.dp(10f))).background(if (al) Palette.danger.copy(alpha = 0.12f) else Palette.surface)
                     .border(1.dp, if (al) Palette.danger else accent.copy(alpha = 0.25f), RoundedCornerShape(d.dp(10f))).padding(vertical = d.dp(5f)), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
+                    Text(if (l == "BLOCKS") orDash(n) else n, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(16f))
                     Text(l, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(7.5f), letterSpacing = 1.sp)
                 }
             }

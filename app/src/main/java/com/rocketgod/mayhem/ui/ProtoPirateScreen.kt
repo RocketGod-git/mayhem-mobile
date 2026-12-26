@@ -212,9 +212,10 @@ fun ProtoPirateScreen(accent: Color) {
         slimVisual = if (d.wide) null else d.dp(130f),
         face = {
             FreqCard(accent, tag = "PROTOPIRATE", title = "CAR FOBS · GARAGE · GATE · ROLLING CODES",
-                freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level), right = if (rep.span > 0) "${rep.followed} bursts followed" else "listening",
+                freq = freq, meter = level / 40f, left = orDash("SIGNAL +%.0f dB".format(level), "SIGNAL"), right = orDash(if (rep.span > 0) "${rep.followed} bursts followed" else "listening"),
                 lamp = {
                     when {
+                        !connected -> NoRadioLamp()
                         hop -> Lamp("HOPPING", Palette.accent2, blink = true)
                         fobs.isNotEmpty() -> Lamp("${fobs.size} HEARD", Palette.ok)
                         crowListen && !connected -> Lamp("VIA EVIL CROW", Palette.accent2, blink = true)
@@ -402,7 +403,7 @@ private fun FobCluster(fobs: List<Fob>, connected: Boolean) {
                 }
                 @OptIn(ExperimentalLayoutApi::class)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-                    TellTale("LISTENING", ppOk, connected)
+                    TellTale(if (connected) "LISTENING" else "NO RADIO", ppOk, connected)
                     TellTale("PRESS", pp, last != null, glow = flash.value)
                     TellTale("REPLAY", ppRed, fobs.any { f -> f.presses.any { it.repeat } })
                 }

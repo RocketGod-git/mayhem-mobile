@@ -38,10 +38,10 @@ export function hfgcsChipsHtml(picked: number[], watching: number[], onHf: boole
 }
 
 /** Where the radio is now and what comes next: HF or a UHF window, and the seconds left (or held by traffic). */
-export function milWatchHtml(w: { kind: 'hf' | 'uhf' | ''; lo: number; hi: number; next: string; left: number; held: boolean; paused: boolean }): string {
+export function milWatchHtml(w: { kind: 'hf' | 'uhf' | ''; lo: number; hi: number; next: string; left: number; held: boolean; paused: boolean; noRadio?: boolean }): string {
   if (!w.kind) return '<div class="ml-watch"><b>NOTHING TO WATCH</b><span>pick a band this radio reaches</span></div>';
   const where = w.kind === 'hf' ? `HF ${(w.lo / 1e6).toFixed(3)} to ${(w.hi / 1e6).toFixed(3)} MHz` : `UHF ${(w.lo / 1e6).toFixed(3)} to ${(w.hi / 1e6).toFixed(3)} MHz`;
-  const then = !w.next ? 'staying here' : w.paused ? `PAUSED here, ${w.next} when resumed` : w.held ? `staying while traffic is on the air, then ${w.next}` : `${w.next} in ${w.left} s`;
+  const then = !w.next && !w.noRadio ? 'staying here' : w.paused ? `PAUSED here, ${w.next} when resumed` : w.noRadio ? 'NO RADIO' : w.held ? `staying while traffic is on the air, then ${w.next}` : `${w.next} in ${w.left} s`;
   return `<div class="ml-watch"><b>${esc(where)}</b><span>${esc(then)}</span>${w.next ? `<button class="chip ${w.paused ? 'on' : ''}" data-mlpause="1" aria-pressed="${w.paused}">${w.paused ? 'RESUME' : 'PAUSE HERE'}</button><button class="chip" data-mlnext="1">NEXT</button>` : ''}</div>`;
 }
 

@@ -130,12 +130,12 @@ fun DevicesScreen(accent: Color) {
         share = true, noVisual = !wf,
         face = {
             FreqCard(accent, tag = "DEVICES", title = if (rep.span > 0) "${rep.protocols} PROTOCOLS · ${rep.decoded} DECODED" else "KEYS · REMOTES · SENSORS",
-                freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level), right = if (rep.span > 0) "${rep.followed} bursts followed" else "listening",
+                freq = freq, meter = level / 40f, left = orDash("SIGNAL +%.0f dB".format(level), "SIGNAL"), right = orDash(if (rep.span > 0) "${rep.followed} bursts followed" else "listening"),
                 lamp = {
                     when {
                         hop -> Lamp("HOPPING", Palette.accent2, blink = true)
-                        heard.isNotEmpty() -> Lamp("${heard.size} HEARD", Palette.ok)
-                        else -> Lamp("LISTENING", Palette.accent2, blink = true)
+                        heard.isNotEmpty() && radioUp() -> Lamp("${heard.size} HEARD", Palette.ok)
+                        else -> ListenLamp()
                     }
                 })
         },
@@ -158,7 +158,7 @@ fun DevicesScreen(accent: Color) {
                     color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.sp)
                 Text("${rep.followed} bursts followed · ${rep.decoded} decoded · ${rep.protocols} sensor protocols and every car key and remote run on each" +
                     (if (rep.badChecksum > 0) " · ${rep.badChecksum} near misses" else ""), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f))
-            } else Text("listening…", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
+            } else Text(orDash("listening…"), color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
             switcher(Modifier.fillMaxWidth())
         }
         FullWindow({ full = true }, Modifier.fillMaxWidth().weight(1f)) { stage(Modifier.fillMaxSize()) }
