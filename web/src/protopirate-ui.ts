@@ -24,6 +24,7 @@ import {
 import { mfcodes } from './dsp/ism/keeloq-keystore.js';
 import { brandLogo } from './brand-logos.js';
 import { CrowLink, hasWebSerial } from './crowlink.js';
+import { flipperLink, connectFlipper, onFlipperChange, FLIPPER_GAP_US } from './flipper.js';
 
 /** Decoders with no real integrity check, gated like the SDR path (matches R433Processor): shown only on a repeat. */
 const PP_WEAK_KEYS = new Set(['Honda Static']);
@@ -273,6 +274,10 @@ export class ProtoPirateUi {
   private crowListen = false;
   private crowBand = 1;       // index into PP_BANDS; 433.92 by default
   private crowInfo = '';
+  // A Flipper Zero is one more such receiver. Its rx_raw stream runs through these same decoders, never the Flipper's,
+  // as one continuous stream: some keys carry internal gaps of 15 to 80 ms that any frame split would cut in two.
+  private flipBand = 1;
+  private flipWatch: (() => void) | null = null;
   private readonly liveUnconfirmed = new Map<string, { press: string; at: number }>();
   private readonly livePresses = new Map<string, { press: string; at: number }>();
 
@@ -387,9 +392,15 @@ export class ProtoPirateUi {
       + `<div class="seg pp-crowband">${PP_BANDS.map(([l], i) => `<button data-ppcrowband="${i}" class="${this.crowBand === i ? 'on' : ''}">${esc(l.split(' · ')[0])}</button>`).join('')}</div>`
       + `<button id="pp-crowrx" class="chip primary">${this.crowListen ? '&#9632; STOP EVIL CROW' : '&#9654; LISTEN VIA EVIL CROW'}</button>`
       + `<span class="pp-crowinfo" id="pp-crowinfo">${esc(this.crowInfo)}</span></div>` : '';
+    // A Flipper Zero (one CC1101) listens the same way, AM (OOK) through its rx_raw.
+    const fz = flipperLink();
+    const flip = hasWebSerial() ? `<div class="ctlrow pp-crow" id="pp-flip"><span class="rl">FLIPPER</span>`
+      + `<div class="seg pp-crowband">${PP_BANDS.map(([l], i) => `<button data-ppflipband="${i}" class="${this.flipBand === i ? 'on' : ''}">${esc(l.split(' · ')[0])}</button>`).join('')}</div>`
+      + `<button id="pp-fliprx" class="chip primary">${fz?.listening ? '&#9632; STOP FLIPPER' : '&#9654; LISTEN VIA FLIPPER'}</button>`
+      + `<span class="pp-crowinfo" id="pp-flipinfo">${esc(fz?.status ?? '')}</span></div>` : '';
     const corners = `<button class="pp-corner pp-corner-map" id="pp-map" title="map" aria-label="show the map">${CORNER_MAP}</button>`
       + `<button class="pp-corner" id="pp-full" title="full screen" aria-label="full screen">${CORNER_FULL}</button>`;
-    return `<div class="ctlrow pp-tabs"><span class="row">${extra}</span></div>${filters}${crow}`
+    return `<div class="ctlrow pp-tabs"><span class="row">${extra}</span></div>${filters}${crow}${flip}`
       + `<div class="pp-stage" id="pp-stage">${corners}`
       + `<div class="pp-list" id="pp-list"></div><div class="pp-detail" id="pp-detail" hidden></div><div class="pp-map" id="pp-mapwrap" hidden></div>`
       + `<div class="pp-emu" id="pp-emu" hidden></div></div>`
@@ -423,6 +434,15 @@ export class ProtoPirateUi {
       if (this.crowListen) this.crow?.startRx(PP_BANDS[this.crowBand][1]);
       this.updateCrowUi();
     });
+    const flipRx = view.querySelector<HTMLButtonElement>('#pp-fliprx');
+    if (flipRx) flipRx.onclick = () => void this.toggleFlipper();
+    view.querySelectorAll<HTMLButtonElement>('[data-ppflipband]').forEach(b => b.onclick = () => {
+      this.flipBand = Number(b.dataset.ppflipband);
+      const fz = flipperLink();
+      if (fz?.listening) void fz.startRx(PP_BANDS[this.flipBand][1]);
+      this.updateFlipUi();
+    });
+    this.flipWatch ??= onFlipperChange(() => this.updateFlipUi());
 
     const list = view.querySelector<HTMLElement>('#pp-list')!;
     list.onclick = (e) => {
@@ -455,7 +475,7 @@ export class ProtoPirateUi {
     this.setFull(this.full);
     if (this.mapOn && this.host.makeMap) this.setMap(true);
     clearInterval(this.timer);
-    this.timer = window.setInterval(() => { if (!this.host.showing()) { clearInterval(this.timer); this.teardownCrow(); return; } this.draw(); }, 1000);
+    this.timer = window.setInterval(() => { if (!this.host.showing()) { clearInterval(this.timer); this.teardownCrow(); void flipperLink()?.stopRx(); return; } this.draw(); }, 1000);
     this.runHop();
     this.draw(true);
   }
@@ -493,6 +513,47 @@ export class ProtoPirateUi {
     const pulses = edges.filter(n => n !== 0);
     if (pulses.length < 8) return;
     this.decodePulses(pulses, fsk, PP_BANDS[this.crowBand][1], 'Evil Crow', true);
+  }
+
+  // ---- Flipper Zero listen ---------------------------------------------------------------------------------------
+
+  /** Connect the Flipper (first press, shared with the Flipper Zero app), then start/stop its receive. */
+  private async toggleFlipper(): Promise<void> {
+    const cur = flipperLink();
+    if (cur?.listening) { await cur.stopRx(); this.updateFlipUi(); return; }
+    let fz = cur;
+    if (!fz) {
+      try { fz = await connectFlipper(); }
+      catch (e) {
+        const err = e as Error;
+        this.host.log(err.name === 'NotFoundError' ? 'No serial port picked.' : `Flipper connect failed: ${err.message}`);
+        return;
+      }
+    }
+    await fz.startRx(PP_BANDS[this.flipBand][1]);
+    this.updateFlipUi();
+  }
+
+  private updateFlipUi(): void {
+    const v = this.root; if (!v) return;
+    const fz = flipperLink();
+    const btn = v.querySelector<HTMLButtonElement>('#pp-fliprx');
+    if (btn) { btn.innerHTML = fz?.listening ? '&#9632; STOP FLIPPER' : '&#9654; LISTEN VIA FLIPPER'; btn.classList.toggle('on', !!fz?.listening); }
+    const info = v.querySelector<HTMLElement>('#pp-flipinfo'); if (info) info.textContent = fz?.status ?? '';
+    v.querySelectorAll<HTMLButtonElement>('[data-ppflipband]').forEach(b => b.classList.toggle('on', Number(b.dataset.ppflipband) === this.flipBand));
+  }
+
+  /**
+   * A fresh streaming decoder for one Flipper listen: every interval (signed us) goes in as the SDR slicer would hand it
+   * over, an idle of FLIPPER_GAP_US or more starts a new burst, and readings pass the live gate like the Crow's.
+   */
+  flipperFeed(): (us: number) => void {
+    const kd = new KeyDecoders((r: KeyReading) => { if (this.livePass(r)) this.ingestReading(r, flipperLink()?.rxHz ?? 0, 'Flipper Zero'); });
+    return (us: number) => {
+      const d = Math.abs(us);
+      kd.ook(us > 0, d);
+      if (d >= FLIPPER_GAP_US) kd.reset();
+    };
   }
 
   /** Stop and release the Crow (on leaving the screen). */

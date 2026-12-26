@@ -97,6 +97,36 @@ export function parseDeviceInfo(text: string): FlipperInfo {
   };
 }
 
+/** One received frame, kept for save and Analyze: signed microseconds, a mark first. */
+export interface FlipperCapture { pulses: number[]; hz: number; at: number }
+
+// ---- one Flipper per page -------------------------------------------------------------------------------------------
+// Web Serial lets one owner hold a port, so the Flipper Zero app and ProtoPirate share this link. ProtoPirate registers
+// a decoder factory: every listen, wherever it was started, streams into a fresh set of ProtoPirate's own decoders.
+let shared: FlipperLink | null = null;
+let decoderFactory: (() => (us: number) => void) | null = null;
+const watchers = new Set<() => void>();
+function notify(): void { for (const w of watchers) { try { w(); } catch { /* one view's error never stops the rest */ } } }
+
+export function flipperLink(): FlipperLink | null { return shared; }
+/** Called on connect, disconnect, status and each new capture. Returns the unsubscribe. */
+export function onFlipperChange(fn: () => void): () => void { watchers.add(fn); return () => { watchers.delete(fn); }; }
+export function setFlipperDecoder(make: () => (us: number) => void): void { decoderFactory = make; }
+
+/** Pick the Flipper's port and open its CLI (or return the open one). */
+export async function connectFlipper(): Promise<FlipperLink> {
+  if (shared) return shared;
+  const l = new FlipperLink();
+  try { await l.connect(); } catch (e) { await l.close(); throw e; }
+  shared = l; notify();
+  return l;
+}
+
+export async function disconnectFlipper(): Promise<void> {
+  const l = shared; shared = null; notify();
+  if (l) await l.close();
+}
+
 export const FLIPPER_VID = 0x0483;
 export const FLIPPER_PID = 0x5740;
 
@@ -108,15 +138,15 @@ export class FlipperLink {
   private text = '';            // everything since the last mark, for prompt and reply matching
   private closed = false;
   private rx: FlipperRaw | null = null;
-  private rxHz = 0;
+  rxHz = 0;
   info: FlipperInfo | null = null;
-  /** Called with each capture frame (signed microseconds, a mark first), for save and Analyze. */
-  onBurst: ((pulses: number[], hz: number) => void) | null = null;
-  /** Called with every interval in order: feed this to a streaming decoder (no frame splitting to break a key). */
-  onInterval: ((us: number) => void) | null = null;
-  onStatus: ((msg: string) => void) | null = null;
+  status = '';
+  /** The most recent capture frames, newest first, for save and Analyze. */
+  captures: FlipperCapture[] = [];
 
   get listening(): boolean { return this.rx !== null; }
+
+  private setStatus(s: string): void { this.status = s; notify(); }
 
   async connect(): Promise<void> {
     if (!('serial' in navigator)) throw new Error('This browser has no Web Serial. Use Chrome or Edge on a computer, or Chrome on Android.');
@@ -167,17 +197,23 @@ export class FlipperLink {
   async startRx(hz: number): Promise<void> {
     if (this.rx) await this.stopRx();
     this.rxHz = hz;
-    this.rx = new FlipperRaw(p => this.onBurst?.(p, this.rxHz), us => this.onInterval?.(us));
+    // every interval goes to ProtoPirate's own decoders (a fresh set per listen), frames to the capture list
+    const feed = decoderFactory?.() ?? null;
+    this.rx = new FlipperRaw(p => {
+      this.captures.unshift({ pulses: p, hz: this.rxHz, at: Date.now() });
+      if (this.captures.length > 40) this.captures.pop();
+      notify();
+    }, us => feed?.(us));
     this.text = '';
     await this.write(`subghz rx_raw ${Math.round(hz)}\r\n`);
     const ok = await this.waitFor('Listening at', 2500);
     if (!ok) {
       this.rx = null;
       const err = /error|region|not allowed|unknown/i.test(this.text) ? this.text.replace(ANSI, '').trim().split(/\r?\n/).pop() : '';
-      this.onStatus?.(err ? `Flipper refused ${(hz / 1e6).toFixed(3)} MHz: ${err}` : 'The Flipper did not start listening. Replug it and try again.');
+      this.setStatus(err ? `The Flipper refused ${(hz / 1e6).toFixed(3)} MHz, ${err}` : 'The Flipper did not start listening. Replug it and try again.');
       return;
     }
-    this.onStatus?.(`Listening on ${(hz / 1e6).toFixed(3)} MHz`);
+    this.setStatus(`Listening on ${(hz / 1e6).toFixed(3)} MHz`);
   }
 
   async stopRx(): Promise<void> {
@@ -188,7 +224,7 @@ export class FlipperLink {
     await this.waitFor('>:', 2000);
     rx.flush();
     this.rx = null;
-    this.onStatus?.('Receive stopped');
+    this.setStatus('Receive stopped');
   }
 
   async close(): Promise<void> {
