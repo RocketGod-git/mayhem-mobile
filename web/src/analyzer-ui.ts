@@ -90,7 +90,7 @@ const FIX_CHECK_NEEDS = 'FIX CHECK needs a saved protocol with its check, mark t
 type Fmt = 'bits' | 'hex' | 'ascii';
 
 /** Field colors, by kind. */
-const KIND_COLOR: Record<FieldKind, string> = { preamble: '#8d97ab', sync: '#4c8dff', id: '#3fd07a', counter: '#ffaf00', crc: '#ff5d5d', data: '#b48cff' };
+const KIND_COLOR: Record<FieldKind, string> = { preamble: '#8d97ab', sync: '#4c8dff', id: '#3fd07a', counter: '#ffaf00', crc: '#ff5d5d', crypto: '#ff5db0', data: '#b48cff' };
 const MOD_COLOR: Record<Mod, string> = { OOK: '#ffb020', ASK: '#b48cff', FSK: '#3fd0c9', '4FSK': '#3fd0c9', BPSK: '#ff6fae', DBPSK: '#ff6fae' };
 
 const two = (n: number) => String(n).padStart(2, '0');
@@ -1103,6 +1103,56 @@ export class AnalyzerUi {
     return head + `<div class="an-scroll an-cmp">${protos}${this.alignedHtml(align(rows.map(x => this.cmpBits(x))), rows, b.id)}${inout}</div>`;
   }
 
+  /**
+   * READS: every frame decoded field by field, so a counter's sequence reads straight down (with the step from the
+   * frame before, flagging missed presses) and a checksum shows ✓ or ✗ per frame. Only the informative fields show
+   * (ID, counter, CRC, rolling code, data); nothing until SUGGEST or a hand-marked field gives something to read.
+   * Twin of the native readsRows.
+   */
+  private readsHtml(al: Alignment, rows: AnBurst[], start: number): string {
+    const show = this.fields.filter(f => f.kind === 'id' || f.kind === 'counter' || f.kind === 'crc' || f.kind === 'crypto' || f.kind === 'data');
+    if (!show.length) return '';
+    const chk = this.check;
+    const fs = fromStart(al, start);
+    const hexOf = (bits: string) => { let h = ''; for (let i = 0; i < bits.length; i += 4) h += parseInt(bits.slice(i, i + 4).padEnd(4, '0'), 2).toString(16).toUpperCase(); return h; };
+    const head = `<div class="rhead"><b>#</b>${show.map(f => `<span style="color:${KIND_COLOR[f.kind]}">${esc(f.name)}</span>`).join('')}</div>`;
+    const prev: Record<number, number> = {};
+    let steps = 0, skips = 0, allOk = true, anyCrc = false;
+    const lines = al.rows.map(r => {
+      const x = rows[r.index], bits = fs[r.index] ?? '';
+      const cells = show.map((f, fi) => {
+        if (f.from < 0 || f.to > bits.length) return '<span class="rv">—</span>';
+        const seg = bits.slice(f.from, f.to);
+        if (f.kind === 'counter') {
+          const v = parseInt(f.name.includes('LSB') ? [...seg].reverse().join('') : seg, 2);
+          let d = '';
+          if (fi in prev) { const diff = v - prev[fi]; if (diff > 0) { steps++; if (diff > 1) skips += diff - 1; } d = diff ? ` <i>${diff > 0 ? '+' : ''}${diff}</i>` : ''; }
+          prev[fi] = v;
+          return `<span class="rv rc" style="color:${KIND_COLOR.counter}"><b>${v}</b>${d}</span>`;
+        }
+        if (f.kind === 'crc') {
+          let mark = '';
+          if (chk) {
+            const bytes = bytesOf(bits), wb = chk.spec.width >> 3;
+            if (chk.at + wb <= bytes.length) {
+              const stored = wb === 1 ? bytes[chk.at] : chk.little ? bytes[chk.at] | (bytes[chk.at + 1] << 8) : (bytes[chk.at] << 8) | bytes[chk.at + 1];
+              const ok = checkOf(chk.spec, bytes, chk.from, chk.to) === stored;
+              anyCrc = true; if (!ok) allOk = false;
+              mark = ok ? ' <em class="ok">✓</em>' : ' <em class="no">✗</em>';
+            }
+          }
+          return `<span class="rv">${hexOf(seg)}${mark}</span>`;
+        }
+        return `<span class="rv">${hexOf(seg)}</span>`;
+      }).join('');
+      return `<div><b>${x.id}</b>${cells}</div>`;
+    }).join('');
+    const notes: string[] = [];
+    if (steps) notes.push(`counter steps ${steps}×${skips ? `, ${skips} skipped (missed presses)` : ', no skips'}`);
+    if (anyCrc) notes.push(allOk ? 'checksum holds on every frame' : 'checksum fails on a frame');
+    return `<div class="an-sub">READS · EACH FRAME DECODED${notes.length ? ` · ${esc(notes.join(' · '))}` : ''}</div><div class="an-reads">${head}${lines}</div>`;
+  }
+
   private alignedHtml(al: Alignment, rows: AnBurst[], selId: number): string {
     const pre = al.preamble, sync = al.sync;
     const start = dataStart(al);
@@ -1151,8 +1201,9 @@ export class AnalyzerUi {
     const chk = (this.check ? `<div class="an-why an-check">CHECK: ${esc(this.check.name)} over bytes ${this.check.from}–${this.check.to - 1}, stored at byte ${this.check.at}${this.check.spec.width === 16 ? (this.check.little ? ' (low byte first)' : ' (high byte first)') : ''} ✓ on every frame</div>` : '')
       + (this.cmpWhiten ? `<div class="an-why">BITS SHOWN DEWHITENED (${this.cmpWhiten === 'pn9' ? 'PN9' : 'CCITT 7'}) after the training run and a ${this.cmpWhitenAt < 2 ? 16 : 32}-bit sync</div>` : '')
       + (this.solved ? `<div class="an-solved"><div class="an-sub">${esc(solverLine(this.solved, rows.length, this.solveNote))}</div>${this.solved.map((m, i) => `<div><span>${esc(m.name)}${m.kind === 'crc' ? ` over bytes ${m.from}–${m.to - 1}` : ''}${m.width === 16 ? (m.little ? ', low byte first' : ', high byte first') : ''}</span>${m.kind === 'crc' ? `<button class="chip" data-anuse="${i}">USE</button>` : ''}</div>`).join('')}</div>` : '');
+    const reads = this.readsHtml(al, rows, start);
     return `<div class="an-why">${esc(sum)}</div><div class="an-segbar">${bar}</div>`
-      + `<div class="an-bytes"><b>BYTES FROM THE ${sync ? 'SYNC WORD' : pre ? 'END OF THE PREAMBLE' : 'FIRST SHARED BIT'}</b>${bytes}</div>${chk}`
+      + `<div class="an-bytes"><b>BYTES FROM THE ${sync ? 'SYNC WORD' : pre ? 'END OF THE PREAMBLE' : 'FIRST SHARED BIT'}</b>${bytes}</div>${chk}${reads}`
       + `<div class="an-fchips">${chips || '<span class="an-dim">no fields yet: SUGGEST, or drag across the bits below to mark one</span>'}</div>${form}`
       + `<div class="an-align" id="an-align"><div class="fbar"><b></b><code>${fbar}</code></div><div class="ruler"><b></b><code>${ruler.replace(/ /g, '&nbsp;')}</code></div><div class="pick"><b></b><code>${pickLine.replace(/ /g, '&nbsp;')}</code></div>${body}</div>`
       + `<div class="an-legend"><em>fixed</em> <strong>changing</strong> <u>one frame only</u> · drag across columns to name a field</div>`;

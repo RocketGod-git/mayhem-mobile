@@ -240,9 +240,9 @@ private fun modColor(m: Mod): Color = when (m) { Mod.OOK -> Color(0xFFFFB020); M
 /** Field colors by kind: preamble gray, sync blue, ID green, counter orange, CRC red, data purple. */
 private fun kindColor(k: FieldKind): Color = when (k) {
     FieldKind.Preamble -> Color(0xFF8A939C); FieldKind.Sync -> Color(0xFF4C8DFF); FieldKind.Id -> Color(0xFF3FBF6F)
-    FieldKind.Counter -> Color(0xFFFF9A3C); FieldKind.Crc -> Color(0xFFE5484D); FieldKind.Data -> Color(0xFFA77BFF)
+    FieldKind.Counter -> Color(0xFFFF9A3C); FieldKind.Crc -> Color(0xFFE5484D); FieldKind.Crypto -> Color(0xFFFF5DB0); FieldKind.Data -> Color(0xFFA77BFF)
 }
-private val KIND_LABEL = mapOf(FieldKind.Preamble to "PRE", FieldKind.Sync to "SYNC", FieldKind.Id to "ID", FieldKind.Counter to "CNT", FieldKind.Crc to "CRC", FieldKind.Data to "DATA")
+private val KIND_LABEL = mapOf(FieldKind.Preamble to "PRE", FieldKind.Sync to "SYNC", FieldKind.Id to "ID", FieldKind.Counter to "CNT", FieldKind.Crc to "CRC", FieldKind.Crypto to "ROLL", FieldKind.Data to "DATA")
 
 /** The card glyph: a pulse train, in a 24-unit box. */
 private const val WAVE_GLYPH = "M2 17h3V7h3.5v10H11V7h1.8v10h3V7H20v10h2"
@@ -1584,6 +1584,92 @@ private fun SaveProtocol(sel: AnBurst, al: BitAlignment, fields: List<Field>, ch
     }
 }
 
+/** Bits to hex, four at a time, a short last nibble padded with zeros (as the web and Swift readouts show them). */
+private fun hexOfBits(bits: String): String {
+    val sb = StringBuilder()
+    var i = 0
+    while (i < bits.length) { sb.append(Integer.toHexString(bits.substring(i, min(i + 4, bits.length)).padEnd(4, '0').toInt(2)).uppercase(Locale.US)); i += 4 }
+    return sb.toString()
+}
+
+/** One READS cell: the decoded text, its color, whether bold (the counter), its step from the frame above, and its check mark (0 none, 1 ✓, 2 ✗). */
+private data class AnCell(val text: String, val color: Color, val bold: Boolean, val delta: String, val mark: Int)
+
+/**
+ * READS: every frame decoded field by field, so a counter's sequence reads straight down (with the step from the
+ * frame before, flagging missed presses) and a checksum shows ✓ or ✗ per frame. Only the informative fields show
+ * (ID, counter, CRC, data); nothing until SUGGEST or a hand-marked field gives something to read. Twin of the web
+ * readsHtml and the Swift ReadsRows.
+ */
+@Composable
+private fun ReadsRows(al: BitAlignment, rows: List<AnBurst>, start: Int, fields: List<Field>, check: CheckFound?) {
+    val d = rememberDims()
+    val show = fields.filter { it.kind == FieldKind.Id || it.kind == FieldKind.Counter || it.kind == FieldKind.Crc || it.kind == FieldKind.Crypto || it.kind == FieldKind.Data }
+    if (show.isEmpty()) return
+    val fs = fromStart(al, start)
+    var steps = 0; var skips = 0; var anyCrc = false; var allOk = true
+    val prev = HashMap<Int, Long>()
+    val table = al.rows.map { r ->
+        val bits = fs.getOrElse(r.index) { "" }
+        show.mapIndexed { fi, f ->
+            if (f.from < 0 || f.to > bits.length) AnCell("—", Palette.muted, false, "", 0)
+            else {
+                val seg = bits.substring(f.from, f.to)
+                when (f.kind) {
+                    FieldKind.Counter -> {
+                        val v = (if (f.name.contains("LSB")) seg.reversed() else seg).toLong(2)
+                        var delta = ""
+                        val p = prev[fi]
+                        if (p != null) { val diff = v - p; if (diff > 0) { steps++; if (diff > 1) skips += (diff - 1).toInt() }; if (diff != 0L) delta = (if (diff > 0) "+" else "") + diff }
+                        prev[fi] = v
+                        AnCell(v.toString(), kindColor(FieldKind.Counter), true, delta, 0)
+                    }
+                    FieldKind.Crc -> {
+                        var mark = 0
+                        if (check != null) {
+                            val by = bytesOf(bits); val wb = check.spec.width shr 3
+                            if (check.at + wb <= by.size) {
+                                val stored = if (wb == 1) by[check.at] else if (check.little) by[check.at] or (by[check.at + 1] shl 8) else (by[check.at] shl 8) or by[check.at + 1]
+                                val ok = checkOf(check.spec, by, check.from, check.to) == stored
+                                anyCrc = true; if (!ok) allOk = false
+                                mark = if (ok) 1 else 2
+                            }
+                        }
+                        AnCell(hexOfBits(seg), Palette.ink, false, "", mark)
+                    }
+                    else -> AnCell(hexOfBits(seg), Palette.ink, false, "", 0)
+                }
+            }
+        }
+    }
+    val notes = buildList {
+        if (steps > 0) add("counter steps ${steps}×" + if (skips > 0) ", $skips skipped (missed presses)" else ", no skips")
+        if (anyCrc) add(if (allOk) "checksum holds on every frame" else "checksum fails on a frame")
+    }
+    Text("READS · EACH FRAME DECODED" + if (notes.isNotEmpty()) " · ${notes.joinToString(" · ")}" else "",
+        color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
+    val cellW = d.dp(62f)
+    Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(d.dp(2f))) {
+        Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
+            Text("#", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.width(d.dp(28f)))
+            for (f in show) Text(f.name, color = kindColor(f.kind), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9f), maxLines = 1, modifier = Modifier.width(cellW))
+        }
+        al.rows.forEachIndexed { ri, r ->
+            Row(horizontalArrangement = Arrangement.spacedBy(d.dp(8f)), verticalAlignment = Alignment.CenterVertically) {
+                Text("${rows[r.index].b.id}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10.5f), modifier = Modifier.width(d.dp(28f)))
+                for (cell in table[ri]) {
+                    Row(Modifier.width(cellW), verticalAlignment = Alignment.CenterVertically) {
+                        Text(cell.text, color = cell.color, fontFamily = Mono, fontWeight = if (cell.bold) FontWeight.Bold else FontWeight.Normal, fontSize = d.sp(10.5f))
+                        if (cell.delta.isNotEmpty()) Text(cell.delta, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.padding(start = d.dp(3f)))
+                        if (cell.mark == 1) Text(" ✓", color = Palette.ok, fontFamily = Mono, fontSize = d.sp(10.5f))
+                        if (cell.mark == 2) Text(" ✗", color = Palette.danger, fontFamily = Mono, fontSize = d.sp(10.5f))
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Color, fields: List<Field>, check: CheckFound?, extra: @Composable () -> Unit = {}, onFields: (List<Field>) -> Unit) {
     val d = rememberDims()
@@ -1621,6 +1707,7 @@ private fun AlignedRows(al: BitAlignment, rows: List<AnBurst>, selId: Int, c: Co
     }
     Text("BYTES FROM THE ${if (sync != null) "SYNC WORD" else if (pre != null) "END OF THE PREAMBLE" else "FIRST SHARED BIT"}", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 1.sp)
     SelectionContainer { Text(bytes, fontFamily = Mono, fontSize = d.sp(10.5f)) }
+    ReadsRows(al, rows, start, fields, check)
     // the field being made: a column range dragged out on the bar, or a field tapped
     var selCols by remember(al) { mutableStateOf<Pair<Int, Int>?>(null) }
     var editing by remember(al) { mutableStateOf(-1) }

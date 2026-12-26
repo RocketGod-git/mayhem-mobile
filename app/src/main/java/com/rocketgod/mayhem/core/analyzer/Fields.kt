@@ -18,7 +18,7 @@ import kotlin.math.min
  */
 
 enum class FieldKind(val key: String) {
-    Preamble("preamble"), Sync("sync"), Id("id"), Counter("counter"), Crc("crc"), Data("data");
+    Preamble("preamble"), Sync("sync"), Id("id"), Counter("counter"), Crc("crc"), Crypto("crypto"), Data("data");
     companion object { fun of(key: String): FieldKind = entries.firstOrNull { it.key == key } ?: Data }
 }
 val FIELD_KINDS: List<FieldKind> = FieldKind.entries
@@ -248,6 +248,23 @@ fun fromStart(al: Alignment, start: Int): List<String> = al.rows.map { r -> r.bi
 /** Suggested fields and the checksum found, if any. */
 class Suggestion(val fields: List<Field>, val check: CheckFound?)
 
+/** [a, b) with the hole ranges removed, as the pieces that remain: used to carve the counter and CRC out of a changing run. */
+private fun cutRanges(a: Int, b: Int, holes: List<IntArray>): List<IntArray> {
+    var parts = mutableListOf(intArrayOf(a, b))
+    for (h in holes) {
+        val h0 = h[0]; val h1 = h[1]
+        val next = ArrayList<IntArray>()
+        for (p in parts) {
+            val p0 = p[0]; val p1 = p[1]
+            if (h1 <= p0 || h0 >= p1) { next.add(p); continue }
+            if (h0 > p0) next.add(intArrayOf(p0, h0))
+            if (h1 < p1) next.add(intArrayOf(h1, p1))
+        }
+        parts = next
+    }
+    return parts
+}
+
 /**
  * Fields suggested from lined-up frames: the preamble, the sync word, fixed stretches after it as ID, a counter,
  * and a checksum. Rows are taken in the order passed to align(), which is their order in time.
@@ -273,6 +290,30 @@ fun suggest(al: Alignment): Suggestion {
     val counter = findCounter(rows, changing.filter { !(it.from >= checkFrom && it.to <= checkTo) })
     if (counter != null) fields.add(Field(if (counter.lsbFirst) "counter (LSB first)" else "counter", FieldKind.Counter, counter.from, counter.to))
     if (check != null) fields.add(Field(check.name.substringBefore(" ("), FieldKind.Crc, checkFrom, checkTo))
+    // rolling code / encrypted block: the wide changing stretch that is neither the counter nor the check. Once those
+    // are carved out of the changing runs, a leftover at least two bytes wide that takes three or more distinct values
+    // is the hopping or encrypted part of a key. Gated hard (three or more frames, two full bytes, three distinct
+    // values) so a stray toggling bit or a two-frame fluke is never called crypto.
+    if (rows.size >= 3) {
+        val holes = ArrayList<IntArray>()
+        if (counter != null) holes.add(intArrayOf(counter.from, counter.to))
+        if (check != null) holes.add(intArrayOf(checkFrom, checkTo))
+        var cryptos = 0
+        for (s in al.segments) {
+            if (s.fixed) continue
+            val a = max(s.from, syncEnd) - start; val b = s.to - start
+            if (b <= a) continue
+            for (piece in cutRanges(a, b, holes)) {
+                val x = piece[0]; val y = piece[1]
+                if (y - x < 16) continue
+                if (check != null && x >= checkTo) continue // trailing bits past the stored CRC are frame-end noise, not payload
+                val vals = HashSet<String>()
+                for (r in rows) if (y <= r.length) vals.add(r.substring(x, y))
+                if (vals.size < 3) continue
+                fields.add(Field(if (cryptos++ != 0) "rolling code $cryptos" else "rolling code", FieldKind.Crypto, x, y))
+            }
+        }
+    }
     return Suggestion(fields.sortedBy { it.from }, check)
 }
 

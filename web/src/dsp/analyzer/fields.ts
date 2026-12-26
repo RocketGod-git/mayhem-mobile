@@ -11,8 +11,8 @@
 
 import type { Alignment } from './align.js';
 
-export type FieldKind = 'preamble' | 'sync' | 'id' | 'counter' | 'crc' | 'data';
-export const FIELD_KINDS: FieldKind[] = ['preamble', 'sync', 'id', 'counter', 'crc', 'data'];
+export type FieldKind = 'preamble' | 'sync' | 'id' | 'counter' | 'crc' | 'crypto' | 'data';
+export const FIELD_KINDS: FieldKind[] = ['preamble', 'sync', 'id', 'counter', 'crc', 'crypto', 'data'];
 
 export interface Field {
   name: string;
@@ -200,6 +200,21 @@ export function fromStart(al: Alignment, start: number): string[] {
   return al.rows.map(r => r.bits.slice(Math.max(0, start - r.shift)));
 }
 
+/** `[a, b)` with the hole ranges removed, as the pieces that remain: used to carve the counter and CRC out of a changing run. */
+function cutRanges(a: number, b: number, holes: [number, number][]): [number, number][] {
+  let parts: [number, number][] = [[a, b]];
+  for (const [h0, h1] of holes) {
+    const next: [number, number][] = [];
+    for (const [p0, p1] of parts) {
+      if (h1 <= p0 || h0 >= p1) { next.push([p0, p1]); continue; }
+      if (h0 > p0) next.push([p0, h0]);
+      if (h1 < p1) next.push([h1, p1]);
+    }
+    parts = next;
+  }
+  return parts;
+}
+
 /**
  * Fields suggested from lined-up frames: the preamble, the sync word, fixed stretches after it as ID, a counter,
  * and a checksum. `order` gives each row's place in time (rows are in the order passed to align()).
@@ -224,6 +239,30 @@ export function suggest(al: Alignment): { fields: Field[]; check: CheckFound | n
   const counter = findCounter(rows, changing.filter(c => !(c.from >= checkFrom && c.to <= checkTo)));
   if (counter) fields.push({ name: counter.lsbFirst ? 'counter (LSB first)' : 'counter', kind: 'counter', from: counter.from, to: counter.to });
   if (check) fields.push({ name: check.name.split(' (')[0], kind: 'crc', from: checkFrom, to: checkTo });
+  // rolling code / encrypted block: the wide changing stretch that is neither the counter nor the check. The hopping
+  // or encrypted part of a key reads as a new value nearly every press, so once the counter and CRC are carved out of
+  // the changing runs, a leftover at least two bytes wide that takes three or more distinct values is flagged on its
+  // own. Gated hard (three or more frames, two full bytes, three distinct values) so a stray toggling bit or a
+  // two-frame fluke is never called crypto; the person can still rename or retype it.
+  if (rows.length >= 3) {
+    const holes: [number, number][] = [];
+    if (counter) holes.push([counter.from, counter.to]);
+    if (check) holes.push([checkFrom, checkTo]);
+    let cryptos = 0;
+    for (const s of al.segments) {
+      if (s.fixed) continue;
+      const a = Math.max(s.from, syncEnd) - start, b = s.to - start;
+      if (b <= a) continue;
+      for (const [x, y] of cutRanges(a, b, holes)) {
+        if (y - x < 16) continue;
+        if (check && x >= checkTo) continue; // trailing bits past the stored CRC are frame-end noise, not payload
+        const vals = new Set<string>();
+        for (const r of rows) { const v = r.slice(x, y); if (v.length === y - x) vals.add(v); }
+        if (vals.size < 3) continue;
+        fields.push({ name: cryptos++ ? `rolling code ${cryptos}` : 'rolling code', kind: 'crypto', from: x, to: y });
+      }
+    }
+  }
   return { fields: fields.sort((x, y) => x.from - y.from), check };
 }
 

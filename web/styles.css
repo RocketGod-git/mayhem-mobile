@@ -2079,6 +2079,15 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .an-bytes { display: flex; flex-wrap: wrap; gap: 4px; align-items: baseline; font-family: ui-monospace, monospace; font-size: 12px; }
 .an-bytes b { font-family: inherit; font-size: 9px; letter-spacing: 1px; color: var(--muted); width: 100%; }
 .an-bytes span.f { color: var(--ink); } .an-bytes span.c { color: var(--accent2); }
+.an-reads { display: flex; flex-direction: column; gap: 2px; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 12px; padding-bottom: 2px; }
+.an-reads > div, .an-reads .rhead { display: flex; gap: 10px; white-space: nowrap; align-items: baseline; }
+.an-reads b { width: 30px; flex: none; text-align: right; color: var(--muted); font-weight: 400; }
+.an-reads .rhead b { color: var(--muted); }
+.an-reads .rhead span { flex: none; min-width: 56px; font-size: 9px; letter-spacing: 1px; font-weight: 700; }
+.an-reads .rv { flex: none; min-width: 56px; color: var(--ink); }
+.an-reads .rv i { font-style: normal; color: var(--muted); font-size: 10px; margin-left: 3px; }
+.an-reads .rv.rc b { width: auto; text-align: left; font-weight: 700; }
+.an-reads em.ok { font-style: normal; color: var(--ok); } .an-reads em.no { font-style: normal; color: #ff5d5d; }
 .an-fchips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .an-fchip { padding: 4px 8px !important; font-size: 10px !important; display: inline-flex; gap: 5px; align-items: center; }
 .an-fchip i { width: 9px; height: 9px; border-radius: var(--r); display: inline-block; }
