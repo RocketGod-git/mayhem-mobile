@@ -203,10 +203,12 @@ class Ft8Decoder : DigitalDecoder {
         val slot = now / (SLOT_S * 1000L)
         // decode the previous slot once we are 0.3 s into the next one (transmissions end at 13.2 s)
         if (slot != lastSlot && now - slot * SLOT_S * 1000 > 300 && total > FS * SLOT_S && !slotBusy) {
-            lastSlot = slot
             val slotStart = (slot - 1) * SLOT_S * 1000
             val start = ((slotStart - t0) / 1000 * FS).roundToInt().toLong()
-            if (start < total - ring.size || start + FS * SLOT_S > total) return
+            // a slot whose audio is not all in yet is tried again on the next push, until the next boundary
+            if (start + FS * SLOT_S > total) return
+            lastSlot = slot
+            if (start < total - ring.size) return
             val buf = FloatArray(FS * SLOT_S)
             val l = ring.size
             for (j in buf.indices) { val s = start + j; buf[j] = if (s >= 0) ring[(s % l).toInt()] else 0f }

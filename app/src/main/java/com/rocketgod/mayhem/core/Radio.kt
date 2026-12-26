@@ -132,7 +132,7 @@ object Radio {
     }
 
     /** The one thing about an app a radio has to be able to do: the band it exists for, or transmitting at all. */
-    data class Needs(val freqHz: Long? = null, val tx: Boolean = false, val rateHz: Int? = null)
+    data class Needs(val freqHz: Long? = null, val tx: Boolean = false, val rateHz: Int? = null, val fullDuplex: Boolean = false)
     val NEEDS = mapOf(
         // HAM is not here: HF sits below where a dongle's tuner starts, but two meters and 70 cm do not, so on a
         // dongle HAM opens on 146.520 instead of being dimmed (Ham.open).
@@ -141,6 +141,9 @@ object Radio {
         MayhemApp.WLAN to Needs(freqHz = 2_412_000_000L, rateHz = 20_000_000),
         MayhemApp.TRANSMIT to Needs(tx = true),
         MayhemApp.TROLL to Needs(tx = true),
+        // for the Settings badge only: AppVisibility hides these on a HackRF or a dongle, so blockedBecause leaves them be
+        MayhemApp.DUPLEX to Needs(fullDuplex = true),
+        MayhemApp.DOPPLER to Needs(fullDuplex = true),
     )
 
     /** Why this radio cannot reach any of [lo]..[hi], or "" when it can reach some of it. */

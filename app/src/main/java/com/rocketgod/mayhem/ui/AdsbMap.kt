@@ -138,6 +138,7 @@ fun AdsbMap(planes: List<Aircraft>, accent: Color, home: Pair<Double, Double>?, 
     var overlayRef by remember { mutableStateOf<PlanesOverlay?>(null) }
     var seeded by remember { mutableStateOf(false) }
     var follow by remember { mutableStateOf(true) }
+    val tapNow = androidx.compose.runtime.rememberUpdatedState(onTapPlane)
 
     fun fitTo(mv: MapView) {
         val withPos = planes.filter { it.lat != null && it.lon != null }
@@ -204,7 +205,7 @@ fun AdsbMap(planes: List<Aircraft>, accent: Color, home: Pair<Double, Double>?, 
                         }
                         false
                     }
-                    val ov = PlanesOverlay(accentInt, planes, selected, onTapPlane).also { it.home = home }
+                    val ov = PlanesOverlay(accentInt, planes, selected) { tapNow.value(it) }.also { it.home = home }
                     overlays.add(ov); overlayRef = ov
                     onResume()
                 }

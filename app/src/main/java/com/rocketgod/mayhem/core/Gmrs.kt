@@ -142,7 +142,7 @@ object Gmrs {
     fun saveKnown() {
         val b = _band.value; val file = knownFile(b) ?: return
         val k = runCatching { engineOf(b).save() }.getOrNull() ?: return
-        Thread { runCatching { val tmp = File(file.path + ".tmp"); tmp.writeText(k.toJson()); tmp.renameTo(file) } }.start()
+        FileSave.later(file) { k.toJson() }
     }
     private fun loadKnown(b: GmrsBand): HpSaved? = runCatching { knownFile(b)?.takeIf { it.exists() }?.readText()?.let { HpSaved.fromJson(it) } }.getOrNull()
     /** CLEAR forgets what was heard on the band shown, and what was kept of it. */

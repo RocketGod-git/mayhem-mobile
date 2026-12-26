@@ -10,9 +10,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -78,7 +75,6 @@ import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -135,13 +131,9 @@ val TRACE_COLOR = listOf(Color(0xFFFFD400), Color(0xFF3FD0C9), Color(0xFFFF5DD8)
 private val SP_ACTIVE = Color(0xFFFFAF00)
 private val SP_BLACK = Color(0xFF05080A)
 
-/** What a save is waiting to write, for the document picker. */
-private class PendingBytes(val name: String, val bytes: ByteArray)
-
 @Composable
 fun SpectrumScreen(accent: Color) {
     val d = rememberDims()
-    val ctx = LocalContext.current
     // read, not just collected: a State nobody reads subscribes nobody, and the screen would never redraw
     Spectrum.ver.collectAsState().value
     val lna by SdrEngine.radioLna.collectAsState()
@@ -153,16 +145,10 @@ fun SpectrumScreen(accent: Color) {
     // the gain moved (RADIO panel): the scale follows it, and a trigger level in dBm keeps its meaning
     LaunchedEffect(lna, vga, amp, tunerAgc, kind) { Spectrum.gainChanged() }
 
-    var pending by remember { mutableStateOf<PendingBytes?>(null) }
-    val onSaved: (android.net.Uri?) -> Unit = { uri ->
-        val p = pending; pending = null
-        if (uri != null && p != null) runCatching { ctx.contentResolver.openOutputStream(uri)?.use { it.write(p.bytes) }; Spectrum.saved(p.name) }
-            .onFailure { Toast.makeText(ctx, "Could not save the file", Toast.LENGTH_LONG).show() }
-    }
-    val csvSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv"), onSaved)
-    val pngSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png"), onSaved)
-    val exportCsv = { val n = Spectrum.fileName("csv"); pending = PendingBytes(n, Spectrum.csv().toByteArray()); runCatching { csvSaver.launch(n) }; Unit }
-    val exportPng = { val n = Spectrum.fileName("png"); pending = PendingBytes(n, pngBytes()); runCatching { pngSaver.launch(n) }; Unit }
+    val csvSaver = rememberBytesSaver("text/csv") { Spectrum.saved(it) }
+    val pngSaver = rememberBytesSaver("image/png") { Spectrum.saved(it) }
+    val exportCsv = { csvSaver(Spectrum.fileName("csv"), Spectrum.csv().toByteArray()) }
+    val exportPng = { pngSaver(Spectrum.fileName("png"), pngBytes()) }
 
     val screenH = LocalConfiguration.current.screenHeightDp
     val plotH = if (d.wide) max(300f, screenH * 0.62f) else max(260f, screenH * 0.46f)

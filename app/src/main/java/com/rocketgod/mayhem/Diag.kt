@@ -34,13 +34,30 @@ object Diag {
     /** Newest-last snapshot of the buffer; observed by the on-screen log panel. */
     val lines: StateFlow<List<String>> = _lines.asStateFlow()
 
+    // Copying the buffer for every line made steady garbage at USB-transfer logging rates: publish at most every PUBLISH_MS.
+    private const val PUBLISH_MS = 200L
+    private var publishedAt = System.nanoTime() / 1_000_000L - PUBLISH_MS
+    private var publishQueued = false
+    private val publisher = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "diag-log").apply { isDaemon = true } }
+
     fun log(s: String) {
         Log.i("Mayhem", s)
         synchronized(buf) {
             buf.addLast(fmt.format(Date()) + " " + s)
             while (buf.size > MAX_LINES) buf.removeFirst()
-            _lines.value = buf.toList()
+            if (publishQueued) return
+            val wait = publishedAt + PUBLISH_MS - System.nanoTime() / 1_000_000L
+            if (wait <= 0L) publishLocked()
+            else {
+                publishQueued = true
+                publisher.schedule({ synchronized(buf) { publishLocked() } }, wait, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
         }
+    }
+
+    private fun publishLocked() {
+        publishQueued = false; publishedAt = System.nanoTime() / 1_000_000L
+        _lines.value = buf.toList()
     }
 
     fun clear() = synchronized(buf) { buf.clear(); _lines.value = emptyList() }
@@ -55,7 +72,10 @@ object Diag {
             if (synchronized(buf) { buf.size } >= MAX_LINES) " (oldest dropped)" else "",
     )
 
-    fun dump(): String = (header() + "" + synchronized(buf) { buf.toList() }).joinToString("\n")
+    // a crash report reads this, not lines, which can trail the buffer by up to PUBLISH_MS
+    fun snapshot(): List<String> = synchronized(buf) { buf.toList() }
+
+    fun dump(): String = (header() + "" + snapshot()).joinToString("\n")
 
     /** Writes the dump into the cache so it can be handed to the share sheet through the FileProvider. */
     fun writeShareFile(ctx: Context): File {

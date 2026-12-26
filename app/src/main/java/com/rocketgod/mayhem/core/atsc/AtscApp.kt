@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.File
+import kotlin.concurrent.scheduleAtFixedRate
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -73,12 +74,19 @@ object AtscApp {
             runCatching { loadStills() }
             saved = proc.version; restored = true
         }
-        // the tables are written out every 5 s once they change
-        if (saver == null) saver = kotlin.concurrent.fixedRateTimer("atsc-save", true, 5_000, 5_000) {
-            val v = proc.version
-            if (v != saved && restored) { saved = v; runCatching { val tmp = File(f.path + ".tmp"); tmp.writeText(proc.exportState()); if (!tmp.renameTo(f)) { f.writeText(tmp.readText()); tmp.delete() } } }
+        // the tables are written out every 5 s once they change, until a tick after the engine stops feeding proc
+        synchronized(this) {
+            if (saver == null) saver = java.util.Timer("atsc-save", true).also { t ->
+                t.scheduleAtFixedRate(5_000, 5_000) {
+                    val v = proc.version
+                    if (v != saved && restored) { saved = v; runCatching { val tmp = File(f.path + ".tmp"); tmp.writeText(proc.exportState()); if (!tmp.renameTo(f)) { f.writeText(tmp.readText()); tmp.delete() } } }
+                    stopIfLeft(t)
+                }
+            }
         }
     }
+
+    @Synchronized private fun stopIfLeft(t: java.util.Timer) { if (SdrEngine.processor !== proc) { t.cancel(); if (saver === t) saver = null } }
 
     private fun go(ch: Int) { _scan.value = Scan(_scan.value.band, _scan.value.list, _scan.value.idx, System.currentTimeMillis(), _scan.value.stayCh); SdrEngine.tune(hz(ch)) }
 

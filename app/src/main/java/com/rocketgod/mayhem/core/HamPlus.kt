@@ -289,7 +289,7 @@ object HamPlus {
     fun saveKnown() {
         val file = knownFile ?: return
         val k = runCatching { engine.save() }.getOrNull() ?: return
-        Thread { runCatching { val tmp = File(file.path + ".tmp"); tmp.writeText(k.toJson()); tmp.renameTo(file) } }.start()
+        FileSave.later(file) { k.toJson() }
     }
     private fun loadKnown(): HpSaved? = runCatching { knownFile?.takeIf { it.exists() }?.readText()?.let { HpSaved.fromJson(it) } }.getOrNull()
     /** CLEAR forgets what was heard, and what was kept. */

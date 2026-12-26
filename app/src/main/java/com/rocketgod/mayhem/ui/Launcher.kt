@@ -121,13 +121,10 @@ private fun PhoneHome(accent: Color) {
     val gap = d.dp(if (Palette.glass) 12f else 8f)
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = d.dp(12f))) {
         Browser(accent, Modifier.fillMaxWidth(), stretch = false)
-        val groups = MayhemApp.entries
-            .filter { (it != MayhemApp.TROLL || com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) && it.barKey() == it && !AppVisibility.hidden(it, kind) }
-            .groupBy { it.family }
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
             val cols = maxOf(2, ((maxWidth + gap) / (d.tileMin + gap)).toInt())
             Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                for ((cat, apps) in com.rocketgod.mayhem.core.AppFamily.entries.mapNotNull { f -> groups[f]?.let { f.title to it } }) {
+                for ((cat, apps) in homeGroups(kind)) {
                     GroupHeading(cat, apps, d)
                     for (row in apps.chunked(cols)) Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min),
                         horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -187,6 +184,15 @@ private fun Browser(accent: Color, modifier: Modifier, stretch: Boolean) {
     }
 }
 
+// The Troll app (novelty transmitters) ships only in the sideload APK, never the Play build; an RTL-SDR hides
+// both transmit apps (AppVisibility).
+private fun homeGroups(kind: Radio.Kind): List<Pair<String, List<MayhemApp>>> {
+    val groups = MayhemApp.entries
+        .filter { (it != MayhemApp.TROLL || com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) && it.barKey() == it && !AppVisibility.hidden(it, kind) }
+        .groupBy { it.family }
+    return com.rocketgod.mayhem.core.AppFamily.entries.mapNotNull { f -> groups[f]?.let { f.title to it } }
+}
+
 /** Where the app list was scrolled to, kept while an app is open so coming back lands in the same place. */
 private object GridSpot { var index = 0; var offset = 0 }
 
@@ -207,12 +213,7 @@ private fun AppGrid(modifier: Modifier) {
         contentPadding = PaddingValues(top = d.dp(2f), bottom = d.dp(12f)),
         modifier = modifier
     ) {
-        // The Troll app (novelty transmitters) ships only in the sideload APK, never the Play build; an RTL-SDR hides
-        // both transmit apps (AppVisibility).
-        val groups = MayhemApp.entries
-            .filter { (it != MayhemApp.TROLL || com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) && it.barKey() == it && !AppVisibility.hidden(it, kind) }
-            .groupBy { it.family }
-        for ((cat, apps) in com.rocketgod.mayhem.core.AppFamily.entries.mapNotNull { f -> groups[f]?.let { f.title to it } }) {
+        for ((cat, apps) in homeGroups(kind)) {
             item(span = { GridItemSpan(maxLineSpan) }) { GroupHeading(cat, apps, d) }
             items(apps) { app -> AppTile(app, d) { if (Radio.blockedBecause(app).isNotEmpty()) asking = app else Apps.openPicked(app) } }
         }
@@ -231,14 +232,9 @@ private fun AppRail(modifier: Modifier) {
     val scroll = rememberScrollState(RailSpot.x)
     DisposableEffect(Unit) { onDispose { RailSpot.x = scroll.value } }
     val kind by Radio.kind.collectAsState()
-    // The Troll app (novelty transmitters) ships only in the sideload APK, never the Play build; an RTL-SDR hides
-    // both transmit apps (AppVisibility).
-    val groups = MayhemApp.entries
-        .filter { (it != MayhemApp.TROLL || com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) && it.barKey() == it && !AppVisibility.hidden(it, kind) }
-        .groupBy { it.family }
     Row(modifier.scrollGlow(scroll, horizontal = true).horizontalScroll(scroll).padding(bottom = d.dp(6f)),
         horizontalArrangement = Arrangement.spacedBy(d.dp(14f))) {
-        for ((cat, apps) in com.rocketgod.mayhem.core.AppFamily.entries.mapNotNull { f -> groups[f]?.let { f.title to it } }) {
+        for ((cat, apps) in homeGroups(kind)) {
             Column(verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
                 if (Palette.glass) Text(cat, color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(17f), modifier = Modifier.padding(start = d.dp(4f)))
                 else Text(cat.uppercase(), color = tintFor(apps.first()), fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 3.sp,
@@ -254,12 +250,17 @@ private fun AppRail(modifier: Modifier) {
 }
 
 @Composable
+private fun blockedWhy(app: MayhemApp): String {
+    val kind by Radio.kind.collectAsState()
+    return remember(app, kind, Radio.rtlHfReady) { Radio.blockedBecause(app) }
+}
+
+@Composable
 private fun AppTile(app: MayhemApp, d: Dims, fill: Boolean = false, onClick: () -> Unit) {
     if (Palette.glass) { GlassTile(app, d, fill, onClick); return }
     val tint = tintFor(app)
     // dimmed, never locked: a dongle owner may still want two-metre HAM
-    Radio.kind.collectAsState().value
-    val why = Radio.blockedBecause(app)
+    val why = blockedWhy(app)
     val off = why.isNotEmpty()
     // a tile this radio can't run stays crisp (a faded tile read as broken): its glyph and name go gray, a small amber
     // HACKRF chip says why, and a tap still explains
@@ -323,8 +324,7 @@ internal fun NeedsHackRfDialog(app: MayhemApp, onDismiss: () -> Unit) {
 @Composable
 private fun GlassTile(app: MayhemApp, d: Dims, fill: Boolean, onClick: () -> Unit) {
     val tint = tintFor(app)
-    Radio.kind.collectAsState().value
-    val why = Radio.blockedBecause(app)
+    val why = blockedWhy(app)
     val off = why.isNotEmpty()
     val shape = RoundedCornerShape(d.dp(18f))
     val c = if (off) Glass.mutedHi else tint

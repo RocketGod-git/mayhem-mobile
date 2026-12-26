@@ -64,6 +64,7 @@ object AppUpdates {
     /** Call once per launch. Never blocks the UI, needs no Google account; the dialog appears only if something is newer. */
     fun check(ctx: Context) {
         val fromPlay = installedByPlay(ctx)
+        if (fromPlay) { Diag.log("updates: installed from Play, which updates it"); return }
         CoroutineScope(Dispatchers.IO).launch {
             runCatching {
                 val c = (URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection)
@@ -79,8 +80,8 @@ object AppUpdates {
                 val tag = j.optString("tag_name")
                 val offered = Regex("v?\\d+\\.\\d+\\.\\d+").find(name)?.value ?: tag
                 val url = j.optString("html_url").ifEmpty { "https://github.com/$REPO/releases" }
-                if (offered.trimStart('v') == BuildConfig.VERSION_NAME) {
-                    Diag.log("updates: GitHub release is $offered, same as installed")
+                if (!isNewer(offered, BuildConfig.VERSION_NAME)) {
+                    Diag.log("updates: GitHub release is $offered, installed is ${BuildConfig.VERSION_NAME}")
                     return@onSuccess
                 }
                 if (skipped(ctx) == offered) {
@@ -117,6 +118,18 @@ object AppUpdates {
     }
 
     fun dismiss() { _available.value = null }
+
+    // numbered parts compared as numbers ("0.9.100" > "0.9.98"); anything unreadable is never offered
+    internal fun isNewer(offered: String, installed: String): Boolean {
+        val num = Regex("\\d+(\\.\\d+)*")
+        val a = num.find(offered)?.value?.split('.')?.map { it.toBigInteger() } ?: return false
+        val b = num.find(installed)?.value?.split('.')?.map { it.toBigInteger() } ?: return false
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val c = (a.getOrNull(i) ?: java.math.BigInteger.ZERO).compareTo(b.getOrNull(i) ?: java.math.BigInteger.ZERO)
+            if (c != 0) return c > 0
+        }
+        return false
+    }
 
     private fun skipped(ctx: Context) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SKIPPED, null)

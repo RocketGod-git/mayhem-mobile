@@ -1,0 +1,38 @@
+{
+ "qso": {
+  "id": "1735907696000-DL1AB",
+  "call": "DL1AB",
+  "ts": 1735907696000,
+  "freq": 14074123,
+  "mode": "USB",
+  "rstS": "59",
+  "rstR": "57",
+  "name": "José Müller",
+  "qth": "Zürich 日本 🔊",
+  "grid": "JO62",
+  "notes": "73 tnx 😀"
+ },
+ "written": [
+  "<NAME:13>José Müller",
+  "<QTH:19>Zürich 日本 🔊",
+  "<COMMENT:11>73 tnx 😀"
+ ],
+ "read": [
+  {
+   "what": "UTF-8 byte lengths, as the ADIF spec counts",
+   "adif": "<EOH>\n<CALL:5>DL1AB<QSO_DATE:8>20250103<TIME_ON:6>123456<FREQ:9>14.074123<MODE:3>SSB<SUBMODE:3>USB<NAME:13>José Müller<QTH:19>Zürich 日本 🔊<COMMENT:11>73 tnx 😀<EOR>\n",
+   "call": "DL1AB",
+   "name": "José Müller",
+   "qth": "Zürich 日本 🔊",
+   "notes": "73 tnx 😀"
+  },
+  {
+   "what": "UTF-16 char lengths, as older exports of both apps counted",
+   "adif": "<EOH>\n<CALL:5>DL1AB<QSO_DATE:8>20250103<TIME_ON:4>1234<FREQ:9>14.074123<MODE:3>SSB<SUBMODE:3>USB<NAME:11>José Müller<QTH:12>Zürich 日本 🔊<COMMENT:9>73 tnx 😀<EOR>\n",
+   "call": "DL1AB",
+   "name": "José Müller",
+   "qth": "Zürich 日本 🔊",
+   "notes": "73 tnx 😀"
+  }
+ ]
+}
