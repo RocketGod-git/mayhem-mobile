@@ -456,6 +456,8 @@ fun FullscreenPanel(title: String, accent: Color, onClose: () -> Unit, actions: 
                 IconChip(FullscreenExitIcon, "Exit full screen", accent) { onClose() }
             }
             content()
+            val current by com.rocketgod.mayhem.core.Apps.current.collectAsState()
+            LocationCard(current)
         }
     }
 }

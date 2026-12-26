@@ -35,6 +35,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rocketgod.mayhem.core.Apps
+import com.rocketgod.mayhem.core.Geo
+import com.rocketgod.mayhem.core.LocationGate
 import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.Military
 import com.rocketgod.mayhem.core.atlas.Atlas
@@ -150,6 +152,8 @@ fun MilitaryScreen(accent: Color) {
     val hfOk = on[MilBand.HFGCS] == true && why[MilBand.HFGCS].isNullOrEmpty()
     val aleOk = on[MilBand.ALE] == true && why[MilBand.ALE].isNullOrEmpty()
     val uhfOk = on[MilBand.UHF] == true && why[MilBand.UHF].isNullOrEmpty()
+    val geoFix by Geo.fix.collectAsState()
+    val noPos = geoFix == null && Geo.lastKnownPos() == null
 
     /** The list (the live bar, the channels, the transmissions and the calls), inline and again full screen. */
     @Composable
@@ -190,6 +194,9 @@ fun MilitaryScreen(accent: Color) {
                 val keys = here.map { it.key }.toSet()
                 val away = uhfSnap?.tiles?.filter { it.key !in keys && it.lastMs > 0 }?.sortedByDescending { it.lastMs }.orEmpty()
                 if (here.isEmpty() && away.isEmpty()) item(key = "uhf:none") { Dim("nothing heard on UHF yet, the span steps through 225 to 400 MHz in ${watch.uhfWindows} ${if (watch.uhfWindows == 1) "window" else "windows"} on this radio, 243.000 is GUARD") }
+                if (noPos) item(key = "uhf:geo") {
+                    Text("Turn on location to name the airfields near you", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.fillMaxWidth().clickable { LocationGate.reopen(MayhemApp.MILITARY) }.padding(vertical = d.dp(4f)))
+                }
                 items(here, key = { "uhf:c:${it.key}" }) { c ->
                     val t = uhfSnap?.tiles?.firstOrNull { it.key == c.key }
                     ChanLine(Military.label(c.hz), c.open, t?.lastMs ?: 0.0, c.key in mute, uhfSnap?.playing?.contains(c.key) == true, now.toDouble(), accent) { Military.toggleMute(c.key) }

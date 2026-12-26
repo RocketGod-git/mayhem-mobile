@@ -89,7 +89,7 @@ object ProtoPirate {
         presses.add(p)
         while (presses.size > 200) presses.removeAt(0)
         val places = ArrayList(prev?.places ?: emptyList())
-        com.rocketgod.mayhem.core.Geo.lastKnownPos()?.let { (lat, lon) ->
+        com.rocketgod.mayhem.core.Geo.captureLocation()?.let { (lat, lon) ->
             if (places.none { kotlin.math.abs(it.lat - lat) < 1e-4 && kotlin.math.abs(it.lon - lon) < 1e-4 }) places.add(Place(lat, lon, when_))
         }
         val saved = prev?.saved ?: savedKeys.contains(key)
