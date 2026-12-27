@@ -52,7 +52,7 @@ import { SpectrumUi } from './spectrum-ui.js';
 import { FirmwareUi } from './firmware-ui.js';
 import { EvilCrowUi } from './evilcrow-ui.js';
 import { FlipperUi } from './flipper-ui.js';
-import { setFlipperDecoder, autoConnectFlipper } from './flipper.js';
+import { setFlipperDecoder, autoConnectFlipper, flipperLink, flipperHz, tuneFlipper, onFlipperChange } from './flipper.js';
 import type { Burst } from './dsp/analyzer/capture.js';
 import { Tx, type SigMode } from './tx.js';
 import * as Apps from './tx-apps.js';
@@ -473,6 +473,8 @@ function tune(hz: number, hold = false): void {
   if (state.app === 'cell' && !cellUi.tuning) { cellManual(Math.round(hz)); return; }
   // Dispatch shows a frequency put in by hand only while the radio is where that put it; any other move drops it
   if (state.app === 'fleet' && !fleetDialing) fleetUi.dial = 0;
+  // with no SDR in ProtoPirate the Flipper is the radio: a band or the dial tunes it
+  if (state.app === 'protopirate' && !state.connected && flipperLink()?.listening && Math.round(hz) !== flipperHz()) void tuneFlipper(Math.round(hz));
   state.freq = Math.min(6_000_000_000, Math.max(tunesInSpan() ? listenFloor(VIEW_GUARD) : LO_FLOOR_HZ, Math.round(hz)));
   // HAM+ measures every channel against the radio's center: it moves with it
   if (state.app === 'hamplus') { hpSend({ cmd: 'spurs', step: hpOwnSpurStep() }); hpSend({ cmd: 'center', hz: state.freq }); }
@@ -3997,8 +3999,11 @@ function renderProtoPirate(view: HTMLElement): void {
   scope = attach(tunableScope('scope', 80, 70));
   q('.face')?.insertAdjacentHTML('beforeend', ppUi.faceHtml());
   setFlipperDecoder((fsk, hit) => ppUi.flipperFeed(fsk, hit));
+  // and the other way: the Flipper retuned (its own app, a chip) moves ProtoPirate's dial with it when no SDR is in use
+  ppFlipDial ??= onFlipperChange(() => { if (state.app === 'protopirate' && !state.connected && flipperLink()?.listening && state.freq !== flipperHz()) tune(flipperHz()); });
   ppUi.mount(view);
 }
+let ppFlipDial: (() => void) | null = null;
 
 function renderR433(view: HTMLElement): void {
   view.innerHTML = `
@@ -14286,7 +14291,7 @@ function openFlipper(): void {
   flipperUi ??= new FlipperUi($('fzview'), {
     log,
     // with no SDR the dial is only a label: show the capture's own frequency; an SDR in use keeps its tuning
-    analyze: (name, sub, hz) => { void closeFlipper(); if (!state.connected) tune(hz); open('analyzer'); void analyzerUi.importSubText(name, sub); },
+    analyze: (name, sub, hz) => { void closeFlipper(); if (!state.connected) handoffHz = hz; open('analyzer'); void analyzerUi.importSubText(name, sub); },
     openProtoPirate: () => { void closeFlipper(); open('protopirate'); },
   });
   refreshShell();

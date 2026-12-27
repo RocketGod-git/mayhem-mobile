@@ -100,6 +100,9 @@ internal fun lcg(seed: Long): Long = (seed.toDouble() * 1103515245 + 12345).toLo
  * 100 kHz above center (clear of the DC the finder ignores) keyed on and off, or shifted ±20 kHz for FSK, over a
  * little noise, with a tenth of a second of noise before it for the finder to learn the floor from.
  */
+/** Where [synthesize] puts the carrier, above the center; a file's bursts are moved back by it so they read true. */
+const val SYNTH_IF_HZ = 100_000L
+
 fun synthesize(pulses: List<Int>, fsk: Boolean, rate: Int = 1_000_000): ByteArray {
     var total = 0.0
     for (p in pulses) total += min(abs(p), 200_000)
@@ -121,7 +124,7 @@ fun synthesize(pulses: List<Int>, fsk: Boolean, rate: Int = 1_000_000): ByteArra
         val m = Math.round(min(abs(p), 200_000).toDouble() * rate / 1e6).toInt(); val hi = p > 0
         var i = 0
         while (i < m && k < n) {
-            put(if (fsk) 60.0 else if (hi) 60.0 else 0.0, if (fsk) 100_000.0 + (if (hi) 20_000 else -20_000) else 100_000.0)
+            put(if (fsk) 60.0 else if (hi) 60.0 else 0.0, if (fsk) SYNTH_IF_HZ + (if (hi) 20_000.0 else -20_000.0) else SYNTH_IF_HZ.toDouble())
             i++
         }
     }

@@ -145,6 +145,7 @@ fun ProtoPirateScreen(accent: Color) {
     val flip by com.rocketgod.mayhem.core.flipper.FlipperZero.link.collectAsState()
     val flipListen = flip?.listening?.collectAsState()?.value == true
     val flipHz by com.rocketgod.mayhem.core.flipper.FlipperZero.hz.collectAsState()
+    val flipHeard = flip?.heard?.collectAsState()?.value ?: 0
     var paused by remember { mutableStateOf<List<Fob>?>(null) }
     val fobs = paused ?: live
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
@@ -166,6 +167,10 @@ fun ProtoPirateScreen(accent: Color) {
     // is no spectrum to draw. The SDR waterfall would sit empty, so it is left out until an SDR is connected. The same
     // goes for a Flipper (one CC1101).
     val crowOnly = (crowListen && crow != null || flipListen) && !connected
+    // with no SDR the Flipper is the radio: the dial and the band tiles show and set its frequency
+    val viaFlipper = flipListen && !connected
+    val dialHz = if (viaFlipper) flipHz else freq
+    val pickBand: (Long) -> Unit = { hz -> if (viaFlipper) com.rocketgod.mayhem.core.flipper.FlipperZero.tune(hz) else ProtoPirate.pickFreq(hz) }
 
     // Back out of the open card, the same order the web backs out of it: emulate, then the detail, then the map.
     BackHandler(enabled = emuKey != null || sel != null || mapOn) {
@@ -218,7 +223,7 @@ fun ProtoPirateScreen(accent: Color) {
         slimVisual = if (d.wide) null else d.dp(130f),
         face = {
             FreqCard(accent, tag = "PROTOPIRATE", title = "CAR FOBS · GARAGE · GATE · ROLLING CODES",
-                freq = freq, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level), right = if (rep.span > 0) "${rep.followed} bursts followed" else "listening",
+                freq = dialHz, meter = level / 40f, left = "SIGNAL +%.0f dB".format(level), right = if (rep.span > 0) "${rep.followed} bursts followed" else "listening",
                 lamp = {
                     when {
                         hop -> Lamp("HOPPING", Palette.accent2, blink = true)
@@ -228,7 +233,8 @@ fun ProtoPirateScreen(accent: Color) {
                         else -> Lamp("LISTENING", Palette.accent2, blink = true)
                     }
                 },
-                footer = { FobCluster(live, connected || crowListen || flipListen) })
+                footer = { FobCluster(live, connected || crowListen || flipListen,
+                    if (flipListen && flipHeard > 0) "$flipHeard burst${if (flipHeard == 1) "" else "s"} heard via Flipper, none decoded yet" else null) })
         },
         visual = { m ->
             Box(m.clip(RoundedCornerShape(d.dp(12f))).border(1.dp, Palette.line, RoundedCornerShape(d.dp(12f)))) {
@@ -240,13 +246,13 @@ fun ProtoPirateScreen(accent: Color) {
     ) {
         if (!wf) WaterfallCorner(false, Modifier.fillMaxWidth().padding(top = d.dp(6f)), onWaterfall)
         Column(Modifier.fillMaxWidth().padding(top = d.dp(6f), bottom = d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-            val tiles = ProtoPirate.BANDS.map { (label, hz) -> label.split(" · ").let { Tile(it[0], it.getOrElse(1) { "MHz" }, freq == hz) } }
+            val tiles = ProtoPirate.BANDS.map { (label, hz) -> label.split(" · ").let { Tile(it[0], it.getOrElse(1) { "MHz" }, dialHz == hz) } }
             if (d.wide) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { TileRow(tiles, accent, width = 84.dp) { ProtoPirate.pickFreq(ProtoPirate.BANDS[it].second) } }
+                Box(Modifier.weight(1f)) { TileRow(tiles, accent, width = 84.dp) { pickBand(ProtoPirate.BANDS[it].second) } }
                 ToggleBox("HOP", hop, accent, Modifier.fillMaxHeight()) { ProtoPirate.setHop(!hop) }
                 ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.fillMaxHeight()) { paused = if (paused == null) live else null }
             } else {
-                TileRow(tiles, accent, width = 84.dp) { ProtoPirate.pickFreq(ProtoPirate.BANDS[it].second) }
+                TileRow(tiles, accent, width = 84.dp) { pickBand(ProtoPirate.BANDS[it].second) }
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                     ToggleBox("HOP", hop, accent, Modifier.weight(1f).heightIn(min = 44.dp)) { ProtoPirate.setHop(!hop) }
                     ToggleBox(if (paused != null) "RESUME" else "PAUSE", paused != null, accent, Modifier.weight(1f).heightIn(min = 44.dp)) { paused = if (paused == null) live else null }
@@ -406,7 +412,7 @@ private fun KindIcon(k: Kind, c: Color, size: Float) {
 private fun btnColor(b: Btn): Color = when (b) { Btn.PANIC -> ppRed; Btn.OTHER -> Palette.muted; else -> pp }
 
 @Composable
-private fun FobCluster(fobs: List<Fob>, connected: Boolean) {
+private fun FobCluster(fobs: List<Fob>, connected: Boolean, idleNote: String? = null) {
     val d = rememberDims()
     val last by ProtoPirate.lastPress.collectAsState()
     val flash = remember { Animatable(0f) }
@@ -432,7 +438,7 @@ private fun FobCluster(fobs: List<Fob>, connected: Boolean) {
                 Column(verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
                     SmallLabel("LAST COUNTER")
                     Drums(topPress?.counter, small = false)
-                    Text(if (top != null && topPress != null) "${top.make} · ${top.id.ifEmpty { top.model }}" else "no press yet",
+                    Text(if (top != null && topPress != null) "${top.make} · ${top.id.ifEmpty { top.model }}" else idleNote ?: "no press yet",
                         color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(d.dp(18f))) {

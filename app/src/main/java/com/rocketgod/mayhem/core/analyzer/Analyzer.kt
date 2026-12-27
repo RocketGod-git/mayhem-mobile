@@ -253,8 +253,11 @@ object Analyzer {
             // a .sub says its own frequency
             val subHz = if (name.endsWith(".sub", ignoreCase = true)) parseSub(String(bytes, Charsets.UTF_8))?.freqHz?.toLong() else null
             var dropped = 0
+            // a .sub's samples carry the signal SYNTH_IF_HZ above center: move the center down so it reads at its own frequency
+            val sub = name.endsWith(".sub", ignoreCase = true)
             for (b in got) {
-                val c = if (center != 0L) center else subHz ?: 0L
+                val c0 = if (center != 0L) center else subHz ?: 0L
+                val c = if (sub && c0 != 0L) c0 - SYNTH_IF_HZ else c0
                 if (passes(_filter.value, b, c)) add(b, c) else { dropped++; _filtered.value++ }
             }
             val line = "$count burst${if (count == 1) "" else "s"} in $name${if (note.isNotEmpty()) " ($note)" else ""}${if (dropped > 0) ", $dropped filtered out" else ""}"

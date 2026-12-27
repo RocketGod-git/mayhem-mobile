@@ -701,7 +701,8 @@ export class ProtoPirateUi {
         if (reels.length === 6) [...s].forEach((ch, i) => reels[i].style.setProperty('--d', ch));
         else drums.innerHTML = this.drumsHtml(top.counter);
       }
-      set('pp-odo-who', top && recent ? `${recent.make} · ${recent.id || recent.model}` : 'no press yet');
+      const fh = flipperLink()?.listening ? flipperLink()!.heard : 0;
+      set('pp-odo-who', top && recent ? `${recent.make} · ${recent.id || recent.model}` : fh > 0 ? `${fh} burst${fh === 1 ? '' : 's'} heard via Flipper, none decoded yet` : 'no press yet');
     }
     // the filter toggles reflect their state
     v.querySelectorAll<HTMLButtonElement>('[data-ppkind]').forEach(b => b.classList.toggle('on', b.dataset.ppkind === this.fKind));

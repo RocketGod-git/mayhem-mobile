@@ -201,9 +201,9 @@ private fun FzListen(l: FlipperLink, accent: Color) {
             for ((n, c) in caps.take(8).withIndex()) FzCaptureRow(c, n, now, accent,
                 onAnalyze = {
                     Analyzer.import(fzName(c, n), toSub(c.pulses.toList(), c.hz.toDouble(), false, 0.0).toByteArray())
-                    // with no SDR the dial is only a label: show the capture's own frequency, not 433.92. An SDR in use
-                    // keeps its tuning.
-                    if (!RadioStatus.connected) com.rocketgod.mayhem.core.SdrEngine.tune(c.hz)
+                    // with no SDR the dial is only a label: hand Analyze the capture's own frequency, which it opens on
+                    // (it opens on its default 433.92 otherwise). An SDR in use keeps its tuning.
+                    if (!RadioStatus.connected) Apps.handoffHz = c.hz
                     Apps.open(MayhemApp.ANALYZER)
                 },
                 onSave = {
