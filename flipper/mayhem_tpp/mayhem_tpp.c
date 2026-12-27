@@ -33,7 +33,7 @@
 
 #include "mayhem_tpp_icons.h"
 
-#define TPP_VERSION   "1.3"
+#define TPP_VERSION   "1.4"
 /* the firmware API this build targets, re-pinned per build (always the latest Momentum release) */
 #define TPP_API       "87.1"
 #define TPP_CMD       "tpp"
@@ -84,6 +84,7 @@ typedef struct {
     /* radio */
     volatile bool radio_on;
     SubGhzWorker* worker;       /* the firmware's own receive path, exactly as ProtoPirate and Sub-GHz use it */
+    uint16_t filter_us;         /* the worker's glitch filter; 0 = by preset (30 us AM, 10 us FM) */
     uint32_t hz;
     Preset preset;
     uint32_t overruns;
@@ -143,6 +144,8 @@ static void worker_overrun_cb(void* context) {
     app->overruns++;
 }
 
+static bool preset_fsk(Preset p);
+
 static uint32_t radio_tune(Tpp* app, uint32_t hz, Preset preset) {
     furi_hal_subghz_reset();
     furi_hal_subghz_load_custom_preset(preset_regs(preset));
@@ -166,6 +169,11 @@ static uint32_t radio_start(Tpp* app, uint32_t hz, Preset preset) {
     /* ProtoPirate's order: flush, receive, then async capture into the worker */
     furi_hal_subghz_flush_rx();
     furi_hal_subghz_rx();
+    /* The worker drops anything shorter than its filter as a glitch. 30 us (ProtoPirate's) suits AM, but on FM the
+     * slicer can sit 35 to 50 us off center, which shrinks a fast key's 64 us gaps to under 30 us: the filter then
+     * deletes real gaps and joins the marks around them (a Land Rover key's capture showed 3, 6 and 7 half-bit marks
+     * and no gap under 40 us). On FM it stays at 10 us so those gaps survive for the app to re-center. */
+    subghz_worker_set_filter(app->worker, app->filter_us ? app->filter_us : (preset_fsk(preset) ? 10 : 30));
     furi_hal_subghz_start_async_rx(subghz_worker_rx_callback, app->worker);
     subghz_worker_start(app->worker);
     app->radio_on = true;
@@ -427,6 +435,13 @@ static void rx_control(Tpp* app, PipeSide* pipe, char* line) {
         show_banner(app, line + 2);
     } else if(line[0] == 'd' && line[1] == ' ') {
         show_banner(app, line + 2);
+    } else if(line[0] == 'w' && line[1] == ' ') {
+        /* the worker's glitch filter in us ("w 0" = by preset), applied at once */
+        app->filter_us = (uint16_t)atoi(line + 2);
+        subghz_worker_set_filter(app->worker, app->filter_us ? app->filter_us : (preset_fsk(app->preset) ? 10 : 30));
+        char m[40];
+        snprintf(m, sizeof(m), "\r\nfilter %u us\r\n", app->filter_us ? app->filter_us : (preset_fsk(app->preset) ? 10 : 30));
+        out(pipe, m);
     } else if(line[0] == 'g' && line[1] == ' ') {
         /* squelch in dBm; "g auto" goes back to the preset's default */
         if(strcmp(line + 2, "auto") == 0) {

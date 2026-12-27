@@ -107,7 +107,7 @@ export const FLIPPER_PRESETS: FlipperPreset[] = [
 const presetOf = (w: string | null) => FLIPPER_PRESETS.find(p => p.wire === w) ?? FLIPPER_PRESETS[1];
 
 /** The companion's version; `tpp info` must report exactly this or it is reinstalled. */
-export const TPP_VERSION = '1.3';
+export const TPP_VERSION = '1.4';
 const FAP_DIR = '/ext/apps/Sub-GHz';
 const FAP_PATH = `${FAP_DIR}/mayhem_tpp.fap`;
 /** storage write_chunk size, the one Flipper's own storage.py uses. */

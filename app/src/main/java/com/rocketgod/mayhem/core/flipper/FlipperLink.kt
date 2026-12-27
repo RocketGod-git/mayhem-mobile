@@ -303,7 +303,7 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
         private val HEX32 = Regex("[0-9a-f]{32}")
 
         /** The companion app's version; `tpp info` must report exactly this or it is reinstalled. */
-        const val TPP_VERSION = "1.3"
+        const val TPP_VERSION = "1.4"
         private const val FAP_DIR = "/ext/apps/Sub-GHz"
         private const val FAP_PATH = "$FAP_DIR/mayhem_tpp.fap"
         /** storage write_chunk size, the one Flipper's own storage.py uses. */
