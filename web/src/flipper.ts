@@ -46,7 +46,7 @@ export class FlipperRaw {
    * [onFrame] gets each capture frame (for save and Analyze). [onInterval] gets every interval in order, long ones
    * clipped to [FLIPPER_CLIP_US]: that is the stream the decoders run on, exactly as the radio heard it.
    */
-  constructor(private onFrame: (pulses: number[]) => void, private onInterval?: (us: number) => void, private onRssi?: (dbm: number) => void) {}
+  constructor(private onFrame: (pulses: number[]) => void, private onInterval?: (us: number) => void, private onRssi?: (dbm: number) => void, private onScreen?: (fb: Uint8Array) => void) {}
 
   feed(text: string): void {
     const s = (this.tail + text).replace(ANSI, '');
@@ -56,7 +56,7 @@ export class FlipperRaw {
     const cut = Math.max(s.lastIndexOf(' '), s.lastIndexOf('\n'), s.lastIndexOf('\r'), s.lastIndexOf('\t'));
     const done = cut >= 0 ? s.slice(0, cut) : '';
     this.tail = cut >= 0 ? s.slice(cut + 1) : s;
-    if (this.tail.length > 32) this.tail = '';   // never a pulse token: drop it rather than grow
+    if (this.tail.length > (this.tail.startsWith('v') ? 1400 : 32)) this.tail = '';   // never a token: drop it rather than grow
     for (const tok of done.split(/\s+/)) this.token(tok);
   }
 
@@ -68,6 +68,10 @@ export class FlipperRaw {
   }
 
   private token(tok: string): void {
+    if (tok.length > 1000 && tok[0] === 'v') {   // Mayhem TPP's screen, 4 frames a second
+      try { const b = Uint8Array.from(atob(tok.slice(1)), c => c.charCodeAt(0)); if (b.length === 1024) this.onScreen?.(b); } catch { /* a torn token */ }
+      return;
+    }
     if (/^r-?\d+$/.test(tok)) { this.onRssi?.(Number(tok.slice(1))); return; }   // Mayhem TPP's RSSI, every 100 ms
     if (!SIGNED.test(tok)) return;
     const v = Number(tok);
@@ -97,7 +101,7 @@ export const FLIPPER_PRESETS: FlipperPreset[] = [
 const presetOf = (w: string | null) => FLIPPER_PRESETS.find(p => p.wire === w) ?? FLIPPER_PRESETS[1];
 
 /** The companion's version; `tpp info` must report exactly this or it is reinstalled. */
-export const TPP_VERSION = '1.0';
+export const TPP_VERSION = '1.1';
 const FAP_DIR = '/ext/apps/Sub-GHz';
 const FAP_PATH = `${FAP_DIR}/mayhem_tpp.fap`;
 /** storage write_chunk size, the one Flipper's own storage.py uses. */
@@ -139,7 +143,9 @@ export interface FlipperCapture { pulses: number[]; hz: number; at: number }
 // Web Serial lets one owner hold a port, so the Flipper Zero app and ProtoPirate share this link. ProtoPirate registers
 // a decoder factory: every listen, wherever it was started, streams into a fresh set of ProtoPirate's own decoders.
 let shared: FlipperLink | null = null;
-type DecoderFactory = (fsk: () => boolean, onHit: (label: string) => void) => (us: number) => void;
+/** A decode for the Flipper's screen: the make's 24-unit SVG badge (or null), the make, two detail lines, a log line. */
+export interface FlipperCard { logo: string | null; title: string; line2: string; line3: string; log: string }
+type DecoderFactory = (fsk: () => boolean, onHit: (card: FlipperCard) => void) => (us: number) => void;
 let decoderFactory: DecoderFactory | null = null;
 const watchers = new Set<() => void>();
 function notify(): void { for (const w of watchers) { try { w(); } catch { /* one view's error never stops the rest */ } } }
@@ -241,6 +247,10 @@ export class FlipperLink {
   /** The CC1101's RSSI in dBm while the companion receives, newest last (a short trace), empty on the stock path. */
   rssi: number[] = [];
   preset: FlipperPreset = FLIPPER_PRESETS[1];
+  /** The Flipper's own screen, 128x64 in u8g2 pages (byte x + 128*(y/8), bit y%8), from the companion. */
+  screen: Uint8Array | null = null;
+  private burstLogs = 0;
+  private burstSec = 0;
 
   get listening(): boolean { return this.rx !== null; }
 
@@ -366,14 +376,19 @@ export class FlipperLink {
   /** Pick the receive preset; AM 270 and FM need the companion. A running listen retunes in place. */
   async setPreset(p: FlipperPreset): Promise<void> {
     if (p.wire !== 'ook650' && !this.companion) return;
+    if (this.preset.wire !== p.wire) console.info(`flipper: modulation ${p.label} (${p.wire})`);
     this.preset = p; notify();
     if (this.rx && this.companion) await this.write(`p ${p.wire}\r`);
   }
 
   /** Put a line on the Flipper's screen (the companion's banner), e.g. what ProtoPirate just decoded. */
-  show(text: string): void {
+  /** Put a decode on the Flipper's screen as a card: the make's badge (24x24 XBM drawn here), the make, two lines. */
+  showCard(c: FlipperCard): void {
+    console.info(`flipper: ${c.log} at ${(this.rxHz / 1e6).toFixed(3)} MHz`);
     if (!this.companion || !this.rx) return;
-    void this.write(`s ${text.replace(/[\r\n\x03]/g, ' ').slice(0, 40)}\r`);
+    const clean = (t: string, n: number) => t.replace(/[\r\n|\x03]/g, ' ').slice(0, n);
+    const badge = c.logo ? logoXbm(c.logo) : '';
+    void this.write(`d ${badge}|${clean(c.title, 20)}|${clean(c.line2, 30)}|${clean(c.line3, 30)}\r`);
   }
 
   private async waitFor(needle: string, ms: number): Promise<boolean> {
@@ -395,13 +410,17 @@ export class FlipperLink {
     this.rxHz = hz;
     const comp = this.companion;
     // every interval goes to ProtoPirate's own decoders (a fresh set per listen), frames to the capture list
-    const feed = decoderFactory?.(() => comp && this.preset.fsk, label => this.show(label)) ?? null;
+    const feed = decoderFactory?.(() => comp && this.preset.fsk, card => this.showCard(card)) ?? null;
     this.rx = new FlipperRaw(p => {
       this.captures.unshift({ pulses: p, hz: this.rxHz, at: Date.now() });
       if (this.captures.length > 40) this.captures.pop();
       this.heard++;
+      // every burst into the console, at most 3 a second so a noisy band cannot bury the rest
+      const sec = Math.floor(Date.now() / 1000);
+      if (sec !== this.burstSec) { this.burstSec = sec; this.burstLogs = 0; }
+      if (++this.burstLogs <= 3) console.info(`flipper: burst ${p.length} pulses at ${(this.rxHz / 1e6).toFixed(3)} MHz ${this.preset.wire}${this.rssi.length ? `, ${this.rssi[this.rssi.length - 1]} dBm` : ''}`);
       notify();
-    }, us => feed?.(us), dbm => { this.rssi.push(dbm); if (this.rssi.length > 90) this.rssi.shift(); notify(); });
+    }, us => feed?.(us), dbm => { this.rssi.push(dbm); if (this.rssi.length > 90) this.rssi.shift(); notify(); }, fb => { this.screen = fb; notify(); });
     const cmd = comp ? `tpp rx ${Math.round(hz)} ${this.preset.wire}` : `subghz rx_raw ${Math.round(hz)}`;
     this.text = '';
     await this.write(`${cmd}\r\n`);
@@ -473,4 +492,17 @@ export function md5Hex(b: Uint8Array): string {
     a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
   }
   return [a0, b0, c0, d0].map(v => Array.from({ length: 4 }, (_, k) => ((v >>> (k * 8)) & 255).toString(16).padStart(2, '0')).join('')).join('');
+}
+
+/** A brand's 24-unit SVG path as a 24x24 1-bit XBM (rows of 3 bytes, low bit leftmost), base64; '' without a canvas. */
+export function logoXbm(path: string): string {
+  try {
+    const cv = document.createElement('canvas'); cv.width = 24; cv.height = 24;
+    const g = cv.getContext('2d'); if (!g) return '';
+    g.fillStyle = '#000'; g.fill(new Path2D(path));
+    const a = g.getImageData(0, 0, 24, 24).data;
+    const out = new Uint8Array(72);
+    for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) if (a[(y * 24 + x) * 4 + 3] > 110) out[y * 3 + (x >> 3)] |= 1 << (x & 7);
+    return btoa(String.fromCharCode(...out));
+  } catch { return ''; }
 }

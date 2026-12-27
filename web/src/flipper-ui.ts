@@ -110,6 +110,7 @@ export class FlipperUi {
             <img src="assets/flipper/tpp_skull.png" alt="The Pirates Plunder" style="width:64px;height:auto;flex:none">
             <div style="flex:1;min-width:0"><div class="sset-h" style="margin:0">MAYHEM TPP${fz.companion ? ` <span class="chip" style="pointer-events:none">${esc(lastRssi)}</span>` : ''}</div>
               <div class="sset-note" style="margin-top:2px">${esc(tppText)}</div></div></div>
+          ${fz.screen ? '<canvas id="fz-mirror" width="128" height="64" style="display:block;width:100%;margin-top:10px;image-rendering:pixelated;border-radius:10px;border:6px solid #1a1a1a;box-sizing:border-box"></canvas>' : ''}
           ${fz.companion ? rssiSvg(fz.rssi) : ''}</div>
         <div class="sset"><div class="sset-h">RECEIVING &middot; INTO PROTOPIRATE</div>
           <div class="ctlrow"><span class="rl">BAND</span><div class="seg">${bands}</div></div>
@@ -127,6 +128,21 @@ export class FlipperUi {
       ${!ws ? '<div class="fw-result bad"><b>This browser has no Web Serial.</b> Use Chrome or Edge on a computer, or Chrome on Android.</div>' : ''}
       ${body}</section>`;
     this.root.scrollTop = top;
+    // the Flipper's own screen, pixel for pixel on its orange LCD
+    const mc = this.root.querySelector<HTMLCanvasElement>('#fz-mirror');
+    const fb = flipperLink()?.screen;
+    if (mc && fb) {
+      const g = mc.getContext('2d');
+      if (g) {
+        const img = g.createImageData(128, 64);
+        for (let y = 0; y < 64; y++) for (let x = 0; x < 128; x++) {
+          const on = (fb[x + 128 * (y >> 3)] >> (y & 7)) & 1;
+          const i = (y * 128 + x) * 4;
+          img.data[i] = on ? 0x1a : 0xff; img.data[i + 1] = on ? 0x0e : 0x8c; img.data[i + 2] = on ? 0x00 : 0x1a; img.data[i + 3] = 255;
+        }
+        g.putImageData(img, 0, 0);
+      }
+    }
     const mhz = this.root.querySelector<HTMLInputElement>('#fz-mhz');
     if (mhz) mhz.oninput = () => { this.mhz = mhz.value.replace(/[^0-9.]/g, '').slice(0, 12); };
   }

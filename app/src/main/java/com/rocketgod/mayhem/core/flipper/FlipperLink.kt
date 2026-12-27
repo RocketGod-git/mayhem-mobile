@@ -63,6 +63,9 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
     private val _rssi = MutableStateFlow<Int?>(null)
     /** The CC1101's RSSI in dBm, every 100 ms while the companion receives; null on the stock path. */
     val rssi: StateFlow<Int?> = _rssi.asStateFlow()
+    private val _screen = MutableStateFlow<ByteArray?>(null)
+    /** The Flipper's own screen, 128x64 in u8g2 pages (byte x + 128*(y/8), bit y%8), 4 frames a second from the companion. */
+    val screen: StateFlow<ByteArray?> = _screen.asStateFlow()
     private val _preset = MutableStateFlow(FlipperPreset.OOK650)
     val preset: StateFlow<FlipperPreset> = _preset.asStateFlow()
 
@@ -179,30 +182,38 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
     /** Pick the receive preset; FM presets need the companion. A running listen retunes in place. */
     suspend fun setPreset(p: FlipperPreset) {
         if (p.fsk && !_companion.value) return
+        if (_preset.value != p) log("modulation ${p.label} (${p.wire})${if (p.fsk) ", FM squelch -88 dBm on the Flipper" else ""}")
         _preset.value = p
         if (rx != null && _companion.value) write("p ${p.wire}\r")
     }
 
-    /** Put a line on the Flipper's screen (the companion's banner), e.g. what ProtoPirate just decoded. */
-    fun show(text: String) {
-        if (!_companion.value) return
-        val t = text.replace(Regex("[\\r\\n\u0003]"), " ").take(40)
-        if (rx != null && _listening.value) write("s $t\r")
+    private fun log(s: String) = com.rocketgod.mayhem.Diag.log("flipper: $s")
+    private var burstLogs = 0
+    private var burstLogSecond = 0L
+
+    /**
+     * Put a decode on the Flipper's screen as a card: the make's badge (rasterized here from the brand mark, 24x24
+     * XBM), the make, and two detail lines. [logo] is the brand's 24-unit SVG path, or null for no badge.
+     */
+    fun showCard(logo: String?, title: String, line2: String, line3: String) {
+        if (!_companion.value || rx == null || !_listening.value) return
+        fun clean(t: String, n: Int) = t.replace(Regex("[\\r\\n|\u0003]"), " ").take(n)
+        val badge = logo?.let { runCatching { logoXbm(it) }.getOrNull() }.orEmpty()
+        write("d $badge|${clean(title, 20)}|${clean(line2, 30)}|${clean(line3, 30)}\r")
     }
 
     /** Listen on one frequency (a running listen is stopped first: one CC1101, one frequency). */
     suspend fun startRx(hz: Long): Boolean {
         if (rx != null && _companion.value && _listening.value) {
             // the companion retunes in place, no stop and restart
-            _rxHz.value = hz; write("f $hz\r"); _status.value = "Listening on %.3f MHz".format(hz / 1e6); return true
+            _rxHz.value = hz; write("f $hz\r"); _status.value = "Listening on %.3f MHz".format(hz / 1e6)
+            log("retuned to %.3f MHz".format(hz / 1e6)); return true
         }
         if (rx != null) stopRx()
         _rxHz.value = hz
         val comp = _companion.value
-        val stream = ProtoPirate.liveStream("Flipper Zero", { _rxHz.value }, FlipperRaw.GAP_US, { comp && _preset.value.fsk }) { r ->
-            show(listOf(r.model, r.id).filter { it.isNotBlank() }.joinToString(" "))
-        }
-        rx = FlipperRaw({ f -> keep(f) }, stream) { dbm -> _rssi.value = dbm }
+        val stream = ProtoPirate.liveStream("Flipper Zero", { _rxHz.value }, FlipperRaw.GAP_US, { comp && _preset.value.fsk }) { r -> decoded(r) }
+        rx = FlipperRaw({ f -> keep(f) }, stream, { dbm -> _rssi.value = dbm }) { fb -> _screen.value = fb }
         val cmd = if (comp) "tpp rx $hz ${_preset.value.wire}" else "subghz rx_raw $hz"
         clear(); write("$cmd\r\n")
         // Started = the "Listening" line, in any wording or case, or the first signed interval (a fork that prints no
@@ -249,6 +260,23 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
     private fun keep(f: IntArray) {
         _captures.value = (listOf(FlipperCapture(f, _rxHz.value, System.currentTimeMillis())) + _captures.value).take(40)
         _heard.value = _heard.value + 1
+        // every burst into the log, at most 3 a second so a noisy band cannot bury the rest
+        val sec = System.currentTimeMillis() / 1000
+        if (sec != burstLogSecond) { burstLogSecond = sec; burstLogs = 0 }
+        if (++burstLogs <= 3) log("burst ${f.size} pulses at %.3f MHz ${_preset.value.wire}${_rssi.value?.let { ", $it dBm" }.orEmpty()}".format(_rxHz.value / 1e6))
+    }
+
+    /** ProtoPirate read a remote off the Flipper: log it and put it on the Flipper's screen. */
+    private fun decoded(r: com.rocketgod.mayhem.core.r433.KeyReading) {
+        val f = r.fields.associate { it.first.lowercase() to it.second }
+        val button = f["button"] ?: f["btn"]
+        val counter = f["counter"] ?: f["cnt"]
+        val make = if (r.family == "key") ProtoPirate.makeOf(r.model) else r.model
+        val logo = if (r.family == "key") ProtoPirate.brandLogo(make)?.path else null
+        val l2 = listOf(if (make != r.model) r.model else "", r.id.takeIf { it.isNotBlank() }?.let { "ID $it" }.orEmpty()).filter { it.isNotBlank() }.joinToString("  ")   // plain ASCII: the Flipper's fonts have no middle dot
+        val l3 = listOf(button.orEmpty(), counter?.let { "CNT $it" }.orEmpty()).filter { it.isNotBlank() }.joinToString("  ")
+        log("decoded ${r.model}${if (r.id.isNotBlank()) " id ${r.id}" else ""}${button?.let { " button $it" }.orEmpty()}${counter?.let { " counter $it" }.orEmpty()} at %.3f MHz".format(_rxHz.value / 1e6))
+        showCard(logo, make, l2, l3)
     }
 
     fun close() {
@@ -265,7 +293,7 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
         private val HEX32 = Regex("[0-9a-f]{32}")
 
         /** The companion app's version; `tpp info` must report exactly this or it is reinstalled. */
-        const val TPP_VERSION = "1.0"
+        const val TPP_VERSION = "1.1"
         private const val FAP_DIR = "/ext/apps/Sub-GHz"
         private const val FAP_PATH = "$FAP_DIR/mayhem_tpp.fap"
         /** storage write_chunk size, the one Flipper's own storage.py uses. */
@@ -280,6 +308,19 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
             Build("unleashed", 88, 39, "flipper/mayhem_tpp-unlsh.fap"),
             Build(null, 88, 2, "flipper/mayhem_tpp-ofw.fap"),   // official firmware: any fork not named above
         )
+
+        /** A brand's 24-unit SVG path as a 24x24 1-bit XBM (rows of 3 bytes, low bit leftmost), base64. */
+        fun logoXbm(path: String): String {
+            val p = androidx.core.graphics.PathParser.createPathFromPathData(path)
+            val bmp = android.graphics.Bitmap.createBitmap(24, 24, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(bmp).drawPath(p, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.BLACK })
+            val out = ByteArray(72)
+            for (y in 0 until 24) for (x in 0 until 24) if (android.graphics.Color.alpha(bmp.getPixel(x, y)) > 110) {
+                val i = y * 3 + x / 8; out[i] = (out[i].toInt() or (1 shl (x % 8))).toByte()
+            }
+            bmp.recycle()
+            return android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP)
+        }
 
         /** Pick the portal's fields out of `device_info` ("key : value" lines); only what the device reports. */
         fun parseDeviceInfo(text: String): FlipperInfo {

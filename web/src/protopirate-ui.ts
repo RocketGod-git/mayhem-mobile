@@ -24,7 +24,7 @@ import {
 import { mfcodes } from './dsp/ism/keeloq-keystore.js';
 import { brandLogo } from './brand-logos.js';
 import { CrowLink, hasWebSerial } from './crowlink.js';
-import { flipperLink, connectFlipper, onFlipperChange, flipperHz, tuneFlipper, FLIPPER_GAP_US } from './flipper.js';
+import { flipperLink, connectFlipper, onFlipperChange, flipperHz, tuneFlipper, FLIPPER_GAP_US, type FlipperCard } from './flipper.js';
 
 /** Decoders with no real integrity check, gated like the SDR path (matches R433Processor): shown only on a repeat. */
 const PP_WEAK_KEYS = new Set(['Honda Static']);
@@ -559,11 +559,22 @@ export class ProtoPirateUi {
    * A fresh streaming decoder for one Flipper listen: every interval (signed us) goes in as the SDR slicer would hand it
    * over, an idle of FLIPPER_GAP_US or more starts a new burst, and readings pass the live gate like the Crow's.
    */
-  flipperFeed(fsk: () => boolean = () => false, onHit?: (label: string) => void): (us: number) => void {
+  flipperFeed(fsk: () => boolean = () => false, onHit?: (card: FlipperCard) => void): (us: number) => void {
     const kd = new KeyDecoders((r: KeyReading) => {
       if (!this.livePass(r)) return;
       this.ingestReading(r, flipperLink()?.rxHz ?? 0, 'Flipper Zero');
-      onHit?.([r.model, r.id].filter(Boolean).join(' '));
+      // the card the Flipper shows: the make's badge, the make, then what was read
+      const f = new Map(r.fields.map(([k, v]) => [k.toLowerCase(), v] as [string, string]));
+      const button = f.get('button') ?? f.get('btn') ?? '';
+      const counter = f.get('counter') ?? f.get('cnt') ?? '';
+      const make = r.family === 'key' ? makeOf(r.model) : r.model;
+      onHit?.({
+        logo: r.family === 'key' ? brandLogo(make)?.path ?? null : null,
+        title: make,
+        line2: [make !== r.model ? r.model : '', r.id ? `ID ${r.id}` : ''].filter(Boolean).join('  '),   // plain ASCII: the Flipper's fonts have no middle dot
+        line3: [button, counter ? `CNT ${counter}` : ''].filter(Boolean).join('  '),
+        log: `decoded ${r.model}${r.id ? ` id ${r.id}` : ''}${button ? ` button ${button}` : ''}${counter ? ` counter ${counter}` : ''}`,
+      });
     });
     return (us: number) => {
       const d = Math.abs(us);

@@ -30,7 +30,7 @@
 
 #include "mayhem_tpp_icons.h"
 
-#define TPP_VERSION   "1.0"
+#define TPP_VERSION   "1.1"
 /* the firmware API this build targets, re-pinned per build (always the latest Momentum release) */
 #define TPP_API       "87.1"
 #define TPP_CMD       "tpp"
@@ -40,7 +40,7 @@
 #define HIST          128
 #define SWEEP_MAX     128
 #define SPLASH_MS     1900
-#define REVEAL_MS     700
+#define CARD_IN_MS    160
 #define BANNER_MS     5000
 
 typedef enum { PresetOok270, PresetOok650, PresetFsk238, PresetFsk476, PresetCount } Preset;
@@ -88,10 +88,19 @@ typedef struct {
     uint32_t bursts;
     uint32_t pulses_now;        /* pulses in the open burst */
     uint32_t last_burst_pulses;
-    uint32_t reveal_until;
-    char banner[48];
-    uint32_t banner_until;
+    /* the decode card Mayhem sends: the fob's brand badge (24x24 XBM), make, and two detail lines */
+    uint8_t logo[72];
+    bool has_logo;
+    char title[24];
+    char line2[32];
+    char line3[32];
+    uint32_t card_at;
     uint32_t opened_at;
+    uint32_t blink_until;       /* a burst blinks the corner skull; only a decode gets the big skull */
+    int squelch;                /* dBm; edges below it are muted (FM noise). -127 = off */
+    bool squelch_set;           /* the host picked a level, so a preset change keeps it */
+    uint8_t fb[1024];           /* the last frame drawn, streamed to the host as a screen mirror */
+    uint32_t fb_seq;
     uint8_t local_freq;
 
     /* CLI command bookkeeping */
@@ -160,7 +169,7 @@ static void track(Tpp* app, int32_t v) {
             furi_mutex_acquire(app->lock, FuriWaitForever);
             app->bursts++;
             app->last_burst_pulses = app->pulses_now;
-            app->reveal_until = furi_get_tick() + REVEAL_MS;
+            app->blink_until = furi_get_tick() + 180;
             furi_mutex_release(app->lock);
             notification_message(app->notify, &sequence_blink_magenta_10);
         }
@@ -185,14 +194,84 @@ static bool parse_preset(const char* s, Preset* out) {
     return false;
 }
 
-static void show_banner(Tpp* app, const char* text) {
+/** FM presets stream the discriminator's noise when nothing is on the air: mute below this unless the host set a level. */
+static void default_squelch(Tpp* app) {
+    if(!app->squelch_set) app->squelch = (app->preset == PresetFsk238 || app->preset == PresetFsk476) ? -88 : -127;
+}
+
+static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** "v<base64 of the 1024-byte frame> ": the screen mirror token (u8g2 pages: byte x + 128*(y/8), bit y%8). */
+static void send_frame(Tpp* app, PipeSide* pipe) {
+    static char line[2 + 1368 + 4];
+    uint8_t fb[1024];
     furi_mutex_acquire(app->lock, FuriWaitForever);
-    strlcpy(app->banner, text, sizeof(app->banner));
-    app->banner_until = furi_get_tick() + BANNER_MS;
-    app->reveal_until = furi_get_tick() + REVEAL_MS;
+    memcpy(fb, app->fb, sizeof(fb));
     furi_mutex_release(app->lock);
-    notification_message(app->notify, &sequence_single_vibro);
+    size_t n = 0;
+    line[n++] = 'v';
+    for(size_t i = 0; i < sizeof(fb); i += 3) {
+        uint32_t w = (uint32_t)fb[i] << 16 | (i + 1 < sizeof(fb) ? (uint32_t)fb[i + 1] << 8 : 0) |
+                     (i + 2 < sizeof(fb) ? fb[i + 2] : 0);
+        line[n++] = b64[(w >> 18) & 63];
+        line[n++] = b64[(w >> 12) & 63];
+        line[n++] = i + 1 < sizeof(fb) ? b64[(w >> 6) & 63] : '=';
+        line[n++] = i + 2 < sizeof(fb) ? b64[w & 63] : '=';
+    }
+    line[n++] = ' ';
+    line[n++] = '\r';
+    line[n++] = '\n';
+    pipe_send(pipe, line, n);
+}
+
+static int b64val(char c) {
+    if(c >= 'A' && c <= 'Z') return c - 'A';
+    if(c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if(c >= '0' && c <= '9') return c - '0' + 52;
+    if(c == '+') return 62;
+    if(c == '/') return 63;
+    return -1;
+}
+
+/** A decode card: [title], two detail lines, and an optional 24x24 XBM badge given as base64 (72 bytes). */
+static void show_card(Tpp* app, const char* logo64, const char* title, const char* l2, const char* l3) {
+    uint8_t logo[72];
+    size_t n = 0;
+    uint32_t acc = 0;
+    int bits = 0;
+    for(const char* c = logo64; c && *c && n < sizeof(logo); c++) {
+        int v = b64val(*c);
+        if(v < 0) continue;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if(bits >= 8) {
+            bits -= 8;
+            logo[n++] = (uint8_t)(acc >> bits);
+        }
+    }
+    furi_mutex_acquire(app->lock, FuriWaitForever);
+    app->has_logo = n == sizeof(logo);
+    if(app->has_logo) memcpy(app->logo, logo, sizeof(logo));
+    strlcpy(app->title, title ? title : "", sizeof(app->title));
+    strlcpy(app->line2, l2 ? l2 : "", sizeof(app->line2));
+    strlcpy(app->line3, l3 ? l3 : "", sizeof(app->line3));
+    app->card_at = furi_get_tick();
+    furi_mutex_release(app->lock);
     notification_message(app->notify, &sequence_blink_green_100);
+}
+
+/** "d <logo64>|<title>|<line2>|<line3>" (logo may be empty) or plain text for the title alone. */
+static void show_banner(Tpp* app, char* text) {
+    char* f[4] = {0};
+    int k = 0;
+    f[k++] = text;
+    for(char* c = text; *c && k < 4; c++)
+        if(*c == '|') {
+            *c = 0;
+            f[k++] = c + 1;
+        }
+    if(k == 1) show_card(app, NULL, text, "", "");
+    else show_card(app, f[0], f[1], f[2], f[3]);
 }
 
 /* ---------------------------------------------------------------- CLI */
@@ -225,11 +304,26 @@ static void rx_control(Tpp* app, PipeSide* pipe, char* line) {
         Preset p;
         if(parse_preset(line + 2, &p)) {
             radio_start(app, app->hz, p);
+            default_squelch(app);
             listening_line(app, pipe);
         } else
             out(pipe, "\r\nerror: unknown preset\r\n");
     } else if(line[0] == 's' && line[1] == ' ') {
         show_banner(app, line + 2);
+    } else if(line[0] == 'd' && line[1] == ' ') {
+        show_banner(app, line + 2);
+    } else if(line[0] == 'g' && line[1] == ' ') {
+        /* squelch in dBm; "g auto" goes back to the preset's default */
+        if(strcmp(line + 2, "auto") == 0) {
+            app->squelch_set = false;
+            default_squelch(app);
+        } else {
+            app->squelch = atoi(line + 2);
+            app->squelch_set = true;
+        }
+        char m[32];
+        snprintf(m, sizeof(m), "\r\nsquelch %d\r\n", app->squelch);
+        out(pipe, m);
     }
 }
 
@@ -240,11 +334,16 @@ static void cmd_rx(Tpp* app, PipeSide* pipe, uint32_t hz, Preset preset) {
     }
     set_mode(app, ModeHostRx);
     radio_start(app, hz, preset);
+    default_squelch(app);
     listening_line(app, pipe);
+    uint32_t last_gate = 0, hold_until = 0, next_frame = 0, sent_seq = 0;
+    bool open = true;
+    uint32_t muted_us = 0;
+    float rssi_now = -127;
 
     char buf[256];
     size_t n = 0;
-    char ctl[64];
+    char ctl[256];
     size_t cn = 0;
     uint32_t next_rssi = 0;
     app->pulses_now = 0;
@@ -272,7 +371,34 @@ static void cmd_rx(Tpp* app, PipeSide* pipe, uint32_t hz, Preset preset) {
         if(!run) break;
 
         int32_t v;
-        while(furi_stream_buffer_receive(app->stream, &v, sizeof(v), n ? 0 : 5) == sizeof(v)) {
+        while(furi_stream_buffer_receive(app->stream, &v, sizeof(v), n ? 0 : 4) == sizeof(v)) {
+            /* the squelch: a fresh RSSI every 4 ms; below the level the edges are noise, muted into one long gap */
+            uint32_t t = furi_get_tick();
+            if(app->squelch > -127 && t - last_gate >= 4) {
+                last_gate = t;
+                rssi_now = furi_hal_subghz_get_rssi();
+                if(rssi_now >= app->squelch) {
+                    hold_until = t + 25;
+                    if(!open) {
+                        open = true;
+                        if(muted_us) {
+                            int32_t g = -(int32_t)(muted_us > CLIP_US ? CLIP_US : (muted_us < GAP_US ? GAP_US : muted_us));
+                            track(app, g);
+                            n += snprintf(buf + n, sizeof(buf) - n, "%ld ", (long)g);
+                            muted_us = 0;
+                        }
+                    }
+                } else if(open && t >= hold_until && rssi_now < app->squelch - 4) {
+                    open = false;
+                }
+            } else if(app->squelch <= -127) {
+                open = true;
+            }
+            if(!open) {
+                uint32_t d = (uint32_t)(v < 0 ? -v : v);
+                muted_us = muted_us + d > CLIP_US ? CLIP_US : muted_us + d;
+                continue;
+            }
             track(app, v);
             n += snprintf(buf + n, sizeof(buf) - n, "%c%ld ", v > 0 ? '+' : '-', (long)(v > 0 ? v : -v));
             if(n > sizeof(buf) - 24) {
@@ -288,6 +414,20 @@ static void cmd_rx(Tpp* app, PipeSide* pipe, uint32_t hz, Preset preset) {
             float r = furi_hal_subghz_get_rssi();
             push_rssi(app, r);
             n += snprintf(buf + n, sizeof(buf) - n, "r%d ", (int)r);
+        }
+        if(now >= next_frame) {
+            /* the screen mirror, 4 frames a second when it changed */
+            next_frame = now + 250;
+            if(app->fb_seq != sent_seq) {
+                if(n) {
+                    buf[n++] = '\r';
+                    buf[n++] = '\n';
+                    pipe_send(pipe, buf, n);
+                    n = 0;
+                }
+                sent_seq = app->fb_seq;
+                send_frame(app, pipe);
+            }
         }
         if(n) {
             buf[n++] = '\r';
@@ -395,12 +535,16 @@ static void tpp_cli(PipeSide* pipe, FuriString* args, void* context) {
         furi_mutex_release(app->lock);
         if(local) radio_stop(app);
         cmd_sweep(app, pipe, (uint32_t)x, (uint32_t)y, (uint32_t)z);
+    } else if(strcmp(verb, "screen") == 0) {
+        send_frame(app, pipe);
     } else if(strcmp(verb, "show") == 0) {
         const char* t = strchr(a, ' ');
-        show_banner(app, t ? t + 1 : "");
+        static char tb[160];
+        strlcpy(tb, t ? t + 1 : "", sizeof(tb));
+        show_banner(app, tb);
         out(pipe, "ok\r\n");
     } else {
-        out(pipe, "usage: tpp info | rx <hz> [ook270|ook650|fsk238|fsk476] | sweep <start> <stop> <step> | show <text>\r\n");
+        out(pipe, "usage: tpp info | rx <hz> [ook270|ook650|fsk238|fsk476] | sweep <start> <stop> <step> | show <text> | screen\r\n");
     }
     app->cmd_active = false;
 }
@@ -450,21 +594,24 @@ static void draw_radar(Canvas* canvas, int cx, int cy, int r, uint32_t t) {
     canvas_draw_line(canvas, cx, cy, cx + dx[j] * (r - 2) / 100, cy + dy[j] * (r - 2) / 100);
 }
 
-static void draw_header(Canvas* canvas, Tpp* app, uint32_t now, const char* badge) {
+static void draw_header(Canvas* canvas, Tpp* app, uint32_t now, const char* mode) {
+    /* the corner skull shakes on a strong signal and blinks on each burst; nothing ever covers the readout */
     int jitter = (app->rssi > -65.0f) ? (int)((now / 50) % 3) - 1 : 0;
     canvas_draw_icon(canvas, 0 + jitter, 0, &I_tpp_skull_30x24);
+    if(now < app->blink_until) {
+        canvas_set_color(canvas, ColorXOR);
+        canvas_draw_box(canvas, 0, 0, 31, 24);
+        canvas_set_color(canvas, ColorBlack);
+    }
     char f[24];
     snprintf(f, sizeof(f), "%lu.%02lu", (unsigned long)(app->hz / 1000000), (unsigned long)((app->hz / 10000) % 100));
     canvas_set_font(canvas, FontPrimary);
     canvas_draw_str(canvas, 33, 10, f);
+    int x = 33 + canvas_string_width(canvas, f) + 5;
     canvas_set_font(canvas, FontSecondary);
-    canvas_draw_str(canvas, 82, 10, preset_labels[app->preset]);
-    canvas_draw_rbox(canvas, 104, 1, 24, 11, 2);
-    canvas_set_color(canvas, ColorWhite);
-    canvas_draw_str_aligned(canvas, 116, 10, AlignCenter, AlignBottom, badge);
-    canvas_set_color(canvas, ColorBlack);
-    char b[32];
-    snprintf(b, sizeof(b), "%lu bursts  %d dBm", (unsigned long)app->bursts, (int)app->rssi);
+    canvas_draw_str(canvas, x, 10, preset_labels[app->preset]);
+    char b[40];
+    snprintf(b, sizeof(b), "%s %lu  %ddBm", mode, (unsigned long)app->bursts, (int)app->rssi);
     canvas_draw_str(canvas, 33, 21, b);
 }
 
@@ -518,6 +665,15 @@ static void draw_sweep(Canvas* canvas, Tpp* app) {
     }
 }
 
+/** The GUI hands every committed frame here (the whole real screen): kept for the host's screen mirror. */
+static void fb_cb(uint8_t* data, size_t size, CanvasOrientation orientation, void* context) {
+    UNUSED(orientation);
+    Tpp* app = context;
+    if(size > sizeof(app->fb)) size = sizeof(app->fb);
+    memcpy(app->fb, data, size);
+    app->fb_seq++;
+}
+
 static void draw_cb(Canvas* canvas, void* context) {
     Tpp* app = context;
     furi_mutex_acquire(app->lock, FuriWaitForever);
@@ -561,30 +717,28 @@ static void draw_cb(Canvas* canvas, void* context) {
         }
     }
 
-    /* a burst or a decode: the skull bursts out of the screen */
-    if(now < app->reveal_until && app->mode != ModeIdle) {
-        uint32_t left = app->reveal_until - now;
+    /* a decode: a card slides up over the trace, badge on the left, what Mayhem read on the right */
+    uint32_t age = now - app->card_at;
+    if(app->card_at && age < BANNER_MS && app->mode != ModeIdle) {
+        int h = 40;
+        int y = 64 - h;
+        if(age < CARD_IN_MS) y = 64 - (int)(h * age / CARD_IN_MS);
+        if(age > BANNER_MS - CARD_IN_MS) y = 64 - (int)(h * (BANNER_MS - age) / CARD_IN_MS);
         canvas_set_color(canvas, ColorWhite);
-        canvas_draw_box(canvas, 28, 2, 72, 54);
+        canvas_draw_box(canvas, 0, y, 128, h);
         canvas_set_color(canvas, ColorBlack);
-        canvas_draw_rframe(canvas, 28, 2, 72, 54, 3);
-        int dy = (left > REVEAL_MS - 120) ? (int)(left - (REVEAL_MS - 120)) / 20 : 0;
-        canvas_draw_icon(canvas, 32, 4 + dy, &I_tpp_skull_64x50);
-        if(left > REVEAL_MS - 90) {
-            canvas_set_color(canvas, ColorXOR);
-            canvas_draw_box(canvas, 0, 0, 128, 64);
-            canvas_set_color(canvas, ColorBlack);
+        canvas_draw_rframe(canvas, 0, y, 128, h, 3);
+        int tx = 6;
+        if(app->has_logo) {
+            canvas_draw_rframe(canvas, 4, y + 6, 28, 28, 3);
+            canvas_draw_xbm(canvas, 6, y + 8, 24, 24, app->logo);
+            tx = 37;
         }
-    }
-    if(now < app->banner_until && app->banner[0]) {
+        canvas_set_font(canvas, FontPrimary);
+        canvas_draw_str(canvas, tx, y + 13, app->title);
         canvas_set_font(canvas, FontSecondary);
-        int w = canvas_string_width(canvas, app->banner) + 8;
-        if(w > 128) w = 128;
-        canvas_set_color(canvas, ColorWhite);
-        canvas_draw_box(canvas, (128 - w) / 2, 50, w, 14);
-        canvas_set_color(canvas, ColorBlack);
-        canvas_draw_rframe(canvas, (128 - w) / 2, 50, w, 14, 2);
-        canvas_draw_str_aligned(canvas, 64, 61, AlignCenter, AlignBottom, app->banner);
+        canvas_draw_str(canvas, tx, y + 24, app->line2);
+        canvas_draw_str(canvas, tx, y + 34, app->line3);
     }
     furi_mutex_release(app->lock);
 }
@@ -598,6 +752,7 @@ static void input_cb(InputEvent* event, void* context) {
 
 static void local_start(Tpp* app) {
     radio_start(app, local_freqs[app->local_freq], app->preset);
+    default_squelch(app);
     app->pulses_now = 0;
     set_mode(app, ModeLocal);
 }
@@ -622,6 +777,7 @@ int32_t mayhem_tpp_app(void* p) {
     view_port_input_callback_set(app->view, input_cb, app);
     app->gui = furi_record_open(RECORD_GUI);
     gui_add_view_port(app->gui, app->view, GuiLayerFullscreen);
+    gui_add_framebuffer_callback(app->gui, fb_cb, app);
 
     app->cli = furi_record_open(RECORD_CLI);
     cli_registry_add_command_ex(app->cli, TPP_CMD, CliCommandFlagParallelSafe, tpp_cli, app, 3 * 1024);
@@ -656,7 +812,9 @@ int32_t mayhem_tpp_app(void* p) {
         }
         if(app->mode == ModeLocal) {
             int32_t v;
-            while(furi_stream_buffer_receive(app->stream, &v, sizeof(v), 0) == sizeof(v)) track(app, v);
+            bool loud = app->squelch <= -127 || app->rssi >= app->squelch;
+            while(furi_stream_buffer_receive(app->stream, &v, sizeof(v), 0) == sizeof(v))
+                if(loud) track(app, v);
             uint32_t now = furi_get_tick();
             if(now >= next_rssi) {
                 next_rssi = now + 100;
@@ -674,6 +832,7 @@ int32_t mayhem_tpp_app(void* p) {
     bool stuck = app->cmd_active;
     if(app->mode == ModeLocal) radio_stop(app);
 
+    gui_remove_framebuffer_callback(app->gui, fb_cb, app);
     gui_remove_view_port(app->gui, app->view);
     view_port_free(app->view);
     furi_record_close(RECORD_GUI);

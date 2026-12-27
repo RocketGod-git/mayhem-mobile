@@ -11,7 +11,7 @@ import kotlin.math.sign
  * values for the idle time between transmissions. Only explicitly signed integers count, so the "Listening at" line, the
  * ">: " prompt and "Packets received N" fall out on their own. A token cut in half at the end of one serial chunk is
  * held until the next. The Mayhem TPP companion app on the Flipper streams the same tokens plus "r<dBm>" (RSSI every
- * 100 ms), which go to [onRssi].
+ * 100 ms), which go to [onRssi], and "v<base64>" (its screen, 4 frames a second), which goes to [onScreen].
  *
  * [onInterval] gets every interval in order (long ones clipped): that is what the decoders run on, exactly as the radio
  * heard it, because car keys carry internal gaps up to ~80 ms and any frame split would cut some of them in two.
@@ -21,6 +21,7 @@ class FlipperRaw(
     private val onFrame: (IntArray) -> Unit,
     private val onInterval: ((Int) -> Unit)? = null,
     private val onRssi: ((Int) -> Unit)? = null,
+    private val onScreen: ((ByteArray) -> Unit)? = null,
 ) {
     private var tail = ""
     private val frame = ArrayList<Int>()
@@ -36,7 +37,7 @@ class FlipperRaw(
         for (i in s.indices.reversed()) if (s[i].isWhitespace()) { cut = i; break }
         val done = if (cut >= 0) s.substring(0, cut) else ""
         tail = if (cut >= 0) s.substring(cut + 1) else s
-        if (tail.length > 32) tail = ""   // never a pulse token: drop it rather than grow
+        if (tail.length > (if (tail.startsWith("v")) 1400 else 32)) tail = ""   // never a token: drop it rather than grow
         for (tok in done.split(WS)) token(tok)
     }
 
@@ -48,6 +49,7 @@ class FlipperRaw(
     }
 
     private fun token(tok: String) {
+        if (tok.length > 1000 && tok[0] == 'v') { runCatching { android.util.Base64.decode(tok.substring(1), android.util.Base64.DEFAULT) }.getOrNull()?.takeIf { it.size == 1024 }?.let { onScreen?.invoke(it) }; return }
         if (tok.length >= 2 && tok[0] == 'r') { tok.substring(1).toIntOrNull()?.let { onRssi?.invoke(it) }; return }
         if (tok.length < 2 || (tok[0] != '+' && tok[0] != '-')) return
         for (i in 1 until tok.length) if (!tok[i].isDigit()) return

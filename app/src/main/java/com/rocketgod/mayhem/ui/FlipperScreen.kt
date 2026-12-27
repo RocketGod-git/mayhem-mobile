@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,6 +31,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -127,6 +132,8 @@ private fun FzCompanion(l: FlipperLink, accent: Color) {
             }
             if (on) Lamp(rssi?.let { "$it dBm" } ?: "TPP", accent, blink = listening)
         }
+        val fb by l.screen.collectAsState()
+        fb?.let { FzMirror(it, Modifier.fillMaxWidth().padding(top = d.dp(10f))) }
         if (on && trace.size > 1) {
             val ink = accent
             Canvas(Modifier.fillMaxWidth().height(d.dp(44f)).padding(top = d.dp(8f))) {
@@ -143,6 +150,25 @@ private fun FzCompanion(l: FlipperLink, accent: Color) {
                 drawLine(ink.copy(alpha = 0.25f), Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f))
                 drawPath(path, ink, style = Stroke(width = 2.5f))
             }
+        }
+    }
+}
+
+/** The Flipper's own screen, live from the companion: its orange LCD, pixel for pixel. */
+@Composable
+private fun FzMirror(fb: ByteArray, modifier: Modifier) {
+    val img = remember(fb) {
+        val px = IntArray(128 * 64)
+        for (y in 0 until 64) for (x in 0 until 128) {
+            val on = (fb[x + 128 * (y / 8)].toInt() shr (y % 8)) and 1 == 1
+            px[y * 128 + x] = if (on) 0xFF1A0E00.toInt() else 0xFFFF8C1A.toInt()
+        }
+        android.graphics.Bitmap.createBitmap(px, 128, 64, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)
+    Box(modifier.clip(shape).background(Color(0xFF1A1A1A)).padding(6.dp)) {
+        Canvas(Modifier.fillMaxWidth().aspectRatio(2f)) {
+            drawImage(img, dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt()), filterQuality = androidx.compose.ui.graphics.FilterQuality.None)
         }
     }
 }
