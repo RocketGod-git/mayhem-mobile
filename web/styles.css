@@ -3727,12 +3727,15 @@ main#view.view.js8.j8wide { display: grid; grid-template-columns: minmax(0, 1fr)
    the air fill the space beside the map and scroll there; the tabs and what they show sit in a region as tall as the
    waterfall under the map; a card opens over those two. Calls starting and stopping move nothing. */
 .view.fleet.flwide { --fl-wf: clamp(120px, 22vh, 230px); }
-.view.fleet.flwide > .controls { overflow: hidden; padding-right: 0; }
+/* a window too short for the grid (a laptop with the taskbar showing) scrolls the column instead of pushing the tabs
+   under the app bar: the calls keep room for a few lines and the tabs their full height, and a tall window never
+   scrolls at all */
+.view.fleet.flwide > .controls { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding-right: 0; }
 .view.fleet.flwide > .visual > .scope { height: var(--fl-wf); min-height: var(--fl-wf); }
 .view.fleet.flwide .fl-acts { flex: none; gap: 6px; align-items: center; margin: 0; }
 .view.fleet.flwide .fl-acts .fl-audio { flex: 1; min-width: 0; margin: 0; }
 .view.fleet.flwide .fl-acts .fl-audio[hidden] { display: flex; visibility: hidden; }
-.view.fleet.flwide .fl-lower { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.view.fleet.flwide .fl-lower { position: relative; flex: 1; min-height: calc(var(--fl-bot, var(--fl-wf)) + 110px); display: flex; flex-direction: column; gap: 8px; }
 .view.fleet.flwide .fl-onair { flex: 1; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 6px;
   border-radius: var(--r); background: color-mix(in srgb, var(--surface) 35%, transparent); }
 .view.fleet.flwide .fl-onair[hidden] { display: flex; }
