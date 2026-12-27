@@ -24,7 +24,7 @@ import {
 import { mfcodes } from './dsp/ism/keeloq-keystore.js';
 import { brandLogo } from './brand-logos.js';
 import { CrowLink, hasWebSerial } from './crowlink.js';
-import { flipperLink, connectFlipper, onFlipperChange, FLIPPER_GAP_US } from './flipper.js';
+import { flipperLink, connectFlipper, onFlipperChange, flipperHz, tuneFlipper, FLIPPER_GAP_US } from './flipper.js';
 
 /** Decoders with no real integrity check, gated like the SDR path (matches R433Processor): shown only on a repeat. */
 const PP_WEAK_KEYS = new Set(['Honda Static']);
@@ -276,7 +276,6 @@ export class ProtoPirateUi {
   private crowInfo = '';
   // A Flipper Zero is one more such receiver. Its rx_raw stream runs through these same decoders, never the Flipper's,
   // as one continuous stream: some keys carry internal gaps of 15 to 80 ms that any frame split would cut in two.
-  private flipBand = 1;
   private flipWatch: (() => void) | null = null;
   private readonly liveUnconfirmed = new Map<string, { press: string; at: number }>();
   private readonly livePresses = new Map<string, { press: string; at: number }>();
@@ -392,12 +391,12 @@ export class ProtoPirateUi {
       + `<div class="seg pp-crowband">${PP_BANDS.map(([l], i) => `<button data-ppcrowband="${i}" class="${this.crowBand === i ? 'on' : ''}">${esc(l.split(' · ')[0])}</button>`).join('')}</div>`
       + `<button id="pp-crowrx" class="chip primary">${this.crowListen ? '&#9632; STOP EVIL CROW' : '&#9654; LISTEN VIA EVIL CROW'}</button>`
       + `<span class="pp-crowinfo" id="pp-crowinfo">${esc(this.crowInfo)}</span></div>` : '';
-    // A Flipper Zero (one CC1101) listens the same way, AM (OOK) through its rx_raw.
-    const fz = flipperLink();
+    // A Flipper Zero (one CC1101) listens AM (OOK) through its rx_raw. Connected means receiving: no LISTEN button, the
+    // band chips retune it, and the count shows it hears bursts even when none is a remote ProtoPirate knows.
     const flip = hasWebSerial() ? `<div class="ctlrow pp-crow" id="pp-flip"><span class="rl">FLIPPER</span>`
-      + `<div class="seg pp-crowband">${PP_BANDS.map(([l], i) => `<button data-ppflipband="${i}" class="${this.flipBand === i ? 'on' : ''}">${esc(l.split(' · ')[0])}</button>`).join('')}</div>`
-      + `<button id="pp-fliprx" class="chip primary">${fz?.listening ? '&#9632; STOP FLIPPER' : '&#9654; LISTEN VIA FLIPPER'}</button>`
-      + `<span class="pp-crowinfo" id="pp-flipinfo">${esc(fz?.status ?? '')}</span></div>` : '';
+      + `<div class="seg pp-crowband">${PP_BANDS.map(([l, hz], i) => `<button data-ppflipband="${i}" class="${flipperHz() === hz ? 'on' : ''}">${esc(l.split(' · ')[0])}</button>`).join('')}</div>`
+      + `<button id="pp-fliprx" class="chip primary">${this.flipButton()}</button>`
+      + `<span class="pp-crowinfo" id="pp-flipinfo">${esc(this.flipLine())}</span></div>` : '';
     const corners = `<button class="pp-corner pp-corner-map" id="pp-map" title="map" aria-label="show the map">${CORNER_MAP}</button>`
       + `<button class="pp-corner" id="pp-full" title="full screen" aria-label="full screen">${CORNER_FULL}</button>`;
     return `<div class="ctlrow pp-tabs"><span class="row">${extra}</span></div>${filters}${crow}${flip}`
@@ -437,9 +436,7 @@ export class ProtoPirateUi {
     const flipRx = view.querySelector<HTMLButtonElement>('#pp-fliprx');
     if (flipRx) flipRx.onclick = () => void this.toggleFlipper();
     view.querySelectorAll<HTMLButtonElement>('[data-ppflipband]').forEach(b => b.onclick = () => {
-      this.flipBand = Number(b.dataset.ppflipband);
-      const fz = flipperLink();
-      if (fz?.listening) void fz.startRx(PP_BANDS[this.flipBand][1]);
+      void tuneFlipper(PP_BANDS[Number(b.dataset.ppflipband)][1]);
       this.updateFlipUi();
     });
     this.flipWatch ??= onFlipperChange(() => this.updateFlipUi());
@@ -475,7 +472,7 @@ export class ProtoPirateUi {
     this.setFull(this.full);
     if (this.mapOn && this.host.makeMap) this.setMap(true);
     clearInterval(this.timer);
-    this.timer = window.setInterval(() => { if (!this.host.showing()) { clearInterval(this.timer); this.teardownCrow(); void flipperLink()?.stopRx(); return; } this.draw(); }, 1000);
+    this.timer = window.setInterval(() => { if (!this.host.showing()) { clearInterval(this.timer); this.teardownCrow(); return; } this.draw(); this.updateFlipUi(); }, 1000);
     this.runHop();
     this.draw(true);
   }
@@ -517,30 +514,45 @@ export class ProtoPirateUi {
 
   // ---- Flipper Zero listen ---------------------------------------------------------------------------------------
 
-  /** Connect the Flipper (first press, shared with the Flipper Zero app), then start/stop its receive. */
+  /**
+   * The row's one button: CONNECT the first time (a browser needs a click to grant a port; after that the Flipper
+   * reconnects on its own), TRY AGAIN when a listen failed, and nothing to press while it is receiving.
+   */
   private async toggleFlipper(): Promise<void> {
     const cur = flipperLink();
-    if (cur?.listening) { await cur.stopRx(); this.updateFlipUi(); return; }
-    let fz = cur;
-    if (!fz) {
-      try { fz = await connectFlipper(); }
-      catch (e) {
-        const err = e as Error;
-        this.host.log(err.name === 'NotFoundError' ? 'No serial port picked.' : `Flipper connect failed: ${err.message}`);
-        return;
-      }
+    if (cur?.listening) return;
+    if (cur) { await tuneFlipper(flipperHz()); this.updateFlipUi(); return; }
+    try { await connectFlipper(); }
+    catch (e) {
+      const err = e as Error;
+      this.host.log(err.name === 'NotFoundError' ? 'No serial port picked.' : `Flipper connect failed: ${err.message}`);
     }
-    await fz.startRx(PP_BANDS[this.flipBand][1]);
     this.updateFlipUi();
+  }
+
+  private flipButton(): string {
+    const fz = flipperLink();
+    return !fz ? 'CONNECT FLIPPER' : fz.listening ? '&#9679; RECEIVING' : 'TRY AGAIN';
+  }
+
+  /** What the Flipper is doing, and whether it hears anything: a burst no decoder knows still shows the radio works. */
+  private flipLine(): string {
+    const fz = flipperLink();
+    if (!fz) return 'plug in a Flipper Zero, it listens on its own once connected';
+    if (!fz.listening) return fz.status || 'connecting';
+    const last = fz.captures[0] ? Math.max(0, Math.round((Date.now() - fz.captures[0].at) / 1000)) : 0;
+    if (fz.heard === 0) return `receiving on ${(fz.rxHz / 1e6).toFixed(2)} MHz, nothing heard yet, press a remote near it`;
+    const n = `${fz.heard} burst${fz.heard === 1 ? '' : 's'} heard, last ${last}s ago`;
+    return this.fobs.size === 0 ? `${n}, none a remote ProtoPirate knows. Open one in Analyze from the Flipper Zero app.` : n;
   }
 
   private updateFlipUi(): void {
     const v = this.root; if (!v) return;
     const fz = flipperLink();
     const btn = v.querySelector<HTMLButtonElement>('#pp-fliprx');
-    if (btn) { btn.innerHTML = fz?.listening ? '&#9632; STOP FLIPPER' : '&#9654; LISTEN VIA FLIPPER'; btn.classList.toggle('on', !!fz?.listening); }
-    const info = v.querySelector<HTMLElement>('#pp-flipinfo'); if (info) info.textContent = fz?.status ?? '';
-    v.querySelectorAll<HTMLButtonElement>('[data-ppflipband]').forEach(b => b.classList.toggle('on', Number(b.dataset.ppflipband) === this.flipBand));
+    if (btn) { btn.innerHTML = this.flipButton(); btn.classList.toggle('on', !!fz?.listening); btn.disabled = !!fz?.listening; }
+    const info = v.querySelector<HTMLElement>('#pp-flipinfo'); if (info) info.textContent = this.flipLine();
+    v.querySelectorAll<HTMLButtonElement>('[data-ppflipband]').forEach(b => b.classList.toggle('on', PP_BANDS[Number(b.dataset.ppflipband)][1] === flipperHz()));
   }
 
   /**

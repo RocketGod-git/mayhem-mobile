@@ -36,6 +36,9 @@ class FlipperLink(private val transport: CrowTransport) {
     private val _captures = MutableStateFlow<List<FlipperCapture>>(emptyList())
     /** The most recent frames, newest first (a few dozen), for SAVE and Analyze. */
     val captures: StateFlow<List<FlipperCapture>> = _captures.asStateFlow()
+    private val _heard = MutableStateFlow(0)
+    /** Bursts heard since connecting, decoded or not, so a screen can show the radio is hearing something. */
+    val heard: StateFlow<Int> = _heard.asStateFlow()
 
     private val text = StringBuilder()       // everything since the last clear, for prompt and reply matching
     @Volatile private var rx: FlipperRaw? = null
@@ -77,14 +80,31 @@ class FlipperLink(private val transport: CrowTransport) {
         val stream = ProtoPirate.liveStream("Flipper Zero", { _rxHz.value }, FlipperRaw.GAP_US)
         rx = FlipperRaw({ f -> keep(f) }, stream)
         clear(); write("subghz rx_raw $hz\r\n")
-        if (!await("Listening at", 2500)) {
+        // Started = the "Listening" line, in any wording or case, or the first signed interval (a fork that prints no
+        // banner). Anything else within 2.5 s is a refusal or a CLI that does not know rx_raw.
+        val end = System.currentTimeMillis() + 2500
+        var started = false
+        while (System.currentTimeMillis() < end) {
+            val t = snapshot()
+            if (LISTENING.containsMatchIn(t) || SIGNED_TOKEN.containsMatchIn(t)) { started = true; break }
+            if (t.contains(">:") && t.indexOf(">:") > t.indexOf("rx_raw").coerceAtLeast(0) + 6) break   // back at the prompt: refused
+            delay(40)
+        }
+        if (!started) {
             rx = null; _listening.value = false
-            val last = snapshot().replace(ANSI, "").trim().lines().lastOrNull { it.isNotBlank() && !it.startsWith("subghz") }.orEmpty()
-            _status.value = if (Regex("error|region|not allowed|unknown", RegexOption.IGNORE_CASE).containsMatchIn(last))
-                "The Flipper refused %.3f MHz: %s".format(hz / 1e6, last.take(120))
-            else "The Flipper did not start listening. Replug it and try again."
+            val reply = snapshot().replace(ANSI, "").lines().map { it.trim() }
+                .filter { it.isNotBlank() && !it.startsWith("subghz rx_raw") && it != ">:" }
+            val fw = _info.value?.firmware.orEmpty().ifBlank { "unknown firmware" }
+            com.rocketgod.mayhem.Diag.log("flipper: rx_raw $hz did not start on $fw, reply: ${reply.joinToString(" | ").take(400).ifBlank { "(nothing)" }}")
+            write("\u0003")   // leave the CLI clean for the next try
+            val why = reply.lastOrNull().orEmpty()
+            _status.value = when {
+                why.isNotBlank() -> "The Flipper did not start listening on %.3f MHz, it said: %s".format(hz / 1e6, why.take(120))
+                else -> "The Flipper did not start listening on %.3f MHz and said nothing. Tap a band to try again.".format(hz / 1e6)
+            }
             return false
         }
+        com.rocketgod.mayhem.Diag.log("flipper: listening on $hz")
         _listening.value = true
         _status.value = "Listening on %.3f MHz".format(hz / 1e6)
         return true
@@ -102,6 +122,7 @@ class FlipperLink(private val transport: CrowTransport) {
 
     private fun keep(f: IntArray) {
         _captures.value = (listOf(FlipperCapture(f, _rxHz.value, System.currentTimeMillis())) + _captures.value).take(40)
+        _heard.value = _heard.value + 1
     }
 
     fun close() {
@@ -113,6 +134,8 @@ class FlipperLink(private val transport: CrowTransport) {
 
     companion object {
         private val ANSI = Regex("\u001B\\[[0-9;?]*[A-Za-z]")
+        private val LISTENING = Regex("listening", RegexOption.IGNORE_CASE)
+        private val SIGNED_TOKEN = Regex("(^|\\s)[+-]\\d{2,}(\\s|$)")
 
         /** Pick the portal's fields out of `device_info` ("key : value" lines); only what the device reports. */
         fun parseDeviceInfo(text: String): FlipperInfo {

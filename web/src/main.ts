@@ -52,7 +52,7 @@ import { SpectrumUi } from './spectrum-ui.js';
 import { FirmwareUi } from './firmware-ui.js';
 import { EvilCrowUi } from './evilcrow-ui.js';
 import { FlipperUi } from './flipper-ui.js';
-import { setFlipperDecoder } from './flipper.js';
+import { setFlipperDecoder, autoConnectFlipper } from './flipper.js';
 import type { Burst } from './dsp/analyzer/capture.js';
 import { Tx, type SigMode } from './tx.js';
 import * as Apps from './tx-apps.js';
@@ -14178,6 +14178,9 @@ function initShell(): void {
   $('ecmodal').onclick = (e) => { if (e.target === $('ecmodal')) void closeEvilCrow(); };
   $('fz-close').onclick = () => void closeFlipper();
   $('fzmodal').onclick = (e) => { if (e.target === $('fzmodal')) void closeFlipper(); };
+  // A Flipper this browser may already open reconnects on load and receives straight into ProtoPirate.
+  setFlipperDecoder(() => ppUi.flipperFeed());
+  autoConnectFlipper();
   $('setmodal').onclick = (e) => { if (e.target === $('setmodal')) closeSettings(); };
   $('nav-mute').onclick = toggleMute;
   $('nav-faves').onclick = () => showFaves(true);
@@ -14282,7 +14285,8 @@ function openFlipper(): void {
   setFlipperDecoder(() => ppUi.flipperFeed());   // a listen started here decodes into ProtoPirate's list too
   flipperUi ??= new FlipperUi($('fzview'), {
     log,
-    analyze: (name, sub) => { void closeFlipper(); open('analyzer'); void analyzerUi.importSubText(name, sub); },
+    // with no SDR the dial is only a label: show the capture's own frequency; an SDR in use keeps its tuning
+    analyze: (name, sub, hz) => { void closeFlipper(); if (!state.connected) tune(hz); open('analyzer'); void analyzerUi.importSubText(name, sub); },
     openProtoPirate: () => { void closeFlipper(); open('protopirate'); },
   });
   refreshShell();

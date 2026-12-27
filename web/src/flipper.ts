@@ -113,13 +113,49 @@ export function flipperLink(): FlipperLink | null { return shared; }
 export function onFlipperChange(fn: () => void): () => void { watchers.add(fn); return () => { watchers.delete(fn); }; }
 export function setFlipperDecoder(make: () => (us: number) => void): void { decoderFactory = make; }
 
-/** Pick the Flipper's port and open its CLI (or return the open one). */
-export async function connectFlipper(): Promise<FlipperLink> {
+// The band the Flipper listens on whenever it is connected (owner: if connected it should just work), kept for next time.
+const HZ_KEY = 'mm-flipper-hz';
+let flipHz = (() => { try { return Number(localStorage.getItem(HZ_KEY)) || 433_920_000; } catch { return 433_920_000; } })();
+export function flipperHz(): number { return flipHz; }
+
+/** Listen on [hz] from now on, and remember it. */
+export async function tuneFlipper(hz: number): Promise<void> {
+  flipHz = hz;
+  try { localStorage.setItem(HZ_KEY, String(hz)); } catch { /* no storage */ }
+  notify();
+  await shared?.startRx(hz);
+}
+
+/** Pick the Flipper's port (or use one already granted) and open its CLI; connected means receiving. */
+export async function connectFlipper(given?: SerialPort): Promise<FlipperLink> {
   if (shared) return shared;
   const l = new FlipperLink();
-  try { await l.connect(); } catch (e) { await l.close(); throw e; }
+  try { await l.connect(given); } catch (e) { await l.close(); throw e; }
   shared = l; notify();
+  void l.startRx(flipHz);
   return l;
+}
+
+/**
+ * On load: a Flipper this browser was already allowed to open reconnects with no picker and starts receiving, and an
+ * unplug drops the link. Quiet when there is none.
+ */
+export function autoConnectFlipper(): void {
+  if (!('serial' in navigator)) return;
+  type Ser = EventTarget & { getPorts(): Promise<SerialPort[]> };
+  const serial = (navigator as Navigator & { serial: Ser }).serial;
+  const isFlipper = (p: SerialPort) => { const i = p.getInfo(); return i.usbVendorId === FLIPPER_VID && i.usbProductId === FLIPPER_PID; };
+  const tryPorts = async () => {
+    if (shared) return;
+    const port = (await serial.getPorts()).find(isFlipper);
+    if (port) { try { await connectFlipper(port); } catch { /* busy (qFlipper) or gone: the app's CONNECT still works */ } }
+  };
+  serial.addEventListener('connect', () => void tryPorts());
+  serial.addEventListener('disconnect', (e: Event) => {
+    const p = (e as Event & { target: SerialPort }).target;
+    if (shared && isFlipper(p)) void disconnectFlipper();
+  });
+  void tryPorts();
 }
 
 export async function disconnectFlipper(): Promise<void> {
@@ -143,15 +179,18 @@ export class FlipperLink {
   status = '';
   /** The most recent capture frames, newest first, for save and Analyze. */
   captures: FlipperCapture[] = [];
+  /** Bursts heard since connecting, decoded or not, so a screen can show the radio is hearing something. */
+  heard = 0;
 
   get listening(): boolean { return this.rx !== null; }
 
   private setStatus(s: string): void { this.status = s; notify(); }
 
-  async connect(): Promise<void> {
+  /** Open the Flipper's CLI: [given] is a port the browser already granted, else the picker opens. */
+  async connect(given?: SerialPort): Promise<void> {
     if (!('serial' in navigator)) throw new Error('This browser has no Web Serial. Use Chrome or Edge on a computer, or Chrome on Android.');
     const serial = (navigator as Navigator & { serial: { requestPort(opts?: unknown): Promise<SerialPort> } }).serial;
-    this.port = await serial.requestPort({ filters: [{ usbVendorId: FLIPPER_VID, usbProductId: FLIPPER_PID }] });
+    this.port = given ?? await serial.requestPort({ filters: [{ usbVendorId: FLIPPER_VID, usbProductId: FLIPPER_PID }] });
     await this.port.open({ baudRate: 115200 });     // USB CDC ignores the rate
     try { await this.port.setSignals({ dataTerminalReady: true }); } catch { /* not every platform has signals */ }
     this.writer = this.port.writable!.getWriter();
@@ -202,15 +241,29 @@ export class FlipperLink {
     this.rx = new FlipperRaw(p => {
       this.captures.unshift({ pulses: p, hz: this.rxHz, at: Date.now() });
       if (this.captures.length > 40) this.captures.pop();
+      this.heard++;
       notify();
     }, us => feed?.(us));
     this.text = '';
     await this.write(`subghz rx_raw ${Math.round(hz)}\r\n`);
-    const ok = await this.waitFor('Listening at', 2500);
-    if (!ok) {
+    // Started = the "Listening" line in any wording or case, or the first signed interval (a fork with no banner).
+    // Back at the prompt first, or 2.5 s of nothing, is a refusal or a CLI without rx_raw.
+    const end = Date.now() + 2500;
+    let started = false;
+    while (Date.now() < end) {
+      if (/listening/i.test(this.text) || /(^|\s)[+-]\d{2,}(\s|$)/.test(this.text)) { started = true; break; }
+      const echo = this.text.indexOf('rx_raw');
+      if (this.text.indexOf('>:', Math.max(0, echo) + 6) >= 0) break;
+      await new Promise(r => setTimeout(r, 40));
+    }
+    if (!started) {
       this.rx = null;
-      const err = /error|region|not allowed|unknown/i.test(this.text) ? this.text.replace(ANSI, '').trim().split(/\r?\n/).pop() : '';
-      this.setStatus(err ? `The Flipper refused ${(hz / 1e6).toFixed(3)} MHz, ${err}` : 'The Flipper did not start listening. Replug it and try again.');
+      const reply = this.text.replace(ANSI, '').split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('subghz rx_raw') && s !== '>:');
+      console.warn(`flipper: rx_raw ${hz} did not start on ${this.info?.firmware || 'unknown firmware'}, reply: ${reply.join(' | ').slice(0, 400) || '(nothing)'}`);
+      await this.write('\x03');   // leave the CLI clean for the next try
+      const why = reply[reply.length - 1] ?? '';
+      this.setStatus(why ? `The Flipper did not start listening on ${(hz / 1e6).toFixed(3)} MHz, it said: ${why.slice(0, 120)}`
+        : `The Flipper did not start listening on ${(hz / 1e6).toFixed(3)} MHz and said nothing. Tap a band to try again.`);
       return;
     }
     this.setStatus(`Listening on ${(hz / 1e6).toFixed(3)} MHz`);

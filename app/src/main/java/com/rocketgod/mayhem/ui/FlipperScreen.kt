@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,7 +30,6 @@ import com.rocketgod.mayhem.core.flipper.FlipperCapture
 import com.rocketgod.mayhem.core.flipper.FlipperLink
 import com.rocketgod.mayhem.core.flipper.FlipperZero
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * The Flipper Zero app: a thin portal for a Flipper Zero on the USB-OTG port, used as a sub-GHz radio front end the way
@@ -66,7 +64,7 @@ private fun FzIdle(status: String, accent: Color, onConnect: () -> Unit) {
     val d = rememberDims()
     Column(Modifier.fillMaxWidth().panel(accent).padding(d.dp(16f))) {
         Text("CONNECT A FLIPPER ZERO", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(14f), letterSpacing = 2.sp)
-        Text("Plug a Flipper Zero into the USB-OTG port with a data cable. Any firmware works. Mayhem reads the raw signal off its radio and decodes it with its own decoders, so remotes the Flipper cannot name still decode here.",
+        Text("Plug a Flipper Zero into the USB-OTG port with a data cable and it starts listening on its own. Any firmware works. Mayhem takes the raw signal from its radio and decodes it itself, so it can read remotes the Flipper cannot.",
             color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), modifier = Modifier.padding(top = d.dp(8f)))
         if (status.isNotBlank()) Text(status, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(8f)))
         Box(Modifier.padding(top = d.dp(12f))) { ActionButton("CONNECT", accent, Modifier.fillMaxWidth()) { onConnect() } }
@@ -99,29 +97,36 @@ private fun FzListen(l: FlipperLink, accent: Color) {
     val rxHz by l.rxHz.collectAsState()
     val linkStatus by l.status.collectAsState()
     val caps by l.captures.collectAsState()
-    var mhz by rememberSaveable { mutableStateOf("433.92") }
+    val heard by l.heard.collectAsState()
+    val tuned by FlipperZero.hz.collectAsState()
+    var mhz by rememberSaveable { mutableStateOf("%.2f".format(java.util.Locale.US, tuned / 1e6)) }
     var note by remember { mutableStateOf("") }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }.value
-    // leaving the screen never leaves the radio listening
-    DisposableEffect(l) { onDispose { FlipperZero.scope.launch { l.stopRx() } } }
+    // No LISTEN or STOP (owner: if connected it should just work): a connected Flipper is always receiving, on the band
+    // picked here, into ProtoPirate, whichever screen is open.
 
     Column(Modifier.fillMaxWidth().padding(top = d.dp(10f)).panel(accent).padding(d.dp(12f))) {
-        Text("LISTEN", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 2.sp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("RECEIVING", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 2.sp, modifier = Modifier.weight(1f))
+            if (listening) Lamp("%.2f MHz".format(java.util.Locale.US, rxHz / 1e6), accent, blink = true)
+        }
         Text("remotes and car keys land in ProtoPirate", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.padding(top = d.dp(2f), bottom = d.dp(8f)))
-        SegBar(FZ_BANDS.map { it.first }, FZ_BANDS.indexOfFirst { fzHz(mhz) == it.second }, accent) {
-            mhz = "%.2f".format(java.util.Locale.US, FZ_BANDS[it].second / 1e6)
-            if (listening) FlipperZero.scope.launch { l.startRx(FZ_BANDS[it].second) }
+        SegBar(FZ_BANDS.map { it.first }, FZ_BANDS.indexOfFirst { tuned == it.second }, accent) {
+            mhz = "%.2f".format(java.util.Locale.US, FZ_BANDS[it].second / 1e6); note = ""
+            FlipperZero.tune(FZ_BANDS[it].second)
         }
         Row(Modifier.fillMaxWidth().padding(top = d.gap), horizontalArrangement = Arrangement.spacedBy(d.gap), verticalAlignment = Alignment.CenterVertically) {
             TxField(mhz, accent, "MHz", Modifier.weight(1f), Kb.DECIMAL) { mhz = decimalOf(it) }
-            if (!listening) ActionButton("▶ LISTEN", accent, Modifier.weight(1f)) {
+            ActionButton("TUNE", accent, Modifier.weight(1f)) {
                 val hz = fzHz(mhz)
                 if (!fzInBand(hz)) note = "A CC1101 tunes 300 to 348, 387 to 464 and 779 to 928 MHz"
-                else { note = ""; FlipperZero.scope.launch { l.startRx(hz) } }
-            } else ToggleBox("■ STOP", true, accent, Modifier.weight(1f)) { FlipperZero.scope.launch { l.stopRx() } }
+                else { note = ""; FlipperZero.tune(hz) }
+            }
         }
-        val line = note.ifBlank { linkStatus }
+        val line = note.ifBlank { if (listening) "$heard burst${if (heard == 1) "" else "s"} heard since it connected" else linkStatus }
         if (line.isNotBlank()) Text(line, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(6f)))
+        // only when a listen failed (a refusal, a fork whose CLI differs): try the same band again
+        if (!listening) Box(Modifier.padding(top = d.dp(8f))) { ActionButton("TRY AGAIN", Palette.accent2, Modifier.fillMaxWidth()) { FlipperZero.tune(tuned) } }
         Box(Modifier.padding(top = d.dp(8f))) { ActionButton("OPEN PROTOPIRATE →", accent, Modifier.fillMaxWidth()) { Apps.open(MayhemApp.PROTOPIRATE) } }
 
         if (caps.isNotEmpty()) {
@@ -129,6 +134,9 @@ private fun FzListen(l: FlipperLink, accent: Color) {
             for ((n, c) in caps.take(8).withIndex()) FzCaptureRow(c, n, now, accent,
                 onAnalyze = {
                     Analyzer.import(fzName(c, n), toSub(c.pulses.toList(), c.hz.toDouble(), false, 0.0).toByteArray())
+                    // with no SDR the dial is only a label: show the capture's own frequency, not 433.92. An SDR in use
+                    // keeps its tuning.
+                    if (!RadioStatus.connected) com.rocketgod.mayhem.core.SdrEngine.tune(c.hz)
                     Apps.open(MayhemApp.ANALYZER)
                 },
                 onSave = {

@@ -34,6 +34,18 @@ object FlipperZero {
     @Volatile private var opening = false
     /** Runs the link's CLI calls (handshake, listen, stop) off the main thread. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var prefs: android.content.SharedPreferences? = null
+    private val _hz = MutableStateFlow(433_920_000L)
+    /** The frequency the Flipper listens on whenever it is connected (owner: if connected it should just work). */
+    val hz: StateFlow<Long> = _hz.asStateFlow()
+
+    /** Listen on [hz] from now on, and remember it for the next connect. */
+    fun tune(hz: Long) {
+        _hz.value = hz
+        prefs?.edit()?.putLong("hz", hz)?.apply()
+        val l = _link.value ?: return
+        scope.launch { l.startRx(hz) }
+    }
 
     private fun usb(ctx: Context) = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
 
@@ -87,8 +99,12 @@ object FlipperZero {
                 if (serial == null) { _status.value = "Could not open the Flipper Zero. Replug it and try again."; return@launch }
                 val link = FlipperLink(serial)
                 if (!link.handshake()) { _status.value = link.status.value; link.close(); return@launch }
+                if (prefs == null) prefs = app.getSharedPreferences("flipper", Context.MODE_PRIVATE)
+                prefs?.getLong("hz", 0L)?.takeIf { it > 0 }?.let { _hz.value = it }
                 _link.value = link
                 _status.value = ""
+                // connected means receiving: straight into ProtoPirate, no LISTEN button
+                link.startRx(_hz.value)
             } finally { opening = false }
         }
     }

@@ -7,12 +7,12 @@
  */
 import { toSub } from './dsp/analyzer/files.js';
 import { hasWebSerial } from './crowlink.js';
-import { connectFlipper, disconnectFlipper, flipperLink, onFlipperChange, type FlipperCapture } from './flipper.js';
+import { connectFlipper, disconnectFlipper, flipperLink, flipperHz, onFlipperChange, tuneFlipper, type FlipperCapture } from './flipper.js';
 
 export interface FlipperHost {
   log(m: string): void;
-  /** Open this RAW .sub in Analyze. */
-  analyze(name: string, sub: string): void;
+  /** Open this RAW .sub in Analyze; [hz] is the capture's own frequency. */
+  analyze(name: string, sub: string, hz: number): void;
   openProtoPirate(): void;
 }
 
@@ -39,7 +39,7 @@ function esc(s: string): string {
 const fname = (c: FlipperCapture, n: number) => `flipper-${(c.hz / 1e6).toFixed(2)}MHz-${Math.floor(c.at / 1000) + n}.sub`;
 
 export class FlipperUi {
-  private mhz = '433.92';
+  private mhz = (flipperHz() / 1e6).toFixed(2);
   private busy = false;
   private note = '';
   private bound = false;
@@ -56,10 +56,9 @@ export class FlipperUi {
     this.draw();
   }
 
-  /** Leaving the app never leaves the radio listening; the link itself stays for ProtoPirate. */
+  /** A connected Flipper keeps receiving into ProtoPirate after this app closes (owner: if connected it should just work). */
   async close(): Promise<void> {
     this.unwatch?.(); this.unwatch = null;
-    await flipperLink()?.stopRx();
   }
 
   private draw(): void {
@@ -69,25 +68,27 @@ export class FlipperUi {
     let body: string;
     if (!fz) {
       body = `<div class="sset"><div class="sset-h">CONNECT A FLIPPER ZERO</div>
-        <div class="sset-note">Plug a Flipper Zero into this computer or Android phone with a data cable. Any firmware works. Mayhem reads the raw signal off its radio and decodes it with its own decoders, so remotes the Flipper cannot name still decode here. Close qFlipper first, it holds the port.</div>
+        <div class="sset-note">Plug a Flipper Zero into this computer or Android phone with a data cable and connect it once. From then on it reconnects and starts listening on its own. Any firmware works. Mayhem takes the raw signal from its radio and decodes it itself, so it can read remotes the Flipper cannot. Close qFlipper first, it holds the port.</div>
         <div class="fw-acts"><button class="fw-act primary" data-fz="connect" ${ws && !this.busy ? '' : 'disabled'}><b>CONNECT FLIPPER</b><small>pick its serial port</small></button></div>
         ${this.note ? `<div class="sset-note">${esc(this.note)}</div>` : ''}</div>`;
     } else {
       const i = fz.info;
       const line = [i?.name, i?.firmware, i?.hardware, i?.region ? `region ${i.region}` : ''].filter(Boolean).join(' · ');
-      const bands = FZ_BANDS.map(([l, hz]) => `<button class="${Math.round(parseFloat(this.mhz) * 1e6) === hz ? 'on' : ''}" data-fz="band" data-hz="${hz}">${l}</button>`).join('');
+      const bands = FZ_BANDS.map(([l, hz]) => `<button class="${flipperHz() === hz ? 'on' : ''}" data-fz="band" data-hz="${hz}">${l}</button>`).join('');
       const caps = fz.captures.slice(0, 8).map((c, n) => {
         const ago = Math.max(0, Math.round((Date.now() - c.at) / 1000));
         return `<div class="ctlrow"><span class="rl">${(c.hz / 1e6).toFixed(2)} MHz · ${c.pulses.length} pulses · ${ago < 60 ? ago + 's' : Math.round(ago / 60) + 'm'} ago</span>
           <button class="chip primary" data-fz="analyze" data-i="${n}">ANALYZE</button><button class="chip" data-fz="save" data-i="${n}">SAVE .sub</button></div>`;
       }).join('');
-      const status = this.note || fz.status;
+      // No LISTEN or STOP: a connected Flipper is always receiving, on the band picked here, into ProtoPirate.
+      const status = this.note || (fz.listening ? `Receiving on ${(fz.rxHz / 1e6).toFixed(2)} MHz, ${fz.heard} burst${fz.heard === 1 ? '' : 's'} heard since it connected` : fz.status);
       body = `<div class="sset"><div class="sset-h">FLIPPER ZERO <button class="chip fw-back" data-fz="disc">DISCONNECT</button></div>
           ${line ? `<div class="sset-note">${esc(line)}</div>` : ''}</div>
-        <div class="sset"><div class="sset-h">LISTEN &middot; INTO PROTOPIRATE</div>
+        <div class="sset"><div class="sset-h">RECEIVING &middot; INTO PROTOPIRATE</div>
           <div class="ctlrow"><span class="rl">BAND</span><div class="seg">${bands}</div></div>
           <div class="ctlrow"><span class="rl">MHz</span><input id="fz-mhz" class="txin" inputmode="decimal" value="${esc(this.mhz)}" style="width:8em">
-            <button class="chip primary ${fz.listening ? 'on' : ''}" data-fz="listen">${fz.listening ? '&#9632; STOP' : '&#9654; LISTEN'}</button>
+            <button class="chip primary" data-fz="tune">TUNE</button>
+            ${fz.listening ? '' : '<button class="chip" data-fz="retry">TRY AGAIN</button>'}
             <button class="chip" data-fz="pp">OPEN PROTOPIRATE &rarr;</button></div>
           ${status ? `<div class="sset-note">${esc(status)}</div>` : ''}
           ${caps ? `<div class="sset-h" style="margin-top:10px">CAPTURES</div>${caps}` : fz.listening ? '<div class="sset-note">Press a remote near the Flipper.</div>' : ''}</div>
@@ -123,24 +124,23 @@ export class FlipperUi {
     if (act === 'pp') { this.host.openProtoPirate(); return; }
     if (act === 'band') {
       const hz = Number(b.dataset.hz);
-      this.mhz = (hz / 1e6).toFixed(2);
-      if (fz.listening) await fz.startRx(hz);
-      this.draw();
+      this.mhz = (hz / 1e6).toFixed(2); this.note = '';
+      await tuneFlipper(hz);
       return;
     }
-    if (act === 'listen') {
-      if (fz.listening) { await fz.stopRx(); return; }
+    if (act === 'tune') {
       const hz = Math.round(parseFloat(this.mhz) * 1e6);
       if (!inBand(hz)) { this.note = 'A CC1101 tunes 300 to 348, 387 to 464 and 779 to 928 MHz'; this.draw(); return; }
       this.note = '';
-      await fz.startRx(hz);
+      await tuneFlipper(hz);
       return;
     }
+    if (act === 'retry') { this.note = ''; await tuneFlipper(flipperHz()); return; }
     const c = fz.captures[Number(b.dataset.i)];
     if (!c) return;
     const sub = toSub(c.pulses, c.hz, false, 0);
     const n = Number(b.dataset.i);
-    if (act === 'analyze') this.host.analyze(fname(c, n), sub);
+    if (act === 'analyze') this.host.analyze(fname(c, n), sub, c.hz);
     else if (act === 'save') {
       const url = URL.createObjectURL(new Blob([sub], { type: 'text/plain' }));
       const a = document.createElement('a'); a.href = url; a.download = fname(c, n); a.click();

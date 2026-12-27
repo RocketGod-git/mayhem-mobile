@@ -101,7 +101,6 @@ import com.rocketgod.mayhem.core.r433.ProtoPirate.Kind
 import com.rocketgod.mayhem.core.r433.ProtoPirate.Seg
 import com.rocketgod.mayhem.core.r433.fmtValue
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -145,7 +144,7 @@ fun ProtoPirateScreen(accent: Color) {
     // (ProtoPirate.liveStream), never the Flipper's, so remotes its firmware cannot name still land here.
     val flip by com.rocketgod.mayhem.core.flipper.FlipperZero.link.collectAsState()
     val flipListen = flip?.listening?.collectAsState()?.value == true
-    var flipBand by rememberSaveable { mutableStateOf(1) }
+    val flipHz by com.rocketgod.mayhem.core.flipper.FlipperZero.hz.collectAsState()
     var paused by remember { mutableStateOf<List<Fob>?>(null) }
     val fobs = paused ?: live
     var sel by rememberSaveable { mutableStateOf<String?>(null) }
@@ -163,8 +162,6 @@ fun ProtoPirateScreen(accent: Color) {
     LaunchedEffect(hop) { while (hop) { delay(ProtoPirate.HOP_MS); ProtoPirate.hopNext() } }
     // never leave the Evil Crow receiving after the screen is gone
     DisposableEffect(crow) { onDispose { if (crowListen) crow?.stopRx() } }
-    // nor the Flipper
-    DisposableEffect(flip) { onDispose { flip?.let { f -> com.rocketgod.mayhem.core.flipper.FlipperZero.scope.launch { f.stopRx() } } } }
     // Listening through the Crow with no SDR: both CC1101s are receiving (A OOK, B FSK) and neither is an SDR, so there
     // is no spectrum to draw. The SDR waterfall would sit empty, so it is left out until an SDR is connected. The same
     // goes for a Flipper (one CC1101).
@@ -279,29 +276,34 @@ fun ProtoPirateScreen(accent: Color) {
             }
             val fl = flip
             if (fl != null) {
+                // A connected Flipper is always receiving (no LISTEN button); this row picks its band and shows what it
+                // hears, so a burst no decoder knows still shows the radio is working.
                 val fs = RoundedCornerShape(d.dp(10f))
                 val fStatus by fl.status.collectAsState()
+                val heard by fl.heard.collectAsState()
+                val fCaps by fl.captures.collectAsState()
+                val lastAgo = fCaps.firstOrNull()?.let { ((now - it.at) / 1000).coerceAtLeast(0) }
                 Column(Modifier.fillMaxWidth().clip(fs).background(pp.copy(alpha = 0.07f)).border(1.dp, pp.copy(alpha = 0.5f), fs)
                     .padding(horizontal = d.dp(10f), vertical = d.dp(8f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(8f))) {
                         Text("FLIPPER ZERO", color = pp, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), letterSpacing = 1.5.sp)
-                        Text(if (flipListen) "listening on ${ProtoPirate.BANDS[flipBand].first}" else "receive fobs on the Flipper's radio",
+                        Text(if (flipListen) "receiving on %.2f MHz".format(java.util.Locale.US, flipHz / 1e6) else fStatus.ifBlank { "connecting" },
                             color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), modifier = Modifier.weight(1f))
                         if (flipListen) Lamp("RX", pp, blink = true)
                     }
                     @OptIn(ExperimentalLayoutApi::class)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(d.dp(6f)), verticalArrangement = Arrangement.spacedBy(d.dp(6f))) {
-                        ProtoPirate.BANDS.forEachIndexed { i, b ->
-                            Chip(b.first.split(" · ")[0], flipBand == i) {
-                                flipBand = i
-                                if (flipListen) com.rocketgod.mayhem.core.flipper.FlipperZero.scope.launch { fl.startRx(b.second) }
-                            }
+                        ProtoPirate.BANDS.forEach { b ->
+                            Chip(b.first.split(" · ")[0], flipHz == b.second) { com.rocketgod.mayhem.core.flipper.FlipperZero.tune(b.second) }
                         }
                     }
-                    ActButton(if (flipListen) "■ STOP FLIPPER" else "▶ LISTEN VIA FLIPPER", flipListen, true) {
-                        com.rocketgod.mayhem.core.flipper.FlipperZero.scope.launch { if (flipListen) fl.stopRx() else fl.startRx(ProtoPirate.BANDS[flipBand].second) }
-                    }
-                    if (fStatus.isNotBlank() && !flipListen) Text(fStatus, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+                    if (flipListen) Text(
+                        when {
+                            heard == 0 -> "Nothing heard yet. Press a remote near the Flipper."
+                            fobs.isEmpty() -> "$heard burst${if (heard == 1) "" else "s"} heard, last ${lastAgo ?: 0}s ago, none a remote ProtoPirate knows. Open one in Analyze from the Flipper Zero app."
+                            else -> "$heard burst${if (heard == 1) "" else "s"} heard, last ${lastAgo ?: 0}s ago"
+                        }, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f))
+                    else ActButton("TRY AGAIN", false, true) { com.rocketgod.mayhem.core.flipper.FlipperZero.tune(flipHz) }
                 }
             }
             filters(Modifier.fillMaxWidth())
