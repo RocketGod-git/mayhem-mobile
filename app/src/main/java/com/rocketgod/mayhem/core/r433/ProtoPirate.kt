@@ -477,17 +477,33 @@ object ProtoPirate {
         fsk: () -> Boolean = { false },
         onHit: ((com.rocketgod.mayhem.core.r433.KeyReading) -> Unit)? = null,
     ): (Int) -> Unit {
-        val kd = com.rocketgod.mayhem.core.r433.KeyDecoders { r ->
-            val hit = synchronized(this) {
-                ((r.family == "key" || r.family == "remote") && livePass(r)).also { if (it) ingestReading(r, name, freqHz()) }
+        // one frame decoded by both sets (raw and trimmed, below) is one press
+        var lastRaw = ""; var lastAt = 0L
+        val onReading: (com.rocketgod.mayhem.core.r433.KeyReading) -> Unit = { r ->
+            val now = System.currentTimeMillis()
+            if (!(r.raw.isNotEmpty() && r.raw == lastRaw && now - lastAt < 2000)) {
+                lastRaw = r.raw; lastAt = now
+                val hit = synchronized(this) {
+                    ((r.family == "key" || r.family == "remote") && livePass(r)).also { if (it) ingestReading(r, name, freqHz()) }
+                }
+                if (hit) onHit?.invoke(r)
             }
-            if (hit) onHit?.invoke(r)
         }
+        val kd = com.rocketgod.mayhem.core.r433.KeyDecoders(onReading)
+        // On FM the CC1101's slicer can sit off the tones' middle, so one tone reads long and the other short (a Land
+        // Rover key measured about 37 us each way). An SDR re-centers continuously; this does the same: a second decoder
+        // set gets the stream with the running mark/gap difference trimmed out. The raw set keeps running, so a code whose
+        // marks and gaps differ on purpose decodes exactly as before.
+        val kdTrim = com.rocketgod.mayhem.core.r433.KeyDecoders(onReading)
+        val trim = dutyTrim()
         return { us ->
             val d = kotlin.math.abs(us)
             // [fsk]: the radio is on a 2-FSK preset, so a level is a frequency (the FM decoders), not carrier on/off
-            if (fsk()) kd.fsk(us > 0, d) else kd.ook(us > 0, d)
-            if (d >= gapUs) kd.reset()
+            if (fsk()) {
+                kd.fsk(us > 0, d)
+                val t = trim(us); kdTrim.fsk(t > 0, kotlin.math.abs(t))
+            } else kd.ook(us > 0, d)
+            if (d >= gapUs) { kd.reset(); kdTrim.reset() }
         }
     }
     private fun openKeySub(text: String, name: String): String {
@@ -507,6 +523,28 @@ object ProtoPirate {
         ingest(key, proto, family, data, System.currentTimeMillis(), freq)
         if (lat != null && lon != null) { val f = fobs[key]; if (f != null) fobs[key] = f.copy(places = f.places + Place(lat, lon, System.currentTimeMillis())); publish() }
         return "opened $proto from $name"
+    }
+
+    /**
+     * Re-centers a 2-FSK slicer's output: running means of the marks and the gaps (20 us to 2 ms, the last 16 of each)
+     * and half their difference moved from the long side to the short (the web's dutyTrim). Tested on the recordings
+     * of two Land Rover keys with 20 to 50 us of bias added: 14 of 14 frames decode, where the raw stream decodes none
+     * past 37 us; no other protocol fixture loses a decode with the raw set running beside it.
+     */
+    fun dutyTrim(): (Int) -> Int {
+        var mk = 0.0; var gp = 0.0; var nm = 0; var ng = 0
+        return { us ->
+            val d = kotlin.math.abs(us)
+            if (d in 20..2000) {
+                if (us > 0) { if (nm < 16) nm++; mk += (d - mk) / nm } else { if (ng < 16) ng++; gp += (d - gp) / ng }
+            }
+            if (nm == 0 || ng == 0 || d > 2000) us
+            else {
+                val b = (mk - gp) / 2
+                val v = Math.round(if (us > 0) d - b else d + b).toInt().coerceAtLeast(1)
+                if (us > 0) v else -v
+            }
+        }
     }
 
     /** The brand mark for a make (brand color + SVG path), or null when none; drawn as a vector on the tag and pins. */

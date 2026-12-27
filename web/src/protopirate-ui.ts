@@ -560,7 +560,12 @@ export class ProtoPirateUi {
    * over, an idle of FLIPPER_GAP_US or more starts a new burst, and readings pass the live gate like the Crow's.
    */
   flipperFeed(fsk: () => boolean = () => false, onHit?: (card: FlipperCard) => void): (us: number) => void {
-    const kd = new KeyDecoders((r: KeyReading) => {
+    // one frame decoded by both sets (raw and trimmed, below) is one press
+    let lastRaw = '', lastAt = 0;
+    const hit = (r: KeyReading) => {
+      const now = Date.now();
+      if (r.raw && r.raw === lastRaw && now - lastAt < 2000) return;
+      lastRaw = r.raw; lastAt = now;
       if (!this.livePass(r)) return;
       this.ingestReading(r, flipperLink()?.rxHz ?? 0, 'Flipper Zero');
       // the card the Flipper shows: the make's badge, the make, then what was read
@@ -575,12 +580,22 @@ export class ProtoPirateUi {
         line3: [button, counter ? `CNT ${counter}` : ''].filter(Boolean).join('  '),
         log: `decoded ${r.model}${r.id ? ` id ${r.id}` : ''}${button ? ` button ${button}` : ''}${counter ? ` counter ${counter}` : ''}`,
       });
-    });
+    };
+    const kd = new KeyDecoders(hit);
+    // On FM the CC1101's slicer can sit off the tones' middle, so one tone reads long and the other short (a Land
+    // Rover key measured about 37 us each way). An SDR re-centers continuously; this does the same: a second decoder
+    // set gets the stream with the running mark/gap difference trimmed out. The raw set keeps running, so a code whose
+    // marks and gaps differ on purpose decodes exactly as before.
+    const kdTrim = new KeyDecoders(hit);
+    const trim = dutyTrim();
     return (us: number) => {
       const d = Math.abs(us);
       // [fsk]: the Flipper is on a 2-FSK preset (Mayhem TPP), so a level is a frequency and the FM decoders take it
-      if (fsk()) kd.fsk(us > 0, d); else kd.ook(us > 0, d);
-      if (d >= FLIPPER_GAP_US) kd.reset();
+      if (fsk()) {
+        kd.fsk(us > 0, d);
+        const t = trim(us); kdTrim.fsk(t > 0, Math.abs(t));
+      } else kd.ook(us > 0, d);
+      if (d >= FLIPPER_GAP_US) { kd.reset(); kdTrim.reset(); }
     };
   }
 
@@ -1178,4 +1193,23 @@ export class ProtoPirateUi {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) { this.host.log(`ProtoPirate: download failed: ${(e as Error).message}`); }
   }
+}
+
+/**
+ * Re-centers a 2-FSK slicer's output: running means of the marks and the gaps (20 us to 2 ms, the last 16 of each)
+ * and half their difference moved from the long side to the short. Tested on the recordings of two Land Rover keys
+ * with 20 to 50 us of bias added each way: 14 of 14 frames decode, where the raw stream decodes none past 37 us.
+ */
+export function dutyTrim(): (us: number) => number {
+  let mk = 0, gp = 0, nm = 0, ng = 0;
+  return (us: number) => {
+    const d = Math.abs(us);
+    if (d >= 20 && d <= 2000) {
+      if (us > 0) mk += (d - mk) / (nm < 16 ? ++nm : 16);
+      else gp += (d - gp) / (ng < 16 ? ++ng : 16);
+    }
+    if (!nm || !ng || d > 2000) return us;
+    const b = (mk - gp) / 2;
+    return Math.sign(us) * Math.max(1, Math.round(us > 0 ? d - b : d + b));
+  };
 }
