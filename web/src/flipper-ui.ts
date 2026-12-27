@@ -9,7 +9,7 @@
  */
 import { toSub } from './dsp/analyzer/files.js';
 import { hasWebSerial } from './crowlink.js';
-import { connectFlipper, disconnectFlipper, flipperLink, flipperHz, flipperPreset, onFlipperChange, setFlipperPreset, tuneFlipper, FLIPPER_PRESETS, type FlipperCapture } from './flipper.js';
+import { connectFlipper, disconnectFlipper, flipperAuto, flipperLink, flipperHz, flipperPreset, onFlipperChange, setFlipperAuto, setFlipperPreset, tuneFlipper, FLIPPER_PRESETS, type FlipperCapture } from './flipper.js';
 
 export interface FlipperHost {
   log(m: string): void;
@@ -101,7 +101,9 @@ export class FlipperUi {
       // No LISTEN or STOP: a connected Flipper is always receiving, on the band picked here, into ProtoPirate.
       const status = this.note || (fz.listening ? `Receiving on ${(fz.rxHz / 1e6).toFixed(2)} MHz, ${fz.heard} burst${fz.heard === 1 ? '' : 's'} heard since it connected` : fz.status);
       const pr = flipperPreset();
-      const presets = FLIPPER_PRESETS.map(p => `<button class="${(fz.companion ? pr.wire : 'ook650') === p.wire ? 'on' : ''}" data-fz="preset" data-w="${p.wire}">${p.label}</button>`).join('');
+      // AUTO takes turns between AM and FM and stays on the one that decodes, so a key needs no choosing
+      const auto = flipperAuto();
+      const presets = `<button class="${auto ? 'on' : ''}" data-fz="auto">AUTO</button>` + FLIPPER_PRESETS.map(p => `<button class="${!auto && (fz.companion ? pr.wire : 'ook650') === p.wire ? 'on' : ''}" data-fz="preset" data-w="${p.wire}">${p.label}</button>`).join('');
       const tppText = fz.companion ? 'Running on the Flipper. FM keys, live RSSI, and every decode shows on its screen.' : (fz.companionNote || 'Checking the Flipper');
       const lastRssi = fz.rssi.length ? `${fz.rssi[fz.rssi.length - 1]} dBm` : 'TPP';
       body = `<div class="sset"><div class="sset-h">FLIPPER ZERO <button class="chip fw-back" data-fz="disc">DISCONNECT</button></div>
@@ -115,6 +117,7 @@ export class FlipperUi {
         <div class="sset"><div class="sset-h">RECEIVING &middot; INTO PROTOPIRATE</div>
           <div class="ctlrow"><span class="rl">BAND</span><div class="seg">${bands}</div></div>
           <div class="ctlrow"><span class="rl">MOD</span><div class="seg">${presets}</div></div>
+          ${auto && fz.companion ? `<div class="sset-note">AUTO is on ${esc(fz.preset.label)} now</div>` : ''}
           <div class="ctlrow"><span class="rl">MHz</span><input id="fz-mhz" class="txin" inputmode="decimal" value="${esc(this.mhz)}" style="width:8em">
             <button class="chip primary" data-fz="tune">TUNE</button>
             ${fz.listening ? '' : '<button class="chip" data-fz="retry">TRY AGAIN</button>'}
@@ -179,6 +182,7 @@ export class FlipperUi {
       await tuneFlipper(hz);
       return;
     }
+    if (act === 'auto') { this.note = ''; await setFlipperAuto(true); return; }
     if (act === 'preset') {
       const p = FLIPPER_PRESETS.find(x => x.wire === b.dataset.w);
       if (!p) return;

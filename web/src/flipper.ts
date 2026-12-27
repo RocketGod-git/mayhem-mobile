@@ -165,7 +165,38 @@ let flipPreset = (() => { try { return presetOf(localStorage.getItem(PRESET_KEY)
 export function flipperPreset(): FlipperPreset { return flipPreset; }
 
 /** Receive with [p] from now on (AM 270 and FM need Mayhem TPP), and remember it. */
+/**
+ * AUTO (the default): one CC1101 hears AM or FM, never both, where an SDR hears both at once. So AUTO takes turns,
+ * 1.5 s on AM 650 then on FM 47.6, and stays on whichever one just decoded for 20 s: a key decodes on its own
+ * modulation without anyone having to know it (the Land Rover keys are FM, most remotes AM). The Android twin is
+ * FlipperZero.auto.
+ */
+const AUTO_KEY = 'mm-flipper-auto';
+let flipAuto = (() => { try { return localStorage.getItem(AUTO_KEY) !== '0'; } catch { return true; } })();
+let autoTimer = 0;
+export function flipperAuto(): boolean { return flipAuto; }
+export async function setFlipperAuto(on: boolean): Promise<void> {
+  if (on !== flipAuto) console.info(`flipper: modulation ${on ? 'AUTO (AM 650 and FM 47.6 in turn, holds on a decode)' : 'manual'}`);
+  flipAuto = on;
+  try { localStorage.setItem(AUTO_KEY, on ? '1' : '0'); } catch { /* no storage */ }
+  notify();
+  if (!on) await shared?.setPreset(flipPreset);
+}
+function runAuto(l: FlipperLink): void {
+  clearInterval(autoTimer);
+  let fm = false;
+  autoTimer = window.setInterval(() => {
+    if (shared !== l) { clearInterval(autoTimer); return; }
+    if (!flipAuto || !l.companion || !l.listening) return;
+    if (Date.now() - l.lastDecode < 20_000) return;   // stay where it decoded
+    fm = !fm;
+    void l.setPreset(FLIPPER_PRESETS[fm ? 3 : 1], true);
+  }, 1500);
+}
+
+/** Receive with [p] from now on, and remember it. Turns AUTO off. */
 export async function setFlipperPreset(p: FlipperPreset): Promise<void> {
+  if (flipAuto) { flipAuto = false; try { localStorage.setItem(AUTO_KEY, '0'); } catch { /* no storage */ } }
   flipPreset = p;
   try { localStorage.setItem(PRESET_KEY, p.wire); } catch { /* no storage */ }
   notify();
@@ -189,7 +220,8 @@ export async function connectFlipper(given?: SerialPort): Promise<FlipperLink> {
   void (async () => {
     // the Mayhem TPP companion (FM presets, RSSI, decodes on the Flipper's screen); AM via rx_raw without it
     await l.prepareCompanion();
-    await l.setPreset(flipPreset);
+    await l.setPreset(flipAuto ? FLIPPER_PRESETS[1] : flipPreset);
+    runAuto(l);
     await l.startRx(flipHz);
   })();
   return l;
@@ -249,6 +281,8 @@ export class FlipperLink {
   preset: FlipperPreset = FLIPPER_PRESETS[1];
   /** The Flipper's own screen, 128x64 in u8g2 pages (byte x + 128*(y/8), bit y%8), from the companion. */
   screen: Uint8Array | null = null;
+  /** When ProtoPirate last read a remote off this Flipper (ms), so AUTO can stay on the modulation that worked. */
+  lastDecode = 0;
   private burstLogs = 0;
   private burstSec = 0;
 
@@ -374,9 +408,9 @@ export class FlipperLink {
   }
 
   /** Pick the receive preset; AM 270 and FM need the companion. A running listen retunes in place. */
-  async setPreset(p: FlipperPreset): Promise<void> {
+  async setPreset(p: FlipperPreset, quiet = false): Promise<void> {
     if (p.wire !== 'ook650' && !this.companion) return;
-    if (this.preset.wire !== p.wire) console.info(`flipper: modulation ${p.label} (${p.wire})`);
+    if (this.preset.wire !== p.wire && !quiet) console.info(`flipper: modulation ${p.label} (${p.wire})`);
     this.preset = p; notify();
     if (this.rx && this.companion) await this.write(`p ${p.wire}\r`);
   }
@@ -384,7 +418,8 @@ export class FlipperLink {
   /** Put a line on the Flipper's screen (the companion's banner), e.g. what ProtoPirate just decoded. */
   /** Put a decode on the Flipper's screen as a card: the make's badge (24x24 XBM drawn here), the make, two lines. */
   showCard(c: FlipperCard): void {
-    console.info(`flipper: ${c.log} at ${(this.rxHz / 1e6).toFixed(3)} MHz`);
+    this.lastDecode = Date.now();
+    console.info(`flipper: on ${this.preset.label}, ${c.log} at ${(this.rxHz / 1e6).toFixed(3)} MHz`);
     if (!this.companion || !this.rx) return;
     const clean = (t: string, n: number) => t.replace(/[\r\n|\x03]/g, ' ').slice(0, n);
     const badge = c.logo ? logoXbm(c.logo) : '';

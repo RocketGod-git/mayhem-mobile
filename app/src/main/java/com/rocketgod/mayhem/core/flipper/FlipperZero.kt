@@ -43,8 +43,41 @@ object FlipperZero {
     /** The receive preset (AM or FM); FM needs the Mayhem TPP companion on the Flipper. Remembered. */
     val preset: StateFlow<FlipperPreset> = _preset.asStateFlow()
 
-    /** Receive with [p] from now on (FM only takes effect with the companion running), and remember it. */
+    private val _auto = MutableStateFlow(true)
+    /**
+     * AUTO (the default): one CC1101 hears AM or FM, never both, where an SDR hears both at once. So AUTO takes turns,
+     * [AUTO_DWELL_MS] on AM 650 then on FM 47.6, and stays on whichever one just decoded for [AUTO_HOLD_MS]: a key
+     * decodes on its own modulation without anyone having to know it (the Land Rover keys are FM, most remotes AM).
+     */
+    val auto: StateFlow<Boolean> = _auto.asStateFlow()
+    private const val AUTO_DWELL_MS = 1500L
+    private const val AUTO_HOLD_MS = 20_000L
+    private var autoJob: kotlinx.coroutines.Job? = null
+
+    fun setAuto(on: Boolean) {
+        if (on != _auto.value) com.rocketgod.mayhem.Diag.log("flipper: modulation ${if (on) "AUTO (AM 650 and FM 47.6 in turn, holds on a decode)" else "manual"}")
+        _auto.value = on
+        prefs?.edit()?.putBoolean("auto", on)?.apply()
+        if (!on) setPreset(_preset.value)
+    }
+
+    private fun runAuto(l: FlipperLink) {
+        autoJob?.cancel()
+        autoJob = scope.launch {
+            var fm = false
+            while (_link.value === l) {
+                kotlinx.coroutines.delay(AUTO_DWELL_MS)
+                if (!_auto.value || !l.companion.value || !l.listening.value) continue
+                if (System.currentTimeMillis() - l.lastDecode.value < AUTO_HOLD_MS) continue   // stay where it decoded
+                fm = !fm
+                l.setPreset(if (fm) FlipperPreset.FSK476 else FlipperPreset.OOK650, quiet = true)
+            }
+        }
+    }
+
+    /** Receive with [p] from now on (FM only takes effect with the companion running), and remember it. Turns AUTO off. */
     fun setPreset(p: FlipperPreset) {
+        if (_auto.value) { _auto.value = false; prefs?.edit()?.putBoolean("auto", false)?.apply() }
         _preset.value = p
         prefs?.edit()?.putString("preset", p.wire)?.apply()
         val l = _link.value ?: return
@@ -114,11 +147,13 @@ object FlipperZero {
                 if (prefs == null) prefs = app.getSharedPreferences("flipper", Context.MODE_PRIVATE)
                 prefs?.getLong("hz", 0L)?.takeIf { it > 0 }?.let { _hz.value = it }
                 _preset.value = FlipperPreset.of(prefs?.getString("preset", null))
+                _auto.value = prefs?.getBoolean("auto", true) ?: true
                 _link.value = link
                 _status.value = ""
                 // the Mayhem TPP companion app (FM presets, RSSI, decodes on the Flipper's screen); AM via rx_raw without it
                 link.prepareCompanion()
-                link.setPreset(_preset.value)
+                link.setPreset(if (_auto.value) FlipperPreset.OOK650 else _preset.value)
+                runAuto(link)
                 // connected means receiving: straight into ProtoPirate, no LISTEN button
                 link.startRx(_hz.value)
             } finally { opening = false }

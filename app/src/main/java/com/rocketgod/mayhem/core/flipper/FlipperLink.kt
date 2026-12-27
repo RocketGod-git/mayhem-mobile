@@ -66,6 +66,9 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
     private val _screen = MutableStateFlow<ByteArray?>(null)
     /** The Flipper's own screen, 128x64 in u8g2 pages (byte x + 128*(y/8), bit y%8), 4 frames a second from the companion. */
     val screen: StateFlow<ByteArray?> = _screen.asStateFlow()
+    private val _lastDecode = MutableStateFlow(0L)
+    /** When ProtoPirate last read a remote off this Flipper (ms), so AUTO can stay on the modulation that worked. */
+    val lastDecode: StateFlow<Long> = _lastDecode.asStateFlow()
     private val _preset = MutableStateFlow(FlipperPreset.OOK650)
     val preset: StateFlow<FlipperPreset> = _preset.asStateFlow()
 
@@ -180,9 +183,9 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
     private suspend fun tppInfo(): Boolean = run("tpp info", 1500).contains("TPP mayhem_tpp $TPP_VERSION")
 
     /** Pick the receive preset; FM presets need the companion. A running listen retunes in place. */
-    suspend fun setPreset(p: FlipperPreset) {
+    suspend fun setPreset(p: FlipperPreset, quiet: Boolean = false) {
         if (p.fsk && !_companion.value) return
-        if (_preset.value != p) log("modulation ${p.label} (${p.wire})${if (p.fsk) ", FM squelch -88 dBm on the Flipper" else ""}")
+        if (_preset.value != p && !quiet) log("modulation ${p.label} (${p.wire})${if (p.fsk) ", FM squelch -88 dBm on the Flipper" else ""}")
         _preset.value = p
         if (rx != null && _companion.value) write("p ${p.wire}\r")
     }
@@ -268,6 +271,7 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
 
     /** ProtoPirate read a remote off the Flipper: log it and put it on the Flipper's screen. */
     private fun decoded(r: com.rocketgod.mayhem.core.r433.KeyReading) {
+        _lastDecode.value = System.currentTimeMillis()
         val f = r.fields.associate { it.first.lowercase() to it.second }
         val button = f["button"] ?: f["btn"]
         val counter = f["counter"] ?: f["cnt"]
@@ -275,7 +279,7 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
         val logo = if (r.family == "key") ProtoPirate.brandLogo(make)?.path else null
         val l2 = listOf(if (make != r.model) r.model else "", r.id.takeIf { it.isNotBlank() }?.let { "ID $it" }.orEmpty()).filter { it.isNotBlank() }.joinToString("  ")   // plain ASCII: the Flipper's fonts have no middle dot
         val l3 = listOf(button.orEmpty(), counter?.let { "CNT $it" }.orEmpty()).filter { it.isNotBlank() }.joinToString("  ")
-        log("decoded ${r.model}${if (r.id.isNotBlank()) " id ${r.id}" else ""}${button?.let { " button $it" }.orEmpty()}${counter?.let { " counter $it" }.orEmpty()} at %.3f MHz".format(_rxHz.value / 1e6))
+        log("decoded on ${_preset.value.label}: ${r.model}${if (r.id.isNotBlank()) " id ${r.id}" else ""}${button?.let { " button $it" }.orEmpty()}${counter?.let { " counter $it" }.orEmpty()} at %.3f MHz".format(_rxHz.value / 1e6))
         showCard(logo, make, l2, l3)
     }
 

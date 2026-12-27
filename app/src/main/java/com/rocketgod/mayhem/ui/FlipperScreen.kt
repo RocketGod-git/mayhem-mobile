@@ -202,12 +202,17 @@ private fun FzListen(l: FlipperLink, accent: Color) {
             FlipperZero.tune(FZ_BANDS[it].second)
         }
         // AM for most remotes, FM (2-FSK) for Ford, Kia, Hyundai, Honda and more; FM needs the companion on the Flipper
+        // AUTO takes turns between AM and FM and stays on the one that decodes, so a key needs no choosing
         val presets = FlipperPreset.entries
-        SegBar(presets.map { it.label }, if (companion) presets.indexOf(preset) else presets.indexOf(FlipperPreset.OOK650), accent, Modifier.padding(top = d.gap)) {
-            val p = presets[it]
+        val auto by FlipperZero.auto.collectAsState()
+        val live by l.preset.collectAsState()
+        SegBar(listOf("AUTO") + presets.map { it.label }, if (auto) 0 else 1 + presets.indexOf(if (companion) preset else FlipperPreset.OOK650), accent, Modifier.padding(top = d.gap)) {
+            if (it == 0) { note = ""; FlipperZero.setAuto(true); return@SegBar }
+            val p = presets[it - 1]
             if (p != FlipperPreset.OOK650 && !companion) note = "AM 270 and FM need Mayhem TPP on the Flipper"
             else { note = ""; FlipperZero.setPreset(p) }
         }
+        if (auto && companion) Text("AUTO is on ${live.label} now", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9.5f), modifier = Modifier.padding(top = d.dp(4f)))
         Row(Modifier.fillMaxWidth().padding(top = d.gap), horizontalArrangement = Arrangement.spacedBy(d.gap), verticalAlignment = Alignment.CenterVertically) {
             TxField(mhz, accent, "MHz", Modifier.weight(1f), Kb.DECIMAL) { mhz = decimalOf(it) }
             ActionButton("TUNE", accent, Modifier.weight(1f)) {
