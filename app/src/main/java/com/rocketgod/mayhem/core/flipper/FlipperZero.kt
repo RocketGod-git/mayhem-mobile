@@ -39,6 +39,18 @@ object FlipperZero {
     /** The frequency the Flipper listens on whenever it is connected (owner: if connected it should just work). */
     val hz: StateFlow<Long> = _hz.asStateFlow()
 
+    private val _preset = MutableStateFlow(FlipperPreset.OOK650)
+    /** The receive preset (AM or FM); FM needs the Mayhem TPP companion on the Flipper. Remembered. */
+    val preset: StateFlow<FlipperPreset> = _preset.asStateFlow()
+
+    /** Receive with [p] from now on (FM only takes effect with the companion running), and remember it. */
+    fun setPreset(p: FlipperPreset) {
+        _preset.value = p
+        prefs?.edit()?.putString("preset", p.wire)?.apply()
+        val l = _link.value ?: return
+        scope.launch { l.setPreset(p) }
+    }
+
     /** Listen on [hz] from now on, and remember it for the next connect. */
     fun tune(hz: Long) {
         _hz.value = hz
@@ -97,12 +109,16 @@ object FlipperZero {
             try {
                 val serial = FlipperSerial.open(app, d)
                 if (serial == null) { _status.value = "Could not open the Flipper Zero. Replug it and try again."; return@launch }
-                val link = FlipperLink(serial)
+                val link = FlipperLink(serial) { name -> runCatching { app.assets.open(name).use { it.readBytes() } }.getOrNull() }
                 if (!link.handshake()) { _status.value = link.status.value; link.close(); return@launch }
                 if (prefs == null) prefs = app.getSharedPreferences("flipper", Context.MODE_PRIVATE)
                 prefs?.getLong("hz", 0L)?.takeIf { it > 0 }?.let { _hz.value = it }
+                _preset.value = FlipperPreset.of(prefs?.getString("preset", null))
                 _link.value = link
                 _status.value = ""
+                // the Mayhem TPP companion app (FM presets, RSSI, decodes on the Flipper's screen); AM via rx_raw without it
+                link.prepareCompanion()
+                link.setPreset(_preset.value)
                 // connected means receiving: straight into ProtoPirate, no LISTEN button
                 link.startRx(_hz.value)
             } finally { opening = false }

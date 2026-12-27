@@ -7,8 +7,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** What `device_info` reports, only the fields the portal shows; empty strings where the Flipper said nothing. */
-data class FlipperInfo(val name: String, val firmware: String, val hardware: String, val region: String)
+/** What `device_info` reports, only the fields the portal uses; empty strings (or 0) where the Flipper said nothing. */
+data class FlipperInfo(
+    val name: String, val firmware: String, val hardware: String, val region: String,
+    val fork: String = "", val apiMajor: Int = 0, val apiMinor: Int = 0,
+)
+
+/** A CC1101 register preset the Mayhem TPP companion app can receive with ([wire] is its name on the `tpp` command). */
+enum class FlipperPreset(val wire: String, val label: String, val fsk: Boolean) {
+    OOK270("ook270", "AM 270", false), OOK650("ook650", "AM 650", false),
+    FSK238("fsk238", "FM 2.38", true), FSK476("fsk476", "FM 47.6", true);
+    companion object { fun of(w: String?) = entries.firstOrNull { it.wire == w } ?: OOK650 }
+}
 
 /** One received frame, kept for SAVE and Analyze: signed microseconds, a mark first. */
 class FlipperCapture(val pulses: IntArray, val hz: Long, val at: Long)
@@ -21,8 +31,13 @@ class FlipperCapture(val pulses: IntArray, val hz: Long, val at: Long)
  *
  * CLI facts (measured on a Momentum Flipper, 2026-12-26): line based, CRLF, prompt ">: ", ANSI colors in output;
  * Ctrl-C (0x03) ends rx_raw and returns the prompt.
+ *
+ * With the Mayhem TPP companion app (flipper/mayhem_tpp in this repo) the same session gains a `tpp` command: 2-FSK
+ * presets, RSSI and a screen that shows what Mayhem decodes. [prepareCompanion] installs it when this Flipper's firmware
+ * has a matching build ([loadFap] reads the bundled binaries), the same way Flipper's own tools do: `storage
+ * write_chunk`, then `loader open <path>`. No match, or any step failing, leaves the stock `subghz rx_raw` path (AM only).
  */
-class FlipperLink(private val transport: CrowTransport) {
+class FlipperLink(private val transport: CrowTransport, private val loadFap: (String) -> ByteArray? = { null }) {
     private val _connected = MutableStateFlow(true)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
     private val _info = MutableStateFlow<FlipperInfo?>(null)
@@ -39,6 +54,17 @@ class FlipperLink(private val transport: CrowTransport) {
     private val _heard = MutableStateFlow(0)
     /** Bursts heard since connecting, decoded or not, so a screen can show the radio is hearing something. */
     val heard: StateFlow<Int> = _heard.asStateFlow()
+    private val _companion = MutableStateFlow(false)
+    /** The Mayhem TPP app is running on the Flipper: FSK presets, RSSI and decodes on its screen. */
+    val companion: StateFlow<Boolean> = _companion.asStateFlow()
+    private val _companionNote = MutableStateFlow("")
+    /** Why the companion is not running, or what it is doing (installing, starting), for the portal. */
+    val companionNote: StateFlow<String> = _companionNote.asStateFlow()
+    private val _rssi = MutableStateFlow<Int?>(null)
+    /** The CC1101's RSSI in dBm, every 100 ms while the companion receives; null on the stock path. */
+    val rssi: StateFlow<Int?> = _rssi.asStateFlow()
+    private val _preset = MutableStateFlow(FlipperPreset.OOK650)
+    val preset: StateFlow<FlipperPreset> = _preset.asStateFlow()
 
     private val text = StringBuilder()       // everything since the last clear, for prompt and reply matching
     @Volatile private var rx: FlipperRaw? = null
@@ -55,6 +81,20 @@ class FlipperLink(private val transport: CrowTransport) {
     private fun has(needle: String) = synchronized(text) { text.indexOf(needle) >= 0 }
     private fun snapshot() = synchronized(text) { text.toString() }
     private fun write(s: String) { runCatching { transport.write(s.toByteArray(Charsets.ISO_8859_1)) } }
+    private fun clean(t: String) = t.replace(ANSI, "")
+
+    /** Run one CLI command and return what it printed before the prompt came back (empty on a timeout). */
+    private suspend fun run(cmd: String, ms: Long = 3000): String {
+        clear(); write("$cmd\r")
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            val t = snapshot()
+            val p = t.lastIndexOf(">:")
+            if (p > cmd.length) return clean(t.substring(0, p))
+            delay(30)
+        }
+        return ""
+    }
 
     private suspend fun await(needle: String, ms: Long): Boolean {
         val end = System.currentTimeMillis() + ms
@@ -73,13 +113,98 @@ class FlipperLink(private val transport: CrowTransport) {
         return true
     }
 
+    /** The bundled companion build for this Flipper's firmware, or null with the reason in [companionNote]. */
+    private fun pickBuild(i: FlipperInfo): String? {
+        val official = !KNOWN_FORK.containsMatchIn(i.fork)
+        val b = BUILDS.firstOrNull { it.major == i.apiMajor && if (it.fork == null) official else i.fork.contains(it.fork, ignoreCase = true) }
+        if (b == null) {
+            _companionNote.value = "No Mayhem TPP build for ${i.fork.ifBlank { "this firmware" }} API ${i.apiMajor}.${i.apiMinor}. " +
+                "Update the Flipper to the latest Momentum, Unleashed or official firmware for FM (2-FSK) keys. Listening AM only."
+            return null
+        }
+        if (i.apiMinor < b.minor) {
+            _companionNote.value = "Update the Flipper's firmware for FM (2-FSK) keys, Mayhem TPP needs API ${b.major}.${b.minor} " +
+                "and this Flipper has ${i.apiMajor}.${i.apiMinor}. Listening AM only."
+            return null
+        }
+        return b.asset
+    }
+
+    /**
+     * Make sure Mayhem TPP is running: already open is fine, else install the matching build (skipped when the copy on
+     * the SD card already has the same md5) and open it. False leaves the stock rx_raw path; [companionNote] says why.
+     */
+    suspend fun prepareCompanion(): Boolean {
+        if (tppInfo()) { _companion.value = true; _companionNote.value = ""; return true }
+        val i = _info.value ?: return false
+        val asset = pickBuild(i) ?: return false
+        val bytes = loadFap(asset) ?: run { _companionNote.value = "Mayhem TPP is missing from this app build. Listening AM only."; return false }
+        val md5 = java.security.MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
+        // an open Flipper app can block storage and always blocks ours from opening: close it first (as Flipper's runfap does)
+        run("loader close", 2000)
+        val onCard = run("storage md5 \"$FAP_PATH\"").lines().map { it.trim() }.firstOrNull { HEX32.matches(it) }
+        if (onCard != md5) {
+            _companionNote.value = "Installing Mayhem TPP on the Flipper"
+            run("storage mkdir \"$FAP_DIR\"")
+            run("storage remove \"$FAP_PATH\"")
+            var off = 0
+            while (off < bytes.size) {
+                val n = minOf(CHUNK, bytes.size - off)
+                clear(); write("storage write_chunk \"$FAP_PATH\" $n\r")
+                if (!await("Ready", 3000) || has("Storage error")) {
+                    _companionNote.value = "Could not write Mayhem TPP to the Flipper's SD card: ${clean(snapshot()).lines().lastOrNull { it.isNotBlank() && !it.contains(">:") }?.trim().orEmpty().take(100)}. Listening AM only."
+                    write("\u0003"); return false
+                }
+                runCatching { transport.write(bytes.copyOfRange(off, off + n)) }
+                if (!await(">:", 8000)) { _companionNote.value = "The Flipper stopped answering while installing Mayhem TPP. Listening AM only."; return false }
+                off += n
+            }
+            val check = run("storage md5 \"$FAP_PATH\"").lines().map { it.trim() }.firstOrNull { HEX32.matches(it) }
+            if (check != md5) { _companionNote.value = "Mayhem TPP did not copy cleanly to the Flipper (md5 mismatch). Listening AM only."; return false }
+            com.rocketgod.mayhem.Diag.log("flipper: installed $asset (${bytes.size} bytes)")
+        }
+        _companionNote.value = "Starting Mayhem TPP on the Flipper"
+        val opened = run("loader open \"$FAP_PATH\"", 4000)
+        // the app registers `tpp` as it opens; give the loader a moment
+        for (t in 0 until 10) { if (tppInfo()) { _companion.value = true; _companionNote.value = ""; com.rocketgod.mayhem.Diag.log("flipper: Mayhem TPP running"); return true }; delay(300) }
+        val why = opened.lines().map { it.trim() }.lastOrNull { it.isNotBlank() && !it.startsWith("loader") }.orEmpty()
+        com.rocketgod.mayhem.Diag.log("flipper: Mayhem TPP did not start: ${why.ifBlank { "(no reply)" }}")
+        _companionNote.value = if (why.isNotBlank()) "Mayhem TPP did not start on the Flipper, it said: ${why.take(100)}. Close any open Flipper app and replug. Listening AM only."
+            else "Mayhem TPP did not start on the Flipper. Close any open Flipper app and replug. Listening AM only."
+        return false
+    }
+
+    private suspend fun tppInfo(): Boolean = run("tpp info", 1500).contains("TPP mayhem_tpp $TPP_VERSION")
+
+    /** Pick the receive preset; FM presets need the companion. A running listen retunes in place. */
+    suspend fun setPreset(p: FlipperPreset) {
+        if (p.fsk && !_companion.value) return
+        _preset.value = p
+        if (rx != null && _companion.value) write("p ${p.wire}\r")
+    }
+
+    /** Put a line on the Flipper's screen (the companion's banner), e.g. what ProtoPirate just decoded. */
+    fun show(text: String) {
+        if (!_companion.value) return
+        val t = text.replace(Regex("[\\r\\n\u0003]"), " ").take(40)
+        if (rx != null && _listening.value) write("s $t\r")
+    }
+
     /** Listen on one frequency (a running listen is stopped first: one CC1101, one frequency). */
     suspend fun startRx(hz: Long): Boolean {
+        if (rx != null && _companion.value && _listening.value) {
+            // the companion retunes in place, no stop and restart
+            _rxHz.value = hz; write("f $hz\r"); _status.value = "Listening on %.3f MHz".format(hz / 1e6); return true
+        }
         if (rx != null) stopRx()
         _rxHz.value = hz
-        val stream = ProtoPirate.liveStream("Flipper Zero", { _rxHz.value }, FlipperRaw.GAP_US)
-        rx = FlipperRaw({ f -> keep(f) }, stream)
-        clear(); write("subghz rx_raw $hz\r\n")
+        val comp = _companion.value
+        val stream = ProtoPirate.liveStream("Flipper Zero", { _rxHz.value }, FlipperRaw.GAP_US, { comp && _preset.value.fsk }) { r ->
+            show(listOf(r.model, r.id).filter { it.isNotBlank() }.joinToString(" "))
+        }
+        rx = FlipperRaw({ f -> keep(f) }, stream) { dbm -> _rssi.value = dbm }
+        val cmd = if (comp) "tpp rx $hz ${_preset.value.wire}" else "subghz rx_raw $hz"
+        clear(); write("$cmd\r\n")
         // Started = the "Listening" line, in any wording or case, or the first signed interval (a fork that prints no
         // banner). Anything else within 2.5 s is a refusal or a CLI that does not know rx_raw.
         val end = System.currentTimeMillis() + 2500
@@ -87,15 +212,15 @@ class FlipperLink(private val transport: CrowTransport) {
         while (System.currentTimeMillis() < end) {
             val t = snapshot()
             if (LISTENING.containsMatchIn(t) || SIGNED_TOKEN.containsMatchIn(t)) { started = true; break }
-            if (t.contains(">:") && t.indexOf(">:") > t.indexOf("rx_raw").coerceAtLeast(0) + 6) break   // back at the prompt: refused
+            if (t.contains(">:") && t.indexOf(">:") > cmd.length + 2) break   // back at the prompt: refused
             delay(40)
         }
         if (!started) {
             rx = null; _listening.value = false
             val reply = snapshot().replace(ANSI, "").lines().map { it.trim() }
-                .filter { it.isNotBlank() && !it.startsWith("subghz rx_raw") && it != ">:" }
+                .filter { it.isNotBlank() && !it.startsWith(cmd) && it != ">:" }
             val fw = _info.value?.firmware.orEmpty().ifBlank { "unknown firmware" }
-            com.rocketgod.mayhem.Diag.log("flipper: rx_raw $hz did not start on $fw, reply: ${reply.joinToString(" | ").take(400).ifBlank { "(nothing)" }}")
+            com.rocketgod.mayhem.Diag.log("flipper: $cmd did not start on $fw, reply: ${reply.joinToString(" | ").take(400).ifBlank { "(nothing)" }}")
             write("\u0003")   // leave the CLI clean for the next try
             val why = reply.lastOrNull().orEmpty()
             _status.value = when {
@@ -104,7 +229,7 @@ class FlipperLink(private val transport: CrowTransport) {
             }
             return false
         }
-        com.rocketgod.mayhem.Diag.log("flipper: listening on $hz")
+        com.rocketgod.mayhem.Diag.log("flipper: listening on $hz via ${if (comp) "Mayhem TPP ${_preset.value.wire}" else "rx_raw"}")
         _listening.value = true
         _status.value = "Listening on %.3f MHz".format(hz / 1e6)
         return true
@@ -117,6 +242,7 @@ class FlipperLink(private val transport: CrowTransport) {
         r.flush()
         rx = null
         _listening.value = false
+        _rssi.value = null
         _status.value = "Receive stopped"
     }
 
@@ -136,6 +262,24 @@ class FlipperLink(private val transport: CrowTransport) {
         private val ANSI = Regex("\u001B\\[[0-9;?]*[A-Za-z]")
         private val LISTENING = Regex("listening", RegexOption.IGNORE_CASE)
         private val SIGNED_TOKEN = Regex("(^|\\s)[+-]\\d{2,}(\\s|$)")
+        private val HEX32 = Regex("[0-9a-f]{32}")
+
+        /** The companion app's version; `tpp info` must report exactly this or it is reinstalled. */
+        const val TPP_VERSION = "1.0"
+        private const val FAP_DIR = "/ext/apps/Sub-GHz"
+        private const val FAP_PATH = "$FAP_DIR/mayhem_tpp.fap"
+        /** storage write_chunk size, the one Flipper's own storage.py uses. */
+        private const val CHUNK = 8192
+        private val KNOWN_FORK = Regex("momentum|unleashed|roguemaster|xtreme", RegexOption.IGNORE_CASE)
+
+        /** One bundled companion build: a FAP loads on the same fork and API major with an equal or newer minor. */
+        private class Build(val fork: String?, val major: Int, val minor: Int, val asset: String)
+        /** Always built against the latest release of each firmware (re-pin per build, flipper/mayhem_tpp/build.sh). */
+        private val BUILDS = listOf(
+            Build("momentum", 87, 1, "flipper/mayhem_tpp-mntm.fap"),
+            Build("unleashed", 88, 39, "flipper/mayhem_tpp-unlsh.fap"),
+            Build(null, 88, 2, "flipper/mayhem_tpp-ofw.fap"),   // official firmware: any fork not named above
+        )
 
         /** Pick the portal's fields out of `device_info` ("key : value" lines); only what the device reports. */
         fun parseDeviceInfo(text: String): FlipperInfo {
@@ -150,6 +294,9 @@ class FlipperLink(private val transport: CrowTransport) {
                 firmware = fw.joinToString(" "),
                 hardware = kv["hardware_ver"]?.let { "hardware $it" }.orEmpty(),
                 region = kv["hardware_region_provisioned"] ?: kv["hardware_region"].orEmpty(),
+                fork = kv["firmware_origin_fork"].orEmpty(),
+                apiMajor = kv["firmware_api_major"]?.toIntOrNull() ?: 0,
+                apiMinor = kv["firmware_api_minor"]?.toIntOrNull() ?: 0,
             )
         }
     }

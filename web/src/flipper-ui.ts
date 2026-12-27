@@ -3,11 +3,13 @@
  * the Evil Crow is. Nothing here decodes on its own: the Flipper streams its CC1101's raw pulse timings and every
  * interval goes into ProtoPirate's own decoders (flipper.ts, ProtoPirateUi.flipperFeed), so a remote the Flipper's
  * firmware cannot name still decodes. It says plainly what one CC1101 can and cannot do, listens on one frequency, and
- * hands any capture to Analyze or a .sub file. The Android FlipperScreen is its twin.
+ * hands any capture to Analyze or a .sub file. With the Mayhem TPP companion running on the Flipper (installed on
+ * connect) it also takes FM (2-FSK) keys, shows the radio's RSSI live, and every decode lands on the Flipper's screen.
+ * The Android FlipperScreen is its twin.
  */
 import { toSub } from './dsp/analyzer/files.js';
 import { hasWebSerial } from './crowlink.js';
-import { connectFlipper, disconnectFlipper, flipperLink, flipperHz, onFlipperChange, tuneFlipper, type FlipperCapture } from './flipper.js';
+import { connectFlipper, disconnectFlipper, flipperLink, flipperHz, flipperPreset, onFlipperChange, setFlipperPreset, tuneFlipper, FLIPPER_PRESETS, type FlipperCapture } from './flipper.js';
 
 export interface FlipperHost {
   log(m: string): void;
@@ -26,11 +28,27 @@ const ABILITIES: [boolean, string][] = [
   [true, 'Open any capture in Analyze for its fields, rolling code and checksum'],
   [true, 'Tune 300 to 348, 387 to 464 and 779 to 928 MHz'],
   [false, 'One radio, so one frequency at a time'],
-  [false, 'No spectrum or waterfall, its CC1101 is not an SDR'],
+  [false, 'No IQ spectrum, its CC1101 is not an SDR'],
   [false, 'No raw IQ, it reports pulse timings'],
-  [false, 'Listens AM (OOK) only for now, 2-FSK keys need the Evil Crow or an SDR'],
   [false, 'Transmit and Bluetooth are not here yet'],
 ];
+const WITH_TPP: [boolean, string][] = [
+  [true, 'AM and FM (2-FSK) keys, with Mayhem TPP on the Flipper'],
+  [true, "Live RSSI, and each decode shows on the Flipper's screen"],
+];
+const NO_TPP: [boolean, string][] = [
+  [false, 'AM (OOK) only without Mayhem TPP, it installs on connect for Momentum, Unleashed and official firmware'],
+];
+
+/** The RSSI trace: -110 dBm at the bottom, -30 at the top, newest on the right. */
+function rssiSvg(v: number[]): string {
+  if (v.length < 2) return '';
+  const n = 90, w = 300, h = 44, x0 = n - v.length;
+  const pts = v.map((d, k) => `${(((x0 + k) / (n - 1)) * w).toFixed(1)},${(h * (1 - Math.min(80, Math.max(0, d + 110)) / 80)).toFixed(1)}`).join(' ');
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:44px;margin-top:8px;display:block">
+    <line x1="0" y1="${h / 2}" x2="${w}" y2="${h / 2}" stroke="var(--accent)" stroke-opacity=".25"/>
+    <polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+}
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -68,7 +86,7 @@ export class FlipperUi {
     let body: string;
     if (!fz) {
       body = `<div class="sset"><div class="sset-h">CONNECT A FLIPPER ZERO</div>
-        <div class="sset-note">Plug a Flipper Zero into this computer or Android phone with a data cable and connect it once. From then on it reconnects and starts listening on its own. Any firmware works. Mayhem takes the raw signal from its radio and decodes it itself, so it can read remotes the Flipper cannot. Close qFlipper first, it holds the port.</div>
+        <div class="sset-note">Plug a Flipper Zero into this computer or Android phone with a data cable and connect it once. From then on it reconnects and starts listening on its own. Any firmware works, and on Momentum, Unleashed or official firmware Mayhem installs its Mayhem TPP app on the Flipper for FM keys and live RSSI. Mayhem takes the raw signal from its radio and decodes it itself, so it can read remotes the Flipper cannot. Close qFlipper first, it holds the port.</div>
         <div class="fw-acts"><button class="fw-act primary" data-fz="connect" ${ws && !this.busy ? '' : 'disabled'}><b>CONNECT FLIPPER</b><small>pick its serial port</small></button></div>
         ${this.note ? `<div class="sset-note">${esc(this.note)}</div>` : ''}</div>`;
     } else {
@@ -82,10 +100,20 @@ export class FlipperUi {
       }).join('');
       // No LISTEN or STOP: a connected Flipper is always receiving, on the band picked here, into ProtoPirate.
       const status = this.note || (fz.listening ? `Receiving on ${(fz.rxHz / 1e6).toFixed(2)} MHz, ${fz.heard} burst${fz.heard === 1 ? '' : 's'} heard since it connected` : fz.status);
+      const pr = flipperPreset();
+      const presets = FLIPPER_PRESETS.map(p => `<button class="${(fz.companion ? pr.wire : 'ook650') === p.wire ? 'on' : ''}" data-fz="preset" data-w="${p.wire}">${p.label}</button>`).join('');
+      const tppText = fz.companion ? 'Running on the Flipper. FM keys, live RSSI, and every decode shows on its screen.' : (fz.companionNote || 'Checking the Flipper');
+      const lastRssi = fz.rssi.length ? `${fz.rssi[fz.rssi.length - 1]} dBm` : 'TPP';
       body = `<div class="sset"><div class="sset-h">FLIPPER ZERO <button class="chip fw-back" data-fz="disc">DISCONNECT</button></div>
           ${line ? `<div class="sset-note">${esc(line)}</div>` : ''}</div>
+        <div class="sset"><div style="display:flex;gap:12px;align-items:center">
+            <img src="assets/flipper/tpp_skull.png" alt="The Pirates Plunder" style="width:64px;height:auto;flex:none">
+            <div style="flex:1;min-width:0"><div class="sset-h" style="margin:0">MAYHEM TPP${fz.companion ? ` <span class="chip" style="pointer-events:none">${esc(lastRssi)}</span>` : ''}</div>
+              <div class="sset-note" style="margin-top:2px">${esc(tppText)}</div></div></div>
+          ${fz.companion ? rssiSvg(fz.rssi) : ''}</div>
         <div class="sset"><div class="sset-h">RECEIVING &middot; INTO PROTOPIRATE</div>
           <div class="ctlrow"><span class="rl">BAND</span><div class="seg">${bands}</div></div>
+          <div class="ctlrow"><span class="rl">MOD</span><div class="seg">${presets}</div></div>
           <div class="ctlrow"><span class="rl">MHz</span><input id="fz-mhz" class="txin" inputmode="decimal" value="${esc(this.mhz)}" style="width:8em">
             <button class="chip primary" data-fz="tune">TUNE</button>
             ${fz.listening ? '' : '<button class="chip" data-fz="retry">TRY AGAIN</button>'}
@@ -93,7 +121,7 @@ export class FlipperUi {
           ${status ? `<div class="sset-note">${esc(status)}</div>` : ''}
           ${caps ? `<div class="sset-h" style="margin-top:10px">CAPTURES</div>${caps}` : fz.listening ? '<div class="sset-note">Press a remote near the Flipper.</div>' : ''}</div>
         <div class="sset"><div class="sset-h">WHAT IT CAN DO</div>
-          ${ABILITIES.map(([ok, t]) => `<div class="sset-note"><b style="color:var(${ok ? '--ok' : '--danger'})">${ok ? '&#10003;' : '&#10007;'}</b> ${esc(t)}</div>`).join('')}</div>`;
+          ${[...ABILITIES.slice(0, 4), ...(fz.companion ? WITH_TPP : NO_TPP), ...ABILITIES.slice(4)].map(([ok, t]) => `<div class="sset-note"><b style="color:var(${ok ? '--ok' : '--danger'})">${ok ? '&#10003;' : '&#10007;'}</b> ${esc(t)}</div>`).join('')}</div>`;
     }
     this.root.innerHTML = `<section class="controls settings-page fw">
       ${!ws ? '<div class="fw-result bad"><b>This browser has no Web Serial.</b> Use Chrome or Edge on a computer, or Chrome on Android.</div>' : ''}
@@ -133,6 +161,14 @@ export class FlipperUi {
       if (!inBand(hz)) { this.note = 'A CC1101 tunes 300 to 348, 387 to 464 and 779 to 928 MHz'; this.draw(); return; }
       this.note = '';
       await tuneFlipper(hz);
+      return;
+    }
+    if (act === 'preset') {
+      const p = FLIPPER_PRESETS.find(x => x.wire === b.dataset.w);
+      if (!p) return;
+      if (p.wire !== 'ook650' && !fz.companion) { this.note = 'AM 270 and FM need Mayhem TPP on the Flipper'; this.draw(); return; }
+      this.note = '';
+      await setFlipperPreset(p);
       return;
     }
     if (act === 'retry') { this.note = ''; await tuneFlipper(flipperHz()); return; }

@@ -467,16 +467,26 @@ object ProtoPirate {
      * A live receiver that hands over its demodulated level stream rather than bursts (the Flipper Zero's rx_raw): every
      * interval (signed us, + carrier) goes into one long-lived set of decoders, the way the SDR slicer feeds them, and an
      * idle of [gapUs] or more starts a fresh burst. Splitting into frames instead would cut the keys whose own gaps run
-     * long (Chrysler, Fiat V0, Ford V0, Kia V1). Readings pass the same live gate as the Evil Crow's bursts. Returns the
-     * feed; call it from one thread (the receiver's).
+     * long (Chrysler, Fiat V0, Ford V0, Kia V1). Readings pass the same live gate as the Evil Crow's bursts; [onHit] hears each
+     * one that does (the Flipper puts it on its screen). Returns the feed; call it from one thread (the receiver's).
      */
-    fun liveStream(name: String, freqHz: () -> Long, gapUs: Int = 100_000): (Int) -> Unit {
+    fun liveStream(
+        name: String,
+        freqHz: () -> Long,
+        gapUs: Int = 100_000,
+        fsk: () -> Boolean = { false },
+        onHit: ((com.rocketgod.mayhem.core.r433.KeyReading) -> Unit)? = null,
+    ): (Int) -> Unit {
         val kd = com.rocketgod.mayhem.core.r433.KeyDecoders { r ->
-            synchronized(this) { if ((r.family == "key" || r.family == "remote") && livePass(r)) ingestReading(r, name, freqHz()) }
+            val hit = synchronized(this) {
+                ((r.family == "key" || r.family == "remote") && livePass(r)).also { if (it) ingestReading(r, name, freqHz()) }
+            }
+            if (hit) onHit?.invoke(r)
         }
         return { us ->
             val d = kotlin.math.abs(us)
-            kd.ook(us > 0, d)
+            // [fsk]: the radio is on a 2-FSK preset, so a level is a frequency (the FM decoders), not carrier on/off
+            if (fsk()) kd.fsk(us > 0, d) else kd.ook(us > 0, d)
             if (d >= gapUs) kd.reset()
         }
     }

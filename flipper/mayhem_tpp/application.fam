@@ -1,0 +1,15 @@
+App(
+    appid="mayhem_tpp",
+    name="Mayhem TPP",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="mayhem_tpp_app",
+    requires=["gui", "cli"],
+    stack_size=4 * 1024,
+    fap_category="Sub-GHz",
+    fap_version="1.0",
+    fap_icon="images/tpp_10px.png",
+    fap_icon_assets="images",
+    fap_author="RocketGod",
+    fap_weburl="https://github.com/RocketGod-git/mayhem-mobile",
+    fap_description="The Pirates Plunder radio link for Mayhem. Streams raw OOK and 2-FSK pulses and RSSI sweeps to the Mayhem app over USB, which decodes them, and shows what Mayhem finds.",
+)

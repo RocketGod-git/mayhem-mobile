@@ -7,6 +7,12 @@
  * `subghz rx_raw <hz>` it prints "Listening at <actual hz>. Press CTRL+C to stop", then space separated SIGNED integers,
  * each one level interval in microseconds (+N carrier for N us, -N no carrier), strictly alternating, with very large
  * values for the idle time between transmissions. Ctrl-C (0x03) stops it and returns the prompt.
+ *
+ * With the Mayhem TPP companion app (flipper/mayhem_tpp in this repo) the same session gains a `tpp` command: 2-FSK
+ * presets, RSSI ("r<dBm>" tokens) and a screen that shows what Mayhem decodes. [FlipperLink.prepareCompanion] installs
+ * it when this Flipper's firmware has a matching build, the way Flipper's own tools do (`storage write_chunk`, then
+ * `loader open <path>`). No match, or any step failing, leaves the stock rx_raw path (AM only). The Android
+ * FlipperLink is its twin.
  */
 
 /**
@@ -40,7 +46,7 @@ export class FlipperRaw {
    * [onFrame] gets each capture frame (for save and Analyze). [onInterval] gets every interval in order, long ones
    * clipped to [FLIPPER_CLIP_US]: that is the stream the decoders run on, exactly as the radio heard it.
    */
-  constructor(private onFrame: (pulses: number[]) => void, private onInterval?: (us: number) => void) {}
+  constructor(private onFrame: (pulses: number[]) => void, private onInterval?: (us: number) => void, private onRssi?: (dbm: number) => void) {}
 
   feed(text: string): void {
     const s = (this.tail + text).replace(ANSI, '');
@@ -62,6 +68,7 @@ export class FlipperRaw {
   }
 
   private token(tok: string): void {
+    if (/^r-?\d+$/.test(tok)) { this.onRssi?.(Number(tok.slice(1))); return; }   // Mayhem TPP's RSSI, every 100 ms
     if (!SIGNED.test(tok)) return;
     const v = Number(tok);
     if (v === 0 || !Number.isFinite(v)) return;
@@ -79,7 +86,32 @@ export class FlipperRaw {
   }
 }
 
-export interface FlipperInfo { name: string; firmware: string; hardware: string; region: string }
+export interface FlipperInfo { name: string; firmware: string; hardware: string; region: string; fork: string; apiMajor: number; apiMinor: number }
+
+/** A CC1101 register preset Mayhem TPP can receive with ([wire] is its name on the `tpp` command). */
+export interface FlipperPreset { wire: string; label: string; fsk: boolean }
+export const FLIPPER_PRESETS: FlipperPreset[] = [
+  { wire: 'ook270', label: 'AM 270', fsk: false }, { wire: 'ook650', label: 'AM 650', fsk: false },
+  { wire: 'fsk238', label: 'FM 2.38', fsk: true }, { wire: 'fsk476', label: 'FM 47.6', fsk: true },
+];
+const presetOf = (w: string | null) => FLIPPER_PRESETS.find(p => p.wire === w) ?? FLIPPER_PRESETS[1];
+
+/** The companion's version; `tpp info` must report exactly this or it is reinstalled. */
+export const TPP_VERSION = '1.0';
+const FAP_DIR = '/ext/apps/Sub-GHz';
+const FAP_PATH = `${FAP_DIR}/mayhem_tpp.fap`;
+/** storage write_chunk size, the one Flipper's own storage.py uses. */
+const CHUNK = 8192;
+const KNOWN_FORK = /momentum|unleashed|roguemaster|xtreme/i;
+/**
+ * The bundled builds: a FAP loads on the same fork and API major with an equal or newer minor. Always built against the
+ * latest release of each firmware (re-pin per build, flipper/mayhem_tpp/build.sh). fork null = official firmware.
+ */
+const TPP_BUILDS: { fork: string | null; major: number; minor: number; file: string }[] = [
+  { fork: 'momentum', major: 87, minor: 1, file: 'assets/flipper/mayhem_tpp-mntm.fap' },
+  { fork: 'unleashed', major: 88, minor: 39, file: 'assets/flipper/mayhem_tpp-unlsh.fap' },
+  { fork: null, major: 88, minor: 2, file: 'assets/flipper/mayhem_tpp-ofw.fap' },
+];
 
 /** Pick the fields the portal shows out of `device_info` ("key : value" lines); only what the device reports. */
 export function parseDeviceInfo(text: string): FlipperInfo {
@@ -94,6 +126,9 @@ export function parseDeviceInfo(text: string): FlipperInfo {
     firmware: fw.join(' '),
     hardware: kv.get('hardware_ver') ? `hardware ${kv.get('hardware_ver')}` : '',
     region: kv.get('hardware_region_provisioned') ?? kv.get('hardware_region') ?? '',
+    fork: kv.get('firmware_origin_fork') ?? '',
+    apiMajor: Number(kv.get('firmware_api_major')) || 0,
+    apiMinor: Number(kv.get('firmware_api_minor')) || 0,
   };
 }
 
@@ -104,19 +139,32 @@ export interface FlipperCapture { pulses: number[]; hz: number; at: number }
 // Web Serial lets one owner hold a port, so the Flipper Zero app and ProtoPirate share this link. ProtoPirate registers
 // a decoder factory: every listen, wherever it was started, streams into a fresh set of ProtoPirate's own decoders.
 let shared: FlipperLink | null = null;
-let decoderFactory: (() => (us: number) => void) | null = null;
+type DecoderFactory = (fsk: () => boolean, onHit: (label: string) => void) => (us: number) => void;
+let decoderFactory: DecoderFactory | null = null;
 const watchers = new Set<() => void>();
 function notify(): void { for (const w of watchers) { try { w(); } catch { /* one view's error never stops the rest */ } } }
 
 export function flipperLink(): FlipperLink | null { return shared; }
 /** Called on connect, disconnect, status and each new capture. Returns the unsubscribe. */
 export function onFlipperChange(fn: () => void): () => void { watchers.add(fn); return () => { watchers.delete(fn); }; }
-export function setFlipperDecoder(make: () => (us: number) => void): void { decoderFactory = make; }
+export function setFlipperDecoder(make: DecoderFactory): void { decoderFactory = make; }
 
 // The band the Flipper listens on whenever it is connected (owner: if connected it should just work), kept for next time.
 const HZ_KEY = 'mm-flipper-hz';
 let flipHz = (() => { try { return Number(localStorage.getItem(HZ_KEY)) || 433_920_000; } catch { return 433_920_000; } })();
 export function flipperHz(): number { return flipHz; }
+
+const PRESET_KEY = 'mm-flipper-preset';
+let flipPreset = (() => { try { return presetOf(localStorage.getItem(PRESET_KEY)); } catch { return presetOf(null); } })();
+export function flipperPreset(): FlipperPreset { return flipPreset; }
+
+/** Receive with [p] from now on (AM 270 and FM need Mayhem TPP), and remember it. */
+export async function setFlipperPreset(p: FlipperPreset): Promise<void> {
+  flipPreset = p;
+  try { localStorage.setItem(PRESET_KEY, p.wire); } catch { /* no storage */ }
+  notify();
+  await shared?.setPreset(p);
+}
 
 /** Listen on [hz] from now on, and remember it. */
 export async function tuneFlipper(hz: number): Promise<void> {
@@ -132,7 +180,12 @@ export async function connectFlipper(given?: SerialPort): Promise<FlipperLink> {
   const l = new FlipperLink();
   try { await l.connect(given); } catch (e) { await l.close(); throw e; }
   shared = l; notify();
-  void l.startRx(flipHz);
+  void (async () => {
+    // the Mayhem TPP companion (FM presets, RSSI, decodes on the Flipper's screen); AM via rx_raw without it
+    await l.prepareCompanion();
+    await l.setPreset(flipPreset);
+    await l.startRx(flipHz);
+  })();
   return l;
 }
 
@@ -181,6 +234,13 @@ export class FlipperLink {
   captures: FlipperCapture[] = [];
   /** Bursts heard since connecting, decoded or not, so a screen can show the radio is hearing something. */
   heard = 0;
+  /** The Mayhem TPP app is running on the Flipper: FM presets, RSSI and decodes on its screen. */
+  companion = false;
+  /** Why the companion is not running, or what it is doing (installing, starting). */
+  companionNote = 'Checking the Flipper';
+  /** The CC1101's RSSI in dBm while the companion receives, newest last (a short trace), empty on the stock path. */
+  rssi: number[] = [];
+  preset: FlipperPreset = FLIPPER_PRESETS[1];
 
   get listening(): boolean { return this.rx !== null; }
 
@@ -223,6 +283,99 @@ export class FlipperLink {
 
   private async write(s: string): Promise<void> { await this.writer?.write(new TextEncoder().encode(s)); }
 
+  /** Run one CLI command and return what it printed before the prompt came back (empty on a timeout). */
+  private async run(cmd: string, ms = 3000): Promise<string> {
+    this.text = '';
+    await this.write(`${cmd}\r`);
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const p = this.text.lastIndexOf('>:');
+      if (p > cmd.length) return this.text.slice(0, p).replace(ANSI, '');
+      await new Promise(r => setTimeout(r, 30));
+    }
+    return '';
+  }
+
+  private note(s: string): void { this.companionNote = s; notify(); }
+
+  private async tppInfo(): Promise<boolean> { return (await this.run('tpp info', 1500)).includes(`TPP mayhem_tpp ${TPP_VERSION}`); }
+
+  /** The bundled build for this Flipper's firmware, or null with the reason in [companionNote]. */
+  private pickBuild(i: FlipperInfo): string | null {
+    const official = !KNOWN_FORK.test(i.fork);
+    const b = TPP_BUILDS.find(x => x.major === i.apiMajor && (x.fork === null ? official : i.fork.toLowerCase().includes(x.fork)));
+    if (!b) {
+      this.note(`No Mayhem TPP build for ${i.fork || 'this firmware'} API ${i.apiMajor}.${i.apiMinor}. Update the Flipper to the latest Momentum, Unleashed or official firmware for FM (2-FSK) keys. Listening AM only.`);
+      return null;
+    }
+    if (i.apiMinor < b.minor) {
+      this.note(`Update the Flipper's firmware for FM (2-FSK) keys, Mayhem TPP needs API ${b.major}.${b.minor} and this Flipper has ${i.apiMajor}.${i.apiMinor}. Listening AM only.`);
+      return null;
+    }
+    return b.file;
+  }
+
+  /**
+   * Make sure Mayhem TPP is running: already open is fine, else install the matching build (skipped when the copy on
+   * the SD card has the same md5) and open it. False leaves the stock rx_raw path; [companionNote] says why.
+   */
+  async prepareCompanion(): Promise<boolean> {
+    const ok = () => { this.companion = true; this.companionNote = ''; notify(); return true; };
+    if (await this.tppInfo()) return ok();
+    const i = this.info; if (!i) return false;
+    const file = this.pickBuild(i); if (!file) return false;
+    let bytes: Uint8Array;
+    try { const r = await fetch(file, { cache: 'no-cache' }); if (!r.ok) throw new Error(String(r.status)); bytes = new Uint8Array(await r.arrayBuffer()); }
+    catch { this.note('Could not load Mayhem TPP from this site. Listening AM only.'); return false; }
+    const md5 = md5Hex(bytes);
+    // an open Flipper app can block storage and always blocks ours from opening: close it first (as Flipper's runfap does)
+    await this.run('loader close', 2000);
+    const hashOf = async () => (await this.run(`storage md5 "${FAP_PATH}"`)).split(/\r?\n/).map(s => s.trim()).find(s => /^[0-9a-f]{32}$/.test(s));
+    if ((await hashOf()) !== md5) {
+      this.note('Installing Mayhem TPP on the Flipper');
+      await this.run(`storage mkdir "${FAP_DIR}"`);
+      await this.run(`storage remove "${FAP_PATH}"`);
+      for (let off = 0; off < bytes.length; off += CHUNK) {
+        const n = Math.min(CHUNK, bytes.length - off);
+        this.text = '';
+        await this.write(`storage write_chunk "${FAP_PATH}" ${n}\r`);
+        if (!(await this.waitFor('Ready', 3000)) || this.text.includes('Storage error')) {
+          const why = this.text.replace(ANSI, '').split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.includes('>:')).pop() ?? '';
+          await this.write('\x03');
+          this.note(`Could not write Mayhem TPP to the Flipper's SD card${why ? `: ${why.slice(0, 100)}` : ''}. Listening AM only.`);
+          return false;
+        }
+        this.text = '';
+        await this.writer?.write(bytes.subarray(off, off + n));
+        if (!(await this.waitFor('>:', 8000))) { this.note('The Flipper stopped answering while installing Mayhem TPP. Listening AM only.'); return false; }
+      }
+      if ((await hashOf()) !== md5) { this.note('Mayhem TPP did not copy cleanly to the Flipper (md5 mismatch). Listening AM only.'); return false; }
+    }
+    this.note('Starting Mayhem TPP on the Flipper');
+    const opened = await this.run(`loader open "${FAP_PATH}"`, 4000);
+    for (let t = 0; t < 10; t++) {   // it registers `tpp` as it opens
+      if (await this.tppInfo()) return ok();
+      await new Promise(r => setTimeout(r, 300));
+    }
+    const why = opened.split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('loader')).pop() ?? '';
+    console.warn(`flipper: Mayhem TPP did not start: ${why || '(no reply)'}`);
+    this.note(`Mayhem TPP did not start on the Flipper${why ? `, it said: ${why.slice(0, 100)}` : ''}. Close any open Flipper app and replug. Listening AM only.`);
+    return false;
+  }
+
+  /** Pick the receive preset; AM 270 and FM need the companion. A running listen retunes in place. */
+  async setPreset(p: FlipperPreset): Promise<void> {
+    if (p.wire !== 'ook650' && !this.companion) return;
+    this.preset = p; notify();
+    if (this.rx && this.companion) await this.write(`p ${p.wire}\r`);
+  }
+
+  /** Put a line on the Flipper's screen (the companion's banner), e.g. what ProtoPirate just decoded. */
+  show(text: string): void {
+    if (!this.companion || !this.rx) return;
+    void this.write(`s ${text.replace(/[\r\n\x03]/g, ' ').slice(0, 40)}\r`);
+  }
+
   private async waitFor(needle: string, ms: number): Promise<boolean> {
     const end = Date.now() + ms;
     while (Date.now() < end) {
@@ -234,32 +387,37 @@ export class FlipperLink {
 
   /** Listen on one frequency (any running listen is stopped first: one CC1101, one frequency). */
   async startRx(hz: number): Promise<void> {
+    if (this.rx && this.companion) {   // the companion retunes in place, no stop and restart
+      this.rxHz = hz; await this.write(`f ${Math.round(hz)}\r`);
+      this.setStatus(`Listening on ${(hz / 1e6).toFixed(3)} MHz`); return;
+    }
     if (this.rx) await this.stopRx();
     this.rxHz = hz;
+    const comp = this.companion;
     // every interval goes to ProtoPirate's own decoders (a fresh set per listen), frames to the capture list
-    const feed = decoderFactory?.() ?? null;
+    const feed = decoderFactory?.(() => comp && this.preset.fsk, label => this.show(label)) ?? null;
     this.rx = new FlipperRaw(p => {
       this.captures.unshift({ pulses: p, hz: this.rxHz, at: Date.now() });
       if (this.captures.length > 40) this.captures.pop();
       this.heard++;
       notify();
-    }, us => feed?.(us));
+    }, us => feed?.(us), dbm => { this.rssi.push(dbm); if (this.rssi.length > 90) this.rssi.shift(); notify(); });
+    const cmd = comp ? `tpp rx ${Math.round(hz)} ${this.preset.wire}` : `subghz rx_raw ${Math.round(hz)}`;
     this.text = '';
-    await this.write(`subghz rx_raw ${Math.round(hz)}\r\n`);
+    await this.write(`${cmd}\r\n`);
     // Started = the "Listening" line in any wording or case, or the first signed interval (a fork with no banner).
     // Back at the prompt first, or 2.5 s of nothing, is a refusal or a CLI without rx_raw.
     const end = Date.now() + 2500;
     let started = false;
     while (Date.now() < end) {
       if (/listening/i.test(this.text) || /(^|\s)[+-]\d{2,}(\s|$)/.test(this.text)) { started = true; break; }
-      const echo = this.text.indexOf('rx_raw');
-      if (this.text.indexOf('>:', Math.max(0, echo) + 6) >= 0) break;
+      if (this.text.indexOf('>:', cmd.length + 2) >= 0) break;
       await new Promise(r => setTimeout(r, 40));
     }
     if (!started) {
       this.rx = null;
-      const reply = this.text.replace(ANSI, '').split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('subghz rx_raw') && s !== '>:');
-      console.warn(`flipper: rx_raw ${hz} did not start on ${this.info?.firmware || 'unknown firmware'}, reply: ${reply.join(' | ').slice(0, 400) || '(nothing)'}`);
+      const reply = this.text.replace(ANSI, '').split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith(cmd) && s !== '>:');
+      console.warn(`flipper: ${cmd} did not start on ${this.info?.firmware || 'unknown firmware'}, reply: ${reply.join(' | ').slice(0, 400) || '(nothing)'}`);
       await this.write('\x03');   // leave the CLI clean for the next try
       const why = reply[reply.length - 1] ?? '';
       this.setStatus(why ? `The Flipper did not start listening on ${(hz / 1e6).toFixed(3)} MHz, it said: ${why.slice(0, 120)}`
@@ -277,6 +435,7 @@ export class FlipperLink {
     await this.waitFor('>:', 2000);
     rx.flush();
     this.rx = null;
+    this.rssi = [];
     this.setStatus('Receive stopped');
   }
 
@@ -288,4 +447,30 @@ export class FlipperLink {
     try { await this.port?.close(); } catch { /* ignore */ }
     this.port = null;
   }
+}
+
+/** MD5 of [b] as lowercase hex, to compare with `storage md5` (RFC 1321; small and only used on the 15 KB companion). */
+export function md5Hex(b: Uint8Array): string {
+  const K = new Int32Array(64), S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) | 0;
+  const len = b.length, n = ((len + 8) >> 6) + 1, w = new Int32Array(n * 16);
+  for (let i = 0; i < len; i++) w[i >> 2] |= b[i] << ((i % 4) * 8);
+  w[len >> 2] |= 0x80 << ((len % 4) * 8);
+  w[n * 16 - 2] = (len * 8) | 0; w[n * 16 - 1] = Math.floor(len / 0x20000000);
+  let a0 = 0x67452301, b0 = 0xefcdab89 | 0, c0 = 0x98badcfe | 0, d0 = 0x10325476;
+  for (let j = 0; j < n * 16; j += 16) {
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F: number, g: number;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      const s = S[(i >> 4) * 4 + (i % 4)];
+      const x = (A + F + K[i] + w[j + g]) | 0;
+      A = D; D = C; C = B; B = (B + ((x << s) | (x >>> (32 - s)))) | 0;
+    }
+    a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+  }
+  return [a0, b0, c0, d0].map(v => Array.from({ length: 4 }, (_, k) => ((v >>> (k * 8)) & 255).toString(16).padStart(2, '0')).join('')).join('');
 }

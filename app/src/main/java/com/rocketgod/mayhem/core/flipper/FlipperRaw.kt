@@ -10,13 +10,18 @@ import kotlin.math.sign
  * each one level interval in microseconds (+N carrier for N us, -N no carrier), strictly alternating, with very large
  * values for the idle time between transmissions. Only explicitly signed integers count, so the "Listening at" line, the
  * ">: " prompt and "Packets received N" fall out on their own. A token cut in half at the end of one serial chunk is
- * held until the next.
+ * held until the next. The Mayhem TPP companion app on the Flipper streams the same tokens plus "r<dBm>" (RSSI every
+ * 100 ms), which go to [onRssi].
  *
  * [onInterval] gets every interval in order (long ones clipped): that is what the decoders run on, exactly as the radio
  * heard it, because car keys carry internal gaps up to ~80 ms and any frame split would cut some of them in two.
  * [onFrame] gets capture frames (for save and Analyze), cut at any interval of [GAP_US] or more.
  */
-class FlipperRaw(private val onFrame: (IntArray) -> Unit, private val onInterval: ((Int) -> Unit)? = null) {
+class FlipperRaw(
+    private val onFrame: (IntArray) -> Unit,
+    private val onInterval: ((Int) -> Unit)? = null,
+    private val onRssi: ((Int) -> Unit)? = null,
+) {
     private var tail = ""
     private val frame = ArrayList<Int>()
     /** The frequency the radio reports it actually tuned to, from the "Listening at" line, or 0. */
@@ -43,6 +48,7 @@ class FlipperRaw(private val onFrame: (IntArray) -> Unit, private val onInterval
     }
 
     private fun token(tok: String) {
+        if (tok.length >= 2 && tok[0] == 'r') { tok.substring(1).toIntOrNull()?.let { onRssi?.invoke(it) }; return }
         if (tok.length < 2 || (tok[0] != '+' && tok[0] != '-')) return
         for (i in 1 until tok.length) if (!tok[i].isDigit()) return
         val v = tok.toLongOrNull() ?: return

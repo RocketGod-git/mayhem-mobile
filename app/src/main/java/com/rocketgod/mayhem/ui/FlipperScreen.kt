@@ -1,16 +1,22 @@
 package com.rocketgod.mayhem.ui
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -18,7 +24,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -28,6 +38,8 @@ import com.rocketgod.mayhem.core.analyzer.Analyzer
 import com.rocketgod.mayhem.core.analyzer.toSub
 import com.rocketgod.mayhem.core.flipper.FlipperCapture
 import com.rocketgod.mayhem.core.flipper.FlipperLink
+import com.rocketgod.mayhem.core.flipper.FlipperPreset
+import com.rocketgod.mayhem.R
 import com.rocketgod.mayhem.core.flipper.FlipperZero
 import kotlinx.coroutines.delay
 
@@ -36,6 +48,8 @@ import kotlinx.coroutines.delay
  * the Evil Crow is. Nothing here decodes on its own: the Flipper streams its CC1101's raw pulse timings and every
  * interval goes into ProtoPirate's own decoders, so a remote the Flipper's firmware cannot name still decodes. It says
  * plainly what one CC1101 can and cannot do, listens on one frequency, and hands any capture to Analyze or a .sub file.
+ * With the Mayhem TPP companion running on the Flipper (installed on connect) it also takes FM (2-FSK) keys, shows the
+ * radio's RSSI live, and every decode lands on the Flipper's own screen.
  */
 private val FZ_BANDS = listOf("315" to 315_000_000L, "433.92" to 433_920_000L, "868.35" to 868_350_000L, "915" to 915_000_000L)
 
@@ -53,8 +67,9 @@ fun FlipperScreen(accent: Color) {
     ScrollColumn(Modifier.fillMaxSize()) {
         if (l == null) { FzIdle(status, accent) { FlipperZero.connect(ctx) }; return@ScrollColumn }
         FzHeader(l, accent)
+        FzCompanion(l, accent)
         FzListen(l, accent)
-        FzAbilities(accent)
+        FzAbilities(l, accent)
     }
 }
 
@@ -89,6 +104,49 @@ private fun FzHeader(l: FlipperLink, accent: Color) {
     }
 }
 
+/** The Mayhem TPP companion: TPP skull, what it is doing, and the CC1101's RSSI as a live trace. */
+@Composable
+private fun FzCompanion(l: FlipperLink, accent: Color) {
+    val d = rememberDims()
+    val on by l.companion.collectAsState()
+    val note by l.companionNote.collectAsState()
+    val rssi by l.rssi.collectAsState()
+    val listening by l.listening.collectAsState()
+    val trace = remember { mutableStateListOf<Int>() }
+    LaunchedEffect(rssi) { rssi?.let { trace.add(it); if (trace.size > 90) trace.removeAt(0) } }
+    Column(Modifier.fillMaxWidth().padding(top = d.dp(10f)).panel(accent).padding(d.dp(12f))) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.dp(10f))) {
+            Image(painterResource(R.drawable.tpp_skull), "The Pirates Plunder", Modifier.size(d.dp(54f)))
+            Column(Modifier.weight(1f)) {
+                Text("MAYHEM TPP", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(13f), letterSpacing = 2.sp)
+                Text(when {
+                    on -> "Running on the Flipper. FM keys, live RSSI, and every decode shows on its screen."
+                    note.isNotBlank() -> note
+                    else -> "Checking the Flipper"
+                }, color = if (on) Palette.ink else Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(2f)))
+            }
+            if (on) Lamp(rssi?.let { "$it dBm" } ?: "TPP", accent, blink = listening)
+        }
+        if (on && trace.size > 1) {
+            val ink = accent
+            Canvas(Modifier.fillMaxWidth().height(d.dp(44f)).padding(top = d.dp(8f))) {
+                // -110 dBm at the bottom, -30 at the top, newest on the right
+                val n = 90
+                val dx = size.width / (n - 1)
+                val path = Path()
+                val start = n - trace.size
+                for ((k, v) in trace.withIndex()) {
+                    val y = size.height * (1f - ((v + 110).coerceIn(0, 80) / 80f))
+                    val x = (start + k) * dx
+                    if (k == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawLine(ink.copy(alpha = 0.25f), Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f))
+                drawPath(path, ink, style = Stroke(width = 2.5f))
+            }
+        }
+    }
+}
+
 @Composable
 private fun FzListen(l: FlipperLink, accent: Color) {
     val d = rememberDims()
@@ -99,6 +157,8 @@ private fun FzListen(l: FlipperLink, accent: Color) {
     val caps by l.captures.collectAsState()
     val heard by l.heard.collectAsState()
     val tuned by FlipperZero.hz.collectAsState()
+    val preset by FlipperZero.preset.collectAsState()
+    val companion by l.companion.collectAsState()
     var mhz by rememberSaveable { mutableStateOf("%.2f".format(java.util.Locale.US, tuned / 1e6)) }
     var note by remember { mutableStateOf("") }
     val now = produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }.value
@@ -114,6 +174,13 @@ private fun FzListen(l: FlipperLink, accent: Color) {
         SegBar(FZ_BANDS.map { it.first }, FZ_BANDS.indexOfFirst { tuned == it.second }, accent) {
             mhz = "%.2f".format(java.util.Locale.US, FZ_BANDS[it].second / 1e6); note = ""
             FlipperZero.tune(FZ_BANDS[it].second)
+        }
+        // AM for most remotes, FM (2-FSK) for Ford, Kia, Hyundai, Honda and more; FM needs the companion on the Flipper
+        val presets = FlipperPreset.entries
+        SegBar(presets.map { it.label }, if (companion) presets.indexOf(preset) else presets.indexOf(FlipperPreset.OOK650), accent, Modifier.padding(top = d.gap)) {
+            val p = presets[it]
+            if (p != FlipperPreset.OOK650 && !companion) note = "AM 270 and FM need Mayhem TPP on the Flipper"
+            else { note = ""; FlipperZero.setPreset(p) }
         }
         Row(Modifier.fillMaxWidth().padding(top = d.gap), horizontalArrangement = Arrangement.spacedBy(d.gap), verticalAlignment = Alignment.CenterVertically) {
             TxField(mhz, accent, "MHz", Modifier.weight(1f), Kb.DECIMAL) { mhz = decimalOf(it) }
@@ -170,17 +237,20 @@ private fun FzCaptureRow(c: FlipperCapture, n: Int, now: Long, accent: Color, on
 
 /** What one CC1101 can and cannot do, said plainly. */
 @Composable
-private fun FzAbilities(accent: Color) {
+private fun FzAbilities(l: FlipperLink, accent: Color) {
     val d = rememberDims()
+    val companion by l.companion.collectAsState()
     Column(Modifier.fillMaxWidth().padding(top = d.dp(10f)).panel(accent).padding(d.dp(12f))) {
         Text("WHAT IT CAN DO", color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(12f), letterSpacing = 2.sp, modifier = Modifier.padding(bottom = d.dp(6f)))
         FzAbility(true, "Receive remotes and car keys, decoded by ProtoPirate's own decoders, not the Flipper's")
         FzAbility(true, "Open any capture in Analyze for its fields, rolling code and checksum")
         FzAbility(true, "Tune 300 to 348, 387 to 464 and 779 to 928 MHz")
         FzAbility(false, "One radio, so one frequency at a time")
-        FzAbility(false, "No spectrum or waterfall, its CC1101 is not an SDR")
+        if (companion) FzAbility(true, "AM and FM (2-FSK) keys, with Mayhem TPP on the Flipper")
+        if (companion) FzAbility(true, "Live RSSI, and each decode shows on the Flipper's screen")
+        FzAbility(false, "No IQ spectrum, its CC1101 is not an SDR")
         FzAbility(false, "No raw IQ, it reports pulse timings")
-        FzAbility(false, "Listens AM (OOK) only for now, 2-FSK keys need the Evil Crow or an SDR")
+        if (!companion) FzAbility(false, "AM (OOK) only without Mayhem TPP, it installs on connect for Momentum, Unleashed and official firmware")
         FzAbility(false, "Transmit and Bluetooth are not here yet")
     }
 }

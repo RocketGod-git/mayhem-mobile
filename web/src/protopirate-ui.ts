@@ -559,11 +559,16 @@ export class ProtoPirateUi {
    * A fresh streaming decoder for one Flipper listen: every interval (signed us) goes in as the SDR slicer would hand it
    * over, an idle of FLIPPER_GAP_US or more starts a new burst, and readings pass the live gate like the Crow's.
    */
-  flipperFeed(): (us: number) => void {
-    const kd = new KeyDecoders((r: KeyReading) => { if (this.livePass(r)) this.ingestReading(r, flipperLink()?.rxHz ?? 0, 'Flipper Zero'); });
+  flipperFeed(fsk: () => boolean = () => false, onHit?: (label: string) => void): (us: number) => void {
+    const kd = new KeyDecoders((r: KeyReading) => {
+      if (!this.livePass(r)) return;
+      this.ingestReading(r, flipperLink()?.rxHz ?? 0, 'Flipper Zero');
+      onHit?.([r.model, r.id].filter(Boolean).join(' '));
+    });
     return (us: number) => {
       const d = Math.abs(us);
-      kd.ook(us > 0, d);
+      // [fsk]: the Flipper is on a 2-FSK preset (Mayhem TPP), so a level is a frequency and the FM decoders take it
+      if (fsk()) kd.fsk(us > 0, d); else kd.ook(us > 0, d);
       if (d >= FLIPPER_GAP_US) kd.reset();
     };
   }
