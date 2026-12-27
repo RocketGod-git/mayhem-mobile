@@ -16,13 +16,12 @@ data class FlipperInfo(
 /**
  * A CC1101 register preset the Mayhem TPP companion receives with: [wire] is what the `tpp` command takes (a stock
  * name, a preset the firmware defines, or "regs:" and the raw registers), [shiftHz] the FSK tone spacing (twice the
- * deviation) a saved capture records. FSK238LR is our own: 2-FSK at 23.8 kHz deviation in a 135 kHz filter, the
- * Land Rover keys' own deviation (the stock 47.6 kHz preset breaks their Manchester edges apart).
+ * deviation) a saved capture records. These are the stock presets ProtoPirate's Flipper app uses for every car but
+ * Honda (AM 650 and FM 47.6); the companion takes any other by name or registers, but no key needs its own.
  */
 enum class FlipperPreset(val wire: String, val label: String, val fsk: Boolean, val shiftHz: Double) {
     OOK270("ook270", "AM 270", false, 0.0), OOK650("ook650", "AM 650", false, 0.0),
-    FSK238("fsk238", "FM 2.38", true, 4_760.0), FSK476("fsk476", "FM 47.6", true, 95_200.0),
-    FSK238LR("regs:020D0B0608320704140013021204113B10A91537181819161B911C001D0720FB221021560000C000000000000000", "FM 23.8", true, 47_600.0);
+    FSK238("fsk238", "FM 2.38", true, 4_760.0), FSK476("fsk476", "FM 47.6", true, 95_200.0);
     companion object { fun of(w: String?) = entries.firstOrNull { it.wire == w } ?: OOK650 }
 }
 
@@ -304,7 +303,7 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
         private val HEX32 = Regex("[0-9a-f]{32}")
 
         /** The companion app's version; `tpp info` must report exactly this or it is reinstalled. */
-        const val TPP_VERSION = "1.2"
+        const val TPP_VERSION = "1.3"
         private const val FAP_DIR = "/ext/apps/Sub-GHz"
         private const val FAP_PATH = "$FAP_DIR/mayhem_tpp.fap"
         /** storage write_chunk size, the one Flipper's own storage.py uses. */

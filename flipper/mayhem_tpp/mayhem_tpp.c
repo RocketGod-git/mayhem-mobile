@@ -25,6 +25,7 @@
 #include <notification/notification_messages.h>
 #include <lib/subghz/devices/cc1101_configs.h>
 #include <lib/subghz/subghz_setting.h>
+#include <lib/subghz/subghz_worker.h>
 #include <storage/storage.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +33,7 @@
 
 #include "mayhem_tpp_icons.h"
 
-#define TPP_VERSION   "1.2"
+#define TPP_VERSION   "1.3"
 /* the firmware API this build targets, re-pinned per build (always the latest Momentum release) */
 #define TPP_API       "87.1"
 #define TPP_CMD       "tpp"
@@ -82,6 +83,7 @@ typedef struct {
 
     /* radio */
     volatile bool radio_on;
+    SubGhzWorker* worker;       /* the firmware's own receive path, exactly as ProtoPirate and Sub-GHz use it */
     uint32_t hz;
     Preset preset;
     uint32_t overruns;
@@ -120,12 +122,25 @@ typedef struct {
 
 /* ---------------------------------------------------------------- radio */
 
-static void capture_cb(bool level, uint32_t duration, void* context) {
+/*
+ * The radio's edges go through the firmware's SubGhzWorker before anything else, the same path ProtoPirate's Flipper
+ * app and the Sub-GHz app decode from: it drops the CC1101's sub-30 us glitches and joins repeated levels, which a
+ * 2-FSK discriminator produces plenty of. Streaming the raw async edges instead broke FM keys (the Land Rover) apart.
+ */
+static void worker_pair_cb(void* context, bool level, uint32_t duration) {
     Tpp* app = context;
     if(duration > CLIP_US) duration = CLIP_US;
     int32_t v = level ? (int32_t)duration : -(int32_t)duration;
     if(v == 0) return;
     if(furi_stream_buffer_send(app->stream, &v, sizeof(v), 0) != sizeof(v)) app->overruns++;
+}
+
+/** The worker lost edges: hand the decoders an idle gap so they start the next frame clean. */
+static void worker_overrun_cb(void* context) {
+    Tpp* app = context;
+    int32_t v = -(int32_t)CLIP_US;
+    furi_stream_buffer_send(app->stream, &v, sizeof(v), 0);
+    app->overruns++;
 }
 
 static uint32_t radio_tune(Tpp* app, uint32_t hz, Preset preset) {
@@ -140,6 +155,7 @@ static uint32_t radio_tune(Tpp* app, uint32_t hz, Preset preset) {
 static uint32_t radio_start(Tpp* app, uint32_t hz, Preset preset) {
     if(app->radio_on) {
         furi_hal_subghz_stop_async_rx();
+        if(subghz_worker_is_running(app->worker)) subghz_worker_stop(app->worker);
         app->radio_on = false;
     } else {
         furi_hal_power_suppress_charge_enter();
@@ -147,7 +163,11 @@ static uint32_t radio_start(Tpp* app, uint32_t hz, Preset preset) {
     uint32_t real = radio_tune(app, hz, preset);
     furi_hal_gpio_init(&gpio_cc1101_g0, GpioModeInput, GpioPullNo, GpioSpeedLow);
     furi_stream_buffer_reset(app->stream);
-    furi_hal_subghz_start_async_rx(capture_cb, app);
+    /* ProtoPirate's order: flush, receive, then async capture into the worker */
+    furi_hal_subghz_flush_rx();
+    furi_hal_subghz_rx();
+    furi_hal_subghz_start_async_rx(subghz_worker_rx_callback, app->worker);
+    subghz_worker_start(app->worker);
     app->radio_on = true;
     return real;
 }
@@ -155,6 +175,7 @@ static uint32_t radio_start(Tpp* app, uint32_t hz, Preset preset) {
 static void radio_stop(Tpp* app) {
     if(!app->radio_on) return;
     furi_hal_subghz_stop_async_rx();
+    if(subghz_worker_is_running(app->worker)) subghz_worker_stop(app->worker);
     furi_hal_subghz_sleep();
     furi_hal_power_suppress_charge_exit();
     app->radio_on = false;
@@ -868,6 +889,10 @@ int32_t mayhem_tpp_app(void* p) {
     memset(app, 0, sizeof(Tpp));
     app->lock = furi_mutex_alloc(FuriMutexTypeNormal);
     app->stream = furi_stream_buffer_alloc(sizeof(int32_t) * 2048, sizeof(int32_t));
+    app->worker = subghz_worker_alloc();
+    subghz_worker_set_pair_callback(app->worker, worker_pair_cb);
+    subghz_worker_set_overrun_callback(app->worker, worker_overrun_cb);
+    subghz_worker_set_context(app->worker, app);
     app->input = furi_message_queue_alloc(8, sizeof(InputEvent));
     app->notify = furi_record_open(RECORD_NOTIFICATION);
     app->hz = 433920000;
@@ -945,6 +970,7 @@ int32_t mayhem_tpp_app(void* p) {
     furi_record_close(RECORD_NOTIFICATION);
     furi_message_queue_free(app->input);
     if(stuck) return 0; /* a host command never let go: leak its memory rather than free it under it */
+    subghz_worker_free(app->worker);
     furi_stream_buffer_free(app->stream);
     furi_mutex_free(app->lock);
     free(app);

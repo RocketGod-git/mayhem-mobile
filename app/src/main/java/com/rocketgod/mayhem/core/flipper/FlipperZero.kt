@@ -45,10 +45,10 @@ object FlipperZero {
 
     private val _auto = MutableStateFlow(true)
     /**
-     * AUTO (the default): one CC1101 hears one modulation at a time, where an SDR hears them all at once. So AUTO takes
-     * turns, [AUTO_DWELL_MS] each on AM 650, FM 47.6, AM 650, FM 23.8 (AM twice: most remotes are AM), and stays on
-     * whichever one just decoded for [AUTO_HOLD_MS]: a key decodes on its own modulation without anyone having to know
-     * it (the Land Rover keys are FM 23.8, Ford and Kia FM 47.6, most remotes AM).
+     * AUTO (the default): one CC1101 hears AM or FM, never both, where an SDR hears both at once. So AUTO takes turns,
+     * [AUTO_DWELL_MS] on AM 650 then on FM 47.6 (the two presets ProtoPirate's Flipper app receives every car with),
+     * and stays on whichever one just decoded for [AUTO_HOLD_MS]: a key decodes on its own modulation without anyone
+     * having to know it (the Land Rover keys are FM, most remotes AM).
      */
     val auto: StateFlow<Boolean> = _auto.asStateFlow()
     private const val AUTO_DWELL_MS = 1500L
@@ -56,7 +56,7 @@ object FlipperZero {
     private var autoJob: kotlinx.coroutines.Job? = null
 
     fun setAuto(on: Boolean) {
-        if (on != _auto.value) com.rocketgod.mayhem.Diag.log("flipper: modulation ${if (on) "AUTO (AM 650, FM 47.6, FM 23.8 in turn, holds on a decode)" else "manual"}")
+        if (on != _auto.value) com.rocketgod.mayhem.Diag.log("flipper: modulation ${if (on) "AUTO (AM 650 and FM 47.6 in turn, holds on a decode)" else "manual"}")
         _auto.value = on
         prefs?.edit()?.putBoolean("auto", on)?.apply()
         if (!on) setPreset(_preset.value)
@@ -65,7 +65,7 @@ object FlipperZero {
     private fun runAuto(l: FlipperLink) {
         autoJob?.cancel()
         autoJob = scope.launch {
-            val turns = listOf(FlipperPreset.OOK650, FlipperPreset.FSK476, FlipperPreset.OOK650, FlipperPreset.FSK238LR)
+            val turns = listOf(FlipperPreset.OOK650, FlipperPreset.FSK476)
             var i = 0
             while (_link.value === l) {
                 kotlinx.coroutines.delay(AUTO_DWELL_MS)
