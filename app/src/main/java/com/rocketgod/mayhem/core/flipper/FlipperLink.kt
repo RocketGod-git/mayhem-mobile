@@ -13,15 +13,22 @@ data class FlipperInfo(
     val fork: String = "", val apiMajor: Int = 0, val apiMinor: Int = 0,
 )
 
-/** A CC1101 register preset the Mayhem TPP companion app can receive with ([wire] is its name on the `tpp` command). */
-enum class FlipperPreset(val wire: String, val label: String, val fsk: Boolean) {
-    OOK270("ook270", "AM 270", false), OOK650("ook650", "AM 650", false),
-    FSK238("fsk238", "FM 2.38", true), FSK476("fsk476", "FM 47.6", true);
+/**
+ * A CC1101 register preset the Mayhem TPP companion receives with: [wire] is what the `tpp` command takes (a stock
+ * name, a preset the firmware defines, or "regs:" and the raw registers), [shiftHz] the FSK tone spacing (twice the
+ * deviation) a saved capture records. FSK238LR is our own: 2-FSK at 23.8 kHz deviation in a 135 kHz filter, the
+ * Land Rover keys' own deviation (the stock 47.6 kHz preset breaks their Manchester edges apart).
+ */
+enum class FlipperPreset(val wire: String, val label: String, val fsk: Boolean, val shiftHz: Double) {
+    OOK270("ook270", "AM 270", false, 0.0), OOK650("ook650", "AM 650", false, 0.0),
+    FSK238("fsk238", "FM 2.38", true, 4_760.0), FSK476("fsk476", "FM 47.6", true, 95_200.0),
+    FSK238LR("regs:020D0B0608320704140013021204113B10A91537181819161B911C001D0720FB221021560000C000000000000000", "FM 23.8", true, 47_600.0);
     companion object { fun of(w: String?) = entries.firstOrNull { it.wire == w } ?: OOK650 }
 }
 
 /** One received frame, kept for SAVE and Analyze: signed microseconds, a mark first. */
-class FlipperCapture(val pulses: IntArray, val hz: Long, val at: Long)
+/** [fsk] and [shiftHz] are the preset it was heard on, so Analyze and a saved .sub read it as FM when it was. */
+class FlipperCapture(val pulses: IntArray, val hz: Long, val at: Long, val fsk: Boolean = false, val shiftHz: Double = 0.0)
 
 /**
  * The Flipper Zero's CLI as a sub-GHz receiver (the web's FlipperLink). The Flipper's own decoders are never used:
@@ -261,7 +268,7 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
     }
 
     private fun keep(f: IntArray) {
-        _captures.value = (listOf(FlipperCapture(f, _rxHz.value, System.currentTimeMillis())) + _captures.value).take(40)
+        _captures.value = (listOf(FlipperCapture(f, _rxHz.value, System.currentTimeMillis(), _preset.value.fsk, _preset.value.shiftHz)) + _captures.value).take(40)
         _heard.value = _heard.value + 1
         // every burst into the log, at most 3 a second so a noisy band cannot bury the rest
         val sec = System.currentTimeMillis() / 1000
@@ -297,7 +304,7 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
         private val HEX32 = Regex("[0-9a-f]{32}")
 
         /** The companion app's version; `tpp info` must report exactly this or it is reinstalled. */
-        const val TPP_VERSION = "1.1"
+        const val TPP_VERSION = "1.2"
         private const val FAP_DIR = "/ext/apps/Sub-GHz"
         private const val FAP_PATH = "$FAP_DIR/mayhem_tpp.fap"
         /** storage write_chunk size, the one Flipper's own storage.py uses. */

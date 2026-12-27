@@ -194,7 +194,7 @@ export class FlipperUi {
     if (act === 'retry') { this.note = ''; await tuneFlipper(flipperHz()); return; }
     const c = fz.captures[Number(b.dataset.i)];
     if (!c) return;
-    const sub = toSub(c.pulses, c.hz, false, 0);
+    const sub = toSub(c.pulses, c.hz, c.fsk, c.shiftHz);
     const n = Number(b.dataset.i);
     if (act === 'analyze') this.host.analyze(fname(c, n), sub, c.hz);
     else if (act === 'save') {

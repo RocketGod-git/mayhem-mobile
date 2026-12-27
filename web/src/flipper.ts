@@ -92,16 +92,22 @@ export class FlipperRaw {
 
 export interface FlipperInfo { name: string; firmware: string; hardware: string; region: string; fork: string; apiMajor: number; apiMinor: number }
 
-/** A CC1101 register preset Mayhem TPP can receive with ([wire] is its name on the `tpp` command). */
-export interface FlipperPreset { wire: string; label: string; fsk: boolean }
+/**
+ * A CC1101 register preset Mayhem TPP receives with: [wire] is what the `tpp` command takes (a stock name, a preset the
+ * firmware defines, or "regs:" and the raw registers), [shiftHz] the FSK tone spacing (twice the deviation) a saved
+ * capture records. FM 23.8 is our own: 2-FSK at 23.8 kHz deviation in a 135 kHz filter, the Land Rover keys' own
+ * deviation (the stock 47.6 kHz preset breaks their Manchester edges apart). The Android FlipperPreset is its twin.
+ */
+export interface FlipperPreset { wire: string; label: string; fsk: boolean; shiftHz: number }
 export const FLIPPER_PRESETS: FlipperPreset[] = [
-  { wire: 'ook270', label: 'AM 270', fsk: false }, { wire: 'ook650', label: 'AM 650', fsk: false },
-  { wire: 'fsk238', label: 'FM 2.38', fsk: true }, { wire: 'fsk476', label: 'FM 47.6', fsk: true },
+  { wire: 'ook270', label: 'AM 270', fsk: false, shiftHz: 0 }, { wire: 'ook650', label: 'AM 650', fsk: false, shiftHz: 0 },
+  { wire: 'fsk238', label: 'FM 2.38', fsk: true, shiftHz: 4_760 }, { wire: 'fsk476', label: 'FM 47.6', fsk: true, shiftHz: 95_200 },
+  { wire: 'regs:020D0B0608320704140013021204113B10A91537181819161B911C001D0720FB221021560000C000000000000000', label: 'FM 23.8', fsk: true, shiftHz: 47_600 },
 ];
 const presetOf = (w: string | null) => FLIPPER_PRESETS.find(p => p.wire === w) ?? FLIPPER_PRESETS[1];
 
 /** The companion's version; `tpp info` must report exactly this or it is reinstalled. */
-export const TPP_VERSION = '1.1';
+export const TPP_VERSION = '1.2';
 const FAP_DIR = '/ext/apps/Sub-GHz';
 const FAP_PATH = `${FAP_DIR}/mayhem_tpp.fap`;
 /** storage write_chunk size, the one Flipper's own storage.py uses. */
@@ -137,7 +143,8 @@ export function parseDeviceInfo(text: string): FlipperInfo {
 }
 
 /** One received frame, kept for save and Analyze: signed microseconds, a mark first. */
-export interface FlipperCapture { pulses: number[]; hz: number; at: number }
+/** [fsk] and [shiftHz] are the preset it was heard on, so Analyze and a saved .sub read it as FM when it was. */
+export interface FlipperCapture { pulses: number[]; hz: number; at: number; fsk: boolean; shiftHz: number }
 
 // ---- one Flipper per page -------------------------------------------------------------------------------------------
 // Web Serial lets one owner hold a port, so the Flipper Zero app and ProtoPirate share this link. ProtoPirate registers
@@ -166,17 +173,17 @@ export function flipperPreset(): FlipperPreset { return flipPreset; }
 
 /** Receive with [p] from now on (AM 270 and FM need Mayhem TPP), and remember it. */
 /**
- * AUTO (the default): one CC1101 hears AM or FM, never both, where an SDR hears both at once. So AUTO takes turns,
- * 1.5 s on AM 650 then on FM 47.6, and stays on whichever one just decoded for 20 s: a key decodes on its own
- * modulation without anyone having to know it (the Land Rover keys are FM, most remotes AM). The Android twin is
- * FlipperZero.auto.
+ * AUTO (the default): one CC1101 hears one modulation at a time, where an SDR hears them all at once. So AUTO takes
+ * turns, 1.5 s each on AM 650, FM 47.6, AM 650, FM 23.8 (AM twice: most remotes are AM), and stays on whichever one
+ * just decoded for 20 s: a key decodes on its own modulation without anyone having to know it (the Land Rover keys
+ * are FM 23.8, Ford and Kia FM 47.6, most remotes AM). The Android twin is FlipperZero.auto.
  */
 const AUTO_KEY = 'mm-flipper-auto';
 let flipAuto = (() => { try { return localStorage.getItem(AUTO_KEY) !== '0'; } catch { return true; } })();
 let autoTimer = 0;
 export function flipperAuto(): boolean { return flipAuto; }
 export async function setFlipperAuto(on: boolean): Promise<void> {
-  if (on !== flipAuto) console.info(`flipper: modulation ${on ? 'AUTO (AM 650 and FM 47.6 in turn, holds on a decode)' : 'manual'}`);
+  if (on !== flipAuto) console.info(`flipper: modulation ${on ? 'AUTO (AM 650, FM 47.6, FM 23.8 in turn, holds on a decode)' : 'manual'}`);
   flipAuto = on;
   try { localStorage.setItem(AUTO_KEY, on ? '1' : '0'); } catch { /* no storage */ }
   notify();
@@ -184,13 +191,14 @@ export async function setFlipperAuto(on: boolean): Promise<void> {
 }
 function runAuto(l: FlipperLink): void {
   clearInterval(autoTimer);
-  let fm = false;
+  const turns = [FLIPPER_PRESETS[1], FLIPPER_PRESETS[3], FLIPPER_PRESETS[1], FLIPPER_PRESETS[4]];
+  let i = 0;
   autoTimer = window.setInterval(() => {
     if (shared !== l) { clearInterval(autoTimer); return; }
     if (!flipAuto || !l.companion || !l.listening) return;
     if (Date.now() - l.lastDecode < 20_000) return;   // stay where it decoded
-    fm = !fm;
-    void l.setPreset(FLIPPER_PRESETS[fm ? 3 : 1], true);
+    i = (i + 1) % turns.length;
+    void l.setPreset(turns[i], true);
   }, 1500);
 }
 
@@ -447,7 +455,7 @@ export class FlipperLink {
     // every interval goes to ProtoPirate's own decoders (a fresh set per listen), frames to the capture list
     const feed = decoderFactory?.(() => comp && this.preset.fsk, card => this.showCard(card)) ?? null;
     this.rx = new FlipperRaw(p => {
-      this.captures.unshift({ pulses: p, hz: this.rxHz, at: Date.now() });
+      this.captures.unshift({ pulses: p, hz: this.rxHz, at: Date.now(), fsk: this.preset.fsk, shiftHz: this.preset.shiftHz });
       if (this.captures.length > 40) this.captures.pop();
       this.heard++;
       // every burst into the console, at most 3 a second so a noisy band cannot bury the rest

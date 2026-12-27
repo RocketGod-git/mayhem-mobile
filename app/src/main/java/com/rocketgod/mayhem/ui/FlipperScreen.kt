@@ -231,7 +231,7 @@ private fun FzListen(l: FlipperLink, accent: Color) {
             Text("CAPTURES", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(9.5f), letterSpacing = 1.5.sp, modifier = Modifier.padding(top = d.dp(12f), bottom = d.dp(4f)))
             for ((n, c) in caps.take(8).withIndex()) FzCaptureRow(c, n, now, accent,
                 onAnalyze = {
-                    Analyzer.import(fzName(c, n), toSub(c.pulses.toList(), c.hz.toDouble(), false, 0.0).toByteArray())
+                    Analyzer.import(fzName(c, n), toSub(c.pulses.toList(), c.hz.toDouble(), c.fsk, c.shiftHz).toByteArray())
                     // with no SDR the dial is only a label: hand Analyze the capture's own frequency, which it opens on
                     // (it opens on its default 433.92 otherwise). An SDR in use keeps its tuning.
                     if (!RadioStatus.connected) Apps.handoffHz = c.hz
@@ -240,7 +240,7 @@ private fun FzListen(l: FlipperLink, accent: Color) {
                 onSave = {
                     note = try {
                         val dir = java.io.File(ctx.getExternalFilesDir(null), "flipper"); dir.mkdirs()
-                        val f = java.io.File(dir, fzName(c, n)); f.writeText(toSub(c.pulses.toList(), c.hz.toDouble(), false, 0.0))
+                        val f = java.io.File(dir, fzName(c, n)); f.writeText(toSub(c.pulses.toList(), c.hz.toDouble(), c.fsk, c.shiftHz))
                         "Saved ${f.name} to ${dir.absolutePath}"
                     } catch (e: Exception) { "Could not save the .sub" }
                 })

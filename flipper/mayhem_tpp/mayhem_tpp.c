@@ -24,13 +24,15 @@
 #include <toolbox/pipe.h>
 #include <notification/notification_messages.h>
 #include <lib/subghz/devices/cc1101_configs.h>
+#include <lib/subghz/subghz_setting.h>
+#include <storage/storage.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "mayhem_tpp_icons.h"
 
-#define TPP_VERSION   "1.1"
+#define TPP_VERSION   "1.2"
 /* the firmware API this build targets, re-pinned per build (always the latest Momentum release) */
 #define TPP_API       "87.1"
 #define TPP_CMD       "tpp"
@@ -43,12 +45,20 @@
 #define CARD_IN_MS    160
 #define BANNER_MS     5000
 
-typedef enum { PresetOok270, PresetOok650, PresetFsk238, PresetFsk476, PresetCount } Preset;
+/* The four stock presets by our short names, plus PresetCustom: any other CC1101 register set, either a preset the
+ * firmware defines (its Sub-GHz setting_user, by name) or registers the host sends ("regs:<hex>": address/value pairs,
+ * 00 00, then the 8-byte PA table, the layout furi_hal_subghz_load_custom_preset takes). */
+typedef enum { PresetOok270, PresetOok650, PresetFsk238, PresetFsk476, PresetCount, PresetCustom = PresetCount } Preset;
 static const char* const preset_names[PresetCount] = {"ook270", "ook650", "fsk238", "fsk476"};
 static const char* const preset_labels[PresetCount] = {"AM270", "AM650", "FM238", "FM476"};
+#define CUSTOM_MAX 160
+static uint8_t custom_regs[CUSTOM_MAX];
+static char custom_label[16];
+static char custom_wire[24];
 
 static const uint8_t* preset_regs(Preset p) {
     switch(p) {
+    case PresetCustom: return custom_regs;
     case PresetOok270: return subghz_device_cc1101_preset_ook_270khz_async_regs;
     case PresetFsk238: return subghz_device_cc1101_preset_2fsk_dev2_38khz_async_regs;
     case PresetFsk476: return subghz_device_cc1101_preset_2fsk_dev47_6khz_async_regs;
@@ -185,18 +195,102 @@ static void set_mode(Tpp* app, Mode m) {
     furi_mutex_release(app->lock);
 }
 
+static const char* preset_wire(Preset p) { return p == PresetCustom ? custom_wire : preset_names[p]; }
+static const char* preset_label(Preset p) { return p == PresetCustom ? custom_label : preset_labels[p]; }
+
+/** Register pairs up to 00 00, plus the PA table: the byte length of a preset, or 0 when it is not one. */
+static size_t preset_len(const uint8_t* r, size_t max) {
+    for(size_t i = 0; i + 1 < max; i += 2)
+        if(r[i] == 0 && r[i + 1] == 0) return i + 2 + 8 <= max ? i + 2 + 8 : 0;
+    return 0;
+}
+
+/** The value a preset gives one register, or -1. */
+static int preset_reg(const uint8_t* r, uint8_t addr) {
+    for(size_t i = 0; i + 1 < CUSTOM_MAX && !(r[i] == 0 && r[i + 1] == 0); i += 2)
+        if(r[i] == addr) return r[i + 1];
+    return -1;
+}
+
+/** FM or AM: MDMCFG2's modulation format (3 = ASK/OOK, the rest are FSK kinds). */
+static bool preset_fsk(Preset p) {
+    if(p == PresetFsk238 || p == PresetFsk476) return true;
+    if(p != PresetCustom) return false;
+    int m = preset_reg(custom_regs, 0x12);
+    return m >= 0 && ((m >> 4) & 7) != 3;
+}
+
+static void custom_named(const char* wire, const char* label) {
+    strlcpy(custom_wire, wire, sizeof(custom_wire));
+    strlcpy(custom_label, label, sizeof(custom_label));
+}
+
+static int hexval(char c) {
+    if(c >= '0' && c <= '9') return c - '0';
+    if(c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if(c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/**
+ * One of our four names; "regs:<hex>" (registers from the host); or the name of a preset the firmware defines (its
+ * own built-ins and setting_user, so Momentum's and Unleashed's extra presets work by name).
+ */
 static bool parse_preset(const char* s, Preset* out) {
     for(int i = 0; i < PresetCount; i++)
         if(strcmp(s, preset_names[i]) == 0) {
             *out = (Preset)i;
             return true;
         }
-    return false;
+    if(strncmp(s, "regs:", 5) == 0) {
+        uint8_t buf[CUSTOM_MAX];
+        size_t n = 0;
+        for(const char* c = s + 5; c[0] && c[1] && n < sizeof(buf); c += 2) {
+            int hi = hexval(c[0]), lo = hexval(c[1]);
+            if(hi < 0 || lo < 0) return false;
+            buf[n++] = (uint8_t)(hi << 4 | lo);
+        }
+        if(preset_len(buf, n) != n) return false;
+        memset(custom_regs, 0, sizeof(custom_regs));
+        memcpy(custom_regs, buf, n);
+        /* name it by what it is: FM with its deviation (DEVIATN), or AM */
+        char label[16];
+        int dv = preset_reg(custom_regs, 0x15);
+        bool fm = false;
+        int m = preset_reg(custom_regs, 0x12);
+        fm = m >= 0 && ((m >> 4) & 7) != 3;
+        if(fm && dv >= 0) {
+            /* 26 MHz / 2^17 * (8 + M) * 2^E, in tenths of a kHz */
+            uint32_t tenths = (uint32_t)((8 + (dv & 7)) << ((dv >> 4) & 7)) * 1984 / 1000;
+            snprintf(label, sizeof(label), "FM%lu.%lu", (unsigned long)(tenths / 10), (unsigned long)(tenths % 10));
+        } else
+            snprintf(label, sizeof(label), fm ? "FM" : "AM");
+        custom_named("custom", label);
+        *out = PresetCustom;
+        return true;
+    }
+    bool ok = false;
+    SubGhzSetting* set = subghz_setting_alloc();
+    subghz_setting_load(set, EXT_PATH("subghz/assets/setting_user"));
+    int idx = subghz_setting_get_inx_preset_by_name(set, s);
+    if(idx >= 0) {
+        size_t n = subghz_setting_get_preset_data_size(set, idx);
+        uint8_t* d = subghz_setting_get_preset_data(set, idx);
+        if(d && n > 0 && n <= CUSTOM_MAX) {
+            memset(custom_regs, 0, sizeof(custom_regs));
+            memcpy(custom_regs, d, n);
+            custom_named(s, s);
+            *out = PresetCustom;
+            ok = true;
+        }
+    }
+    subghz_setting_free(set);
+    return ok;
 }
 
 /** FM presets stream the discriminator's noise when nothing is on the air: mute below this unless the host set a level. */
 static void default_squelch(Tpp* app) {
-    if(!app->squelch_set) app->squelch = (app->preset == PresetFsk238 || app->preset == PresetFsk476) ? -88 : -127;
+    if(!app->squelch_set) app->squelch = preset_fsk(app->preset) ? -88 : -127;
 }
 
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -287,7 +381,7 @@ static void listening_line(Tpp* app, PipeSide* pipe) {
         sizeof(line),
         "Listening at %lu %s. Press CTRL+C to stop\r\n",
         (unsigned long)app->hz,
-        preset_names[app->preset]);
+        preset_wire(app->preset));
     out(pipe, line);
 }
 
@@ -504,7 +598,7 @@ static void tpp_cli(PipeSide* pipe, FuriString* args, void* context) {
     app->cmd_active = true;
     const char* a = furi_string_get_cstr(args);
     char verb[12] = {0};
-    char text[48] = {0};
+    char text[200] = {0};
     unsigned long x = 0, y = 0, z = 0;
     sscanf(a, "%11s", verb);
 
@@ -517,7 +611,7 @@ static void tpp_cli(PipeSide* pipe, FuriString* args, void* context) {
             TPP_VERSION,
             TPP_API);
         out(pipe, line);
-    } else if(strcmp(verb, "rx") == 0 && sscanf(a, "%*s %lu %11s", &x, text) >= 1) {
+    } else if(strcmp(verb, "rx") == 0 && sscanf(a, "%*s %lu %199s", &x, text) >= 1) {
         Preset p = PresetOok650;
         if(text[0] && !parse_preset(text, &p)) {
             out(pipe, "error: unknown preset\r\n");
@@ -535,6 +629,17 @@ static void tpp_cli(PipeSide* pipe, FuriString* args, void* context) {
         furi_mutex_release(app->lock);
         if(local) radio_stop(app);
         cmd_sweep(app, pipe, (uint32_t)x, (uint32_t)y, (uint32_t)z);
+    } else if(strcmp(verb, "presets") == 0) {
+        /* everything tpp rx takes by name: ours, then every preset the firmware defines */
+        out(pipe, "ook270 ook650 fsk238 fsk476");
+        SubGhzSetting* set = subghz_setting_alloc();
+        subghz_setting_load(set, EXT_PATH("subghz/assets/setting_user"));
+        for(size_t i = 0; i < subghz_setting_get_preset_count(set); i++) {
+            out(pipe, " ");
+            out(pipe, subghz_setting_get_preset_name(set, i));
+        }
+        subghz_setting_free(set);
+        out(pipe, " regs:<hex>\r\n");
     } else if(strcmp(verb, "screen") == 0) {
         send_frame(app, pipe);
     } else if(strcmp(verb, "show") == 0) {
@@ -544,7 +649,7 @@ static void tpp_cli(PipeSide* pipe, FuriString* args, void* context) {
         show_banner(app, tb);
         out(pipe, "ok\r\n");
     } else {
-        out(pipe, "usage: tpp info | rx <hz> [ook270|ook650|fsk238|fsk476] | sweep <start> <stop> <step> | show <text> | screen\r\n");
+        out(pipe, "usage: tpp info | rx <hz> [ook270|ook650|fsk238|fsk476|firmware preset|regs:<hex>] | presets | sweep <start> <stop> <step> | show <text> | screen\r\n");
     }
     app->cmd_active = false;
 }
@@ -609,7 +714,7 @@ static void draw_header(Canvas* canvas, Tpp* app, uint32_t now, const char* mode
     canvas_draw_str(canvas, 33, 10, f);
     int x = 33 + canvas_string_width(canvas, f) + 5;
     canvas_set_font(canvas, FontSecondary);
-    canvas_draw_str(canvas, x, 10, preset_labels[app->preset]);
+    canvas_draw_str(canvas, x, 10, preset_label(app->preset));
     char b[40];
     snprintf(b, sizeof(b), "%s %lu  %ddBm", mode, (unsigned long)app->bursts, (int)app->rssi);
     canvas_draw_str(canvas, 33, 21, b);
@@ -805,7 +910,8 @@ int32_t mayhem_tpp_app(void* p) {
                                       LOCAL_FREQ_COUNT;
                     local_start(app);
                 } else if(m == ModeLocal && (ev.key == InputKeyUp || ev.key == InputKeyDown)) {
-                    app->preset = (Preset)((app->preset + (ev.key == InputKeyUp ? 1 : PresetCount - 1)) % PresetCount);
+                    int cur = app->preset == PresetCustom ? 0 : (int)app->preset;
+                    app->preset = (Preset)((cur + (ev.key == InputKeyUp ? 1 : PresetCount - 1)) % PresetCount);
                     local_start(app);
                 }
             }
