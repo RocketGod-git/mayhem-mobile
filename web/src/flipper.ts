@@ -96,13 +96,18 @@ export interface FlipperInfo { name: string; firmware: string; hardware: string;
  * A CC1101 register preset Mayhem TPP receives with: [wire] is what the `tpp` command takes (a stock name, a preset the
  * firmware defines, or "regs:" and the raw registers), [shiftHz] the FSK tone spacing (twice the deviation) a saved
  * capture records. These are the stock presets ProtoPirate's Flipper app uses for every car but Honda (AM 650 and
- * FM 47.6); the companion takes any other by name or registers, but no key needs its own. The Android FlipperPreset
+ * FM 47.6), plus FM FAST for FSK keys too fast for the stock data rate; the companion takes any other by name or
+ * registers, but no key needs its own. The Android FlipperPreset
  * is its twin.
  */
 export interface FlipperPreset { wire: string; label: string; fsk: boolean; shiftHz: number }
 export const FLIPPER_PRESETS: FlipperPreset[] = [
   { wire: 'ook270', label: 'AM 270', fsk: false, shiftHz: 0 }, { wire: 'ook650', label: 'AM 650', fsk: false, shiftHz: 0 },
   { wire: 'fsk238', label: 'FM 2.38', fsk: true, shiftHz: 4_760 }, { wire: 'fsk476', label: 'FM 47.6', fsk: true, shiftHz: 95_200 },
+  // FM 47.6 with the data rate raised 8x (MDMCFG4 0x67 to 0x6A, 4.8 to 38.4 kBaud): the stock rate smooths the
+  // discriminator over about 208 us, so FSK faster than about 5 kBaud (64 us chips and shorter) never reaches the
+  // stream. A general fast FSK receive mode for any such key, sent as registers so every firmware runs it.
+  { wire: 'regs:020D0B06083207041400130212041183106A1547181819161D911C001B0720FB22102156000000C0000000000000', label: 'FM FAST', fsk: true, shiftHz: 95_200 },
 ];
 const presetOf = (w: string | null) => FLIPPER_PRESETS.find(p => p.wire === w) ?? FLIPPER_PRESETS[1];
 
