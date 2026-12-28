@@ -32,11 +32,28 @@ interface RadioControl {
     fun rtlGain(tenthDb: Int)
 }
 
-/** Read side of the attached radio, for labels and the app's AGC. */
+/** Read side of the attached radio, for labels, limits and the app's AGC. */
 interface RadioFacts {
     fun boardLabel(): String
     fun txActive(): Boolean
     fun plutoHwAgc(): Boolean
     fun targetFreqHz(): Long
     fun maxRtlGainDb(): Double
+
+    /** Labels as the drivers name themselves; empty when the radio is not attached. */
+    fun hackRfLabel(): String
+    fun plutoLabel(): String
+    fun rtlLabel(): String
+    fun rtlTuner(): String
+
+    fun hackRfBbFilters(): List<Int>
+    fun plutoLimits(): com.rocketgod.mayhem.core.Radio.Limits
+    fun rtlHfReady(): Boolean
+    fun rtlCanDirectSample(): Boolean
+
+    fun networkActive(): Boolean
+    fun networkLabel(): String
+    fun networkTuner(): String
+    fun networkHfReady(): Boolean
+    fun networkCanDirectSample(): Boolean
 }

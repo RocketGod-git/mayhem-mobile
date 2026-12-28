@@ -37,13 +37,14 @@ object Radio {
     /** With nothing attached nothing is dimmed: a HackRF session looks exactly as it always did. */
     val limits: Limits get() = when {
         // a Pluto's envelope is read from its chip at bring-up (70 MHz to 6 GHz until then)
-        _kind.value == Kind.PLUTO -> com.rocketgod.mayhem.usb.PlutoSdr.limits
+        _kind.value == Kind.PLUTO -> facts().plutoLimits()
         _kind.value != Kind.RTLSDR -> HACKRF
         // An HF-capable stick reaches below 24 MHz — a Blog V4/V4L through its upconverter, an R820T/R820T2 by direct
         // sampling — so its floor drops to 1 MHz. A plain R828D or an unknown stick keeps the tracking filter's 24 MHz.
         rtlHfReady -> RTLSDR.copy(minHz = 1_000_000L)
         else -> RTLSDR
     }
+    private fun facts() = com.rocketgod.mayhem.core.platform.CorePlatform.require().radioFacts
     val canTransmit: Boolean get() = limits.canTransmit
     val name: String get() = when (_kind.value) { Kind.RTLSDR -> "RTL-SDR"; Kind.PLUTO -> "Pluto"; else -> "HackRF" }
 
@@ -51,18 +52,18 @@ object Radio {
     fun receiveOnly(k: Kind = _kind.value): Boolean = k == Kind.RTLSDR
 
     /** The RTL-SDR is on the network (rtl_tcp), not on USB. It is the same radio to every app. */
-    val network: Boolean get() = _kind.value == Kind.RTLSDR && com.rocketgod.mayhem.net.RtlTcp.active
+    val network: Boolean get() = _kind.value == Kind.RTLSDR && facts().networkActive()
 
     /** The RTL-SDR's tuner as bring-up named it, on USB or across the network; "" until known. */
-    val rtlTuner: String get() = if (network) com.rocketgod.mayhem.net.RtlTcp.tuner else com.rocketgod.mayhem.usb.RtlSdr.tuner
+    val rtlTuner: String get() = facts().rtlTuner()
     /** Whether the RTL-SDR reaches below 24 MHz. */
-    val rtlHfReady: Boolean get() = if (network) com.rocketgod.mayhem.net.RtlTcp.hfReady else com.rocketgod.mayhem.usb.RtlSdr.hfReady
+    val rtlHfReady: Boolean get() = facts().rtlHfReady()
 
     /** What is attached, as it named itself at bring-up: board and firmware, or dongle and tuner; "" for nothing. */
     val label: String get() = when (_kind.value) {
-        Kind.RTLSDR -> if (network) com.rocketgod.mayhem.net.RtlTcp.label else com.rocketgod.mayhem.usb.RtlSdr.label
-        Kind.HACKRF -> com.rocketgod.mayhem.usb.HackRfOne.let { h -> h.boardLabel.ifEmpty { "HackRF" } + if (h.firmware.isNotEmpty()) " · fw ${h.firmware}" else "" }
-        Kind.PLUTO -> com.rocketgod.mayhem.usb.PlutoSdr.let { p -> p.label + if (p.firmware.isNotEmpty()) " · fw ${p.firmware}" else "" }
+        Kind.RTLSDR -> facts().rtlLabel()
+        Kind.HACKRF -> facts().hackRfLabel()
+        Kind.PLUTO -> facts().plutoLabel()
         Kind.NONE -> ""
     }
 
@@ -100,14 +101,14 @@ object Radio {
     /** Everything a HackRF (One, r9, Pro, or a PortaPack in HackRF mode) can be told besides frequency. */
     val HACKRF_CAPS by lazy {
         Caps(stagedGain = true, tunerGain = false, amp = true, biasT = true, biasVolts = 3.3,
-            tunerAgc = false, rtlAgc = false, ppm = true, directSampling = false, bbFilters = com.rocketgod.mayhem.usb.HackRfOne.BB_FILTER_BW.toList())
+            tunerAgc = false, rtlAgc = false, ppm = true, directSampling = false, bbFilters = facts().hackRfBbFilters())
     }
 
     /** What the attached radio can be told, for the RADIO panel; null with nothing attached. Only what bring-up has found is listed. */
     val caps: Caps? get() = when (_kind.value) {
         Kind.HACKRF -> HACKRF_CAPS
         Kind.RTLSDR -> Caps(stagedGain = false, tunerGain = true, amp = false, biasT = true, biasVolts = 4.5,
-            tunerAgc = true, rtlAgc = true, ppm = true, directSampling = if (network) com.rocketgod.mayhem.net.RtlTcp.canDirectSample else com.rocketgod.mayhem.usb.RtlSdr.canDirectSample, bbFilters = emptyList())
+            tunerAgc = true, rtlAgc = true, ppm = true, directSampling = facts().rtlCanDirectSample(), bbFilters = emptyList())
         Kind.PLUTO -> PLUTO_CAPS
         Kind.NONE -> null
     }

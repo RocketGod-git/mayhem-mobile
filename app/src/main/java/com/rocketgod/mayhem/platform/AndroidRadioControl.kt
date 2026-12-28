@@ -76,4 +76,19 @@ class AndroidRadioFacts : RadioFacts {
     override fun plutoHwAgc(): Boolean = PlutoSdr.hwAgc
     override fun targetFreqHz(): Long = HackRfOne.targetFreqHz
     override fun maxRtlGainDb(): Double = RtlSdr.MAX_GAIN_DB
+
+    override fun hackRfLabel(): String =
+        HackRfOne.boardLabel.ifEmpty { "HackRF" } + if (HackRfOne.firmware.isNotEmpty()) " · fw ${HackRfOne.firmware}" else ""
+    override fun plutoLabel(): String = PlutoSdr.label + if (PlutoSdr.firmware.isNotEmpty()) " · fw ${PlutoSdr.firmware}" else ""
+    override fun rtlLabel(): String = if (networkActive()) com.rocketgod.mayhem.net.RtlTcp.label else RtlSdr.label
+    override fun rtlTuner(): String = if (networkActive()) com.rocketgod.mayhem.net.RtlTcp.tuner else RtlSdr.tuner
+    override fun hackRfBbFilters(): List<Int> = HackRfOne.BB_FILTER_BW.toList()
+    override fun plutoLimits(): com.rocketgod.mayhem.core.Radio.Limits = PlutoSdr.limits
+    override fun rtlHfReady(): Boolean = if (networkActive()) com.rocketgod.mayhem.net.RtlTcp.hfReady else RtlSdr.hfReady
+    override fun rtlCanDirectSample(): Boolean = if (networkActive()) com.rocketgod.mayhem.net.RtlTcp.canDirectSample else RtlSdr.canDirectSample
+    override fun networkActive(): Boolean = com.rocketgod.mayhem.net.RtlTcp.active
+    override fun networkLabel(): String = com.rocketgod.mayhem.net.RtlTcp.label
+    override fun networkTuner(): String = com.rocketgod.mayhem.net.RtlTcp.tuner
+    override fun networkHfReady(): Boolean = com.rocketgod.mayhem.net.RtlTcp.hfReady
+    override fun networkCanDirectSample(): Boolean = com.rocketgod.mayhem.net.RtlTcp.canDirectSample
 }
