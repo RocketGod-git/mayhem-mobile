@@ -26,7 +26,7 @@ export const FLIPPER_CLIP_US = 1_000_000;
 /** Shorter frames are squelch noise, not a remote. A 24-bit fixed code is about 50 intervals. */
 export const FLIPPER_MIN_PULSES = 24;
 /** A frame that never sees a long interval is cut here, so a noisy band cannot build an endless frame. */
-export const FLIPPER_MAX_PULSES = 4096;
+export const FLIPPER_MAX_PULSES = 16384;
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 const SIGNED = /^[+-]\d+$/;
@@ -104,11 +104,11 @@ export interface FlipperPreset { wire: string; label: string; fsk: boolean; shif
 export const FLIPPER_PRESETS: FlipperPreset[] = [
   { wire: 'ook270', label: 'AM 270', fsk: false, shiftHz: 0 }, { wire: 'ook650', label: 'AM 650', fsk: false, shiftHz: 0 },
   { wire: 'fsk238', label: 'FM 2.38', fsk: true, shiftHz: 4_760 }, { wire: 'fsk476', label: 'FM 47.6', fsk: true, shiftHz: 95_200 },
-  // FM 47.6 with MDMCFG4 0x67 changed to 0xB9: the data rate 4.8 to 19.2 kBaud, since the stock rate smooths the
-  // discriminator over about 208 us and FSK faster than about 5 kBaud (64 us chips) never reaches the stream, and
-  // the receive filter 270 to 116 kHz, since a wide filter at a fast rate passes mostly noise. A general fast FSK
-  // receive mode for any such key, sent as registers so every firmware runs it.
-  { wire: 'regs:020D0B0608320704140013021204118310B91547181819161D911C001B0720FB22102156000000C0000000000000', label: 'FM FAST', fsk: true, shiftHz: 95_200 },
+  // FM 47.6 with its data filter moved from 4.8 to 15.6 kBaud (MDMCFG4 0x67 to 0x69, MDMCFG3 0x83 to 0x3B) and
+  // the stock 270 kHz receive filter kept: the stock data filter smooths the discriminator over about 208 us, so
+  // FSK chips of 64 us never reach the stream. A general fast FSK receive mode for any such key, sent as
+  // registers so every firmware runs it.
+  { wire: 'regs:020D0B0608320704140013021204113B10691547181819161D911C001B0720FB22102156000000C0000000000000', label: 'FM FAST', fsk: true, shiftHz: 95_200 },
 ];
 const presetOf = (w: string | null) => FLIPPER_PRESETS.find(p => p.wire === w) ?? FLIPPER_PRESETS[1];
 
@@ -492,6 +492,9 @@ export class FlipperLink {
         : `The Flipper did not start listening on ${(hz / 1e6).toFixed(3)} MHz and said nothing. Tap a band to try again.`);
       return;
     }
+    // No squelch, like the Flipper's own Sub-GHz app: the decoders see every edge, and a frame is never cut short
+    // when the RSSI dips mid-press. (The companion's FM default was -88 dBm.)
+    if (comp) await this.write('g -127\r');
     this.setStatus(`Listening on ${(hz / 1e6).toFixed(3)} MHz`);
   }
 

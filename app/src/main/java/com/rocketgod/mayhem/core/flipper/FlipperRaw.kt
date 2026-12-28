@@ -77,7 +77,7 @@ class FlipperRaw(
         /** Shorter frames are squelch noise, not a remote. A 24-bit fixed code is about 50 intervals. */
         const val MIN_PULSES = 24
         /** A frame that never sees a long interval is cut here, so a noisy band cannot build an endless frame. */
-        const val MAX_PULSES = 4096
+        const val MAX_PULSES = 16384
         private val ANSI = Regex("\u001B\\[[0-9;?]*[A-Za-z]")
         private val LISTEN = Regex("Listening at (\\d+)")
         private val WS = Regex("\\s+")

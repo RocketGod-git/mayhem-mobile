@@ -23,11 +23,11 @@ data class FlipperInfo(
 enum class FlipperPreset(val wire: String, val label: String, val fsk: Boolean, val shiftHz: Double) {
     OOK270("ook270", "AM 270", false, 0.0), OOK650("ook650", "AM 650", false, 0.0),
     FSK238("fsk238", "FM 2.38", true, 4_760.0), FSK476("fsk476", "FM 47.6", true, 95_200.0),
-    // FM 47.6 with MDMCFG4 0x67 changed to 0xB9: the data rate 4.8 to 19.2 kBaud, since the stock rate smooths the
-    // discriminator over about 208 us and FSK faster than about 5 kBaud (64 us chips) never reaches the stream, and
-    // the receive filter 270 to 116 kHz, since a wide filter at a fast rate passes mostly noise. A general fast FSK
-    // receive mode for any such key, sent as registers so every firmware runs it.
-    FSKFAST("regs:020D0B0608320704140013021204118310B91547181819161D911C001B0720FB22102156000000C0000000000000", "FM FAST", true, 95_200.0);
+    // FM 47.6 with its data filter moved from 4.8 to 15.6 kBaud (MDMCFG4 0x67 to 0x69, MDMCFG3 0x83 to 0x3B) and
+    // the stock 270 kHz receive filter kept: the stock data filter smooths the discriminator over about 208 us, so
+    // FSK chips of 64 us never reach the stream. A general fast FSK receive mode for any such key, sent as
+    // registers so every firmware runs it.
+    FSKFAST("regs:020D0B0608320704140013021204113B10691547181819161D911C001B0720FB22102156000000C0000000000000", "FM FAST", true, 95_200.0);
     companion object { fun of(w: String?) = entries.firstOrNull { it.wire == w } ?: OOK650 }
 }
 
@@ -197,7 +197,7 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
     /** Pick the receive preset; FM presets need the companion. A running listen retunes in place. */
     suspend fun setPreset(p: FlipperPreset, quiet: Boolean = false) {
         if (p.fsk && !_companion.value) return
-        if (_preset.value != p && !quiet) log("modulation ${p.label} (${p.wire})${if (p.fsk) ", FM squelch -88 dBm on the Flipper" else ""}")
+        if (_preset.value != p && !quiet) log("modulation ${p.label} (${p.wire})")
         _preset.value = p
         if (rx != null && _companion.value) write("p ${p.wire}\r")
     }
@@ -255,6 +255,9 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
             }
             return false
         }
+        // No squelch, like the Flipper's own Sub-GHz app: the decoders see every edge, and a frame is never cut short
+        // when the RSSI dips mid-press. (The companion's FM default was -88 dBm.)
+        if (comp) write("g -127\r")
         com.rocketgod.mayhem.Diag.log("flipper: listening on $hz via ${if (comp) "Mayhem TPP ${_preset.value.wire}" else "rx_raw"}")
         _listening.value = true
         _status.value = "Listening on %.3f MHz".format(hz / 1e6)
