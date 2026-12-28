@@ -23,6 +23,10 @@ class AndroidPlatform(private val context: Context) : CorePlatformServices {
     )
     override val paths = AppPaths(context.filesDir, context.cacheDir, context.getExternalFilesDir(null))
 
+    override val audio = AndroidAudioOutputs(context)
+
+    override val threads = AndroidThreads()
+
     override fun radioLabel(): String = Radio.label.ifEmpty { "none attached" }
 
     override fun keyValue(name: String): KeyValueStore =

@@ -1,9 +1,9 @@
 package com.rocketgod.mayhem.core
 
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
 import com.rocketgod.mayhem.Diag
+import com.rocketgod.mayhem.core.platform.AudioOutput
+import com.rocketgod.mayhem.core.platform.CorePlatform
+import com.rocketgod.mayhem.core.platform.KeyValueStore
 import com.rocketgod.mayhem.core.audio.AudioPlan
 import com.rocketgod.mayhem.core.audio.AudioRateConverter
 import com.rocketgod.mayhem.core.audio.DriftResampler
@@ -129,7 +129,7 @@ object SdrEngine {
         val p = clampPpm(v.toDouble())
         val was = _ppm.value
         applyPpm(p)
-        ppmKey?.let { prefs?.edit()?.putInt("ppm.$it", p)?.apply() }
+        ppmKey?.let { prefs?.putInt("ppm.$it", p) }
         if (p != was) Diag.log("frequency correction ${if (p > 0) "+" else ""}$p ppm")
     }
     /** A radio connected: its own saved correction, or for an RTL-SDR with none yet the one all of them shared before. */
@@ -160,7 +160,7 @@ object SdrEngine {
      */
     private val _agc = MutableStateFlow(true)
     val agc: StateFlow<Boolean> = _agc.asStateFlow()
-    private var prefs: android.content.SharedPreferences? = null
+    private var prefs: KeyValueStore? = null
     /**
      * A gain the user set by hand outranks every app's own default until it is changed again. Kept per board family:
      * a Pro needs about 28 dB more VGA than a One for the same level, so one shared setting left a Pro flat.
@@ -176,9 +176,9 @@ object SdrEngine {
     private val pagerLevels = ArrayDeque<Pair<Long, Double>>(); private var pagerDown = 0L
     private const val PAGER_HOLD_MS = 12_000L
 
-    fun loadGains(ctx: android.content.Context) {
-        val p = ctx.getSharedPreferences("mayhem", android.content.Context.MODE_PRIVATE); prefs = p
-        fun read(k: String) = p.getString(k, null)?.split(',')?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 4 }?.toIntArray()
+    fun loadGains() {
+        val p = CorePlatform.require().keyValue("mayhem"); prefs = p
+        fun read(k: String) = p.getString(k)?.split(',')?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 4 }?.toIntArray()
         gainPrefOne = read("gains"); gainPrefPro = read("gains_pro")
         gainPrefOne?.let { _agc.value = it[3] == 1 }
         // the app always opens on broadcast FM in WFM, where Home and Audio pick the strongest station: a dial saved
@@ -187,7 +187,7 @@ object SdrEngine {
         if (dial in 76_000_000L..108_000_000L) { radioFreqHz = dial; dialSaved = true }
         rdsOn = p.getBoolean("rds", true); _rdsWanted.value = rdsOn
         hdSurroundOn = p.getBoolean("hd_surround", false); _hdSurround.value = hdSurroundOn
-        watchOutputs(ctx)
+        watchOutputs()
     }
 
     /** HD Radio audio upmixed to 5.1; it plays so only on an output with 6 or more channels. */
@@ -195,30 +195,19 @@ object SdrEngine {
     private val _hdSurround = MutableStateFlow(false)
     val hdSurround: StateFlow<Boolean> = _hdSurround.asStateFlow()
     @Volatile private var surroundRefused = false
-    fun setHdSurround(on: Boolean) { hdSurroundOn = on; surroundRefused = false; _hdSurround.value = on; prefs?.edit()?.putBoolean("hd_surround", on)?.apply() }
+    fun setHdSurround(on: Boolean) { hdSurroundOn = on; surroundRefused = false; _hdSurround.value = on; prefs?.putBoolean("hd_surround", on) }
     private val _outputChannels = MutableStateFlow(2)
     /** The most channels an output of this device reports (built-in ones aside), 2 when none says. */
     val outputChannels: Int get() = _outputChannels.value
     val outputChannelsFlow: StateFlow<Int> = _outputChannels.asStateFlow()
     private var outputsWatched = false
-    private fun watchOutputs(ctx: android.content.Context) {
+    private fun watchOutputs() {
         if (outputsWatched) return
-        val am = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
         outputsWatched = true
-        val builtIn = setOf(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
-            android.media.AudioDeviceInfo.TYPE_TELEPHONY, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
-        fun read() {
-            _outputChannels.value = runCatching {
-                am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).filter { it.type !in builtIn }.maxOfOrNull { it.channelCounts.maxOrNull() ?: 2 } ?: 2
-            }.getOrDefault(2).coerceAtLeast(2)
-        }
+        val outputs = CorePlatform.require().audio
+        fun read() { _outputChannels.value = runCatching { outputs.maxOutputChannels() }.getOrDefault(2).coerceAtLeast(2) }
         read()
-        runCatching {
-            am.registerAudioDeviceCallback(object : android.media.AudioDeviceCallback() {
-                override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>?) = read()
-                override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>?) = read()
-            }, android.os.Handler(android.os.Looper.getMainLooper()))
-        }
+        runCatching { outputs.watch { read() } }
     }
 
     /** Remember where the receivers are tuned, for the other apps and the next launch. */
@@ -226,16 +215,19 @@ object SdrEngine {
         radioFreqHz = hz.coerceIn(0L, FREQ_MAX_HZ)
         if (mode != Mode.NONE) radioMode = mode
         dialSaved = true
-        prefs?.edit()?.putLong("dial", radioFreqHz)?.putString("dial_mode", radioMode.name)?.apply()
+        prefs?.edit {
+            it.putLong("dial", radioFreqHz)
+            it.putString("dial_mode", radioMode.name)
+        }
     }
     /** A number an app keeps across launches (the LoRa app's span, say); 0 when never set. */
     fun savedLong(k: String): Long = prefs?.getLong(k, 0L) ?: 0L
-    fun saveLong(k: String, v: Long) { prefs?.edit()?.putLong(k, v)?.apply() }
+    fun saveLong(k: String, v: Long) { prefs?.putLong(k, v) }
 
     private fun saveGains() {
         val g = intArrayOf(_radioLna.value, _radioVga.value, if (_radioAmp.value) 1 else 0, if (_agc.value) 1 else 0)
         if (isPro()) gainPrefPro = g else gainPrefOne = g
-        prefs?.edit()?.putString(gainKey(), g.joinToString(","))?.apply()
+        prefs?.putString(gainKey(), g.joinToString(","))
     }
     /** The app's AGC and the tuner's own cannot both drive one knob: handing it to the app takes it from the tuner. */
     fun setAgc(on: Boolean) { if (on) tunerAgcOff(null); _agc.value = on; agcLast = 0; saveGains() }
@@ -574,7 +566,7 @@ object SdrEngine {
     private val _rds = MutableStateFlow<RdsState?>(null)
     val rds: StateFlow<RdsState?> = _rds.asStateFlow()
     private val rdsDec = RdsDecoder { _rds.value = it }
-    fun setRds(on: Boolean) { rdsOn = on; _rdsWanted.value = on; if (!on) _rds.value = null; prefs?.edit()?.putBoolean("rds", on)?.apply() }
+    fun setRds(on: Boolean) { rdsOn = on; _rdsWanted.value = on; if (!on) _rds.value = null; prefs?.putBoolean("rds", on) }
 
     /** Whether a WFM station carries HD Radio sidebands; detection only, the HD Radio screen plays the audio. */
     @Volatile private var hdOn = false
@@ -769,7 +761,7 @@ object SdrEngine {
         if (_plutoWideNote.value || Radio.kind.value != Radio.Kind.PLUTO || _rateHz.value <= Radio.limits.cleanRate) return
         val p = prefs ?: return
         if (p.getBoolean("pluto_wide_note", false)) return
-        p.edit().putBoolean("pluto_wide_note", true).apply()
+        p.putBoolean("pluto_wide_note", true)
         _plutoWideNote.value = true
     }
     fun plutoWideNoteSeen() { _plutoWideNote.value = false }
@@ -1115,8 +1107,8 @@ object SdrEngine {
     // ---- DSP worker ---------------------------------------------------------------------------------------
     private fun workerLoop() {
         // ahead of every decoder's own threads: a buffer this thread can't take in time is thrown away
-        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
-        var track: AudioTrack? = null
+        runCatching { CorePlatform.require().threads.audioThread() }
+        var track: AudioOutput? = null
         // the open output's channels: 2, or 6 (5.1) while HD Radio plays its upmix
         var trackCh = 2
         var fftN = FFT_N; var specBins = SPEC_BINS
@@ -1164,16 +1156,16 @@ object SdrEngine {
         var stWithheld = 0L
         var stItems = 0; var stAudio = 0L; var stBytes = 0L; var stDropped = 0L; var stLast = System.nanoTime()
         // the output's play position, to tell one that stopped playing (still "playing", taking nothing) from a full one
-        var headLast = -1; var headStuckSince = 0L
+        var headLast = -1L; var headStuckSince = 0L
         var underrunLast = 0
-        fun underruns(): Int { val u = track?.let { runCatching { it.underrunCount }.getOrDefault(0) } ?: 0; val d = u - underrunLast; underrunLast = u; return maxOf(0, d) }
+        fun underruns(): Int { val u = track?.let { runCatching { it.underrunCount() }.getOrDefault(0) } ?: 0; val d = u - underrunLast; underrunLast = u; return maxOf(0, d) }
         // frames written to the output since it opened or was flushed, for the room a paced processor's audio may fill
-        var written = 0; var writtenTo: AudioTrack? = null
-        fun room(t: AudioTrack): Int {
+        var written = 0; var writtenTo: AudioOutput? = null
+        fun room(t: AudioOutput): Int {
             if (writtenTo !== t) { writtenTo = t; written = 0 }
-            val size = runCatching { t.bufferSizeInFrames }.getOrDefault(AUDIO_RATE / 2)
-            val queued = written - runCatching { t.playbackHeadPosition }.getOrDefault(written)
-            return (size - queued).coerceIn(0, size)
+            val size = runCatching { t.bufferSizeInFrames() }.getOrDefault(AUDIO_RATE / 2)
+            val queued = written.toLong() - runCatching { t.playbackHeadPosition() }.getOrDefault(written.toLong())
+            return (size - queued).coerceIn(0L, size.toLong()).toInt()
         }
         // n frames of trackCh channels interleaved
         fun emitFrames(buf: ShortArray, n: Int) {
@@ -1181,7 +1173,7 @@ object SdrEngine {
             val e0 = System.nanoTime(); val ch = trackCh
             // never waits on the speaker: an output that stops taking audio (a route or focus change on some phones)
             // blocked this thread a second per write and froze the waterfall; what it cannot take now is dropped
-            val r = try { t.write(buf, 0, ch * n, AudioTrack.WRITE_NON_BLOCKING) } catch (e: Exception) { AudioTrack.ERROR_DEAD_OBJECT }
+            val r = try { t.write(buf, 0, ch * n) } catch (e: Exception) { AudioOutput.ERROR_DEAD_OBJECT }
             val f = if (r > 0) r / ch else r
             stEmit += System.nanoTime() - e0; if (f > 0) { stAudio += f; if (writtenTo !== t) { writtenTo = t; written = 0 }; written += f }
             if (f in 0 until n) stDropped += n - f
@@ -1201,11 +1193,11 @@ object SdrEngine {
         // keep the output's queue level, so it neither drops nor underruns. A USB radio's goes out untouched.
         // one per output channel, all steered alike so they stay in step
         val drifts = Array(6) { DriftResampler(AUDIO_RATE) }; val drift = drifts[0]
-        val driftOuts = Array(6) { ShortArray(0) }; var driftOut = ShortArray(0); var driftTrack: AudioTrack? = null; var driftWas = false
-        fun driftSteer(t: AudioTrack, n: Int) {
+        val driftOuts = Array(6) { ShortArray(0) }; var driftOut = ShortArray(0); var driftTrack: AudioOutput? = null; var driftWas = false
+        fun driftSteer(t: AudioOutput, n: Int) {
             if (t !== driftTrack || !driftWas || writtenTo !== t) { for (d in drifts) d.reset(); driftTrack = t; driftWas = true }
-            val queued = if (writtenTo === t) written - runCatching { t.playbackHeadPosition }.getOrDefault(written) else 0
-            for (d in drifts) d.steer(queued.coerceAtLeast(0), n)
+            val queued = if (writtenTo === t) written.toLong() - runCatching { t.playbackHeadPosition() }.getOrDefault(written.toLong()) else 0L
+            for (d in drifts) d.steer(queued.coerceAtLeast(0L).toInt(), n)
             if (driftOut.size < drift.maxOut(n)) { driftOut = ShortArray(drift.maxOut(n)); for (c in 0 until 6) driftOuts[c] = ShortArray(drift.maxOut(n)) }
         }
         // HD Radio: the analog with the selected program's digital audio mixed in, in stereo or upmixed to 5.1
@@ -1299,7 +1291,7 @@ object SdrEngine {
                     val wantTrack = m != Mode.NONE || p?.producesAudio == true
                     if (wantTrack && track == null && System.currentTimeMillis() - lastTrackTry > 1000L) {
                         lastTrackTry = System.currentTimeMillis()
-                        track = runCatching { newTrack(wantCh) }.onFailure { Diag.log("audio output unavailable: ${it.message}") }.getOrNull()
+                        track = runCatching { CorePlatform.require().audio.open(wantCh) }.onFailure { Diag.log("audio output unavailable: ${it.message}") }.getOrNull()
                         if (track == null && wantCh == 6) { surroundRefused = true; Diag.log("the output refused 5.1, HD Radio plays in stereo") }
                         trackCh = wantCh
                         lastVol = -1f
@@ -1308,9 +1300,9 @@ object SdrEngine {
                     if (tk != null) {
                         val vol = if (muteNow) 0f else 1f
                         if (vol != lastVol) { runCatching { tk.setVolume(vol) }; lastVol = vol }
-                        val playing = tk.playState == AudioTrack.PLAYSTATE_PLAYING
+                        val playing = tk.isPlaying()
                         if (wantTrack && !playing) {
-                            if (runCatching { tk.play() }.isFailure || tk.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            if (runCatching { tk.play() }.isFailure || !tk.isPlaying()) {
                                 Diag.log("audio output would not resume, reopening it"); runCatching { tk.release() }; track = null
                             }
                         } else if (!wantTrack && playing) { runCatching { tk.pause(); tk.flush() }; written = 0 }
@@ -1637,15 +1629,15 @@ object SdrEngine {
                         // an output that says it plays but whose position has not moved for 2 s while audio was refused
                         // has stopped: it is opened again (the next buffer does it)
                         val tk = track
-                        if (tk != null && tk.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                            val head = runCatching { tk.playbackHeadPosition }.getOrDefault(-1)
+                        if (tk != null && tk.isPlaying()) {
+                            val head = runCatching { tk.playbackHeadPosition() }.getOrDefault(-1L)
                             val nowMs = System.currentTimeMillis()
                             if (head != headLast || (stDropped == 0L && stWithheld == 0L)) { headLast = head; headStuckSince = nowMs }
                             else if (nowMs - headStuckSince >= 2000L) {
                                 Diag.log("audio output stopped playing (position stuck at $head for 2 s), reopening it")
-                                runCatching { tk.release() }; track = null; headLast = -1; headStuckSince = nowMs
+                                runCatching { tk.release() }; track = null; headLast = -1L; headStuckSince = nowMs
                             }
-                        } else { headLast = -1; headStuckSince = System.currentTimeMillis() }
+                        } else { headLast = -1L; headStuckSince = System.currentTimeMillis() }
                         stSpec = 0; stHd = 0; stDemod = 0; stEmit = 0; stProc = 0; stWait = 0; stAll = 0; stItems = 0; stAudio = 0; stBytes = 0; stDropped = 0; stWithheld = 0; stLast = i1
                     }
                 } catch (e: InterruptedException) {
@@ -1663,22 +1655,7 @@ object SdrEngine {
         }
     }
 
-    private fun newTrack(ch: Int = 2): AudioTrack {
-        val mask = if (ch == 6) AudioFormat.CHANNEL_OUT_5POINT1 else AudioFormat.CHANNEL_OUT_STEREO
-        val minBuf = AudioTrack.getMinBufferSize(AUDIO_RATE, mask, AudioFormat.ENCODING_PCM_16BIT)
-        val t = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-            .setAudioFormat(AudioFormat.Builder().setSampleRate(AUDIO_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(mask).build())
-            .setBufferSizeInBytes(max(minBuf, AUDIO_RATE / 2 * 2 * ch))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-        // writes never wait (the radio thread must not), so the output keeps its own cushion instead: it starts, and
-        // resumes after running dry, only with 0.2 s queued (an empty one stuttered on every late buffer). The deeper
-        // USB pool now feeds it more steadily, so underruns are rarer to begin with.
-        runCatching { t.setStartThresholdInFrames(AUDIO_RATE / 5) }
-        runCatching { t.play() }
-        return t
-    }
+
 
     private var floorEma = Float.NaN
 }

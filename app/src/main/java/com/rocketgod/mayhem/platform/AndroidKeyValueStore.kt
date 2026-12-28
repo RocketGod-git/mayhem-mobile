@@ -13,6 +13,16 @@ class AndroidKeyValueStore(private val prefs: SharedPreferences) : KeyValueStore
 
     override fun putBoolean(key: String, value: Boolean) = prefs.edit().putBoolean(key, value).apply()
 
+    override fun getLong(key: String, default: Long): Long = prefs.getLong(key, default)
+
+    override fun putLong(key: String, value: Long) = prefs.edit().putLong(key, value).apply()
+
+    override fun getInt(key: String, default: Int): Int = prefs.getInt(key, default)
+
+    override fun putInt(key: String, value: Int) = prefs.edit().putInt(key, value).apply()
+
+    override fun contains(key: String): Boolean = prefs.contains(key)
+
     override fun remove(key: String) = prefs.edit().remove(key).apply()
 
     override fun edit(block: (KeyValueStore.Editor) -> Unit) {
@@ -24,6 +34,14 @@ class AndroidKeyValueStore(private val prefs: SharedPreferences) : KeyValueStore
 
             override fun putBoolean(key: String, value: Boolean) {
                 editor.putBoolean(key, value)
+            }
+
+            override fun putLong(key: String, value: Long) {
+                editor.putLong(key, value)
+            }
+
+            override fun putInt(key: String, value: Int) {
+                editor.putInt(key, value)
             }
 
             override fun remove(key: String) {

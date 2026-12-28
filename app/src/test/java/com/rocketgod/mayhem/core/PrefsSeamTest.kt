@@ -1,12 +1,14 @@
 package com.rocketgod.mayhem.core
 
 import com.rocketgod.mayhem.core.platform.AppPaths
+import com.rocketgod.mayhem.core.platform.AudioOutputs
 import com.rocketgod.mayhem.core.platform.BuildInfo
 import com.rocketgod.mayhem.core.platform.CorePlatform
 import com.rocketgod.mayhem.core.platform.CorePlatformServices
 import com.rocketgod.mayhem.core.platform.DeviceInfo
 import com.rocketgod.mayhem.core.platform.KeyValueStore
 import com.rocketgod.mayhem.core.platform.LogSink
+import com.rocketgod.mayhem.core.platform.Threads
 import com.rocketgod.mayhem.core.MayhemApp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,6 +28,17 @@ class PrefsSeamTest {
             override val build = BuildInfo("test", 0, "test")
             override val device = DeviceInfo("test", "test", "test")
             override val paths = AppPaths(File("files"), File("cache"), null)
+            override val audio = object : AudioOutputs {
+                override fun maxOutputChannels() = 2
+                override fun watch(onChange: () -> Unit) = Unit
+                override fun stopWatching() = Unit
+                override fun open(channels: Int) = null
+            }
+            override val threads = object : Threads {
+                override fun audioThread() = Unit
+                override fun urgentAudioThread() = Unit
+                override fun maxPriorityThread() = Unit
+            }
             override fun radioLabel() = "none attached"
             override fun keyValue(name: String): KeyValueStore = store
         })
@@ -85,6 +98,20 @@ private class FakeStore : KeyValueStore {
         booleans[key] = value
     }
 
+    override fun getLong(key: String, default: Long): Long = strings[key]?.toLongOrNull() ?: default
+
+    override fun putLong(key: String, value: Long) {
+        strings[key] = value.toString()
+    }
+
+    override fun getInt(key: String, default: Int): Int = strings[key]?.toIntOrNull() ?: default
+
+    override fun putInt(key: String, value: Int) {
+        strings[key] = value.toString()
+    }
+
+    override fun contains(key: String): Boolean = strings.containsKey(key) || booleans.containsKey(key)
+
     override fun remove(key: String) {
         strings.remove(key)
         booleans.remove(key)
@@ -99,6 +126,14 @@ private class FakeStore : KeyValueStore {
 
             override fun putBoolean(key: String, value: Boolean) {
                 booleans[key] = value
+            }
+
+            override fun putLong(key: String, value: Long) {
+                strings[key] = value.toString()
+            }
+
+            override fun putInt(key: String, value: Int) {
+                strings[key] = value.toString()
             }
 
             override fun remove(key: String) {
