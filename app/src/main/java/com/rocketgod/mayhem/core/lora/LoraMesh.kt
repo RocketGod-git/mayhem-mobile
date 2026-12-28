@@ -1,7 +1,7 @@
 package com.rocketgod.mayhem.core.lora
 
-import android.content.Context
-import android.content.SharedPreferences
+import com.rocketgod.mayhem.core.platform.CorePlatform
+import com.rocketgod.mayhem.core.platform.KeyValueStore
 import com.rocketgod.mayhem.core.PacketLog
 import com.rocketgod.mayhem.core.Radio
 import com.rocketgod.mayhem.core.Station
@@ -50,10 +50,10 @@ object LoraHistory {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var saveJob: Job? = null
 
-    fun init(ctx: Context, hub: LoraHub, log: PacketLog) {
+    fun init(hub: LoraHub, log: PacketLog) {
         if (file != null) return
         this.log = log
-        file = File(ctx.filesDir, "mesh-history.json")
+        file = File(CorePlatform.require().paths.filesDir, "mesh-history.json")
         runCatching { load() }
         scope.launch { combine(hub.nodes, hub.events) { n, e -> n to e }.collect { (n, e) -> take(n, e) } }
         scope.launch { log.snapshot.collect { keep() } }
@@ -194,14 +194,14 @@ object LoraMe {
         val key: String get() = "MT/!$hex"
     }
 
-    @Volatile private var prefs: SharedPreferences? = null
+    @Volatile private var prefs: KeyValueStore? = null
     private var mem: Me? = null
     private val _me = MutableStateFlow(Me(0x4d4d4d4dL, "Mayhem 4d4d", "4d4d", false))
     val me: StateFlow<Me> = _me.asStateFlow()
 
-    fun init(ctx: Context) {
+    fun init() {
         if (prefs != null) return
-        prefs = ctx.applicationContext.getSharedPreferences("mayhem", Context.MODE_PRIVATE)
+        prefs = CorePlatform.require().keyValue("mayhem")
         _me.value = read()
     }
 
@@ -213,8 +213,8 @@ object LoraMe {
             if (id == 0L || id == 0xFFFF_FFFFL) id = 0x4d4d4d4dL
         }
         val hex = "%08x".format(id)
-        val long = (p?.getString("lora_me_long", null) ?: mem?.long)?.trim().orEmpty().ifEmpty { "Mayhem ${hex.takeLast(4)}" }
-        val short = (p?.getString("lora_me_short", null) ?: mem?.short)?.trim().orEmpty().ifEmpty { hex.takeLast(4) }
+        val long = (p?.getString("lora_me_long") ?: mem?.long)?.trim().orEmpty().ifEmpty { "Mayhem ${hex.takeLast(4)}" }
+        val short = (p?.getString("lora_me_short") ?: mem?.short)?.trim().orEmpty().ifEmpty { hex.takeLast(4) }
         val m = Me(id, clipBytes(long, LONG_MAX), clipBytes(short, SHORT_MAX), p?.getBoolean("lora_me_licensed", false) ?: (mem?.licensed ?: false))
         save(m)
         return m
@@ -223,7 +223,12 @@ object LoraMe {
     fun save(m: Me) {
         val c = m.copy(long = clipBytes(m.long.trim(), LONG_MAX), short = clipBytes(m.short.trim(), SHORT_MAX))
         val p = prefs
-        if (p != null) p.edit().putLong("lora_me_id", c.id).putString("lora_me_long", c.long).putString("lora_me_short", c.short).putBoolean("lora_me_licensed", c.licensed).apply()
+        if (p != null) p.edit {
+            it.putLong("lora_me_id", c.id)
+            it.putString("lora_me_long", c.long)
+            it.putString("lora_me_short", c.short)
+            it.putBoolean("lora_me_licensed", c.licensed)
+        }
         else mem = c
         _me.value = c
     }

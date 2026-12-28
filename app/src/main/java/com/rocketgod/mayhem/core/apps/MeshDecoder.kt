@@ -70,7 +70,7 @@ data class MeshNet(
 
 data class MeshHop(val hz: Long, val ms: Long)
 
-data class MeshField(val name: String, val value: String)
+
 
 /** Two Gridstream meters heard talking (a routed frame from one, addressed to the other). */
 data class MeshLink(val a: Long, val b: Long)

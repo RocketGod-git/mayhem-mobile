@@ -107,7 +107,7 @@ object AutoPick {
      */
     private fun done() {
         armed = false; hops.clear(); swept.clear(); hopping = false
-        if (com.rocketgod.mayhem.net.RtlTcp.active) SdrEngine.endWideScan()
+        if (com.rocketgod.mayhem.core.platform.CorePlatform.require().radioFacts.networkActive()) SdrEngine.endWideScan()
     }
 
     /**

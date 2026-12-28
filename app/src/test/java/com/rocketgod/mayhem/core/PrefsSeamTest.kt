@@ -1,6 +1,7 @@
 package com.rocketgod.mayhem.core
 
 import com.rocketgod.mayhem.core.platform.AppPaths
+import com.rocketgod.mayhem.core.platform.AppState
 import com.rocketgod.mayhem.core.platform.AudioOutputs
 import com.rocketgod.mayhem.core.platform.BuildInfo
 import com.rocketgod.mayhem.core.platform.CorePlatform
@@ -38,6 +39,48 @@ class PrefsSeamTest {
                 override fun audioThread() = Unit
                 override fun urgentAudioThread() = Unit
                 override fun maxPriorityThread() = Unit
+                override fun nice(n: Int) = Unit
+            }
+            override val apps = object : AppState {
+                override fun playing() = null
+                override fun sweepPass() = -1
+                override fun sweepPeakRms() = 0.0
+                override fun scannerActive() = false
+            }
+            override val radio = object : com.rocketgod.mayhem.core.platform.RadioControl {
+                override fun biasTee(on: Boolean) = Unit
+                override fun tunerAgc(on: Boolean) = Unit
+                override fun rtlAgc(on: Boolean) = Unit
+                override fun plutoAgc(on: Boolean) = Unit
+                override fun ppm(v: Int) = Unit
+                override fun directSampling(on: Boolean) = Unit
+                override fun bbFilter(hz: Int) = Unit
+                override fun targetRateHz(hz: Int) = Unit
+                override fun rtlRateHz(hz: Int) = Unit
+                override fun targetFreqHz(hz: Long, plutoHz: Long?) = Unit
+                override fun gains(lna: Int, vga: Int, amp: Boolean) = Unit
+                override fun plutoGain(db: Int) = Unit
+                override fun rtlGain(tenthDb: Int) = Unit
+            }
+            override val radioFacts = object : com.rocketgod.mayhem.core.platform.RadioFacts {
+                override fun boardLabel() = ""
+                override fun txActive() = false
+                override fun plutoHwAgc() = false
+                override fun targetFreqHz() = 0L
+                override fun maxRtlGainDb() = 0.0
+                override fun hackRfLabel() = ""
+                override fun plutoLabel() = ""
+                override fun rtlLabel() = ""
+                override fun rtlTuner() = ""
+                override fun hackRfBbFilters() = emptyList<Int>()
+                override fun plutoLimits() = com.rocketgod.mayhem.core.Radio.HACKRF
+                override fun rtlHfReady() = false
+                override fun rtlCanDirectSample() = false
+                override fun networkActive() = false
+                override fun networkLabel() = ""
+                override fun networkTuner() = ""
+                override fun networkHfReady() = false
+                override fun networkCanDirectSample() = false
             }
             override fun radioLabel() = "none attached"
             override fun keyValue(name: String): KeyValueStore = store

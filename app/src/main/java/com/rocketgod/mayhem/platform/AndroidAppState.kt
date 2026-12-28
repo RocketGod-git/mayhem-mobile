@@ -11,4 +11,6 @@ class AndroidAppState : AppState {
     override fun sweepPass(): Int = Apps.sweep.value?.sweeps?.value ?: -1
 
     override fun sweepPeakRms(): Double = Apps.sweep.value?.passPeakRms ?: 0.0
+
+    override fun scannerActive(): Boolean = com.rocketgod.mayhem.core.Scanner.active.value
 }

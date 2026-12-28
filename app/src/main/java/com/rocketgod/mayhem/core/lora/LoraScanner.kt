@@ -34,7 +34,7 @@ fun airSamples(f: LoraFrame, rate: Int): Long {
  * burst began, until it ends. The channels decode on a worker thread of their own, behind the radio's, side by side.
  * Kotlin twin of the iOS LoraScanner.swift.
  */
-class LoraScanner : IqProcessor {
+class LoraScanner : IqProcessor, com.rocketgod.mayhem.core.platform.LoraTiming {
     @Volatile var centerOf: () -> Long = { 0L }
     /** The plan changed (another area, the user's own channel): the channels are placed again at the next look. */
     @Volatile private var replanWanted = false
@@ -50,9 +50,9 @@ class LoraScanner : IqProcessor {
     var onLora: ((Long, Int) -> Unit)? = null
     /** Off for replays and tests, which run at their own pace (and decode inline). */
     var shedding = true
-    var busy = 0.0; private set
+    override var busy = 0.0; private set
     /** Samples a channel receiver threw away because it fell too far behind (a frame passing through is lost). */
-    @Volatile var skipped = 0L; private set
+    @Volatile override var skipped = 0L; private set
 
     /**
      * Asked for a narrower span than [rate] when this device can't keep up with it: a slower phone (or one that has
@@ -60,7 +60,7 @@ class LoraScanner : IqProcessor {
      */
     @Volatile var onTooMuch: ((Int) -> Unit)? = null
     /** Asked for a narrower span than this rate when the radio loses samples at it (SdrEngine.delivery), once a second. */
-    @Volatile var onLosing: ((Int) -> Unit)? = null
+    @Volatile override var onLosing: ((Int) -> Unit)? = null
     private var strain = 0
     @Volatile private var channelCount = 0
 
@@ -68,7 +68,7 @@ class LoraScanner : IqProcessor {
      * Once a second, from the engine: the share of the radio's buffers it threw away and the channel time skipped.
      * Five seconds out of the last few behind asks for less; after that it waits a while to see the narrower span settle.
      */
-    fun load(dropShare: Double, skippedSec: Double) {
+    override fun load(dropShare: Double, skippedSec: Double) {
         val behind = dropShare > 0.05 || skippedSec / max(1, channelCount) > 0.25 || busy > 1.0
         strain = if (behind) strain + 1 else max(0, strain - 1)
         if (strain >= 5) { strain = -15; onTooMuch?.invoke(rate) }
@@ -99,10 +99,10 @@ class LoraScanner : IqProcessor {
     private var lvClipped = 0L; private var lvLooked = 0L
     private val lvLock = Any()
     /** When a receiver last found a LoRa preamble (wall-clock ms): a clip then is a LoRa node's, not a meter's. */
-    @Volatile var loraAtMs = 0L; private set
+    @Volatile override var loraAtMs = 0L; private set
     fun markLora() { loraAtMs = System.currentTimeMillis() }
     /** Once a second, from the engine: the strongest sample and the share of samples clipped since the last call. */
-    fun takeLevel(): Pair<Double, Double> = synchronized(lvLock) {
+    override fun takeLevel(): Pair<Double, Double> = synchronized(lvLock) {
         val r = lvPeak.toDouble() to (if (lvLooked > 0) lvClipped.toDouble() / lvLooked else 0.0)
         lvPeak = 0f; lvClipped = 0; lvLooked = 0
         r
@@ -236,7 +236,7 @@ class LoraScanner : IqProcessor {
     @Volatile var torn = 0
     /** Samples went missing [back] samples before the newest one given to [onIq] (negative: inside samples still to
      *  come), placed to within [slack]. A frame the gap lands in is dropped unless its CRC checks out. */
-    fun gap(back: Long, slack: Long = 0) = synchronized(gapLock) {
+    override fun gap(back: Long, slack: Long) = synchronized(gapLock) {
         val at = offered - back
         gaps.removeAll { offered - it[0] > rate.toLong() * 10 }
         gaps.add(longArrayOf(at, max(0L, slack)))
@@ -922,7 +922,7 @@ class LoraScanner : IqProcessor {
          * looks next (they feed every channel), the channels at the normal level: one falling behind skips, nothing drops.
          */
         private fun daemon(name: String, nice: Int) = ThreadFactory { r ->
-            Thread({ runCatching { android.os.Process.setThreadPriority(nice) }; r.run() }, name).apply { isDaemon = true }
+            Thread({ runCatching { com.rocketgod.mayhem.core.platform.CorePlatform.require().threads.nice(nice) }; r.run() }, name).apply { isDaemon = true }
         }
         private const val DETECT_NAME = "mayhem-lora-detect"
         /** The looks, off the radio's thread. */

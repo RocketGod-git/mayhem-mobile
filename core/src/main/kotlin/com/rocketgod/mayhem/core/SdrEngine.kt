@@ -327,7 +327,7 @@ object SdrEngine {
         // stepping down for it left far nodes under the noise (it sat at LNA 0). So it backs off only for a clip while
         // a LoRa frame is being received (a node close by), or for sustained overload (over 1% of samples).
         val anyClip = clipShare > 1e-4 || peakNow >= 126.5
-        val loraNow = (processor as? com.rocketgod.mayhem.core.lora.LoraScanner)?.let { System.currentTimeMillis() - it.loraAtMs < 1500 } ?: false
+        val loraNow = (processor as? com.rocketgod.mayhem.core.platform.LoraTiming)?.let { System.currentTimeMillis() - it.loraAtMs < 1500 } ?: false
         // A clip from a node close by costs it nothing: measured with a T114 beside the antenna clipping the converter,
         // 6 of 6 frames at LNA 40, 24 and 0 alike, while stepping down for it sank the far nodes. Only overload that
         // outlasts any packet (over 1% of samples clipped for 8 seconds running) brings the front end down.
@@ -656,7 +656,7 @@ object SdrEngine {
             queue.offer(dst)
         }
         // LoRa places the gap: an empty array rides the queue right behind the buffers before it
-        if (gap != null && processor is com.rocketgod.mayhem.core.lora.LoraScanner) {
+        if (gap != null && processor is com.rocketgod.mayhem.core.platform.LoraTiming) {
             val mark = ByteArray(0)
             gapAt[mark] = gap
             if (!queue.offer(mark)) gapAt.remove(mark)
@@ -888,7 +888,7 @@ object SdrEngine {
         // a frequency dialed by hand in Audio is heard clear of the radio's own spike: when the radio has to move, or
         // the channel would sit on the spike where it is, the radio goes DialShift.SHIFT above it (the start-up pick
         // and SCAN are left as they always were)
-        if (dialShiftOn && !silent && !Scanner.active.value) {
+        if (dialShiftOn && !silent && !CorePlatform.require().apps.scannerActive()) {
             val nl = DialShift.handLo(f, lo, _rateHz.value, chanBw(), VIEW_GUARD, FREQ_MIN_HZ, loMaxHz())
             if (nl != lo) tuneLo(nl)
             _offsetHz.value = (f - _freqHz.value).toInt()
@@ -1247,10 +1247,10 @@ object SdrEngine {
                 val i0 = System.nanoTime(); stWait += i0 - w0; stItems++; stBytes += item.size
                 if (item.isEmpty()) {
                     // a gap the meter found: everything before it has gone to the processor
-                    gapAt.remove(item)?.let { g -> (processor as? com.rocketgod.mayhem.core.lora.LoraScanner)?.gap(g.back, g.slack) }
+                    gapAt.remove(item)?.let { g -> (processor as? com.rocketgod.mayhem.core.platform.LoraTiming)?.gap(g.back, g.slack) }
                     continue
                 }
-                if (dropGap) { dropGap = false; (processor as? com.rocketgod.mayhem.core.lora.LoraScanner)?.gap(0, (item.size / 2).toLong()) }
+                if (dropGap) { dropGap = false; (processor as? com.rocketgod.mayhem.core.platform.LoraTiming)?.gap(0, (item.size / 2).toLong()) }
                 meter?.let { mt -> if (mt.push(item, item.size)) { meter = null; meterDone?.invoke(mt.result()) } }
                 try {
                     val len = item.size
@@ -1403,7 +1403,7 @@ object SdrEngine {
                             val health = "%s RX: iqRMS=%.1f dcI=%.1f dcQ=%.1f · peak %+.0f kHz %.0fdB vs floor %.0fdB (Δ%.0f)".format(
                                 sourceLabel, rms, sumI / nn, sumQ / nn, offKhz, peak, median, peak - median) + (if (lost.isEmpty()) "" else " · $lost")
                             val nb = bufTotal - bufSeen; val nd = dropTotal - dropSeen; bufSeen += nb; dropSeen += nd
-                            val ls = p as? com.rocketgod.mayhem.core.lora.LoraScanner
+                            val ls = p as? com.rocketgod.mayhem.core.platform.LoraTiming
                             val sk = (ls?.skipped ?: 0L) - skipSeen; skipSeen += sk
                             ls?.load(if (nb > 0) nd.toDouble() / nb else 0.0, sk.toDouble() / rate)
                             if (ls != null && deliveryLosing()) ls.onLosing?.invoke(rate)

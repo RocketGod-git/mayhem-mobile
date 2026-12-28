@@ -1,7 +1,7 @@
 package com.rocketgod.mayhem.core.lora
 
-import android.content.Context
-import android.content.SharedPreferences
+import com.rocketgod.mayhem.core.platform.CorePlatform
+import com.rocketgod.mayhem.core.platform.KeyValueStore
 import com.rocketgod.mayhem.core.Geo
 import java.util.Locale
 import kotlin.math.abs
@@ -90,16 +90,16 @@ object LoraLocal {
     /** An area someone can pick: "AUTO", a country, or a part of one. */
     class Area(val id: String, val title: String)
 
-    @Volatile private var prefs: SharedPreferences? = null
+    @Volatile private var prefs: KeyValueStore? = null
     /** Without a context (unit tests) the values live here instead. */
     private val mem = HashMap<String, Any?>()
 
-    fun init(ctx: Context) {
-        if (prefs == null) prefs = ctx.applicationContext.getSharedPreferences("mayhem", Context.MODE_PRIVATE)
+    fun init() {
+        if (prefs == null) prefs = CorePlatform.require().keyValue("mayhem")
     }
 
-    private fun str(k: String): String? = prefs?.getString(k, null) ?: synchronized(mem) { mem[k] as? String }
-    private fun putStr(k: String, v: String?) { val p = prefs; if (p != null) p.edit().putString(k, v).apply() else synchronized(mem) { mem[k] = v } }
+    private fun str(k: String): String? = prefs?.getString(k) ?: synchronized(mem) { mem[k] as? String }
+    private fun putStr(k: String, v: String?) { val p = prefs; if (p != null) p.putString(k, v) else synchronized(mem) { mem[k] = v } }
     private fun long(k: String): Long = prefs?.getLong(k, 0L) ?: synchronized(mem) { mem[k] as? Long } ?: 0L
     private fun int(k: String, def: Int): Int = prefs?.getInt(k, def) ?: synchronized(mem) { mem[k] as? Int } ?: def
 
@@ -227,11 +227,12 @@ object LoraLocal {
         }
         set(c) {
             val p = prefs
-            if (p != null) {
-                val e = p.edit()
-                if (c != null) e.putLong("lora_custom_hz", c.hz).putInt("lora_custom_bw", c.bw).putInt("lora_custom_sf", c.sf)
-                else e.putLong("lora_custom_hz", 0L)
-                e.apply()
+            if (p != null) p.edit {
+                if (c != null) {
+                    it.putLong("lora_custom_hz", c.hz)
+                    it.putInt("lora_custom_bw", c.bw)
+                    it.putInt("lora_custom_sf", c.sf)
+                } else it.putLong("lora_custom_hz", 0L)
             } else synchronized(mem) {
                 if (c != null) { mem["lora_custom_hz"] = c.hz; mem["lora_custom_bw"] = c.bw; mem["lora_custom_sf"] = c.sf }
                 else mem["lora_custom_hz"] = 0L

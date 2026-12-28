@@ -104,6 +104,9 @@ interface AppState {
 
     /** That pass's peak RMS, 0.0 when none. */
     fun sweepPeakRms(): Double
+
+    /** Whether the frequency search is sweeping now. */
+    fun scannerActive(): Boolean
 }
 
 /** Everything :core needs from the app that hosts it. */

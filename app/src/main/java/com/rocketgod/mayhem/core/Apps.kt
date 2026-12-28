@@ -441,9 +441,9 @@ object Apps {
     fun init(ctx: Context) {
         if (recorder == null) recorder = IqRecorder(File(ctx.getExternalFilesDir(null), "captures"))
         Geo.init(ctx)
-        com.rocketgod.mayhem.core.lora.LoraLocal.init(ctx)
-        com.rocketgod.mayhem.core.lora.LoraMe.init(ctx)
-        com.rocketgod.mayhem.core.lora.LoraHistory.init(ctx, lora, loraLog)
+        com.rocketgod.mayhem.core.lora.LoraLocal.init()
+        com.rocketgod.mayhem.core.lora.LoraMe.init()
+        com.rocketgod.mayhem.core.lora.LoraHistory.init(lora, loraLog)
         Bookmarks.load()
         com.rocketgod.mayhem.core.spectrum.Spectrum.load(ctx)
         com.rocketgod.mayhem.core.hd.HdApp.init(ctx)
