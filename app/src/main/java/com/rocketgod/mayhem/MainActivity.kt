@@ -105,7 +105,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // first, so a crash anywhere after this leaves a report for the next launch
+        // first, so every later log already knows the platform and release it came from
+        com.rocketgod.mayhem.core.platform.CorePlatform.install(com.rocketgod.mayhem.platform.AndroidPlatform())
+        // then, so a crash anywhere after this leaves a report for the next launch
         CrashReport.install(this)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

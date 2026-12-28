@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.rocketgod.mayhem.Diag
+import com.rocketgod.mayhem.DiagFiles
 import kotlin.math.roundToInt
 
 /**
@@ -66,7 +67,7 @@ fun LogWindow(onClose: () -> Unit) {
 
     val share: () -> Unit = {
         runCatching {
-            val f = Diag.writeShareFile(ctx)
+            val f = DiagFiles.writeShareFile(ctx)
             val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".logs", f)
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -91,7 +92,7 @@ fun LogWindow(onClose: () -> Unit) {
             if (!floating) {
                 Row(Modifier.fillMaxWidth().padding(top = d.dp(6f)), horizontalArrangement = Arrangement.spacedBy(d.gap)) {
                     ToggleBox("SAVE", false, Palette.accent, Modifier.weight(1f)) {
-                        val where = Diag.saveToDownloads(ctx)
+                        val where = DiagFiles.saveToDownloads(ctx)
                         Toast.makeText(ctx, where?.let { "Saved to $it" } ?: "Could not save the log", Toast.LENGTH_LONG).show()
                     }
                     ToggleBox("SHARE", false, Palette.accent, Modifier.weight(1f)) { share() }
