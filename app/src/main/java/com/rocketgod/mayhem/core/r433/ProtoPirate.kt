@@ -475,6 +475,7 @@ object ProtoPirate {
         freqHz: () -> Long,
         gapUs: Int = 100_000,
         fsk: () -> Boolean = { false },
+        slope: () -> Boolean = { false },
         onHit: ((com.rocketgod.mayhem.core.r433.KeyReading) -> Unit)? = null,
     ): (Int) -> Unit {
         // one frame decoded by both sets (raw and trimmed, below) is one press
@@ -496,14 +497,21 @@ object ProtoPirate {
         // marks and gaps differ on purpose decodes exactly as before.
         val kdTrim = com.rocketgod.mayhem.core.r433.KeyDecoders(onReading)
         val trim = dutyTrim()
+        // [slope]: an AM preset that also hears FSK keys on its filter's slopes, so the FM decoders run as well, on
+        // both polarities (which slope a key lands on decides which way its levels read)
+        val kdSlope = com.rocketgod.mayhem.core.r433.KeyDecoders(onReading)
+        val kdSlopeInv = com.rocketgod.mayhem.core.r433.KeyDecoders(onReading)
         return { us ->
             val d = kotlin.math.abs(us)
             // [fsk]: the radio is on a 2-FSK preset, so a level is a frequency (the FM decoders), not carrier on/off
             if (fsk()) {
                 kd.fsk(us > 0, d)
                 val t = trim(us); kdTrim.fsk(t > 0, kotlin.math.abs(t))
-            } else kd.ook(us > 0, d)
-            if (d >= gapUs) { kd.reset(); kdTrim.reset() }
+            } else {
+                kd.ook(us > 0, d)
+                if (slope()) { kdSlope.fsk(us > 0, d); kdSlopeInv.fsk(us < 0, d) }
+            }
+            if (d >= gapUs) { kd.reset(); kdTrim.reset(); kdSlope.reset(); kdSlopeInv.reset() }
         }
     }
     private fun openKeySub(text: String, name: String): String {

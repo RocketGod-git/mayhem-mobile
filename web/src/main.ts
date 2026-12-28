@@ -3998,7 +3998,7 @@ function renderProtoPirate(view: HTMLElement): void {
     </section>`;
   scope = attach(tunableScope('scope', 80, 70));
   q('.face')?.insertAdjacentHTML('beforeend', ppUi.faceHtml());
-  setFlipperDecoder((fsk, hit) => ppUi.flipperFeed(fsk, hit));
+  setFlipperDecoder((fsk, hit, slope) => ppUi.flipperFeed(fsk, hit, slope));
   // and the other way: the Flipper retuned (its own app, a chip) moves ProtoPirate's dial with it when no SDR is in use
   ppFlipDial ??= onFlipperChange(() => { if (state.app === 'protopirate' && !state.connected && flipperLink()?.listening && state.freq !== flipperHz()) tune(flipperHz()); });
   ppUi.mount(view);
@@ -14184,7 +14184,7 @@ function initShell(): void {
   $('fz-close').onclick = () => void closeFlipper();
   $('fzmodal').onclick = (e) => { if (e.target === $('fzmodal')) void closeFlipper(); };
   // A Flipper this browser may already open reconnects on load and receives straight into ProtoPirate.
-  setFlipperDecoder((fsk, hit) => ppUi.flipperFeed(fsk, hit));
+  setFlipperDecoder((fsk, hit, slope) => ppUi.flipperFeed(fsk, hit, slope));
   autoConnectFlipper();
   $('setmodal').onclick = (e) => { if (e.target === $('setmodal')) closeSettings(); };
   $('nav-mute').onclick = toggleMute;
@@ -14287,7 +14287,7 @@ let flipperUi: FlipperUi | null = null;
 function openFlipper(): void {
   closeSettings(); closeRadioPanel();
   $('fzmodal').hidden = false;
-  setFlipperDecoder((fsk, hit) => ppUi.flipperFeed(fsk, hit));   // a listen started here decodes into ProtoPirate's list too
+  setFlipperDecoder((fsk, hit, slope) => ppUi.flipperFeed(fsk, hit, slope));   // a listen started here decodes into ProtoPirate's list too
   flipperUi ??= new FlipperUi($('fzview'), {
     log,
     // with no SDR the dial is only a label: show the capture's own frequency; an SDR in use keeps its tuning

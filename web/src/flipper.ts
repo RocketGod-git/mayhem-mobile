@@ -100,7 +100,7 @@ export interface FlipperInfo { name: string; firmware: string; hardware: string;
  * registers, but no key needs its own. The Android FlipperPreset
  * is its twin.
  */
-export interface FlipperPreset { wire: string; label: string; fsk: boolean; shiftHz: number }
+export interface FlipperPreset { wire: string; label: string; fsk: boolean; shiftHz: number; slope?: boolean }
 export const FLIPPER_PRESETS: FlipperPreset[] = [
   { wire: 'ook270', label: 'AM 270', fsk: false, shiftHz: 0 }, { wire: 'ook650', label: 'AM 650', fsk: false, shiftHz: 0 },
   { wire: 'fsk238', label: 'FM 2.38', fsk: true, shiftHz: 4_760 }, { wire: 'fsk476', label: 'FM 47.6', fsk: true, shiftHz: 95_200 },
@@ -109,6 +109,11 @@ export const FLIPPER_PRESETS: FlipperPreset[] = [
   // FSK chips of 64 us never reach the stream. A general fast FSK receive mode for any such key, sent as
   // registers so every firmware runs it.
   { wire: 'regs:020D0B0608320704140013021204113B10691547181819161D911C001B0720FB22102156000000C0000000000000', label: 'FM FAST', fsk: true, shiftHz: 95_200 },
+  // AM 650 with its data rate raised from 3.8 to 15.6 kBaud (MDMCFG4 0x17 to 0x19, MDMCFG3 0x32 to 0x3B): the CC1101's
+  // async output is resampled in steps of about 1/8 of the data rate, so the stock rate quantizes to about 33 us and
+  // smears 64 us chips. Fast OOK for any such key; [slope] also runs the FM decoders, on both polarities, since the
+  // wide AM filter hears an FSK key's tones on its slopes (how the Flipper reads a Land Rover FSK key).
+  { wire: 'regs:020D030708320B06140013001230113B1019181819181D911C001B0720FB221121B6000000C0000000000000', label: 'AM FAST', fsk: false, shiftHz: 0, slope: true },
 ];
 const presetOf = (w: string | null) => FLIPPER_PRESETS.find(p => p.wire === w) ?? FLIPPER_PRESETS[1];
 
@@ -158,7 +163,7 @@ export interface FlipperCapture { pulses: number[]; hz: number; at: number; fsk:
 let shared: FlipperLink | null = null;
 /** A decode for the Flipper's screen: the make's 24-unit SVG badge (or null), the make, two detail lines, a log line. */
 export interface FlipperCard { logo: string | null; title: string; line2: string; line3: string; log: string }
-type DecoderFactory = (fsk: () => boolean, onHit: (card: FlipperCard) => void) => (us: number) => void;
+type DecoderFactory = (fsk: () => boolean, onHit: (card: FlipperCard) => void, slope: () => boolean) => (us: number) => void;
 let decoderFactory: DecoderFactory | null = null;
 const watchers = new Set<() => void>();
 function notify(): void { for (const w of watchers) { try { w(); } catch { /* one view's error never stops the rest */ } } }
@@ -459,7 +464,7 @@ export class FlipperLink {
     this.rxHz = hz;
     const comp = this.companion;
     // every interval goes to ProtoPirate's own decoders (a fresh set per listen), frames to the capture list
-    const feed = decoderFactory?.(() => comp && this.preset.fsk, card => this.showCard(card)) ?? null;
+    const feed = decoderFactory?.(() => comp && this.preset.fsk, card => this.showCard(card), () => comp && !!this.preset.slope) ?? null;
     this.rx = new FlipperRaw(p => {
       this.captures.unshift({ pulses: p, hz: this.rxHz, at: Date.now(), fsk: this.preset.fsk, shiftHz: this.preset.shiftHz });
       if (this.captures.length > 40) this.captures.pop();

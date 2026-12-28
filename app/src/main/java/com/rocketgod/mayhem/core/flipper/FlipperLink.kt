@@ -20,14 +20,19 @@ data class FlipperInfo(
  * Honda (AM 650 and FM 47.6), plus FM FAST for FSK keys too fast for the stock data rate; the companion takes any
  * other by name or registers, but no key needs its own.
  */
-enum class FlipperPreset(val wire: String, val label: String, val fsk: Boolean, val shiftHz: Double) {
+enum class FlipperPreset(val wire: String, val label: String, val fsk: Boolean, val shiftHz: Double, val slope: Boolean = false) {
     OOK270("ook270", "AM 270", false, 0.0), OOK650("ook650", "AM 650", false, 0.0),
     FSK238("fsk238", "FM 2.38", true, 4_760.0), FSK476("fsk476", "FM 47.6", true, 95_200.0),
     // FM 47.6 with its data filter moved from 4.8 to 15.6 kBaud (MDMCFG4 0x67 to 0x69, MDMCFG3 0x83 to 0x3B) and
     // the stock 270 kHz receive filter kept: the stock data filter smooths the discriminator over about 208 us, so
     // FSK chips of 64 us never reach the stream. A general fast FSK receive mode for any such key, sent as
     // registers so every firmware runs it.
-    FSKFAST("regs:020D0B0608320704140013021204113B10691547181819161D911C001B0720FB22102156000000C0000000000000", "FM FAST", true, 95_200.0);
+    FSKFAST("regs:020D0B0608320704140013021204113B10691547181819161D911C001B0720FB22102156000000C0000000000000", "FM FAST", true, 95_200.0),
+    // AM 650 with its data rate raised from 3.8 to 15.6 kBaud (MDMCFG4 0x17 to 0x19, MDMCFG3 0x32 to 0x3B): the CC1101's
+    // async output is resampled in steps of about 1/8 of the data rate, so the stock rate quantizes to about 33 us and
+    // smears 64 us chips. Fast OOK for any such key; [slope] also runs the FM decoders, on both polarities, since the
+    // wide AM filter hears an FSK key's tones on its slopes (how the Flipper reads a Land Rover FSK key).
+    AMFAST("regs:020D030708320B06140013001230113B1019181819181D911C001B0720FB221121B6000000C0000000000000", "AM FAST", false, 0.0, slope = true);
     companion object { fun of(w: String?) = entries.firstOrNull { it.wire == w } ?: OOK650 }
 }
 
@@ -227,7 +232,7 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
         if (rx != null) stopRx()
         _rxHz.value = hz
         val comp = _companion.value
-        val stream = ProtoPirate.liveStream("Flipper Zero", { _rxHz.value }, FlipperRaw.GAP_US, { comp && _preset.value.fsk }) { r -> decoded(r) }
+        val stream = ProtoPirate.liveStream("Flipper Zero", { _rxHz.value }, FlipperRaw.GAP_US, { comp && _preset.value.fsk }, { comp && _preset.value.slope }) { r -> decoded(r) }
         rx = FlipperRaw({ f -> keep(f) }, stream, { dbm -> _rssi.value = dbm }) { fb -> _screen.value = fb }
         val cmd = if (comp) "tpp rx $hz ${_preset.value.wire}" else "subghz rx_raw $hz"
         clear(); write("$cmd\r\n")

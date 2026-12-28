@@ -559,7 +559,7 @@ export class ProtoPirateUi {
    * A fresh streaming decoder for one Flipper listen: every interval (signed us) goes in as the SDR slicer would hand it
    * over, an idle of FLIPPER_GAP_US or more starts a new burst, and readings pass the live gate like the Crow's.
    */
-  flipperFeed(fsk: () => boolean = () => false, onHit?: (card: FlipperCard) => void): (us: number) => void {
+  flipperFeed(fsk: () => boolean = () => false, onHit?: (card: FlipperCard) => void, slope: () => boolean = () => false): (us: number) => void {
     // one frame decoded by both sets (raw and trimmed, below) is one press
     let lastRaw = '', lastAt = 0;
     const hit = (r: KeyReading) => {
@@ -588,14 +588,20 @@ export class ProtoPirateUi {
     // marks and gaps differ on purpose decodes exactly as before.
     const kdTrim = new KeyDecoders(hit);
     const trim = dutyTrim();
+    const kdSlope = new KeyDecoders(hit), kdSlopeInv = new KeyDecoders(hit);
     return (us: number) => {
       const d = Math.abs(us);
       // [fsk]: the Flipper is on a 2-FSK preset (Mayhem TPP), so a level is a frequency and the FM decoders take it
       if (fsk()) {
         kd.fsk(us > 0, d);
         const t = trim(us); kdTrim.fsk(t > 0, Math.abs(t));
-      } else kd.ook(us > 0, d);
-      if (d >= FLIPPER_GAP_US) { kd.reset(); kdTrim.reset(); }
+      } else {
+        kd.ook(us > 0, d);
+        // [slope]: an AM preset that also hears FSK keys on its filter's slopes, so the FM decoders run as well, on
+        // both polarities (which slope a key lands on decides which way its levels read)
+        if (slope()) { kdSlope.fsk(us > 0, d); kdSlopeInv.fsk(us < 0, d); }
+      }
+      if (d >= FLIPPER_GAP_US) { kd.reset(); kdTrim.reset(); kdSlope.reset(); kdSlopeInv.reset(); }
     };
   }
 
