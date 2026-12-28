@@ -66,6 +66,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     SEARCH("Search", "find active channels", "Analyze"),
     CAPTURE("Capture", "record raw IQ", "Tools"),
     EVILCROW("Evil Crow", "signal gen · capture · scan", "Tools"),
+    FLIPPER("Flipper Zero", "sub-GHz radio · USB", "Tools"),
     TRANSMIT("Transmit", "OOK · morse · replay", "Transmit"),
     TROLL("Troll", "novelty transmitters", "Transmit"),
     SETTINGS("Settings", "theme · about", "Tools");
@@ -121,6 +122,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         SEARCH -> "SQUELCH SCAN · ACTIVITY SEARCH"
         CAPTURE -> "RAW IQ · SIGNED 8-BIT .C8"
         EVILCROW -> "EVIL CROW RF V2 · 2× CC1101 · OOK · 2-FSK · GFSK · MSK · 300–928 MHZ"
+        FLIPPER -> "FLIPPER ZERO · 1× CC1101 · OOK PULSES · 300–928 MHZ"
         // ADS-B transmit is in every build (BuildConfig.INCLUDE_TROLL, see TxScreen)
         TRANSMIT -> "OOK · CW · POCSAG · APRS · RTTY" + if (com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) " · ADS-B" else ""
         TROLL -> "OOK · FM · CW · .SUB REPLAY"
@@ -836,6 +838,8 @@ object Apps {
             MayhemApp.CAPTURE -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, recorder)
             // Evil Crow runs off its own USB serial (a CH340), not the SDR, so it leaves the radio alone
             MayhemApp.EVILCROW -> {}
+            // so does the Flipper Zero (a CDC serial CLI): its radio is its own CC1101
+            MayhemApp.FLIPPER -> {}
             MayhemApp.TRANSMIT -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
             MayhemApp.TROLL -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
             MayhemApp.SETTINGS -> {}

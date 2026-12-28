@@ -25,6 +25,9 @@
          WCH 0x1A86 = 6790, PIDs 0x7523 = 29987 and 0x5523 = 21795. Not an SDR; the Evil Crow app drives it. -->
     <usb-device vendor-id="6790" product-id="29987" />
     <usb-device vendor-id="6790" product-id="21795" />
+    <!-- Flipper Zero over USB CDC (its CLI): STMicro 0x0483 = 1155, 0x5740 = 22336. Not an SDR; its CC1101 streams
+         rx_raw pulse timings into ProtoPirate, and the Flipper Zero app drives it. -->
+    <usb-device vendor-id="1155" product-id="22336" />
     <!-- NOT listed on purpose: 1d50:6018 is a PortaPack running Mayhem firmware in its USB-CDC SERIAL mode
          (the Mayhem shell path). This app is the HackRF-direct path: put the PortaPack in "HackRF" mode and it
          enumerates as 0x6089 above. -->

@@ -51,6 +51,8 @@ import { EYE_RATE } from './dsp/liveeye/engine.js';
 import { SpectrumUi } from './spectrum-ui.js';
 import { FirmwareUi } from './firmware-ui.js';
 import { EvilCrowUi } from './evilcrow-ui.js';
+import { FlipperUi } from './flipper-ui.js';
+import { setFlipperDecoder, autoConnectFlipper, flipperLink, flipperHz, tuneFlipper, onFlipperChange } from './flipper.js';
 import type { Burst } from './dsp/analyzer/capture.js';
 import { Tx, type SigMode } from './tx.js';
 import * as Apps from './tx-apps.js';
@@ -147,7 +149,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'evilcrow' | 'firmware' | 'settings';
+type AppId = 'transmit' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'evilcrow' | 'flipper' | 'firmware' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 const APPS: AppDef[] = [
@@ -194,6 +196,7 @@ const APPS: AppDef[] = [
   { id: 'transmit', title: 'Transmit', blurb: 'OOK · morse · replay', cat: 'Transmit' },
   { id: 'troll', title: 'Troll', blurb: 'novelty transmitters', cat: 'Transmit' },
   { id: 'evilcrow', title: 'Evil Crow', blurb: 'signal gen · capture · scan', cat: 'Tools' },
+  { id: 'flipper', title: 'Flipper Zero', blurb: 'sub-GHz radio · USB', cat: 'Tools' },
   { id: 'firmware', title: 'Firmware', blurb: 'update · back up · recover', cat: 'Tools' },
   { id: 'settings', title: 'Settings', blurb: 'theme · about', cat: 'Tools' },
 ];
@@ -214,7 +217,7 @@ const FAMILY: Record<AppId, Family> = {
   spectrum: 'tool', analyzer: 'tool', liveeye: 'tool', lookingglass: 'tool', search: 'tool',
   duplex: 'duplex', doppler: 'duplex',
   transmit: 'tx', troll: 'tx',
-  capture: 'util', evilcrow: 'util', firmware: 'util', settings: 'util',
+  capture: 'util', evilcrow: 'util', flipper: 'util', firmware: 'util', settings: 'util',
 };
 /** The families in the order the launcher groups them and the bar first lists them, each under its name. */
 const FAMILY_GROUPS: { fam: Family; title: string }[] = [
@@ -470,6 +473,8 @@ function tune(hz: number, hold = false): void {
   if (state.app === 'cell' && !cellUi.tuning) { cellManual(Math.round(hz)); return; }
   // Dispatch shows a frequency put in by hand only while the radio is where that put it; any other move drops it
   if (state.app === 'fleet' && !fleetDialing) fleetUi.dial = 0;
+  // with no SDR in ProtoPirate the Flipper is the radio: a band or the dial tunes it
+  if (state.app === 'protopirate' && !state.connected && flipperLink()?.listening && Math.round(hz) !== flipperHz()) void tuneFlipper(Math.round(hz));
   state.freq = Math.min(6_000_000_000, Math.max(tunesInSpan() ? listenFloor(VIEW_GUARD) : LO_FLOOR_HZ, Math.round(hz)));
   // HAM+ measures every channel against the radio's center: it moves with it
   if (state.app === 'hamplus') { hpSend({ cmd: 'spurs', step: hpOwnSpurStep() }); hpSend({ cmd: 'center', hz: state.freq }); }
@@ -1183,6 +1188,7 @@ function open(app: AppId | null): void {
   if (app === 'settings') { openSettings(); return; }
   if (app === 'firmware') { void openFirmware(); return; }
   if (app === 'evilcrow') { void openEvilCrow(); return; }
+  if (app === 'flipper') { openFlipper(); return; }
   noteOpened(app);
   if (app === 'acars' || app === 'vdl2' || app === 'hfdl') { try { localStorage.setItem(FLIGHT_MSGS_KEY, app); } catch { /* no storage */ } }
   if (state.capturing) { worker?.postMessage({ type: 'capture', cmd: 'stop' }); state.capturing = false; }
@@ -3992,8 +3998,12 @@ function renderProtoPirate(view: HTMLElement): void {
     </section>`;
   scope = attach(tunableScope('scope', 80, 70));
   q('.face')?.insertAdjacentHTML('beforeend', ppUi.faceHtml());
+  setFlipperDecoder((fsk, hit, slope) => ppUi.flipperFeed(fsk, hit, slope));
+  // and the other way: the Flipper retuned (its own app, a chip) moves ProtoPirate's dial with it when no SDR is in use
+  ppFlipDial ??= onFlipperChange(() => { if (state.app === 'protopirate' && !state.connected && flipperLink()?.listening && state.freq !== flipperHz()) tune(flipperHz()); });
   ppUi.mount(view);
 }
+let ppFlipDial: (() => void) | null = null;
 
 function renderR433(view: HTMLElement): void {
   view.innerHTML = `
@@ -13974,6 +13984,7 @@ function bindDesktop(): void {
     // The Firmware tool owns the HackRF while it is open: no shortcut may reach the radio (C would CONNECT).
     if (firmwareOpen()) { if (e.key === 'Escape') void closeFirmware(); return; }
     if (evilCrowOpen()) { if (e.key === 'Escape') void closeEvilCrow(); return; }
+    if (flipperOpen()) { if (e.key === 'Escape') void closeFlipper(); return; }
     if (state.app === 'analyzer' && analyzerUi.onKey(e)) { e.preventDefault(); return; }
     if (state.app === 'spectrum' && spectrumUi.onKey(e)) { e.preventDefault(); return; }
     // Any field you type into keeps its keys: a textarea or select passing a 'c' through would toggle CONNECT and
@@ -14115,7 +14126,7 @@ let versionText = 'dev build', releaseUrl = 'https://github.com/RocketGod-git/ma
 
 // ---- the phone shell: the Android app's bars ---------------------------------------------------------------------
 /** Every app the bar can hold, in the native apps' default order: by what they do (receive, analyze, transmit, tools). */
-const BAR_DEFAULT: AppId[] = FAMILY_GROUPS.flatMap(g => APPS.filter(a => FAMILY[a.id] === g.fam && a.id !== 'settings' && a.id !== 'firmware' && a.id !== 'evilcrow' && !MERGED_INTO[a.id]).map(a => a.id));
+const BAR_DEFAULT: AppId[] = FAMILY_GROUPS.flatMap(g => APPS.filter(a => FAMILY[a.id] === g.fam && a.id !== 'settings' && a.id !== 'firmware' && a.id !== 'evilcrow' && a.id !== 'flipper' && !MERGED_INTO[a.id]).map(a => a.id));
 const BAR_KEY = 'mm.bar';
 /** Settings, BAR: the order dragged, the apps ticked, and where Mayhem opens. */
 const barPrefs: BarState = (() => { try { return loadBar(localStorage.getItem(BAR_KEY), BAR_DEFAULT, groupOf); } catch { return loadBar(null, BAR_DEFAULT); } })();
@@ -14170,6 +14181,11 @@ function initShell(): void {
   $('fwmodal').onclick = (e) => { if (e.target === $('fwmodal')) void closeFirmware(); };
   $('ec-close').onclick = () => void closeEvilCrow();
   $('ecmodal').onclick = (e) => { if (e.target === $('ecmodal')) void closeEvilCrow(); };
+  $('fz-close').onclick = () => void closeFlipper();
+  $('fzmodal').onclick = (e) => { if (e.target === $('fzmodal')) void closeFlipper(); };
+  // A Flipper this browser may already open reconnects on load and receives straight into ProtoPirate.
+  setFlipperDecoder((fsk, hit, slope) => ppUi.flipperFeed(fsk, hit, slope));
+  autoConnectFlipper();
   $('setmodal').onclick = (e) => { if (e.target === $('setmodal')) closeSettings(); };
   $('nav-mute').onclick = toggleMute;
   $('nav-faves').onclick = () => showFaves(true);
@@ -14262,6 +14278,29 @@ async function closeEvilCrow(): Promise<void> {
   if (!evilCrowOpen() || evilCrowUi?.busy) return;
   await evilCrowUi?.close();
   $('ecmodal').hidden = true;
+  refreshShell();
+}
+// ---- FLIPPER ZERO: a thin portal for a Flipper on USB (flipper-ui.ts). Its link is shared with ProtoPirate (one Web
+// Serial owner), and every listen streams into ProtoPirate's own decoders.
+const flipperOpen = () => !$('fzmodal').hidden;
+let flipperUi: FlipperUi | null = null;
+function openFlipper(): void {
+  closeSettings(); closeRadioPanel();
+  $('fzmodal').hidden = false;
+  setFlipperDecoder((fsk, hit, slope) => ppUi.flipperFeed(fsk, hit, slope));   // a listen started here decodes into ProtoPirate's list too
+  flipperUi ??= new FlipperUi($('fzview'), {
+    log,
+    // with no SDR the dial is only a label: show the capture's own frequency; an SDR in use keeps its tuning
+    analyze: (name, sub, hz) => { void closeFlipper(); if (!state.connected) handoffHz = hz; open('analyzer'); void analyzerUi.importSubText(name, sub); },
+    openProtoPirate: () => { void closeFlipper(); open('protopirate'); },
+  });
+  refreshShell();
+  flipperUi.open();
+}
+async function closeFlipper(): Promise<void> {
+  if (!flipperOpen()) return;
+  await flipperUi?.close();
+  $('fzmodal').hidden = true;
   refreshShell();
 }
 function closeSettings(): void {

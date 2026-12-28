@@ -110,6 +110,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
     val d = rememberDims()
     val current by Apps.current.collectAsState()
     val crowOn = com.rocketgod.mayhem.core.crow.EvilCrow.link.collectAsState().value != null
+    val flipperOn = com.rocketgod.mayhem.core.flipper.FlipperZero.link.collectAsState().value != null
     var faves by remember { mutableStateOf(false) }
     SideEffect { RadioStatus.text = status; RadioStatus.connected = connected }
     BackHandler(enabled = current != null) { Apps.back() }
@@ -163,8 +164,11 @@ fun MayhemScreen(status: String, connected: Boolean) {
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         // book pose: the notice of no radio sits on the page after the fold, beside the bar; the Evil
                         // Crow app runs off its own USB serial, not the SDR, so it never shows the "no radio" notice
-                        // nor does ProtoPirate while an Evil Crow is connected: it receives fobs through the Crow
-                        if (!connected && current != MayhemApp.EVILCROW && !(crowOn && current == MayhemApp.PROTOPIRATE)) RadioMissing(if (crowOn) CROW_ONLY else status, if (book) Modifier.foldSide(start = false, inner = if (Palette.glass) d.dp(8f) else 0.dp) else Modifier)
+                        // nor does ProtoPirate while an Evil Crow is connected: it receives fobs through the Crow. The
+                        // Flipper Zero app and a Flipper on the port work the same way.
+                        if (!connected && current != MayhemApp.EVILCROW && current != MayhemApp.FLIPPER &&
+                            !((crowOn || flipperOn) && current == MayhemApp.PROTOPIRATE))
+                            RadioMissing(if (crowOn) CROW_ONLY else if (flipperOn) FLIPPER_ONLY else status, if (book) Modifier.foldSide(start = false, inner = if (Palette.glass) d.dp(8f) else 0.dp) else Modifier)
                         // a little air under the bar: the readout's top chevrons sat right against it
                         val padTop = d.dp(if (d.cls != ScreenClass.COMPACT) 6f else 10f)
                         // book pose: an app laid out in two halves (FoldPanes) takes the full height and keeps itself
@@ -222,6 +226,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
                                     MayhemApp.SPECTRUM -> SpectrumScreen(accent)
                                     MayhemApp.CAPTURE -> CaptureScreen(accent)
                                     MayhemApp.EVILCROW -> EvilCrowScreen(accent)
+                                    MayhemApp.FLIPPER -> FlipperScreen(accent)
                                     MayhemApp.TRANSMIT -> TxScreen(accent)
                                     MayhemApp.TROLL -> TrollScreen(accent)
                                     MayhemApp.SETTINGS -> SettingsScreen(accent)
@@ -269,6 +274,9 @@ internal fun barLabel(app: MayhemApp): String = when (app) {
 
 /** The notice while an Evil Crow is the only radio: it runs ProtoPirate and the Evil Crow app, not the SDR apps. */
 private const val CROW_ONLY = "Evil Crow connected, used by ProtoPirate and the Evil Crow app. The other apps need an SDR: plug in a HackRF, an RTL-SDR or a PlutoSDR via USB-OTG, or connect one on your network in RADIO"
+
+/** The same notice while a Flipper Zero is the only radio. */
+private const val FLIPPER_ONLY = "Flipper Zero connected, used by ProtoPirate and the Flipper Zero app. The other apps need an SDR, so plug in a HackRF, an RTL-SDR or a PlutoSDR via USB-OTG, or connect one on your network in RADIO"
 
 /** No radio: one quiet line above the bar, in place of the status the header used to carry. */
 @Composable

@@ -24,6 +24,7 @@ import {
 import { mfcodes } from './dsp/ism/keeloq-keystore.js';
 import { brandLogo } from './brand-logos.js';
 import { CrowLink, hasWebSerial } from './crowlink.js';
+import { flipperLink, connectFlipper, onFlipperChange, flipperHz, tuneFlipper, FLIPPER_GAP_US, type FlipperCard } from './flipper.js';
 
 /** Decoders with no real integrity check, gated like the SDR path (matches R433Processor): shown only on a repeat. */
 const PP_WEAK_KEYS = new Set(['Honda Static']);
@@ -273,6 +274,9 @@ export class ProtoPirateUi {
   private crowListen = false;
   private crowBand = 1;       // index into PP_BANDS; 433.92 by default
   private crowInfo = '';
+  // A Flipper Zero is one more such receiver. Its rx_raw stream runs through these same decoders, never the Flipper's,
+  // as one continuous stream: some keys carry internal gaps of 15 to 80 ms that any frame split would cut in two.
+  private flipWatch: (() => void) | null = null;
   private readonly liveUnconfirmed = new Map<string, { press: string; at: number }>();
   private readonly livePresses = new Map<string, { press: string; at: number }>();
 
@@ -387,9 +391,15 @@ export class ProtoPirateUi {
       + `<div class="seg pp-crowband">${PP_BANDS.map(([l], i) => `<button data-ppcrowband="${i}" class="${this.crowBand === i ? 'on' : ''}">${esc(l.split(' · ')[0])}</button>`).join('')}</div>`
       + `<button id="pp-crowrx" class="chip primary">${this.crowListen ? '&#9632; STOP EVIL CROW' : '&#9654; LISTEN VIA EVIL CROW'}</button>`
       + `<span class="pp-crowinfo" id="pp-crowinfo">${esc(this.crowInfo)}</span></div>` : '';
+    // A Flipper Zero (one CC1101) listens AM (OOK) through its rx_raw. Connected means receiving: no LISTEN button, the
+    // band chips retune it, and the count shows it hears bursts even when none is a remote ProtoPirate knows.
+    const flip = hasWebSerial() ? `<div class="ctlrow pp-crow" id="pp-flip"><span class="rl">FLIPPER</span>`
+      + `<div class="seg pp-crowband">${PP_BANDS.map(([l, hz], i) => `<button data-ppflipband="${i}" class="${flipperHz() === hz ? 'on' : ''}">${esc(l.split(' · ')[0])}</button>`).join('')}</div>`
+      + `<button id="pp-fliprx" class="chip primary">${this.flipButton()}</button>`
+      + `<span class="pp-crowinfo" id="pp-flipinfo">${esc(this.flipLine())}</span></div>` : '';
     const corners = `<button class="pp-corner pp-corner-map" id="pp-map" title="map" aria-label="show the map">${CORNER_MAP}</button>`
       + `<button class="pp-corner" id="pp-full" title="full screen" aria-label="full screen">${CORNER_FULL}</button>`;
-    return `<div class="ctlrow pp-tabs"><span class="row">${extra}</span></div>${filters}${crow}`
+    return `<div class="ctlrow pp-tabs"><span class="row">${extra}</span></div>${filters}${crow}${flip}`
       + `<div class="pp-stage" id="pp-stage">${corners}`
       + `<div class="pp-list" id="pp-list"></div><div class="pp-detail" id="pp-detail" hidden></div><div class="pp-map" id="pp-mapwrap" hidden></div>`
       + `<div class="pp-emu" id="pp-emu" hidden></div></div>`
@@ -423,6 +433,13 @@ export class ProtoPirateUi {
       if (this.crowListen) this.crow?.startRx(PP_BANDS[this.crowBand][1]);
       this.updateCrowUi();
     });
+    const flipRx = view.querySelector<HTMLButtonElement>('#pp-fliprx');
+    if (flipRx) flipRx.onclick = () => void this.toggleFlipper();
+    view.querySelectorAll<HTMLButtonElement>('[data-ppflipband]').forEach(b => b.onclick = () => {
+      void tuneFlipper(PP_BANDS[Number(b.dataset.ppflipband)][1]);
+      this.updateFlipUi();
+    });
+    this.flipWatch ??= onFlipperChange(() => this.updateFlipUi());
 
     const list = view.querySelector<HTMLElement>('#pp-list')!;
     list.onclick = (e) => {
@@ -455,7 +472,7 @@ export class ProtoPirateUi {
     this.setFull(this.full);
     if (this.mapOn && this.host.makeMap) this.setMap(true);
     clearInterval(this.timer);
-    this.timer = window.setInterval(() => { if (!this.host.showing()) { clearInterval(this.timer); this.teardownCrow(); return; } this.draw(); }, 1000);
+    this.timer = window.setInterval(() => { if (!this.host.showing()) { clearInterval(this.timer); this.teardownCrow(); return; } this.draw(); this.updateFlipUi(); }, 1000);
     this.runHop();
     this.draw(true);
   }
@@ -493,6 +510,99 @@ export class ProtoPirateUi {
     const pulses = edges.filter(n => n !== 0);
     if (pulses.length < 8) return;
     this.decodePulses(pulses, fsk, PP_BANDS[this.crowBand][1], 'Evil Crow', true);
+  }
+
+  // ---- Flipper Zero listen ---------------------------------------------------------------------------------------
+
+  /**
+   * The row's one button: CONNECT the first time (a browser needs a click to grant a port; after that the Flipper
+   * reconnects on its own), TRY AGAIN when a listen failed, and nothing to press while it is receiving.
+   */
+  private async toggleFlipper(): Promise<void> {
+    const cur = flipperLink();
+    if (cur?.listening) return;
+    if (cur) { await tuneFlipper(flipperHz()); this.updateFlipUi(); return; }
+    try { await connectFlipper(); }
+    catch (e) {
+      const err = e as Error;
+      this.host.log(err.name === 'NotFoundError' ? 'No serial port picked.' : `Flipper connect failed: ${err.message}`);
+    }
+    this.updateFlipUi();
+  }
+
+  private flipButton(): string {
+    const fz = flipperLink();
+    return !fz ? 'CONNECT FLIPPER' : fz.listening ? '&#9679; RECEIVING' : 'TRY AGAIN';
+  }
+
+  /** What the Flipper is doing, and whether it hears anything: a burst no decoder knows still shows the radio works. */
+  private flipLine(): string {
+    const fz = flipperLink();
+    if (!fz) return 'plug in a Flipper Zero, it listens on its own once connected';
+    if (!fz.listening) return fz.status || 'connecting';
+    const last = fz.captures[0] ? Math.max(0, Math.round((Date.now() - fz.captures[0].at) / 1000)) : 0;
+    if (fz.heard === 0) return `receiving on ${(fz.rxHz / 1e6).toFixed(2)} MHz, nothing heard yet, press a remote near it`;
+    const n = `${fz.heard} burst${fz.heard === 1 ? '' : 's'} heard, last ${last}s ago`;
+    return this.fobs.size === 0 ? `${n}, none a remote ProtoPirate knows. Open one in Analyze from the Flipper Zero app.` : n;
+  }
+
+  private updateFlipUi(): void {
+    const v = this.root; if (!v) return;
+    const fz = flipperLink();
+    const btn = v.querySelector<HTMLButtonElement>('#pp-fliprx');
+    if (btn) { btn.innerHTML = this.flipButton(); btn.classList.toggle('on', !!fz?.listening); btn.disabled = !!fz?.listening; }
+    const info = v.querySelector<HTMLElement>('#pp-flipinfo'); if (info) info.textContent = this.flipLine();
+    v.querySelectorAll<HTMLButtonElement>('[data-ppflipband]').forEach(b => b.classList.toggle('on', PP_BANDS[Number(b.dataset.ppflipband)][1] === flipperHz()));
+  }
+
+  /**
+   * A fresh streaming decoder for one Flipper listen: every interval (signed us) goes in as the SDR slicer would hand it
+   * over, an idle of FLIPPER_GAP_US or more starts a new burst, and readings pass the live gate like the Crow's.
+   */
+  flipperFeed(fsk: () => boolean = () => false, onHit?: (card: FlipperCard) => void, slope: () => boolean = () => false): (us: number) => void {
+    // one frame decoded by both sets (raw and trimmed, below) is one press
+    let lastRaw = '', lastAt = 0;
+    const hit = (r: KeyReading) => {
+      const now = Date.now();
+      if (r.raw && r.raw === lastRaw && now - lastAt < 2000) return;
+      lastRaw = r.raw; lastAt = now;
+      if (!this.livePass(r)) return;
+      this.ingestReading(r, flipperLink()?.rxHz ?? 0, 'Flipper Zero');
+      // the card the Flipper shows: the make's badge, the make, then what was read
+      const f = new Map(r.fields.map(([k, v]) => [k.toLowerCase(), v] as [string, string]));
+      const button = f.get('button') ?? f.get('btn') ?? '';
+      const counter = f.get('counter') ?? f.get('cnt') ?? '';
+      const make = r.family === 'key' ? makeOf(r.model) : r.model;
+      onHit?.({
+        logo: r.family === 'key' ? brandLogo(make)?.path ?? null : null,
+        title: make,
+        line2: [make !== r.model ? r.model : '', r.id ? `ID ${r.id}` : ''].filter(Boolean).join('  '),   // plain ASCII: the Flipper's fonts have no middle dot
+        line3: [button, counter ? `CNT ${counter}` : ''].filter(Boolean).join('  '),
+        log: `decoded ${r.model}${r.id ? ` id ${r.id}` : ''}${button ? ` button ${button}` : ''}${counter ? ` counter ${counter}` : ''}`,
+      });
+    };
+    const kd = new KeyDecoders(hit);
+    // On FM the CC1101's slicer can sit off the tones' middle, so one tone reads long and the other short (a Land
+    // Rover key measured about 37 us each way). An SDR re-centers continuously; this does the same: a second decoder
+    // set gets the stream with the running mark/gap difference trimmed out. The raw set keeps running, so a code whose
+    // marks and gaps differ on purpose decodes exactly as before.
+    const kdTrim = new KeyDecoders(hit);
+    const trim = dutyTrim();
+    const kdSlope = new KeyDecoders(hit), kdSlopeInv = new KeyDecoders(hit);
+    return (us: number) => {
+      const d = Math.abs(us);
+      // [fsk]: the Flipper is on a 2-FSK preset (Mayhem TPP), so a level is a frequency and the FM decoders take it
+      if (fsk()) {
+        kd.fsk(us > 0, d);
+        const t = trim(us); kdTrim.fsk(t > 0, Math.abs(t));
+      } else {
+        kd.ook(us > 0, d);
+        // [slope]: an AM preset that also hears FSK keys on its filter's slopes, so the FM decoders run as well, on
+        // both polarities (which slope a key lands on decides which way its levels read)
+        if (slope()) { kdSlope.fsk(us > 0, d); kdSlopeInv.fsk(us < 0, d); }
+      }
+      if (d >= FLIPPER_GAP_US) { kd.reset(); kdTrim.reset(); kdSlope.reset(); kdSlopeInv.reset(); }
+    };
   }
 
   /** Stop and release the Crow (on leaving the screen). */
@@ -623,7 +733,8 @@ export class ProtoPirateUi {
         if (reels.length === 6) [...s].forEach((ch, i) => reels[i].style.setProperty('--d', ch));
         else drums.innerHTML = this.drumsHtml(top.counter);
       }
-      set('pp-odo-who', top && recent ? `${recent.make} · ${recent.id || recent.model}` : 'no press yet');
+      const fh = flipperLink()?.listening ? flipperLink()!.heard : 0;
+      set('pp-odo-who', top && recent ? `${recent.make} · ${recent.id || recent.model}` : fh > 0 ? `${fh} burst${fh === 1 ? '' : 's'} heard via Flipper, none decoded yet` : 'no press yet');
     }
     // the filter toggles reflect their state
     v.querySelectorAll<HTMLButtonElement>('[data-ppkind]').forEach(b => b.classList.toggle('on', b.dataset.ppkind === this.fKind));
@@ -1088,4 +1199,23 @@ export class ProtoPirateUi {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) { this.host.log(`ProtoPirate: download failed: ${(e as Error).message}`); }
   }
+}
+
+/**
+ * Re-centers a 2-FSK slicer's output: running means of the marks and the gaps (20 us to 2 ms, the last 16 of each)
+ * and half their difference moved from the long side to the short. Tested on the recordings of two Land Rover keys
+ * with 20 to 50 us of bias added each way: 14 of 14 frames decode, where the raw stream decodes none past 37 us.
+ */
+export function dutyTrim(): (us: number) => number {
+  let mk = 0, gp = 0, nm = 0, ng = 0;
+  return (us: number) => {
+    const d = Math.abs(us);
+    if (d >= 20 && d <= 2000) {
+      if (us > 0) mk += (d - mk) / (nm < 16 ? ++nm : 16);
+      else gp += (d - gp) / (ng < 16 ? ++ng : 16);
+    }
+    if (!nm || !ng || d > 2000) return us;
+    const b = (mk - gp) / 2;
+    return Math.sign(us) * Math.max(1, Math.round(us > 0 ? d - b : d + b));
+  };
 }

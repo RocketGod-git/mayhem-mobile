@@ -71,6 +71,9 @@ export function parseSub(text: string): SubFile | null {
  * 100 kHz above center (clear of the DC the finder ignores) keyed on and off, or shifted ±20 kHz for FSK, over a
  * little noise, with a tenth of a second of noise before it for the finder to learn the floor from.
  */
+/** Where [synthesize] puts the carrier, above the center; a file's bursts are moved back by it so they read true. */
+export const SYNTH_IF_HZ = 100_000;
+
 export function synthesize(pulses: number[], fsk: boolean, rate = 1_000_000): Int8Array {
   let total = 0;
   for (const p of pulses) total += Math.min(Math.abs(p), 200_000);
@@ -90,7 +93,7 @@ export function synthesize(pulses: number[], fsk: boolean, rate = 1_000_000): In
   for (let i = 0; i < lead; i++) put(0, 0);
   for (const p of pulses) {
     const m = Math.round(Math.min(Math.abs(p), 200_000) * rate / 1e6), hi = p > 0;
-    for (let i = 0; i < m && k < n; i++) put(fsk ? 60 : hi ? 60 : 0, fsk ? 100_000 + (hi ? 20_000 : -20_000) : 100_000);
+    for (let i = 0; i < m && k < n; i++) put(fsk ? 60 : hi ? 60 : 0, fsk ? SYNTH_IF_HZ + (hi ? 20_000 : -20_000) : SYNTH_IF_HZ);
   }
   while (k < n) put(0, 0);
   return out;

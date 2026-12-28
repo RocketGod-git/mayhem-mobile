@@ -1335,6 +1335,11 @@ export class AnalyzerUi {
 
   // ---- files, the frames table and DIFF -------------------------------------------------------------------------
 
+  /** A Flipper RAW .sub handed over by another app (the Flipper Zero app's ANALYZE), read as if it were imported. */
+  async importSubText(name: string, text: string): Promise<void> {
+    await this.importFiles([new File([text], name, { type: 'text/plain' })]);
+  }
+
   /** IMPORT or a drop: recordings to the files panel, sessions and Flipper files read as before. */
   private async importFiles(fs: File[]): Promise<void> {
     if (!fs.length) return;

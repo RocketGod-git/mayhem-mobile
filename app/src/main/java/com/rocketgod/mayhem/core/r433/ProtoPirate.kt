@@ -449,16 +449,70 @@ object ProtoPirate {
         if (raw != null && raw.pulses.isNotEmpty()) {
             var n = 0
             val kd = com.rocketgod.mayhem.core.r433.KeyDecoders { r ->
-                if ((r.family == "key" || r.family == "remote") && (!live || livePass(r))) {
-                    val data = LinkedHashMap<String, Any?>(); data["model"] = r.model; data["id"] = r.id; data["code"] = r.raw; data["bits"] = r.bits
-                    for ((k, v) in r.fields) data[k.lowercase().replace(Regex("[^a-z0-9]+"), "_")] = v
-                    ingest("file:$name/${r.family}/${r.model}/${r.id.ifEmpty { r.raw }}", r.model, r.family, data, System.currentTimeMillis(), raw.freqHz.toLong()); n++
-                }
+                if ((r.family == "key" || r.family == "remote") && (!live || livePass(r))) { ingestReading(r, name, raw.freqHz.toLong()); n++ }
             }
             kd.feedPulses(raw.pulses, raw.fsk)
             return "$name decoded $n reading${if (n == 1) "" else "s"}"
         }
         return openKeySub(text, name)
+    }
+
+    private fun ingestReading(r: com.rocketgod.mayhem.core.r433.KeyReading, name: String, hz: Long) {
+        val data = LinkedHashMap<String, Any?>(); data["model"] = r.model; data["id"] = r.id; data["code"] = r.raw; data["bits"] = r.bits
+        for ((k, v) in r.fields) data[k.lowercase().replace(Regex("[^a-z0-9]+"), "_")] = v
+        ingest("file:$name/${r.family}/${r.model}/${r.id.ifEmpty { r.raw }}", r.model, r.family, data, System.currentTimeMillis(), hz)
+    }
+
+    /**
+     * A live receiver that hands over its demodulated level stream rather than bursts (the Flipper Zero's rx_raw): every
+     * interval (signed us, + carrier) goes into one long-lived set of decoders, the way the SDR slicer feeds them, and an
+     * idle of [gapUs] or more starts a fresh burst. Splitting into frames instead would cut the keys whose own gaps run
+     * long (Chrysler, Fiat V0, Ford V0, Kia V1). Readings pass the same live gate as the Evil Crow's bursts; [onHit] hears each
+     * one that does (the Flipper puts it on its screen). Returns the feed; call it from one thread (the receiver's).
+     */
+    fun liveStream(
+        name: String,
+        freqHz: () -> Long,
+        gapUs: Int = 100_000,
+        fsk: () -> Boolean = { false },
+        slope: () -> Boolean = { false },
+        onHit: ((com.rocketgod.mayhem.core.r433.KeyReading) -> Unit)? = null,
+    ): (Int) -> Unit {
+        // one frame decoded by both sets (raw and trimmed, below) is one press
+        var lastRaw = ""; var lastAt = 0L
+        val onReading: (com.rocketgod.mayhem.core.r433.KeyReading) -> Unit = { r ->
+            val now = System.currentTimeMillis()
+            if (!(r.raw.isNotEmpty() && r.raw == lastRaw && now - lastAt < 2000)) {
+                lastRaw = r.raw; lastAt = now
+                val hit = synchronized(this) {
+                    ((r.family == "key" || r.family == "remote") && livePass(r)).also { if (it) ingestReading(r, name, freqHz()) }
+                }
+                if (hit) onHit?.invoke(r)
+            }
+        }
+        val kd = com.rocketgod.mayhem.core.r433.KeyDecoders(onReading)
+        // On FM the CC1101's slicer can sit off the tones' middle, so one tone reads long and the other short (a Land
+        // Rover key measured about 37 us each way). An SDR re-centers continuously; this does the same: a second decoder
+        // set gets the stream with the running mark/gap difference trimmed out. The raw set keeps running, so a code whose
+        // marks and gaps differ on purpose decodes exactly as before.
+        val kdTrim = com.rocketgod.mayhem.core.r433.KeyDecoders(onReading)
+        val trim = dutyTrim()
+        // [slope]: an AM preset that also hears FSK keys on its filter's slopes, so the FM decoders run as well, on
+        // both polarities (which slope a key lands on decides which way its levels read)
+        val kdSlope = com.rocketgod.mayhem.core.r433.KeyDecoders(onReading)
+        val kdSlopeInv = com.rocketgod.mayhem.core.r433.KeyDecoders(onReading)
+        return { us ->
+            val d = kotlin.math.abs(us)
+            // [fsk]: the radio is on a 2-FSK preset, so a level is a frequency (the FM decoders), not carrier on/off
+            if (fsk()) {
+                kd.fsk(us > 0, d)
+                val t = trim(us); kdTrim.fsk(t > 0, kotlin.math.abs(t))
+            } else {
+                kd.ook(us > 0, d)
+                if (slope()) { kdSlope.fsk(us > 0, d); kdSlopeInv.fsk(us < 0, d) }
+            }
+            if (d >= gapUs) { kd.reset(); kdTrim.reset(); kdSlope.reset(); kdSlopeInv.reset() }
+        }
     }
     private fun openKeySub(text: String, name: String): String {
         val kv = HashMap<String, String>(); var lat: Double? = null; var lon: Double? = null; var freq = 433_920_000L
@@ -477,6 +531,28 @@ object ProtoPirate {
         ingest(key, proto, family, data, System.currentTimeMillis(), freq)
         if (lat != null && lon != null) { val f = fobs[key]; if (f != null) fobs[key] = f.copy(places = f.places + Place(lat, lon, System.currentTimeMillis())); publish() }
         return "opened $proto from $name"
+    }
+
+    /**
+     * Re-centers a 2-FSK slicer's output: running means of the marks and the gaps (20 us to 2 ms, the last 16 of each)
+     * and half their difference moved from the long side to the short (the web's dutyTrim). Tested on the recordings
+     * of two Land Rover keys with 20 to 50 us of bias added: 14 of 14 frames decode, where the raw stream decodes none
+     * past 37 us; no other protocol fixture loses a decode with the raw set running beside it.
+     */
+    fun dutyTrim(): (Int) -> Int {
+        var mk = 0.0; var gp = 0.0; var nm = 0; var ng = 0
+        return { us ->
+            val d = kotlin.math.abs(us)
+            if (d in 20..2000) {
+                if (us > 0) { if (nm < 16) nm++; mk += (d - mk) / nm } else { if (ng < 16) ng++; gp += (d - gp) / ng }
+            }
+            if (nm == 0 || ng == 0 || d > 2000) us
+            else {
+                val b = (mk - gp) / 2
+                val v = Math.round(if (us > 0) d - b else d + b).toInt().coerceAtLeast(1)
+                if (us > 0) v else -v
+            }
+        }
     }
 
     /** The brand mark for a make (brand color + SVG path), or null when none; drawn as a vector on the tag and pins. */
