@@ -404,9 +404,16 @@ object EspFlash {
             try {
                 for (seq in 0 until blocks) {
                     val block = comp.copyOfRange(seq * BLOCK, minOf(comp.size, (seq + 1) * BLOCK))
-                    inflater.reset(); inflater.setInput(block)
+                    // comp is ONE zlib stream cut into blocks, so the inflater streams across them (only block 0
+                    // carries the header; a reset here would throw "incorrect header check" on block 1). It only
+                    // measures how much this block unpacks to, for the timeout, and never stops the flash.
                     var produced = 0
-                    while (true) { val n = inflater.inflate(sink); if (n <= 0) break; produced += n }
+                    try {
+                        inflater.setInput(block)
+                        while (!inflater.needsInput() && !inflater.finished()) {
+                            val n = inflater.inflate(sink); if (n <= 0) break; produced += n
+                        }
+                    } catch (e: java.util.zip.DataFormatException) { produced = BLOCK * 8 }
                     val timeout = perMb(40_000, produced) + 2_000
                     val pkt = words(block.size, seq, 0, 0) + block
                     val chk = checksum(block)
