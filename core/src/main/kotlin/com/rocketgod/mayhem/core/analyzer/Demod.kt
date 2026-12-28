@@ -153,7 +153,7 @@ fun fitTol(k: Long): Double = min(0.25 + 0.03 * k, FIT_TOL_MAX)
 private fun legacyTol(k: Long): Double = 0.25 + 0.03 * k
 
 /** A growable list of doubles without boxing. */
-internal class DoubleBuf(cap: Int = 64) {
+class DoubleBuf(cap: Int = 64) {
     var a = DoubleArray(max(1, cap)); private set
     var size = 0; private set
     fun add(x: Double) { if (size == a.size) a = a.copyOf(a.size * 2); a[size++] = x }

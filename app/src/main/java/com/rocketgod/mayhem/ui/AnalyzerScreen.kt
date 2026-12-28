@@ -1879,7 +1879,8 @@ private fun genTiming(x: AnBurst, a: Analysis): GenTiming {
 /** The generator's frame put back the way it was on the air: whitened again, inverted again. */
 private fun genAir(bits0: String, a: Analysis, o: Overrides): String {
     var bits = bits0
-    if (o.whiten != null) bits = dewhiten(bits, o.whiten, o.whitenFrom ?: whitenStart(bits))
+    val whiten = o.whiten
+    if (whiten != null) bits = dewhiten(bits, whiten, o.whitenFrom ?: whitenStart(bits))
     if (a.invert) bits = bits.map { if (it == '0') '1' else if (it == '1') '0' else it }.joinToString("")
     return bits
 }
@@ -2122,7 +2123,8 @@ private fun DiffDialog(protocols: List<Protocol>, bursts: List<AnBurst>, accent:
                             Text("B", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
                         }
                         for (p in pairBursts(sa.bursts, sb.bursts)) {
-                            val hd = if (p.a != null && p.b != null) hexDiff(p.a.bits, p.b.bits) else null
+                            val pa = p.a; val pb = p.b
+                            val hd = if (pa != null && pb != null) hexDiff(pa.bits, pb.bits) else null
                             @Composable fun side(x: SessionBurst?, marks: List<Int>, mod: Modifier) {
                                 Column(mod) {
                                     if (x == null) { Text("-", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f)); return@Column }

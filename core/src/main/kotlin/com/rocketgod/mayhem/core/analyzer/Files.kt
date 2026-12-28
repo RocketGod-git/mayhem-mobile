@@ -93,7 +93,7 @@ fun parseSub(text: String): SubFile? {
 }
 
 /** The web's LCG step, in doubles as JavaScript does it (the product passes 2^53, so its low bits round the same way). */
-internal fun lcg(seed: Long): Long = (seed.toDouble() * 1103515245 + 12345).toLong() and 0xFFFFFFFFL
+fun lcg(seed: Long): Long = (seed.toDouble() * 1103515245 + 12345).toLong() and 0xFFFFFFFFL
 
 /**
  * Pulses back into samples, so a `.sub` goes through the same capture and views as anything off the air: a carrier

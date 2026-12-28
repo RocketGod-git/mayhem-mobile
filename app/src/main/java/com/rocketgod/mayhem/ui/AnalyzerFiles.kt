@@ -935,7 +935,8 @@ private fun overlay(s: DrawScope, W: Float, H: Float, i: SourceInfo, spec: Boole
     for (a in i.annotations) {
         val x0 = xOf(a.start.toDouble(), W); val x1 = xOf((a.start + a.count).toDouble(), W)
         if (x1 < 0 || x0 > W) continue
-        val y0 = if (spec && a.fHi != null) yOf(a.fHi - i.centerHz, H) else 0f; val y1 = if (spec && a.fLo != null) yOf(a.fLo - i.centerHz, H) else H
+        val fHi = a.fHi; val fLo = a.fLo
+        val y0 = if (spec && fHi != null) yOf(fHi - i.centerHz, H) else 0f; val y1 = if (spec && fLo != null) yOf(fLo - i.centerHz, H) else H
         drawRect(ok.copy(alpha = 0.9f), Offset(x0, y0), Size(max(1f, x1 - x0), y1 - y0), style = Stroke(dp1))
         if (spec && a.label.isNotEmpty()) drawText(measurer.measure(a.label.take(24), TextStyle(color = ok, fontFamily = Mono, fontSize = 9.sp)), topLeft = Offset(x0 + 2 * dp1, max(0f, y0) + 2 * dp1))
     }
