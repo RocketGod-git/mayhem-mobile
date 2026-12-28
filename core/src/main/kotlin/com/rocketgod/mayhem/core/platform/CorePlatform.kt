@@ -8,7 +8,7 @@ fun interface LogSink {
 }
 
 /** Build identity for log headers and diagnostics; supplied by the platform, never read from Android classes in :core. */
-data class BuildInfo(val versionName: String, val versionCode: Int, val gitSha: String) {
+data class BuildInfo(val versionName: String, val versionCode: Int, val gitSha: String, val includeTroll: Boolean = false) {
     companion object {
         val UNKNOWN = BuildInfo("unknown", 0, "unknown")
     }
@@ -107,6 +107,8 @@ interface CorePlatformServices {
     val paths: AppPaths
     val audio: AudioOutputs
     val threads: Threads
+    val radio: RadioControl
+    val radioFacts: RadioFacts
 }
 
 /**

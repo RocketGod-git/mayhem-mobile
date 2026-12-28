@@ -15,13 +15,15 @@ import com.rocketgod.mayhem.core.platform.LogSink
 /** The Android side of the shared core's platform seams. Installed once from MainActivity. */
 class AndroidPlatform(private val context: Context) : CorePlatformServices {
     override val log = LogSink { tag, message -> Log.i(tag, message) }
-    override val build = BuildInfo(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.GIT_SHA)
+    override val build = BuildInfo(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.GIT_SHA, BuildConfig.INCLUDE_TROLL)
     override val device = DeviceInfo(
         "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
         "${Build.MANUFACTURER} ${Build.MODEL}",
         Build.SUPPORTED_ABIS.firstOrNull() ?: "?",
     )
     override val paths = AppPaths(context.filesDir, context.cacheDir, context.getExternalFilesDir(null))
+    override val radio = AndroidRadioControl()
+    override val radioFacts = AndroidRadioFacts()
 
     override val audio = AndroidAudioOutputs(context)
 

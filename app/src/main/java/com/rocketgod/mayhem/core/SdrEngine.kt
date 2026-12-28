@@ -96,7 +96,7 @@ object SdrEngine {
      */
     private val _biasTee = MutableStateFlow(false)
     val biasTee: StateFlow<Boolean> = _biasTee.asStateFlow()
-    fun setBiasTee(on: Boolean) { _biasTee.value = on; RtlSdr.targetBiasTee = on; HackRfOne.biasT = on }
+    fun setBiasTee(on: Boolean) { _biasTee.value = on; CorePlatform.require().radio.biasTee(on) }
 
     // ---- The rest of what the RADIO panel sets: each lands on the driver, which applies it between buffers ----
     /**
@@ -106,25 +106,25 @@ object SdrEngine {
     private val _tunerAgc = MutableStateFlow(false)
     val tunerAgc: StateFlow<Boolean> = _tunerAgc.asStateFlow()
     fun setTunerAgc(on: Boolean) {
-        _tunerAgc.value = on; RtlSdr.tunerAgc = on; PlutoSdr.hwAgc = on
+        _tunerAgc.value = on; CorePlatform.require().radio.tunerAgc(on)
         // Two automatic gains fighting over one knob would hunt, so the radio's takes over from the app's.
         if (on && _agc.value) { _agc.value = false; agcLast = 0; saveGains(); Diag.log("${if (Radio.kind.value == Radio.Kind.PLUTO) "Pluto" else "tuner"} AGC on, so the app's AGC is off") }
     }
     private fun tunerAgcOff(why: String?) {
         if (!_tunerAgc.value) return
-        _tunerAgc.value = false; RtlSdr.tunerAgc = false; PlutoSdr.hwAgc = false
+        _tunerAgc.value = false; CorePlatform.require().radio.tunerAgc(false)
         if (why != null) Diag.log(if (Radio.kind.value == Radio.Kind.PLUTO) why.replace("tuner AGC", "Pluto's own AGC") else why)
     }
     /** The RTL2832U's digital AGC. */
     private val _rtlAgc = MutableStateFlow(false)
     val rtlAgc: StateFlow<Boolean> = _rtlAgc.asStateFlow()
-    fun setRtlAgc(on: Boolean) { _rtlAgc.value = on; RtlSdr.rtlAgc = on }
+    fun setRtlAgc(on: Boolean) { _rtlAgc.value = on; CorePlatform.require().radio.rtlAgc(on) }
     /** The radio's crystal correction in parts per million, saved for each radio. */
     private val _ppm = MutableStateFlow(0)
     val ppm: StateFlow<Int> = _ppm.asStateFlow()
     /** The radio the correction is saved for (vendor:product:serial, or host:port for rtl_tcp); null with none. */
     @Volatile private var ppmKey: String? = null
-    private fun applyPpm(p: Int) { _ppm.value = p; RtlSdr.ppm = p; HackRfOne.ppm = p; PlutoSdr.ppm = p }
+    private fun applyPpm(p: Int) { _ppm.value = p; CorePlatform.require().radio.ppm(p) }
     fun setPpm(v: Int) {
         val p = clampPpm(v.toDouble())
         val was = _ppm.value
@@ -147,11 +147,11 @@ object SdrEngine {
     /** Whether an R820T/R820T2 may drop into direct sampling below 24 MHz. */
     private val _directSampling = MutableStateFlow(true)
     val directSampling: StateFlow<Boolean> = _directSampling.asStateFlow()
-    fun setDirectSampling(on: Boolean) { _directSampling.value = on; RtlSdr.setDirectSampling(on) }
+    fun setDirectSampling(on: Boolean) { _directSampling.value = on; CorePlatform.require().radio.directSampling(on) }
     /** A HackRF's baseband filter in hertz, or 0 for AUTO (the largest under the sample rate). */
     private val _bbFilterHz = MutableStateFlow(0)
     val bbFilterHz: StateFlow<Int> = _bbFilterHz.asStateFlow()
-    fun setBbFilter(hz: Int) { _bbFilterHz.value = hz; HackRfOne.bbFilterHz = hz }
+    fun setBbFilter(hz: Int) { _bbFilterHz.value = hz; CorePlatform.require().radio.bbFilter(hz) }
 
     /**
      * Automatic gain, on by default: hold the ADC level (iqRMS, once a second) where the 8-bit converter has both
@@ -235,7 +235,7 @@ object SdrEngine {
      *  own AGC, when the user turned it on, is left alone. */
     fun rideAgc() { if (gainPref == null && !_agc.value && !_tunerAgc.value) { _agc.value = true; agcLast = 0 } }
 
-    private fun isPro() = HackRfOne.boardLabel.contains("Pro", ignoreCase = true)
+    private fun isPro() = CorePlatform.require().radioFacts.boardLabel().contains("Pro", ignoreCase = true)
     /**
      * Per-app presets are written for a HackRF One. On a HackRF Pro the same settings leave the ADC under one count;
      * it needs about 28 dB more VGA for the same level, and LNA steps count for less, so the LNA is pinned at 40.
@@ -408,7 +408,7 @@ object SdrEngine {
 
     private fun agcStep(sampled: Double, now: Long) {
         // held for as long as Transmit is open, not just while it sends: the receive level there means nothing
-        if (!_agc.value || HackRfOne.txActive || Apps.playing() == MayhemApp.TRANSMIT || now - agcLast < 900) return
+        if (!_agc.value || CorePlatform.require().radioFacts.txActive() || Apps.playing() == MayhemApp.TRANSMIT || now - agcLast < 900) return
         // Duplex and Radar hold the gain: a step under a sweep would move every point it measures
         if (_heldGain.value != null) return
         // Spectrum holds the gain set in RADIO: a gain step under a measurement would move every level on the screen
@@ -688,12 +688,12 @@ object SdrEngine {
     fun holdGain(db: Int?) {
         if (db != null) {
             if (Radio.kind.value != Radio.Kind.PLUTO) return
-            if (_heldGain.value == null) heldHwAgc = PlutoSdr.hwAgc
-            PlutoSdr.hwAgc = false
+            if (_heldGain.value == null) heldHwAgc = CorePlatform.require().radioFacts.plutoHwAgc()
+            CorePlatform.require().radio.plutoAgc(false)
             _heldGain.value = db
         } else if (_heldGain.value != null) {
             _heldGain.value = null
-            PlutoSdr.hwAgc = heldHwAgc
+            CorePlatform.require().radio.plutoAgc(heldHwAgc)
         }
         syncDriver()
     }
@@ -737,21 +737,17 @@ object SdrEngine {
     /** Push the current state into the driver's live-control fields (read at bring-up and between buffers). */
     fun syncDriver() {
         plutoWideCheck()
-        HackRfOne.targetRateHz = _rateHz.value
-        HackRfOne.ovrLnaDb = _radioLna.value
-        HackRfOne.ovrVgaDb = _radioVga.value
-        HackRfOne.ovrAmp = if (_radioAmp.value) 1 else 0
-        HackRfOne.targetFreqHz = measureCenter ?: _freqHz.value
+        val radio = CorePlatform.require().radio
+        radio.targetRateHz(_rateHz.value)
+        radio.gains(_radioLna.value, _radioVga.value, _radioAmp.value)
+        radio.targetFreqHz(measureCenter ?: _freqHz.value, plutoLoHold ?: measureCenter ?: _freqHz.value)
         // A Pluto has one gain across its chip's range: the VGA figure and the LNA's on top of it (what the AGC climbs),
         // held to what the chip allows at the frequency by the driver.
-        PlutoSdr.targetRateHz = _rateHz.value
-        PlutoSdr.targetFreqHz = plutoLoHold ?: measureCenter ?: _freqHz.value
-        PlutoSdr.targetGainDb = _heldGain.value ?: maxOf(0, _radioLna.value + _radioVga.value)
+        radio.plutoGain(_heldGain.value ?: maxOf(0, _radioLna.value + _radioVga.value))
         // A dongle has one tuner gain where a HackRF has three stages; the VGA is that knob, which is also the one
         // the AGC moves first, so the automatic gain drives a dongle with no special case.
-        RtlSdr.targetRateHz = if (wideScan) WIDE_SCAN_RTL else Radio.nearestRate(Radio.RTLSDR, _rateHz.value)
-        RtlSdr.targetFreqHz = measureCenter ?: _freqHz.value
-        RtlSdr.targetGainTenthDb = (_radioVga.value * 10).coerceIn(0, (RtlSdr.MAX_GAIN_DB * 10).toInt())
+        radio.rtlRateHz(if (wideScan) WIDE_SCAN_RTL else Radio.nearestRate(Radio.RTLSDR, _rateHz.value))
+        radio.rtlGain((_radioVga.value * 10).coerceIn(0, (CorePlatform.require().radioFacts.maxRtlGainDb() * 10).toInt()))
     }
 
     /** Shown once ever: the first time a Pluto is set past its clean rate, the screen explains the wide view. */
@@ -790,15 +786,15 @@ object SdrEngine {
         val got = java.util.concurrent.CompletableFuture<CarrierResult?>()
         meterDone = { r -> got.complete(r) }
         measureCenter = center
-        HackRfOne.targetFreqHz = center; RtlSdr.targetFreqHz = center; PlutoSdr.targetFreqHz = center
+        CorePlatform.require().radio.targetFreqHz(center, center)
         meter = CarrierMeter(rate, plan.offset, plan.half, 2.5)
         val heard = runCatching { got.get(8, java.util.concurrent.TimeUnit.SECONDS) }
         val done = heard.isSuccess; val r = heard.getOrNull()
         meter = null; meterDone = null
-        val moved = _freqHz.value != prev || HackRfOne.targetFreqHz != center || RtlSdr.targetFreqHz != center || PlutoSdr.targetFreqHz != center
+        val moved = _freqHz.value != prev || CorePlatform.require().radioFacts.targetFreqHz() != center
         // the radio goes back to where the app has it
         measureCenter = null
-        HackRfOne.targetFreqHz = _freqHz.value; RtlSdr.targetFreqHz = _freqHz.value; PlutoSdr.targetFreqHz = _freqHz.value
+        CorePlatform.require().radio.targetFreqHz(_freqHz.value, _freqHz.value)
         if (moved) return "The app moved the radio while measuring. Try again, or pause the app first."
         if (!done) return "Nothing came in from the radio. Is it receiving?"
         if (r == null || !r.offsetHz.isFinite() || r.snrDb < 15) return "No steady carrier heard at ${mhzTxt(knownHz)}. Pick a stronger one, or one that is always on."
@@ -822,7 +818,7 @@ object SdrEngine {
         _rateHz.value = Radio.nearestRate(Radio.limits, _rateHz.value)
         _radioVga.value = minOf(_radioVga.value, vgaMax())
         // antenna power is off at every connect (a dongle powers up with its tee off); keep it that way until asked
-        _biasTee.value = false; RtlSdr.targetBiasTee = false; HackRfOne.biasT = false
+        _biasTee.value = false; CorePlatform.require().radio.biasTee(false)
         syncDriver()
     }
 
@@ -947,9 +943,7 @@ object SdrEngine {
         val f = hz.coerceIn(FREQ_MIN_HZ, FREQ_MAX_HZ)
         if (deepQueue && f != _freqHz.value) dropQueued()
         _freqHz.value = f
-        HackRfOne.targetFreqHz = f
-        RtlSdr.targetFreqHz = f
-        PlutoSdr.targetFreqHz = plutoLoHold ?: f
+        CorePlatform.require().radio.targetFreqHz(f, plutoLoHold ?: f)
     }
 
     /**
