@@ -17,5 +17,7 @@ kotlin {
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    // Android ships org.json on the platform; desktop needs the jar (D-013).
+    api("org.json:json:20260814")
     testImplementation("junit:junit:4.13.2")
 }
