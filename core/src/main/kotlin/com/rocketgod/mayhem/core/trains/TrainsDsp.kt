@@ -29,7 +29,7 @@ import kotlin.math.sqrt
  * low-pass decimating by d2. The boxcar's nulls land on every alias of a narrow channel, so the cheap first stage keeps
  * the neighbors out and the FIR does the real filtering at the low rate.
  */
-internal class Ddc(private val cutHz: Double, private val wantRate: Double, private val taps: Int = 63) {
+class Ddc(private val cutHz: Double, private val wantRate: Double, private val taps: Int = 63) {
     var offsetHz = 0.0
     var outRate = 0.0; private set
     private var inRate = 0.0
@@ -288,7 +288,7 @@ class PtcBurst(
  * ends, its samples (kept in a ring) are mixed to DC, decimated to 8 samples a symbol, and demodulated as pi/4-DQPSK
  * at the clock phase with the cleanest constellation. The common sync word, matched in any rotation, says PTC.
  */
-internal class PtcScanner(private val onBurst: (PtcBurst) -> Unit) {
+class PtcScanner(private val onBurst: (PtcBurst) -> Unit) {
     var centerOf: () -> Long = { 0L }
     var now: () -> Long = { System.currentTimeMillis() }
     private var rate = 0; private var nfft = 256
