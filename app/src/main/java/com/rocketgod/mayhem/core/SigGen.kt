@@ -100,7 +100,7 @@ class SigGen(p: SigParams, private val fs: Double) {
     private var symLeft = 0.0     // samples left in this symbol
     private var bit = 1           // the current data level, +1 or -1 (0 for OOK off)
     private var gfLast = 0.0      // the Gaussian filter's output
-    private var nI = 0.0; private var nQ = 0.0
+    private val nI = DoubleArray(4); private val nQ = DoubleArray(4); private var nPw = 1e-4
     private var code = 0; private var pulse = IntArray(0); private var pIdx = 0
     private val rnd = SigRand()
     private var ramp = 0.0
@@ -147,10 +147,13 @@ class SigGen(p: SigParams, private val fs: Double) {
                     if (--symLeft <= 0) pIdx++
                 }
                 "noise" -> {
-                    val k = min(1.0, TAU * (p.dev / 2) / fs)
-                    nI += k * (rnd.gauss() - nI); nQ += k * (rnd.gauss() - nQ)
-                    val g = 1 / sqrt(max(1e-6, k / 2))
-                    var x = nI * g * 0.45; var y = nQ * g * 0.45
+                    // four one-pole stages per rail (-3 dB at half the span, a steep shoulder past it), held at a steady level
+                    val k = 1 - exp(-TAU * (p.dev / 2) / 0.435 / fs)
+                    var x = rnd.gauss(); var y = rnd.gauss()
+                    for (s in 0 until 4) { nI[s] += k * (x - nI[s]); nQ[s] += k * (y - nQ[s]); x = nI[s]; y = nQ[s] }
+                    nPw += 1e-3 * (x * x + y * y - nPw)
+                    val g = 0.45 / sqrt(max(1e-12, nPw))
+                    x *= g; y *= g
                     val m = hypot(x, y); if (m > 1) { x /= m; y /= m }
                     re[i] = x.toFloat(); im[i] = y.toFloat()
                     continue

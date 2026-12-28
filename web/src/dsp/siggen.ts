@@ -90,7 +90,7 @@ export class SigGen {
   private symLeft = 0;     // samples left in this symbol
   private bit = 1;         // the current data level, +1 or -1 (0 for OOK off)
   private gfLast = 0;      // the Gaussian filter's output
-  private nI = 0; private nQ = 0;
+  private nI = [0, 0, 0, 0]; private nQ = [0, 0, 0, 0]; private nPw = 1e-4;
   private code = 0; private pulse: number[] = []; private pIdx = 0;
   private rnd = new Rand();
   private ramp = 0;
@@ -142,10 +142,13 @@ export class SigGen {
           break;
         }
         case 'noise': {
-          const k = Math.min(1, TAU * (p.dev / 2) / fs);
-          this.nI += k * (this.rnd.gauss() - this.nI); this.nQ += k * (this.rnd.gauss() - this.nQ);
-          const g = 1 / Math.sqrt(Math.max(1e-6, k / 2));
-          let x = this.nI * g * 0.45, y = this.nQ * g * 0.45;
+          // four one-pole stages per rail (-3 dB at half the span, a steep shoulder past it), held at a steady level
+          const k = 1 - Math.exp(-TAU * (p.dev / 2) / 0.435 / fs);
+          let x = this.rnd.gauss(), y = this.rnd.gauss();
+          for (let s = 0; s < 4; s++) { this.nI[s] += k * (x - this.nI[s]); this.nQ[s] += k * (y - this.nQ[s]); x = this.nI[s]; y = this.nQ[s]; }
+          this.nPw += 1e-3 * (x * x + y * y - this.nPw);
+          const g = 0.45 / Math.sqrt(Math.max(1e-12, this.nPw));
+          x *= g; y *= g;
           const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
           re[i] = x; im[i] = y;
           continue;
