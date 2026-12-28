@@ -140,6 +140,7 @@ object Radio {
         // Wi-Fi: a whole 20 MHz channel at 2.4 GHz
         MayhemApp.WLAN to Needs(freqHz = 2_412_000_000L, rateHz = 20_000_000),
         MayhemApp.TRANSMIT to Needs(tx = true),
+        MayhemApp.SIGGEN to Needs(tx = true),
         MayhemApp.TROLL to Needs(tx = true),
     )
 

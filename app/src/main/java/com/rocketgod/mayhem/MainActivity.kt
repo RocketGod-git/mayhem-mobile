@@ -258,7 +258,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** The radio is running, so something is being heard (the launcher listens too): worth a floating window. Transmit is not. */
-    private fun pipWanted(): Boolean = connected.value && Apps.playing() != MayhemApp.TRANSMIT
+    private fun pipWanted(): Boolean = connected.value && Apps.playing() != MayhemApp.TRANSMIT && Apps.playing() != MayhemApp.SIGGEN
 
     private fun pipAction(icon: Int, title: String, action: String, code: Int) = RemoteAction(
         Icon.createWithResource(this, icon), title, title,

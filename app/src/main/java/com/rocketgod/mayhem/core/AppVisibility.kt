@@ -3,7 +3,7 @@ package com.rocketgod.mayhem.core
 /**
  * Which apps the attached radio gets to see.
  *
- * An RTL-SDR only receives, on USB or across the network (rtl_tcp), so the transmit apps (TX and Troll) are hidden
+ * An RTL-SDR only receives, on USB or across the network (rtl_tcp), so the transmit apps (TX, Signal Gen and Troll) are hidden
  * while one is the radio: gone from the launcher, the app bar, FAVES, the last app Mayhem reopens and every other way
  * in. With a HackRF or a Pluto they show, as both send, and with nothing attached they show too, because either may be
  * the next thing plugged in.
@@ -13,7 +13,7 @@ package com.rocketgod.mayhem.core
  */
 object AppVisibility {
     /** The apps that only make sense on a radio that can send. */
-    val TX_APPS: Set<MayhemApp> = setOf(MayhemApp.TRANSMIT, MayhemApp.TROLL)
+    val TX_APPS: Set<MayhemApp> = setOf(MayhemApp.TRANSMIT, MayhemApp.SIGGEN, MayhemApp.TROLL)
 
     /** The apps that need a radio that sends and receives at once. */
     val DUPLEX_APPS: Set<MayhemApp> = setOf(MayhemApp.DUPLEX, MayhemApp.DOPPLER)

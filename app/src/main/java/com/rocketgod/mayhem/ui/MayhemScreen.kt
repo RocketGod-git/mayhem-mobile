@@ -228,6 +228,7 @@ fun MayhemScreen(status: String, connected: Boolean) {
                                     MayhemApp.EVILCROW -> EvilCrowScreen(accent)
                                     MayhemApp.FLIPPER -> FlipperScreen(accent)
                                     MayhemApp.TRANSMIT -> TxScreen(accent)
+                                    MayhemApp.SIGGEN -> SigGenScreen(accent)
                                     MayhemApp.TROLL -> TrollScreen(accent)
                                     MayhemApp.SETTINGS -> SettingsScreen(accent)
                                 }

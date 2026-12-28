@@ -693,7 +693,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   /* Transmit-style screens (no waterfall to keep pinned) just scroll the whole page; the 38vh cap above is a
      bottom-sheet for the flex-column waterfall apps and would otherwise strand these in a short box with a void
      under it. These views stay block-flow so main#view's own scroll carries them. */
-  .view.troll .controls, .view.transmit .controls, .view.settings .controls { max-height: none; overflow: visible; padding-bottom: 12px; }
+  .view.troll .controls, .view.transmit .controls, .view.siggen .controls, .view.settings .controls { max-height: none; overflow: visible; padding-bottom: 12px; }
   .scope .sp { height: 64px !important; }
   .scope .wf { min-height: 90px; }
   .visual > .scope, .visual > .scope.short { min-height: 120px; }
@@ -829,6 +829,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   .visual > .readout, .visual > .health, .visual > .levelbar, .visual > .launch-bands { flex: none; }
   /* Transmit has no waterfall — a centered control panel reads far better than the waterfall split's empty pane. */
   .view.transmit { display: grid; grid-template-columns: minmax(0, 760px); justify-content: center; align-content: start; gap: 4px; }
+  .view.siggen { display: grid; grid-template-columns: minmax(0, 980px); justify-content: center; align-content: start; gap: 4px; }
+  .view.siggen .controls { overflow: visible; padding-right: 0; max-height: none; }
   .view.transmit .visual { text-align: center; }
   .view.transmit .controls { overflow: visible; padding-right: 0; }
 }
@@ -918,7 +920,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .tx-off { border-color: var(--danger); }
 .tx-gate.on { border-color: var(--danger); }
 /* The readout's RX health line + level meter are meaningless on Transmit — the TX status line carries state there. */
-.view.transmit .visual .health, .view.transmit .visual .levelbar { display: none; }
+.view.transmit .visual .health, .view.transmit .visual .levelbar, .view.siggen .visual .health, .view.siggen .visual .levelbar { display: none; }
 .modal { position: fixed; inset: 0; background: color-mix(in srgb, var(--paper) 80%, transparent); display: flex; align-items: center; justify-content: center; z-index: 2000; padding: 16px; }
 .modal-card { background: var(--surface); border: 2px solid var(--danger); border-radius: var(--r); max-width: 460px; width: 100%; padding: 18px; box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6); }
 .modal-card h3 { color: var(--danger); margin: 0 0 8px; font-size: 15px; letter-spacing: 2px; }
@@ -5219,3 +5221,68 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 /* kind filter: never clip a label with an ellipsis (owner rule) - let the chips size to their text */
 .pp-kseg { flex: 0 1 auto; min-width: 0; }
 .pp-kseg > button { flex: 0 0 auto; width: auto; padding: 0 10px; white-space: nowrap; overflow: visible; text-overflow: clip; }
+
+/* ---- Signal Generator: the signal is the screen. A stage drawn live from the generator (spectrum, waterfall,
+ * trace, I×Q), a big KEY that rings while on air, and a grid of waves each showing its own shape. */
+.sgctl { container-type: inline-size; }
+.sg-stage { position: relative; margin-top: 8px; border-radius: var(--r-card, 10px); overflow: hidden; border: 1px solid var(--line);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent), 0 18px 50px -24px color-mix(in srgb, var(--accent) 60%, transparent);
+  transition: box-shadow .4s, border-color .4s; }
+.sg-stage.live { border-color: var(--danger); box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 40%, transparent), 0 0 40px -6px color-mix(in srgb, var(--danger) 55%, transparent); }
+.sg-stage canvas { display: block; width: 100%; height: clamp(260px, 42vh, 460px); }
+.sg-hud { position: absolute; top: 8px; right: 10px; display: flex; gap: 8px; align-items: center; pointer-events: none; }
+.sg-badge { padding: 3px 10px; border-radius: 999px; font-size: 10px; font-weight: 800; letter-spacing: 2px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); background: color-mix(in srgb, var(--paper) 70%, transparent); backdrop-filter: blur(6px); }
+.sg-stage.live .sg-badge { color: #fff; background: var(--danger); border-color: var(--danger); animation: sg-blink 1.1s ease-in-out infinite; }
+.sg-wname { font-size: 11px; font-weight: 700; letter-spacing: 2px; color: var(--ink); text-shadow: 0 0 12px var(--accent); }
+.sg-clock { font: 700 12px var(--font-mono, ui-monospace, monospace); color: var(--danger); min-width: 0; }
+@keyframes sg-blink { 50% { opacity: .55; } }
+
+.sg-keyrow { display: flex; align-items: center; gap: 16px; margin: 14px 0 6px; }
+.sg-key { position: relative; flex: none; width: 92px; height: 92px; border-radius: 50%; border: 0; cursor: pointer; padding: 0;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent) 55%, #fff 10%), color-mix(in srgb, var(--accent) 75%, #000) 70%);
+  box-shadow: 0 10px 30px -8px color-mix(in srgb, var(--accent) 80%, transparent), inset 0 2px 0 rgba(255,255,255,.25), inset 0 -6px 14px rgba(0,0,0,.35);
+  transition: transform .12s, background .3s, box-shadow .3s; }
+.sg-key:active { transform: scale(.95); }
+.sg-keytxt { position: relative; z-index: 1; font: 800 17px var(--font-mono, ui-monospace, monospace); letter-spacing: 3px; color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.5); }
+.sg-keyring { position: absolute; inset: -6px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+.sg-key.live { background: radial-gradient(circle at 35% 30%, #ff8a95, var(--danger) 55%, color-mix(in srgb, var(--danger) 60%, #000)); box-shadow: 0 0 34px 2px color-mix(in srgb, var(--danger) 70%, transparent), inset 0 2px 0 rgba(255,255,255,.3); }
+.sg-key.live .sg-keyring { border: 0; background: conic-gradient(from 0deg, transparent 0 55%, var(--danger) 80%, #fff 100%); -webkit-mask: radial-gradient(circle, transparent 60%, #000 61%); mask: radial-gradient(circle, transparent 60%, #000 61%); animation: sg-spin 1.2s linear infinite; }
+.sg-key.live::after { content: ''; position: absolute; inset: -14px; border-radius: 50%; border: 2px solid var(--danger); opacity: 0; animation: sg-pulse 1.6s ease-out infinite; }
+@keyframes sg-spin { to { transform: rotate(360deg); } }
+@keyframes sg-pulse { 0% { transform: scale(.85); opacity: .8; } 100% { transform: scale(1.35); opacity: 0; } }
+.sg-keyinfo { min-width: 0; }
+.sg-freq { font: 800 clamp(24px, 6cqi, 40px) var(--font-mono, ui-monospace, monospace); letter-spacing: 1px; color: var(--ink); text-shadow: 0 0 22px color-mix(in srgb, var(--accent) 55%, transparent); }
+.sg-radio { font-size: 11px; color: var(--muted); letter-spacing: 1px; }
+.sg-status { font-size: 11px; color: var(--accent2); min-height: 14px; overflow-wrap: anywhere; }
+
+.sg-bands { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0 6px; scrollbar-width: none; }
+.sg-bands > .chip { flex: 0 0 auto; min-width: max-content; }
+.sg-knobs { display: grid; gap: 8px; margin: 6px 0 4px; }
+.sg-knob { display: grid; grid-template-columns: 84px minmax(0, 1fr) 96px; align-items: center; gap: 10px; }
+.sg-knob output { font: 700 13px var(--font-mono, ui-monospace, monospace); color: var(--accent2); text-align: right; white-space: nowrap; }
+.sg-knob input[type=range] { width: 100%; accent-color: var(--accent); height: 22px; }
+.sg-noknob { font-size: 12px; color: var(--muted); padding: 4px 0; }
+
+.sg-group { margin: 14px 0 6px; font-size: 10px; font-weight: 800; letter-spacing: 3px; color: var(--muted); display: flex; align-items: center; gap: 10px; }
+.sg-group::after { content: ''; flex: 1; height: 1px; background: linear-gradient(90deg, var(--line), transparent); }
+.sg-waves { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.sg-wave { position: relative; display: grid; grid-template-rows: 30px auto auto; gap: 3px; text-align: left; padding: 10px 11px 9px; cursor: pointer;
+  border-radius: var(--r-ctl, 8px); border: 1px solid var(--line); color: var(--ink);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--surface) 92%, var(--accent) 8%), var(--surface));
+  transition: transform .15s, border-color .2s, box-shadow .2s; }
+.sg-wave:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.sg-wave b { font-size: 13px; letter-spacing: .5px; }
+.sg-wave small { font-size: 10px; color: var(--muted); line-height: 1.3; }
+.sg-glyph { width: 100%; height: 30px; overflow: visible; }
+.sg-glyph path { fill: none; stroke: color-mix(in srgb, var(--accent) 70%, var(--muted)); stroke-width: 1.4; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.sg-wave.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 8px 26px -10px color-mix(in srgb, var(--accent) 80%, transparent);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 22%, var(--surface)), var(--surface)); }
+.sg-wave.on .sg-glyph path { stroke: var(--accent2); filter: drop-shadow(0 0 3px var(--accent2)); }
+@container (max-width: 420px) {
+  .sg-waves { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sg-knob { grid-template-columns: 64px minmax(0, 1fr) 84px; gap: 6px; }
+  .sg-key { width: 78px; height: 78px; }
+}
+/* the generator's panel is taller than the screen: the rows take their content's height and the view scrolls */
+.view.siggen { grid-template-rows: auto auto; grid-auto-rows: auto; }
+.view.siggen > .controls { height: auto; max-height: none; overflow: visible; }

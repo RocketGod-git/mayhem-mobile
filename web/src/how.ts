@@ -41,11 +41,12 @@ export const HOW: Record<string, [string, string, string]> = {
   search: ['Steps through a range and lists the frequencies that come alive; tap one to listen.', 'any range', ''],
   capture: ['Records raw IQ into this browser\'s storage, with a .txt sidecar, to download or study later in SDR#, GNU Radio or similar, or to send again from Transmit, Replay.', 'any frequency · up to the radio\'s sample rate', '2 Msps of 8-bit IQ is about 4 MB a second.'],
   transmit: ['Signal generator, Morse, OOK and replay. Transmitting is your responsibility: use a band you are licensed for, or a dummy load.', 'a HackRF\'s range, 1 MHz–6 GHz', 'Needs a HackRF. Leaving the app stops the transmission.'],
+  siggen: ['A signal generator on one radio: seventeen waveforms from a plain carrier to FSK, MSK, GFSK, chirps and noise, keyed until STOP. The spectrum, waterfall, trace and I×Q are drawn from the same generator the radio plays, and the settings move while it transmits.', 'a HackRF or a Pluto, its whole range', 'Use a dummy load or a cable and attenuator into the device under test. Leaving the app stops the transmission.'],
   troll: ['Novelty transmitters, jingles and cart sounds.', 'a HackRF\'s range', 'Needs a HackRF.'],
 };
 
 /** The apps that only work on a HackRF (the HOW row's badge). */
-export const NEEDS_HACKRF = ['btle', 'wlan', 'transmit', 'troll'];
+export const NEEDS_HACKRF = ['btle', 'wlan', 'transmit', 'siggen', 'troll'];
 
 /** The field notes: the things people ask about. */
 export const TIPS: [string, string][] = [

@@ -344,6 +344,14 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 }
                 path.m(0.3f, 0.92f); path.l(0.7f, 0.92f)
             }
+            MayhemApp.SIGGEN -> {
+                // a sine turning into a square wave on a baseline: the signal generator (web glyphs.ts 'siggen')
+                fun Path.c(x1: Float, y1: Float, x2: Float, y2: Float, x: Float, y: Float) { val a = p(x1, y1); val b = p(x2, y2); val o = p(x, y); cubicTo(a.x, a.y, b.x, b.y, o.x, o.y) }
+                path.m(0.08f, 0.50f); path.c(0.16f, 0.18f, 0.26f, 0.18f, 0.34f, 0.50f); path.c(0.42f, 0.82f, 0.52f, 0.82f, 0.60f, 0.50f)
+                path.m(0.60f, 0.50f); path.l(0.60f, 0.22f); path.l(0.74f, 0.22f); path.l(0.74f, 0.78f); path.l(0.88f, 0.78f); path.l(0.88f, 0.50f)
+                path.m(0.08f, 0.90f); path.l(0.92f, 0.90f)
+                dot = Triple(0.60f, 0.50f, 0.04f)
+            }
             MayhemApp.TROLL -> {
                 // A shopping cart — the Troll app's signature trick.
                 path.m(0.1f, 0.22f); path.l(0.26f, 0.22f); path.l(0.36f, 0.64f); path.l(0.74f, 0.64f)

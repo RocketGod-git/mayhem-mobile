@@ -301,7 +301,7 @@ private fun AppTile(app: MayhemApp, d: Dims, fill: Boolean = false, onClick: () 
 @Composable
 internal fun NeedsHackRfDialog(app: MayhemApp, onDismiss: () -> Unit) {
     val still = when (app) {
-        MayhemApp.TRANSMIT -> "Everything that listens works on this radio."
+        MayhemApp.TRANSMIT, MayhemApp.SIGGEN -> "Everything that listens works on this radio."
         else -> ""
     }
     AlertDialog(

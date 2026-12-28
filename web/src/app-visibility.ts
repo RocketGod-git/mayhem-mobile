@@ -8,7 +8,7 @@
 import type { RadioKind } from './radio.js';
 
 /** The apps that only make sense on a radio that can send. */
-export const TX_APPS: readonly string[] = ['transmit', 'troll'];
+export const TX_APPS: readonly string[] = ['transmit', 'siggen', 'troll'];
 
 /** Whether the transmit apps are hidden for this radio (null or undefined: nothing connected). A HackRF and a Pluto
  *  both send; only a dongle hides them. */

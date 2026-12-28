@@ -68,6 +68,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     EVILCROW("Evil Crow", "signal gen · capture · scan", "Tools"),
     FLIPPER("Flipper Zero", "sub-GHz radio · USB", "Tools"),
     TRANSMIT("Transmit", "OOK · morse · replay", "Transmit"),
+    SIGGEN("Signal Gen", "17 waveforms · live spectrum", "Transmit"),
     TROLL("Troll", "novelty transmitters", "Transmit"),
     SETTINGS("Settings", "theme · about", "Tools");
 
@@ -126,6 +127,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         // ADS-B transmit is in every build (BuildConfig.INCLUDE_TROLL, see TxScreen)
         TRANSMIT -> "OOK · CW · POCSAG · APRS · RTTY" + if (com.rocketgod.mayhem.BuildConfig.INCLUDE_TROLL) " · ADS-B" else ""
         TROLL -> "OOK · FM · CW · .SUB REPLAY"
+        SIGGEN -> "CW · AM · FM · OOK · FSK · MSK · GFSK · CHIRP · NOISE"
         SETTINGS -> ""
     }
 
@@ -676,7 +678,9 @@ object Apps {
         // its own tone; the visit it belongs to ends it)
         val duplexApp = app == MayhemApp.DUPLEX || app == MayhemApp.DOPPLER
         if (com.rocketgod.mayhem.core.duplex.DuplexApps.toneOnNow && !duplexApp) com.rocketgod.mayhem.core.duplex.DuplexApps.toneOff()
-        if (app != MayhemApp.TRANSMIT && app != MayhemApp.TROLL && !(duplexApp && com.rocketgod.mayhem.core.duplex.DuplexApps.toneOnNow)) Tx.stop()
+        // a test signal never keeps playing behind another app
+        if (prev == MayhemApp.SIGGEN && app != MayhemApp.SIGGEN) com.rocketgod.mayhem.core.SigGenApp.leave()
+        if (app != MayhemApp.TRANSMIT && app != MayhemApp.TROLL && app != MayhemApp.SIGGEN && !(duplexApp && com.rocketgod.mayhem.core.duplex.DuplexApps.toneOnNow)) Tx.stop()
         if (app != MayhemApp.LOOKING_GLASS && app != MayhemApp.SEARCH) _sweep.value = null
         if (app != MayhemApp.AUDIO) Scanner.stop()
         if (app != MayhemApp.HAM) com.rocketgod.mayhem.core.ham.Ham.stopPtt()
@@ -842,6 +846,7 @@ object Apps {
             MayhemApp.FLIPPER -> {}
             MayhemApp.TRANSMIT -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
             MayhemApp.TROLL -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
+            MayhemApp.SIGGEN -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
             MayhemApp.SETTINGS -> {}
         }
     }

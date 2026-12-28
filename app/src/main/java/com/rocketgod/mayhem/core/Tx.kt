@@ -96,6 +96,33 @@ object Tx {
     fun stop() { pipe.abort() }
 
     /**
+     * The Signal Generator: [gen] (core/SigGen.kt, built at [RATE]) writes unit baseband, moved here onto the digital
+     * offset. It runs until [stop], and the app may change the generator's settings while it plays.
+     * Twin of the web's Tx.waveform (web/src/tx.ts).
+     */
+    fun waveform(label: String, freqHz: Long, gen: SigGen): Boolean {
+        var re = FloatArray(0); var im = FloatArray(0)
+        // a turning phasor rather than a cos and a sin a sample, set back on the circle each buffer
+        var cr = 1.0; var ci = 0.0
+        val sr = cos(2 * PI * OFFSET_HZ / RATE); val si = sin(2 * PI * OFFSET_HZ / RATE)
+        return start(label, freqHz, RATE, OFFSET_HZ) { buf ->
+            val n = buf.size / 2
+            if (re.size < n) { re = FloatArray(n); im = FloatArray(n) }
+            gen.fill(re, im, n)
+            for (i in 0 until n) {
+                val t = cr * sr - ci * si; ci = cr * si + ci * sr; cr = t
+                val x = re[i].toDouble(); val y = im[i].toDouble()
+                buf[2 * i] = Math.round(AMP * (x * cr - y * ci)).toInt().toByte(); buf[2 * i + 1] = Math.round(AMP * (x * ci + y * cr)).toInt().toByte()
+            }
+            val m = kotlin.math.hypot(cr, ci); cr /= m; ci /= m
+            n * 2
+        }
+    }
+
+    /** Move a running [waveform] to [freqHz] (the dial moved while keyed): the LO goes [OFFSET_HZ] below it. */
+    fun retuneWaveform(freqHz: Long) { if (_active.value) pipe.retune(freqHz - OFFSET_HZ) }
+
+    /**
      * The network analyzer's tone (Duplex and Radar): a steady carrier [offsetHz] above the LO, at [rateHz] (the
      * receive rate, so the two share the chip's clock sample for sample), at [txVgaDb], until [stop]. The LO is then
      * moved by the sweep.

@@ -19,7 +19,7 @@ val MayhemApp.family: AppFamily get() = when (this) {
     MayhemApp.SAT, MayhemApp.SATCOM, MayhemApp.SONDES -> AppFamily.SPACE
     MayhemApp.SPECTRUM, MayhemApp.ANALYZER, MayhemApp.LIVE_EYE, MayhemApp.LOOKING_GLASS, MayhemApp.SEARCH -> AppFamily.TOOL
     MayhemApp.DUPLEX, MayhemApp.DOPPLER -> AppFamily.DUPLEX
-    MayhemApp.TRANSMIT, MayhemApp.TROLL -> AppFamily.TX
+    MayhemApp.TRANSMIT, MayhemApp.SIGGEN, MayhemApp.TROLL -> AppFamily.TX
     MayhemApp.CAPTURE, MayhemApp.EVILCROW, MayhemApp.FLIPPER, MayhemApp.SETTINGS -> AppFamily.UTIL
 }
 

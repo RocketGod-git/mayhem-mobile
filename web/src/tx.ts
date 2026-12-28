@@ -111,6 +111,28 @@ export class Tx {
     });
   }
 
+  /**
+   * The Signal Generator: [gen] (dsp/siggen.ts, built at RATE) writes unit baseband, moved here onto the digital
+   * offset. It runs until stop(), and the app may change the generator's settings while it plays.
+   */
+  waveform(label: string, freqHz: number, gen: { fill(re: Float32Array, im: Float32Array, n: number): void }): boolean {
+    let re = new Float32Array(0), im = new Float32Array(0);
+    let cr = 1, ci = 0;
+    const sr = Math.cos(2 * Math.PI * OFFSET / RATE), si = Math.sin(2 * Math.PI * OFFSET / RATE);
+    return this.begin(label, freqHz, RATE, OFFSET, (buf) => {
+      const n = buf.length >> 1;
+      if (re.length < n) { re = new Float32Array(n); im = new Float32Array(n); }
+      gen.fill(re, im, n);
+      for (let i = 0; i < n; i++) {
+        const t = cr * sr - ci * si; ci = cr * si + ci * sr; cr = t;
+        const x = re[i], y = im[i];
+        buf[2 * i] = Math.round(AMP * (x * cr - y * ci)); buf[2 * i + 1] = Math.round(AMP * (x * ci + y * cr));
+      }
+      const m = Math.hypot(cr, ci); cr /= m; ci /= m;
+      return n * 2;
+    });
+  }
+
   morse(text: string, wpm: number, freqHz: number, fmTone: boolean): boolean {
     const dit = Math.round(1.2 / Math.min(60, Math.max(5, wpm)) * RATE);
     const keying: [boolean, number][] = [];

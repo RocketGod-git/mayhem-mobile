@@ -1298,6 +1298,7 @@ private val HOW: Map<MayhemApp, List<String>> = mapOf(
     MayhemApp.SEARCH to listOf("Steps through a range and lists the frequencies that come alive; tap one to listen.", "any range", ""),
     MayhemApp.CAPTURE to listOf("Records raw IQ to a file, with a .txt sidecar, to replay or study later in SDR#, GNU Radio or similar.", "any frequency · up to the radio's sample rate", "2 Msps of 8-bit IQ is about 4 MB a second."),
     MayhemApp.TRANSMIT to listOf("Signal generator, Morse, OOK and replay. Transmitting is your responsibility: use a band you are licensed for, or a dummy load.", "a HackRF's range, 1 MHz–6 GHz", "Needs a HackRF. Leaving the app stops the transmission."),
+    MayhemApp.SIGGEN to listOf("A signal generator on one radio: seventeen waveforms from a plain carrier to FSK, MSK, GFSK, chirps and noise, keyed until STOP. The spectrum, waterfall, trace and I×Q are drawn from the same generator the radio plays, and the settings move while it transmits.", "a HackRF or a Pluto, its whole range", "Use a dummy load or a cable and attenuator into the device under test. Leaving the app stops the transmission."),
     MayhemApp.TROLL to listOf("Novelty transmitters, jingles and cart sounds.", "a HackRF's range", "Needs a HackRF. Sideload build only."),
 )
 
@@ -1332,7 +1333,7 @@ private fun HowRow(app: MayhemApp, open: Boolean, accent: Color, onToggle: () ->
             Text(what, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(11f), lineHeight = d.sp(16f))
             Row(horizontalArrangement = Arrangement.spacedBy(d.dp(6f))) {
                 if (where.isNotEmpty()) Badge(where)
-                val needs = app == MayhemApp.BTLE || app == MayhemApp.WLAN || app == MayhemApp.TRANSMIT || app == MayhemApp.TROLL
+                val needs = app == MayhemApp.BTLE || app == MayhemApp.WLAN || app == MayhemApp.TRANSMIT || app == MayhemApp.SIGGEN || app == MayhemApp.TROLL
                 Badge(if (needs) "NEEDS A HACKRF" else "RTL-SDR OR HACKRF", hot = needs)
             }
             if (tip.isNotEmpty()) Text(tip, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(10f), lineHeight = d.sp(15f))

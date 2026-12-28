@@ -416,7 +416,7 @@ object SdrEngine {
 
     private fun agcStep(sampled: Double, now: Long) {
         // held for as long as Transmit is open, not just while it sends: the receive level there means nothing
-        if (!_agc.value || HackRfOne.txActive || Apps.playing() == MayhemApp.TRANSMIT || now - agcLast < 900) return
+        if (!_agc.value || HackRfOne.txActive || Apps.playing() == MayhemApp.TRANSMIT || Apps.playing() == MayhemApp.SIGGEN || now - agcLast < 900) return
         // Duplex and Radar hold the gain: a step under a sweep would move every point it measures
         if (_heldGain.value != null) return
         // Spectrum holds the gain set in RADIO: a gain step under a measurement would move every level on the screen
