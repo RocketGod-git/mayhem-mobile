@@ -61,12 +61,23 @@ function serialApi(): { requestPort(opts?: unknown): Promise<SerialPort> } {
   return (navigator as Navigator & { serial: { requestPort(opts?: unknown): Promise<SerialPort> } }).serial;
 }
 
-/** Pick the Evil Crow's CH340 serial port (the chooser is prefiltered to it) and open an ESP loader on it. */
-async function openLoader(baud: number, hooks: EspFlashHooks): Promise<{ loader: ESPLoader; transport: Transport }> {
+/**
+ * Speeds tried in turn after the board connects. Some CH340 links (a hub, a long cable, the Windows driver) corrupt
+ * bulk transfers at 460800 ("Invalid head of packet"), so a failed run is redone from the start at the next lower
+ * speed. 115200 is the ROM's own rate and always works, just slower.
+ */
+const CROW_BAUDS = [CROW_BAUD, 230400, 115200];
+
+/** Pick the Evil Crow's CH340 serial port (the chooser is prefiltered to it). Picked once and reused for retries. */
+async function pickPort(): Promise<SerialPort> {
   if (!hasWebSerial()) {
     throw new Error('This browser has no Web Serial. Use Chrome or Edge on a computer, or Chrome on Android.');
   }
-  const port = await serialApi().requestPort({ filters: [{ usbVendorId: CROW_VID, usbProductId: CROW_PID }] });
+  return serialApi().requestPort({ filters: [{ usbVendorId: CROW_VID, usbProductId: CROW_PID }] });
+}
+
+/** Open an ESP loader on the port at [baud]: sync in the ROM bootloader at 115200, load the stub, then switch. */
+async function openLoader(port: SerialPort, baud: number, hooks: EspFlashHooks): Promise<{ loader: ESPLoader; transport: Transport }> {
   const transport = new Transport(port, false);
   const terminal = {
     clean() { /* nothing to clear in our log view */ },
@@ -74,9 +85,34 @@ async function openLoader(baud: number, hooks: EspFlashHooks): Promise<{ loader:
     write: (_d: string) => { /* partial lines ignored */ },
   };
   const loader = new ESPLoader({ transport, baudrate: baud, romBaudrate: 115200, terminal });
-  const chip = await loader.main();
-  hooks.log(`Connected over serial: ${chip}`);
+  try {
+    const chip = await loader.main();
+    hooks.log(`Connected over serial: ${chip}`);
+  } catch (e) {
+    try { await transport.disconnect(); } catch { /* port already gone */ }
+    throw e;
+  }
   return { loader, transport };
+}
+
+/**
+ * Run [op] on a connected loader, stepping down through CROW_BAUDS when the link corrupts. A board that never
+ * connects is not retried: speed is not the problem there, since syncing always happens at 115200.
+ */
+async function withLoader<T>(hooks: EspFlashHooks, op: (loader: ESPLoader) => Promise<T>): Promise<T> {
+  const port = await pickPort();
+  for (let i = 0; ; i++) {
+    const baud = CROW_BAUDS[i];
+    const { loader, transport } = await openLoader(port, baud, hooks);
+    try {
+      return await op(loader);
+    } catch (e) {
+      if (i + 1 >= CROW_BAUDS.length) throw e;
+      hooks.log(`Stopped at ${baud} baud (${(e as Error).message}). Starting again at ${CROW_BAUDS[i + 1]} baud...`);
+    } finally {
+      try { await transport.disconnect(); } catch { /* port already gone */ }
+    }
+  }
 }
 
 /** Write a merged image to flash at 0x0 over an already-open loader. */
@@ -97,12 +133,7 @@ async function writeImage(loader: ESPLoader, data: Uint8Array, hooks: EspFlashHo
 /** Flash raw image bytes (a backup file you picked) onto the Evil Crow at 0x0. */
 export async function flashEspBytes(data: Uint8Array, hooks: EspFlashHooks): Promise<void> {
   hooks.log(`Restoring a ${(data.length / 1024).toFixed(0)} KB image`);
-  const { loader, transport } = await openLoader(CROW_BAUD, hooks);
-  try {
-    await writeImage(loader, data, hooks);
-  } finally {
-    try { await transport.disconnect(); } catch { /* port already gone */ }
-  }
+  await withLoader(hooks, loader => writeImage(loader, data, hooks));
 }
 
 /** Download the target's merged image and flash it at 0x0 over the ESP32 serial ROM bootloader. */
@@ -111,24 +142,16 @@ export async function flashEsp(target: EspTarget, hooks: EspFlashHooks): Promise
   if (!r.ok) throw new Error(`Could not load ${target.bin} (${r.status}).`);
   const data = new Uint8Array(await r.arrayBuffer());
   hooks.log(`${target.name}: ${(data.length / 1024).toFixed(0)} KB image loaded`);
-  const { loader, transport } = await openLoader(target.baud, hooks);
-  try {
-    await writeImage(loader, data, hooks);
-  } finally {
-    try { await transport.disconnect(); } catch { /* port already gone */ }
-  }
+  await withLoader(hooks, loader => writeImage(loader, data, hooks));
 }
 
 /** Read the Evil Crow's whole 4 MB flash into a merged image you can save and later restore. */
 export async function backupEsp(hooks: EspFlashHooks): Promise<Uint8Array> {
-  const { loader, transport } = await openLoader(CROW_BAUD, hooks);
-  try {
+  return withLoader(hooks, async loader => {
     hooks.log('Reading the whole 4 MB flash. This takes a couple of minutes...');
     const data = await loader.readFlash(0, CROW_FLASH_SIZE, (_pkt, read, total) => hooks.progress(read, total));
     hooks.log('Flash read. Saving the backup file...');
     await loader.after('hard_reset');
     return data;
-  } finally {
-    try { await transport.disconnect(); } catch { /* port already gone */ }
-  }
+  });
 }

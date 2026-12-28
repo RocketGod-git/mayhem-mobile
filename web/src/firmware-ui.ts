@@ -231,7 +231,11 @@ export class FirmwareUi {
     } catch (e) {
       const err = e as Error;
       this.esp.ok = false;
-      this.esp.msg = err.name === 'NotFoundError' ? 'No serial port was picked. Press FLASH again and choose the CH340 port.' : `Flashing stopped: ${err.message}`;
+      // esptool-js says "Failed to connect" when the board never answered in its bootloader: another tab or app holds
+      // the port, the auto-reset over the CH340 missed, or the running firmware holds a boot strap pin
+      this.esp.msg = err.name === 'NotFoundError' ? 'No serial port was picked. Press FLASH again and choose the CH340 port.'
+        : /failed to connect/i.test(err.message) ? 'The Evil Crow did not answer. Close any other tab or app using it, unplug it and plug it back in, then press FLASH again. If it still will not answer, hold its BOOT button while you press FLASH.'
+        : `Flashing stopped: ${err.message}`;
       this.log(this.esp.msg);
     } finally {
       this.running = false;
