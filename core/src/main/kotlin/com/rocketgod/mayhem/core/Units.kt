@@ -1,9 +1,10 @@
 package com.rocketgod.mayhem.core
 
-import android.content.Context
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import com.rocketgod.mayhem.core.platform.CorePlatform
+import com.rocketgod.mayhem.core.platform.KeyValueStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Locale
@@ -52,22 +53,24 @@ object Units {
     }.getOrDefault("")
 
     /** The units in use: the one picked in Settings, or the device's region until one is picked. */
-    var current: UnitSystem by mutableStateOf(unitsForLocale(deviceTag()))
-        private set
-    private var ctx: Context? = null
+    private val state = MutableStateFlow(unitsForLocale(deviceTag()))
+    val currentFlow: StateFlow<UnitSystem> = state.asStateFlow()
+    val current: UnitSystem get() = state.value
+    private var store: KeyValueStore? = null
 
     fun units(): UnitSystem = current
 
     /** Reads the remembered choice; until one is picked the device's region decides. */
-    fun load(c: Context) {
-        ctx = c.applicationContext
-        val v = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
-        current = UnitSystem.entries.firstOrNull { it.name == v } ?: unitsForLocale(deviceTag())
+    fun load() {
+        val s = CorePlatform.require().keyValue(PREFS)
+        store = s
+        val v = s.getString(KEY)
+        state.value = UnitSystem.entries.firstOrNull { it.name == v } ?: unitsForLocale(deviceTag())
     }
 
     fun setUnits(u: UnitSystem) {
-        current = u
-        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString(KEY, u.name)?.apply()
+        state.value = u
+        store?.putString(KEY, u.name)
     }
 
     // ---- conversions ----------------------------------------------------------------------------------------------

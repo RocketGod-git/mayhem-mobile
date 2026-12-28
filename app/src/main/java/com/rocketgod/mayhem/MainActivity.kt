@@ -139,7 +139,7 @@ class MainActivity : ComponentActivity() {
         }
         Apps.init(this)
         com.rocketgod.mayhem.ui.Skins.load(this)
-        com.rocketgod.mayhem.core.Units.load(this)
+        com.rocketgod.mayhem.core.Units.load()
         SdrEngine.loadGains()
         val netOn = RtlTcp.load(this)
         // Picking the network radio stops a USB radio first; turning it off lets USB take over again.
