@@ -17,12 +17,12 @@ import java.util.zip.Deflater
  * bridge, so this is the classic-ESP32 path only; it is a trimmed port of Wardrive Go's proven [EspFlasher]
  * (the multi-chip, native-USB and board-identity parts are left out — an Evil Crow is always a CH340 ESP32).
  *
- * It speaks Espressif's ROM serial bootloader (no RAM stub): SLIP framing, SYNC, the CHIP_DETECT_MAGIC register
+ * It speaks Espressif's serial bootloader, first loading esptool's RAM flasher stub (see runStub): SLIP framing, SYNC, the CHIP_DETECT_MAGIC register
  * for the chip id (the classic ESP32 ROM has no GET_SECURITY_INFO), SPI_ATTACH, SPI_SET_PARAMS,
  * FLASH_DEFL_BEGIN / FLASH_DEFL_DATA (zlib-compressed writes) and SPI_FLASH_MD5 to verify every byte. The image is
  * a single merged .bin written at 0x0 (bootloader + partition table + app together), the same artifact the web
- * flasher writes. ROM-only means it can write and verify but not read flash back, so there is no on-device backup
- * here; "go back to stock" is a flash of the stock image.
+ * flasher writes. It writes and verifies but does not read flash back, so there is no on-device backup here; "go
+ * back to stock" is a flash of the stock image.
  *
  * Reset is the classic esptool DTR/RTS auto-reset (DTR -> GPIO0, RTS -> EN, active-low) that the Evil Crow's CH340
  * circuit uses.
@@ -30,6 +30,7 @@ import java.util.zip.Deflater
 object EspFlash {
     private const val FLASH_SIZE = 4 * 1024 * 1024        // Evil Crow RF V2 is a 4 MB part
     private const val BLOCK = 0x400                        // ROM loader write block size
+    private const val RAM_BLOCK = 0x1800                   // MEM_DATA block size for loading the stub
     private const val CHIP_DETECT_MAGIC_REG = 0x40001000
     private const val ESP32_MAGIC = 0x00f01d83            // classic ESP32 CHIP_DETECT_MAGIC value
 
@@ -264,7 +265,7 @@ object EspFlash {
                 } catch (e: FlashError) { throw e
                 } catch (e: Exception) { Diag.log("esp flasher: connect attempt ${attempt + 1} — ${e.message}") }
             }
-            throw FlashError("No answer from the board. Unplug it, plug it back in and try again.")
+            throw FlashError("The Evil Crow did not answer. Close any other app using it, unplug it and plug it back in, then press FLASH again. If it still will not answer, hold its BOOT button while you press FLASH.")
         }
 
         private fun identify() {
@@ -273,14 +274,59 @@ object EspFlash {
             if (magic != ESP32_MAGIC) throw FlashError("That board isn't a classic ESP32 (Evil Crow). Nothing was written.")
             Diag.log("esp flasher: classic ESP32 in ROM bootloader (magic 0x%08x)".format(magic))
             identified = true
+            stub = runStub()
             if (fastBaud) raiseBaud()
         }
 
-        /** Ask the ROM for 460800 baud (the Evil Crow's CH340 does it; ~4x faster than 115200). Falls back on any doubt. */
+        /** True once Espressif's RAM flasher stub is running: replies then carry 2 status bytes, and it erases fast. */
+        private var stub = false
+
+        /**
+         * Load Espressif's flasher stub into RAM and start it, the way esptool and the web flasher do. The bare ROM
+         * loader can sit on FLASH_DEFL_BEGIN without ever answering on some boards (an Evil Crow erase that never
+         * starts, at any baud); the stub erases sector by sector as it writes and answers at once. The stub image is
+         * esptool's (GPL-2.0-or-later, shipped through esptool-js), read from assets/esp/esp32-stub.json. Any failure
+         * falls back to the ROM loader, which needs a fresh reset to be trusted again.
+         */
+        private fun runStub(): Boolean {
+            return try {
+                val j = org.json.JSONObject(ctx.assets.open("esp/esp32-stub.json").use { String(it.readBytes(), Charsets.UTF_8) })
+                val text = android.util.Base64.decode(j.getString("text"), android.util.Base64.DEFAULT)
+                val data = android.util.Base64.decode(j.getString("data"), android.util.Base64.DEFAULT)
+                for ((bytes, start) in listOf(text to j.getLong("text_start").toInt(), data to j.getLong("data_start").toInt())) {
+                    val blocks = (bytes.size + RAM_BLOCK - 1) / RAM_BLOCK
+                    checked(0x05, words(bytes.size, blocks, RAM_BLOCK, start))                  // MEM_BEGIN
+                    for (seq in 0 until blocks) {
+                        val part = bytes.copyOfRange(seq * RAM_BLOCK, minOf(bytes.size, (seq + 1) * RAM_BLOCK))
+                        checked(0x07, words(part.size, seq, 0, 0) + part, checksum(part))      // MEM_DATA
+                    }
+                }
+                // MEM_END jumps to the stub; the ROM may or may not ack first, then the stub says "OHAI"
+                val entry = j.getLong("entry").toInt()
+                resetParser()
+                send(0x06, words(if (entry == 0) 1 else 0, entry), 0)
+                val deadline = System.currentTimeMillis() + 3000
+                while (true) {
+                    val f = readFrame(deadline) ?: throw java.io.IOException("the stub did not start")
+                    if (f.size == 4 && String(f, Charsets.US_ASCII) == "OHAI") break
+                }
+                statusLen = 2
+                Diag.log("esp flasher: flasher stub running")
+                true
+            } catch (e: FlashError) { throw e
+            } catch (e: Exception) {
+                Diag.log("esp flasher: stub didn't start (${e.message}), using the ROM loader")
+                runCatching { classicBootloaderReset(50L); drainQuiet(); for (i in 0 until 5) if (trySync()) break }
+                false
+            }
+        }
+
+        /** Ask for 460800 baud (the Evil Crow's CH340 does it; ~4x faster than 115200). Falls back on any doubt. */
         private fun raiseBaud() {
             val l = link ?: return
             try {
-                checked(0x0F, words(460_800, 0))
+                // the stub wants the baud it is on now as the second word; the ROM takes 0 there
+                checked(0x0F, words(460_800, if (stub) 115_200 else 0))
                 l.setBaud(460_800); Thread.sleep(60); drainQuiet()
                 readReg(CHIP_DETECT_MAGIC_REG)
                 Diag.log("esp flasher: UART at 460800 baud")
@@ -299,6 +345,7 @@ object EspFlash {
             classicBootloaderReset(50L); drainQuiet()
             for (i in 0 until 5) if (trySync()) break
             readReg(CHIP_DETECT_MAGIC_REG)
+            stub = runStub()   // the reset cleared RAM, so load the stub again
         }
 
         /**
@@ -316,7 +363,7 @@ object EspFlash {
             val blocks = (comp.size + BLOCK - 1) / BLOCK
             val eraseSize = (image.size + BLOCK - 1) / BLOCK * BLOCK
             fun spiSetup() {
-                checked(0x0D, words(0, 0))                                     // SPI_ATTACH
+                checked(0x0D, if (stub) words(0) else words(0, 0))             // SPI_ATTACH (the ROM form has a second word)
                 checked(0x0B, words(0, FLASH_SIZE, 0x10000, 0x1000, 0x100, 0xFFFF))   // SPI_SET_PARAMS
             }
             try { spiSetup() } catch (e: Exception) { throw FlashError("The board's flash didn't respond. Try again.") }

@@ -91,6 +91,7 @@ object EvilCrow {
                 if (serial == null) { _status.value = "Could not open the Evil Crow. Replug and try again."; return@thread }
                 _link.value = CrowLink(serial)
                 _status.value = ""
+                CrowFlash.clear()   // a board that connects is fine now, so an old flash error or note no longer applies
             } finally { opening = false }
         }
     }
