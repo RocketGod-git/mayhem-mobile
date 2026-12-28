@@ -33,6 +33,9 @@ object EspFlash {
     private const val RAM_BLOCK = 0x1800                   // MEM_DATA block size for loading the stub
     private const val CHIP_DETECT_MAGIC_REG = 0x40001000
     private const val ESP32_MAGIC = 0x00f01d83            // classic ESP32 CHIP_DETECT_MAGIC value
+    private const val EFUSE_BLK0_RDATA3 = 0x3ff5a00c       // holds the chip package bits
+    private const val RTC_CNTL_SDIO_CONF_REG = 0x3ff48074
+    private const val SDIO_3V3 = (1 shl 31) or (1 shl 23) or (1 shl 22) or (1 shl 21)   // XPD, TIEH (3.3 V), FORCE, PD_EN
 
     enum class Stage(val word: String) {
         CONNECTING("Connecting"), ERASING("Erasing"), WRITING("Writing"), VERIFYING("Verifying"), RESTARTING("Restarting")
@@ -349,6 +352,23 @@ object EspFlash {
         }
 
         /**
+         * The Evil Crow's CC1101 data-out line sits on GPIO12, the ESP32 strap that picks the flash voltage at reset.
+         * When a radio holds it high, the chip powers its 3.3 V flash at 1.8 V and the flash never answers (an erase
+         * that fails, a flash ID of ffffff). On ESP32-PICO packages, whose built-in flash is always 3.3 V, force VDD_SDIO
+         * to 3.3 V for this session only: a RAM register the next reset clears, no efuse. Other packages are left alone.
+         */
+        private fun forceFlash3v3() {
+            runCatching {
+                val w3 = readReg(EFUSE_BLK0_RDATA3)
+                val pkg = ((w3 shr 9) and 7) or (((w3 shr 2) and 1) shl 3)
+                if (pkg != 5 && pkg != 6) return
+                checked(0x09, words(RTC_CNTL_SDIO_CONF_REG, SDIO_3V3, -1, 0))   // WRITE_REG
+                Thread.sleep(20)
+                Diag.log("esp flasher: ESP32-PICO, flash power held at 3.3 V")
+            }.onFailure { Diag.log("esp flasher: flash power override skipped (${it.message})") }
+        }
+
+        /**
          * Write [image0] at 0x0 (4 KB aligned) with compressed ROM writes, then verify it with SPI_FLASH_MD5.
          * [onProgress] gets the stage and a 0..1 fraction (null = indeterminate).
          */
@@ -363,6 +383,7 @@ object EspFlash {
             val blocks = (comp.size + BLOCK - 1) / BLOCK
             val eraseSize = (image.size + BLOCK - 1) / BLOCK * BLOCK
             fun spiSetup() {
+                forceFlash3v3()
                 checked(0x0D, if (stub) words(0) else words(0, 0))             // SPI_ATTACH (the ROM form has a second word)
                 checked(0x0B, words(0, FLASH_SIZE, 0x10000, 0x1000, 0x100, 0xFFFF))   // SPI_SET_PARAMS
             }

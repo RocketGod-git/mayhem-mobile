@@ -88,11 +88,35 @@ async function openLoader(port: SerialPort, baud: number, hooks: EspFlashHooks):
   try {
     const chip = await loader.main();
     hooks.log(`Connected over serial: ${chip}`);
+    await wakeFlash(loader, chip, hooks);
   } catch (e) {
     try { await transport.disconnect(); } catch { /* port already gone */ }
     throw e;
   }
   return { loader, transport };
+}
+
+/**
+ * The Evil Crow's CC1101 data-out line sits on GPIO12, the ESP32 pin that picks the flash voltage at reset. When a
+ * radio holds it high, the chip powers its 3.3 V flash at 1.8 V and the flash reads back as ffffff. Force VDD_SDIO to
+ * 3.3 V for this session only (a RAM register, cleared by the next reset, no efuse) and attach the flash again.
+ */
+const RTC_CNTL_SDIO_CONF_REG = 0x3ff48074;
+const SDIO_3V3 = ((1 << 31) | (1 << 23) | (1 << 22) | (1 << 21)) >>> 0;   // XPD, TIEH (3.3 V), FORCE, PD_EN
+async function wakeFlash(loader: ESPLoader, chip: string, hooks: EspFlashHooks): Promise<void> {
+  const dead = (id: number) => id === 0xffffff || id === 0;
+  if (!dead(await loader.readFlashId())) return;
+  // only ESP32-PICO packages: their built-in flash is always 3.3 V, so the override can't overdrive a 1.8 V part
+  if (loader.chip.CHIP_NAME === 'ESP32' && /PICO/.test(chip)) {
+    hooks.log(`Flash did not answer on the ${chip}. Powering it at 3.3 V and trying again...`);
+    await loader.writeReg(RTC_CNTL_SDIO_CONF_REG, SDIO_3V3);
+    await new Promise((r) => setTimeout(r, 20));
+    await loader.flashSpiAttach(0);
+    const id = await loader.readFlashId();
+    hooks.log(`Flash ID: ${id.toString(16)}`);
+    if (!dead(id)) return;
+  }
+  throw new Error('FLASH_DEAD');
 }
 
 /**
