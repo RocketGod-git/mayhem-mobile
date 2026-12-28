@@ -23,10 +23,11 @@ data class FlipperInfo(
 enum class FlipperPreset(val wire: String, val label: String, val fsk: Boolean, val shiftHz: Double) {
     OOK270("ook270", "AM 270", false, 0.0), OOK650("ook650", "AM 650", false, 0.0),
     FSK238("fsk238", "FM 2.38", true, 4_760.0), FSK476("fsk476", "FM 47.6", true, 95_200.0),
-    // FM 47.6 with the data rate raised 8x (MDMCFG4 0x67 to 0x6A, 4.8 to 38.4 kBaud): the stock rate smooths the
-    // discriminator over about 208 us, so FSK faster than about 5 kBaud (64 us chips and shorter) never reaches the
-    // stream. A general fast FSK receive mode for any such key, sent as registers so every firmware runs it.
-    FSKFAST("regs:020D0B06083207041400130212041183106A1547181819161D911C001B0720FB22102156000000C0000000000000", "FM FAST", true, 95_200.0);
+    // FM 47.6 with MDMCFG4 0x67 changed to 0xB9: the data rate 4.8 to 19.2 kBaud, since the stock rate smooths the
+    // discriminator over about 208 us and FSK faster than about 5 kBaud (64 us chips) never reaches the stream, and
+    // the receive filter 270 to 116 kHz, since a wide filter at a fast rate passes mostly noise. A general fast FSK
+    // receive mode for any such key, sent as registers so every firmware runs it.
+    FSKFAST("regs:020D0B0608320704140013021204118310B91547181819161D911C001B0720FB22102156000000C0000000000000", "FM FAST", true, 95_200.0);
     companion object { fun of(w: String?) = entries.firstOrNull { it.wire == w } ?: OOK650 }
 }
 
