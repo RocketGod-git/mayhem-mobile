@@ -24,6 +24,7 @@ class AndroidPlatform(private val context: Context) : CorePlatformServices {
     override val paths = AppPaths(context.filesDir, context.cacheDir, context.getExternalFilesDir(null))
     override val radio = AndroidRadioControl()
     override val radioFacts = AndroidRadioFacts()
+    override val apps = AndroidAppState()
 
     override val audio = AndroidAudioOutputs(context)
 

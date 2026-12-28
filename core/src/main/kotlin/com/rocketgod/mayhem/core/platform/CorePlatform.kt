@@ -90,6 +90,20 @@ interface Threads {
     fun audioThread()
     fun urgentAudioThread()
     fun maxPriorityThread()
+
+    /** Linux-style nice value for scanner threads (Android maps it to a thread priority). */
+    fun nice(n: Int)
+}
+
+/** The app layer the engine still asks a couple of questions (which app is open, what a sweep last measured). */
+interface AppState {
+    fun playing(): com.rocketgod.mayhem.core.MayhemApp?
+
+    /** Completed pass of the open sweep, -1 when none. */
+    fun sweepPass(): Int
+
+    /** That pass's peak RMS, 0.0 when none. */
+    fun sweepPeakRms(): Double
 }
 
 /** Everything :core needs from the app that hosts it. */
@@ -109,6 +123,7 @@ interface CorePlatformServices {
     val threads: Threads
     val radio: RadioControl
     val radioFacts: RadioFacts
+    val apps: AppState
 }
 
 /**

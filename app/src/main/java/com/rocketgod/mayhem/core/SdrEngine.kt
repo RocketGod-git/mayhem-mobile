@@ -18,9 +18,6 @@ import com.rocketgod.mayhem.core.hamid.AnalogIds
 import com.rocketgod.mayhem.core.hamid.analogIdText
 import com.rocketgod.mayhem.core.hd.HdAudio
 import com.rocketgod.mayhem.core.hd.HdProcessor
-import com.rocketgod.mayhem.usb.HackRfOne
-import com.rocketgod.mayhem.usb.PlutoSdr
-import com.rocketgod.mayhem.usb.RtlSdr
 import com.rocketgod.mayhem.core.ham.ChannelDecimator
 import java.util.concurrent.ArrayBlockingQueue
 import kotlin.math.abs
@@ -266,7 +263,7 @@ object SdrEngine {
         val (l, v, a) = startGains(preset.first, preset.second, preset.third)
         _radioLna.value = (l.coerceIn(0, LNA_MAX) / LNA_STEP) * LNA_STEP; _radioVga.value = (v.coerceIn(0, vgaMax()) / VGA_STEP) * VGA_STEP; _radioAmp.value = a; syncDriver()
         // the gain LoRa kept is per board: only now is it known which one to start from
-        if (Apps.playing() == MayhemApp.LORA) loraRecall()
+        if (CorePlatform.require().apps.playing() == MayhemApp.LORA) loraRecall()
     }
 
     /** Wider spans hold proportionally more total power at the same per-signal level, so they may sit hotter. */
@@ -408,19 +405,21 @@ object SdrEngine {
 
     private fun agcStep(sampled: Double, now: Long) {
         // held for as long as Transmit is open, not just while it sends: the receive level there means nothing
-        if (!_agc.value || CorePlatform.require().radioFacts.txActive() || Apps.playing() == MayhemApp.TRANSMIT || now - agcLast < 900) return
+        if (!_agc.value || CorePlatform.require().radioFacts.txActive() || CorePlatform.require().apps.playing() == MayhemApp.TRANSMIT || now - agcLast < 900) return
         // Duplex and Radar hold the gain: a step under a sweep would move every point it measures
         if (_heldGain.value != null) return
         // Spectrum holds the gain set in RADIO: a gain step under a measurement would move every level on the screen
-        if (Apps.playing() == MayhemApp.SPECTRUM) return
+        if (CorePlatform.require().apps.playing() == MayhemApp.SPECTRUM) return
         // A sweep's slices take turns being loud and quiet, and the once-a-second sample lands on whichever is
         // current: steering by it put part of every pass at another gain, dark bands across Looking Glass. So a
         // sweep's gain moves once a pass, by its loudest slice, and every slice of a pass shares one gain.
         var rms = sampled
-        Apps.sweep.value?.let { sw ->
-            val pass = sw.sweeps.value
-            if (pass == agcPass || sw.passPeakRms <= 0.0) return
-            agcPass = pass; rms = sw.passPeakRms
+        val apps = CorePlatform.require().apps
+        val pass = apps.sweepPass()
+        if (pass >= 0) {
+            val peak = apps.sweepPeakRms()
+            if (pass == agcPass || peak <= 0.0) return
+            agcPass = pass; rms = peak
         }
         agcLast = now
         val scale = minOf(3.2, kotlin.math.sqrt(sampleRate / RX_RATE.toDouble()))
@@ -431,7 +430,7 @@ object SdrEngine {
         // stepping on each second pumped the gain: every step shifts the whole waterfall, and a step up just before
         // the next key-up clips the front end across the span. The pager steps down at once when a burst is too
         // strong, and up only when nothing in the last [PAGER_HOLD_MS] has come near the target.
-        if (Apps.playing() == MayhemApp.PAGER) {
+        if (CorePlatform.require().apps.playing() == MayhemApp.PAGER) {
             pagerLevels.addLast(now to rms); while (pagerLevels.isNotEmpty() && now - pagerLevels.first().first >= PAGER_HOLD_MS) pagerLevels.removeFirst()
             if (rms > hi) {
                 pagerDown = now
@@ -456,7 +455,7 @@ object SdrEngine {
         // burst it caught, 5 counts one second and 90 the next, and stepping on it moved the gain 6-10 dB nearly every
         // second (dark bands across the waterfall, weak frames pushed under). It steers by the middle of the last few
         // seconds instead, in small steps.
-        val bursty = Apps.playing() == MayhemApp.LORA
+        val bursty = CorePlatform.require().apps.playing() == MayhemApp.LORA
         if (bursty) {
             burstLevels.addLast(rms); while (burstLevels.size > 8) burstLevels.removeFirst()
             if (burstLevels.size < 4 && !(loraCoarse && (loraLevel?.first ?: 0.0) >= 126.5)) return

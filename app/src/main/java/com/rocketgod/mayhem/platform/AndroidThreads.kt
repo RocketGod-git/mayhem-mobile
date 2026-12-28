@@ -15,5 +15,9 @@ class AndroidThreads : Threads {
      * The highest the platform gives an app thread. Java's Thread.MAX_PRIORITY is the VM's own scale, not the
      * platform's, so the urgent audio priority is the closest match.
      */
+    override fun nice(n: Int) {
+        runCatching { Process.setThreadPriority(n) }
+    }
+
     override fun maxPriorityThread() { runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) } }
 }
