@@ -27,6 +27,7 @@ class DiagTest {
                 override fun getBoolean(key: String, default: Boolean): Boolean = default
                 override fun putBoolean(key: String, value: Boolean) = Unit
                 override fun remove(key: String) = Unit
+                override fun edit(block: (KeyValueStore.Editor) -> Unit) = Unit
             }
         })
         Diag.clear()

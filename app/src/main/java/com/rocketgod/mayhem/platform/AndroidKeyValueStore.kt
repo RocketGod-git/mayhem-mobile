@@ -14,4 +14,22 @@ class AndroidKeyValueStore(private val prefs: SharedPreferences) : KeyValueStore
     override fun putBoolean(key: String, value: Boolean) = prefs.edit().putBoolean(key, value).apply()
 
     override fun remove(key: String) = prefs.edit().remove(key).apply()
+
+    override fun edit(block: (KeyValueStore.Editor) -> Unit) {
+        val editor = prefs.edit()
+        block(object : KeyValueStore.Editor {
+            override fun putString(key: String, value: String?) {
+                editor.putString(key, value)
+            }
+
+            override fun putBoolean(key: String, value: Boolean) {
+                editor.putBoolean(key, value)
+            }
+
+            override fun remove(key: String) {
+                editor.remove(key)
+            }
+        })
+        editor.apply()
+    }
 }

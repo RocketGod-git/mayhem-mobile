@@ -169,19 +169,19 @@ object NavBar {
             else -> if (p.getBoolean("flight_band_vdl", false)) MayhemApp.VDL2 else MayhemApp.ACARS
         }
     }
-    fun setFlightBand(app: MayhemApp) {
-        prefs()?.putString("flight_band", app.name)
-        prefs()?.putBoolean("flight_band_vdl", app == MayhemApp.VDL2)
+    fun setFlightBand(app: MayhemApp) = prefs()?.edit {
+        it.putString("flight_band", app.name)
+        it.putBoolean("flight_band_vdl", app == MayhemApp.VDL2)
     }
 
     private fun prefs() = store
 
     private fun sync(save: Boolean = true) {
         _bar.value = _order.value.filter { it in _checked.value }
-        if (save) {
-            prefs()?.putString(KEY_ORDER, _order.value.joinToString(",") { it.name })
-            prefs()?.putString(KEY_CHECKED, _checked.value.joinToString(",") { it.name })
-            prefs()?.putString(KEY_KNOWN, all().joinToString(",") { it.name })
+        if (save) prefs()?.edit {
+            it.putString(KEY_ORDER, _order.value.joinToString(",") { it.name })
+            it.putString(KEY_CHECKED, _checked.value.joinToString(",") { it.name })
+            it.putString(KEY_KNOWN, all().joinToString(",") { it.name })
         }
     }
 }

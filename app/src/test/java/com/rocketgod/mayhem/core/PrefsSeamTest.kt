@@ -1,0 +1,110 @@
+package com.rocketgod.mayhem.core
+
+import com.rocketgod.mayhem.core.platform.AppPaths
+import com.rocketgod.mayhem.core.platform.BuildInfo
+import com.rocketgod.mayhem.core.platform.CorePlatform
+import com.rocketgod.mayhem.core.platform.CorePlatformServices
+import com.rocketgod.mayhem.core.platform.DeviceInfo
+import com.rocketgod.mayhem.core.platform.KeyValueStore
+import com.rocketgod.mayhem.core.platform.LogSink
+import com.rocketgod.mayhem.core.MayhemApp
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+
+/** Round-trips the migrated preferences consumers through a fake store, guarding key names and write grouping. */
+class PrefsSeamTest {
+    private lateinit var store: FakeStore
+
+    @Before
+    fun installFakePlatform() {
+        store = FakeStore()
+        CorePlatform.install(object : CorePlatformServices {
+            override val log = LogSink { _, _ -> }
+            override val build = BuildInfo("test", 0, "test")
+            override val device = DeviceInfo("test", "test", "test")
+            override val paths = AppPaths(File("files"), File("cache"), null)
+            override fun radioLabel() = "none attached"
+            override fun keyValue(name: String): KeyValueStore = store
+        })
+    }
+
+    @Test
+    fun stationRoundTrips() {
+        store.putString(
+            "station",
+            """{"call":"N0CALL","name":"Operator","grid":"FN31","license":"TEST","dmrId":"1","aprsSsid":"7"}""",
+        )
+        Station.load()
+        assertEquals("N0CALL", Station.info.value.call)
+
+        Station.update { it.copy(name = "New Name") }
+        assertTrue(store.strings["station"]!!.contains("New Name"))
+        Station.load()
+        assertEquals("New Name", Station.info.value.name)
+    }
+
+    @Test
+    fun bookmarksLoadTheSavedList() {
+        store.putString("bookmarks", """[{"name":"Test","hz":100000000,"mode":"NFM"}]""")
+        Bookmarks.load()
+        assertEquals(1, Bookmarks.list.value.size)
+        assertEquals("Test", Bookmarks.list.value.first().name)
+    }
+
+    @Test
+    fun navBarReadsAndWritesItsGroupInOneEdit() {
+        store.putString("nav_order", "METERS")
+        NavBar.load()
+        assertTrue(NavBar.order.value.isNotEmpty())
+        assertEquals(1, store.edits) // load syncs order, checked and known in one transaction
+
+        NavBar.setFlightBand(MayhemApp.HFDL)
+        assertEquals(2, store.edits) // the coupled band keys land together
+        assertEquals("HFDL", store.strings["flight_band"])
+        assertEquals(false, store.booleans["flight_band_vdl"])
+    }
+}
+
+private class FakeStore : KeyValueStore {
+    val strings = mutableMapOf<String, String?>()
+    val booleans = mutableMapOf<String, Boolean>()
+    var edits = 0
+
+    override fun getString(key: String): String? = strings[key]
+
+    override fun putString(key: String, value: String?) {
+        strings[key] = value
+    }
+
+    override fun getBoolean(key: String, default: Boolean): Boolean = booleans[key] ?: default
+
+    override fun putBoolean(key: String, value: Boolean) {
+        booleans[key] = value
+    }
+
+    override fun remove(key: String) {
+        strings.remove(key)
+        booleans.remove(key)
+    }
+
+    override fun edit(block: (KeyValueStore.Editor) -> Unit) {
+        edits++
+        block(object : KeyValueStore.Editor {
+            override fun putString(key: String, value: String?) {
+                strings[key] = value
+            }
+
+            override fun putBoolean(key: String, value: Boolean) {
+                booleans[key] = value
+            }
+
+            override fun remove(key: String) {
+                strings.remove(key)
+                booleans.remove(key)
+            }
+        })
+    }
+}

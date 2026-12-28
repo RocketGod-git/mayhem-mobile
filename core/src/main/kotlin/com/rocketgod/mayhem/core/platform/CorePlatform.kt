@@ -28,6 +28,15 @@ interface KeyValueStore {
     fun getBoolean(key: String, default: Boolean): Boolean
     fun putBoolean(key: String, value: Boolean)
     fun remove(key: String)
+
+    /** Writes a group of keys in one transaction, so coupled values never land half-applied. */
+    fun edit(block: (Editor) -> Unit)
+
+    interface Editor {
+        fun putString(key: String, value: String?)
+        fun putBoolean(key: String, value: Boolean)
+        fun remove(key: String)
+    }
 }
 
 /** The app's private directories, resolved by the platform (Context dirs on Android, user dirs on desktop). */

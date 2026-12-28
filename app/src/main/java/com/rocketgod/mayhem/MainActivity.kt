@@ -105,8 +105,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // first, so every later log already knows the platform and release it came from
-        com.rocketgod.mayhem.core.platform.CorePlatform.install(com.rocketgod.mayhem.platform.AndroidPlatform(applicationContext))
+        // first, so every later log already knows the platform and release it came from; onCreate runs again
+        // on activity recreation, the process services must not be swapped mid-life
+        if (com.rocketgod.mayhem.core.platform.CorePlatform.installed == null) {
+            com.rocketgod.mayhem.core.platform.CorePlatform.install(com.rocketgod.mayhem.platform.AndroidPlatform(applicationContext))
+        }
         // then, so a crash anywhere after this leaves a report for the next launch
         CrashReport.install(this)
         super.onCreate(savedInstanceState)
