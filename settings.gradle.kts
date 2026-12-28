@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "MayhemAndroid"
 include(":app")
+include(":desktop")
