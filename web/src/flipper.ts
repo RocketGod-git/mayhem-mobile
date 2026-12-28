@@ -113,7 +113,7 @@ export const FLIPPER_PRESETS: FlipperPreset[] = [
 const presetOf = (w: string | null) => FLIPPER_PRESETS.find(p => p.wire === w) ?? FLIPPER_PRESETS[1];
 
 /** The companion's version; `tpp info` must report exactly this or it is reinstalled. */
-export const TPP_VERSION = '1.4';
+export const TPP_VERSION = '1.5';
 const FAP_DIR = '/ext/apps/Sub-GHz';
 const FAP_PATH = `${FAP_DIR}/mayhem_tpp.fap`;
 /** storage write_chunk size, the one Flipper's own storage.py uses. */
@@ -512,6 +512,10 @@ export class FlipperLink {
 
   async close(): Promise<void> {
     try { await this.stopRx(); } catch { /* going away */ }
+    // close the companion too, so the next connect starts it fresh instead of finding it mid-state
+    if (this.companion) {
+      try { await new Promise(r => setTimeout(r, 150)); await this.write('tpp quit\r\n'); await new Promise(r => setTimeout(r, 150)); } catch { /* going away */ }
+    }
     this.closed = true;
     try { await this.reader?.cancel(); } catch { /* ignore */ }
     try { this.writer?.releaseLock(); } catch { /* ignore */ }

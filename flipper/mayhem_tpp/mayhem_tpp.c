@@ -33,7 +33,7 @@
 
 #include "mayhem_tpp_icons.h"
 
-#define TPP_VERSION   "1.4"
+#define TPP_VERSION   "1.5"
 /* the firmware API this build targets, re-pinned per build (always the latest Momentum release) */
 #define TPP_API       "87.1"
 #define TPP_CMD       "tpp"
@@ -119,6 +119,7 @@ typedef struct {
     /* CLI command bookkeeping */
     volatile bool cmd_active;
     volatile bool want_exit;
+    volatile bool host_gone;    /* the host closed the link or said "tpp quit": the app closes itself */
 } Tpp;
 
 /* ---------------------------------------------------------------- radio */
@@ -501,7 +502,11 @@ static void cmd_rx(Tpp* app, PipeSide* pipe, uint32_t hz, Preset preset) {
         if(!run) break;
 
         int32_t v;
-        while(furi_stream_buffer_receive(app->stream, &v, sizeof(v), n ? 0 : 4) == sizeof(v)) {
+        /* drain for at most 10 ms: on a noisy FM preset the edges never stop, and the RSSI, the screen mirror and the
+           host's control lines below must still get their turn */
+        uint32_t drain_from = furi_get_tick();
+        while(furi_get_tick() - drain_from < 10 &&
+              furi_stream_buffer_receive(app->stream, &v, sizeof(v), n ? 0 : 4) == sizeof(v)) {
             /* the squelch: a fresh RSSI every 4 ms; below the level the edges are noise, muted into one long gap */
             uint32_t t = furi_get_tick();
             if(app->squelch > -127 && t - last_gate >= 4) {
@@ -566,6 +571,7 @@ static void cmd_rx(Tpp* app, PipeSide* pipe, uint32_t hz, Preset preset) {
             n = 0;
         }
     }
+    if(pipe_state(pipe) != PipeStateOpen) app->host_gone = true;
     radio_stop(app);
     set_mode(app, ModeIdle);
     out(pipe, "\r\n");
@@ -678,6 +684,10 @@ static void tpp_cli(PipeSide* pipe, FuriString* args, void* context) {
         out(pipe, " regs:<hex>\r\n");
     } else if(strcmp(verb, "screen") == 0) {
         send_frame(app, pipe);
+    } else if(strcmp(verb, "quit") == 0) {
+        /* the host is done: close the app, so the next connect starts it fresh */
+        out(pipe, "bye\r\n");
+        app->host_gone = true;
     } else if(strcmp(verb, "show") == 0) {
         const char* t = strchr(a, ' ');
         static char tb[160];
@@ -685,7 +695,7 @@ static void tpp_cli(PipeSide* pipe, FuriString* args, void* context) {
         show_banner(app, tb);
         out(pipe, "ok\r\n");
     } else {
-        out(pipe, "usage: tpp info | rx <hz> [ook270|ook650|fsk238|fsk476|firmware preset|regs:<hex>] | presets | sweep <start> <stop> <step> | show <text> | screen\r\n");
+        out(pipe, "usage: tpp info | rx <hz> [ook270|ook650|fsk238|fsk476|firmware preset|regs:<hex>] | presets | sweep <start> <stop> <step> | show <text> | screen | quit\r\n");
     }
     app->cmd_active = false;
 }
@@ -933,6 +943,7 @@ int32_t mayhem_tpp_app(void* p) {
     bool running = true;
     uint32_t next_rssi = 0;
     while(running) {
+        if(app->host_gone && !app->cmd_active) break;
         InputEvent ev;
         if(furi_message_queue_get(app->input, &ev, 33) == FuriStatusOk) {
             Mode m = app->mode;

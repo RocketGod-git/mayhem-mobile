@@ -301,6 +301,8 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
     fun close() {
         rx = null; _listening.value = false
         runCatching { transport.write(byteArrayOf(3)) }
+        // close the companion too, so the next connect starts it fresh instead of finding it mid-state
+        if (_companion.value) { runCatching { Thread.sleep(150); transport.write("tpp quit\r\n".toByteArray(Charsets.ISO_8859_1)); Thread.sleep(150) } }
         runCatching { transport.close() }
         _connected.value = false
     }
@@ -312,7 +314,7 @@ class FlipperLink(private val transport: CrowTransport, private val loadFap: (St
         private val HEX32 = Regex("[0-9a-f]{32}")
 
         /** The companion app's version; `tpp info` must report exactly this or it is reinstalled. */
-        const val TPP_VERSION = "1.4"
+        const val TPP_VERSION = "1.5"
         private const val FAP_DIR = "/ext/apps/Sub-GHz"
         private const val FAP_PATH = "$FAP_DIR/mayhem_tpp.fap"
         /** storage write_chunk size, the one Flipper's own storage.py uses. */
