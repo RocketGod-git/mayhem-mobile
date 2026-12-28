@@ -555,7 +555,7 @@ object Apps {
         com.rocketgod.mayhem.core.lora.LoraLocal.init(ctx)
         com.rocketgod.mayhem.core.lora.LoraMe.init(ctx)
         com.rocketgod.mayhem.core.lora.LoraHistory.init(ctx, lora, loraLog)
-        Bookmarks.load(ctx)
+        Bookmarks.load()
         com.rocketgod.mayhem.core.spectrum.Spectrum.load(ctx)
         com.rocketgod.mayhem.core.hd.HdApp.init(ctx)
         com.rocketgod.mayhem.core.atsc.AtscApp.init(ctx)

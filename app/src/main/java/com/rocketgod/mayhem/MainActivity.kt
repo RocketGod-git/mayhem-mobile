@@ -106,7 +106,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // first, so every later log already knows the platform and release it came from
-        com.rocketgod.mayhem.core.platform.CorePlatform.install(com.rocketgod.mayhem.platform.AndroidPlatform())
+        com.rocketgod.mayhem.core.platform.CorePlatform.install(com.rocketgod.mayhem.platform.AndroidPlatform(applicationContext))
         // then, so a crash anywhere after this leaves a report for the next launch
         CrashReport.install(this)
         super.onCreate(savedInstanceState)
@@ -152,8 +152,8 @@ class MainActivity : ComponentActivity() {
         com.rocketgod.mayhem.core.Tx.load(this)
         com.rocketgod.mayhem.core.r433.ProtoPirate.load(this)
         com.rocketgod.mayhem.core.r433.BrandLogos.load(this)
-        com.rocketgod.mayhem.core.NavBar.load(this)
-        com.rocketgod.mayhem.core.Station.load(this)
+        com.rocketgod.mayhem.core.NavBar.load()
+        com.rocketgod.mayhem.core.Station.load()
         com.rocketgod.mayhem.core.js8.Js8.init(this)
         com.rocketgod.mayhem.core.ham.Logbook.load(this)
         com.rocketgod.mayhem.core.sat.Tles.init(filesDir)

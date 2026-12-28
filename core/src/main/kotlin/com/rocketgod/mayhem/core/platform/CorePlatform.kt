@@ -1,5 +1,7 @@
 package com.rocketgod.mayhem.core.platform
 
+import java.io.File
+
 /** Where the shared core writes diagnostics; Android uses Logcat, the desktop app uses a file and the console. */
 fun interface LogSink {
     fun log(tag: String, message: String)
@@ -19,6 +21,18 @@ data class DeviceInfo(val os: String, val model: String, val abi: String) {
     }
 }
 
+/** A named preferences store: SharedPreferences on Android, a properties file on the desktop. */
+interface KeyValueStore {
+    fun getString(key: String): String?
+    fun putString(key: String, value: String?)
+    fun getBoolean(key: String, default: Boolean): Boolean
+    fun putBoolean(key: String, value: Boolean)
+    fun remove(key: String)
+}
+
+/** The app's private directories, resolved by the platform (Context dirs on Android, user dirs on desktop). */
+data class AppPaths(val filesDir: File, val cacheDir: File, val externalFilesDir: File?)
+
 /** Everything :core needs from the app that hosts it. */
 interface CorePlatformServices {
     val log: LogSink
@@ -27,6 +41,11 @@ interface CorePlatformServices {
 
     /** The radio currently attached, for the diagnostic header ("none attached" when there is none). */
     fun radioLabel(): String
+
+    /** Preferences for one named store, same names Android used ("mayhem", "flipper", ...). */
+    fun keyValue(name: String): KeyValueStore
+
+    val paths: AppPaths
 }
 
 /**

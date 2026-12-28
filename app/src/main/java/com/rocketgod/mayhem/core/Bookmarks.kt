@@ -1,7 +1,8 @@
 package com.rocketgod.mayhem.core
 
-import android.content.Context
 import com.rocketgod.mayhem.Diag
+import com.rocketgod.mayhem.core.platform.CorePlatform
+import com.rocketgod.mayhem.core.platform.KeyValueStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,11 +25,12 @@ data class Bookmark(
 object Bookmarks {
     private val _list = MutableStateFlow<List<Bookmark>>(emptyList())
     val list: StateFlow<List<Bookmark>> = _list.asStateFlow()
-    private var ctx: Context? = null
+    private var store: KeyValueStore? = null
 
-    fun load(context: Context) {
-        ctx = context.applicationContext
-        val raw = context.getSharedPreferences("mayhem", Context.MODE_PRIVATE).getString("bookmarks", null) ?: return
+    fun load() {
+        val p = CorePlatform.require().keyValue("mayhem")
+        store = p
+        val raw = p.getString("bookmarks") ?: return
         _list.value = runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { i ->
@@ -50,7 +52,7 @@ object Bookmarks {
             b.squelch?.let { put("squelch", it) }
             b.ham?.let { put("ham", it) }
         })
-        ctx?.getSharedPreferences("mayhem", Context.MODE_PRIVATE)?.edit()?.putString("bookmarks", arr.toString())?.apply()
+        store?.putString("bookmarks", arr.toString())
     }
 
     fun add(name: String, hz: Long, mode: SdrEngine.Mode) {

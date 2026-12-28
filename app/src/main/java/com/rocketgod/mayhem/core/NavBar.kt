@@ -1,6 +1,7 @@
 package com.rocketgod.mayhem.core
 
-import android.content.Context
+import com.rocketgod.mayhem.core.platform.CorePlatform
+import com.rocketgod.mayhem.core.platform.KeyValueStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,7 +61,7 @@ object NavBar {
     /** The bias-tee warning has been read and accepted once; from then on the switch is just a switch. */
     @Volatile var biasOk = false; private set
 
-    private var ctx: Context? = null
+    private var store: KeyValueStore? = null
 
     /** A fresh install's bar matches the home screen: the families in the launcher's order, each in app order. */
     private fun defaultOrder() = AppFamily.entries.flatMap { f -> all().filter { it.family == f } }
@@ -79,33 +80,33 @@ object NavBar {
         return out
     }
 
-    fun load(c: Context) {
-        ctx = c.applicationContext
-        val p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    fun load() {
+        val p = CorePlatform.require().keyValue(PREFS)
+        store = p
         val known = all()
-        var saved = p.getString(KEY_ORDER, null)?.split(",")?.mapNotNull { n -> known.firstOrNull { it.name == n.trim() } }?.distinct()
+        var saved = p.getString(KEY_ORDER)?.split(",")?.mapNotNull { n -> known.firstOrNull { it.name == n.trim() } }?.distinct()
         // once: LoRa went in at the end of saved orders before new apps took their default place; move it there
         if (!p.getBoolean("nav_lora_placed", false)) {
             saved = saved?.filter { it != MayhemApp.LORA }
-            p.edit().putBoolean("nav_lora_placed", true).apply()
+            p.putBoolean("nav_lora_placed", true)
         }
         // once: a bar still in the old default order takes the new one (apps grouped by what people listen for)
         if (!p.getBoolean("nav_regrouped", false)) {
             if (saved != null && neverDragged(saved)) saved = null
-            p.edit().putBoolean("nav_regrouped", true).apply()
+            p.putBoolean("nav_regrouped", true)
         }
         // once more (0.9.42): the flight apps grouped together. VDL2 left the bar for the band switch in Flight
         // Messages, so the saved order is compared by its raw names (VDL2 included) before unknown names drop out
         if (!p.getBoolean("nav_flights_grouped", false)) {
-            val raw = p.getString(KEY_ORDER, null)?.split(",")?.mapNotNull { n -> MayhemApp.entries.firstOrNull { it.name == n.trim() } }?.distinct()
+            val raw = p.getString(KEY_ORDER)?.split(",")?.mapNotNull { n -> MayhemApp.entries.firstOrNull { it.name == n.trim() } }?.distinct()
             if (raw != null && neverDragged(raw)) saved = null
-            p.edit().putBoolean("nav_flights_grouped", true).apply()
+            p.putBoolean("nav_flights_grouped", true)
         }
         // once more (0.9.58): every bar takes the grouped order, the same as the web and Mac apps, even one arranged
         // by hand before the regrouping (the earlier passes moved only bars still in an old default). The ticks stay.
         if (!p.getBoolean(KEY_REORDERED, false)) {
             saved = null
-            p.edit().putBoolean(KEY_REORDERED, true).apply()
+            p.putBoolean(KEY_REORDERED, true)
         }
         // an app added in an update, not yet in the saved order, goes in after the app it follows by default (LoRa
         // after Meters, with the other receivers), not at the end
@@ -114,13 +115,13 @@ object NavBar {
         // dragged within a family stays. Saved after, the order is the user's as dragged (web bar-prefs.ts loadBar).
         if (!p.getBoolean(KEY_GROUPED, false)) {
             if (!saved.isNullOrEmpty()) order = order.sortedBy { appGroupOf(it) }
-            p.edit().putBoolean(KEY_GROUPED, true).apply()
+            p.putBoolean(KEY_GROUPED, true)
         }
         _order.value = order
-        p.getString(KEY_CHECKED, null)?.let { s ->
+        p.getString(KEY_CHECKED)?.let { s ->
             val ch = s.split(",").mapNotNull { n -> known.firstOrNull { it.name == n.trim() } }.toMutableSet()
             // an app new since the bar was saved starts ticked, as it would on a fresh install
-            val seen = p.getString(KEY_KNOWN, null)?.split(",")?.map { it.trim() }?.toSet() ?: known.filter { it !in ADDED }.map { it.name }.toSet()
+            val seen = p.getString(KEY_KNOWN)?.split(",")?.map { it.trim() }?.toSet() ?: known.filter { it !in ADDED }.map { it.name }.toSet()
             for (a in known) if (a.name !in seen) ch.add(a)
             _checked.value = ch
         }
@@ -145,39 +146,42 @@ object NavBar {
 
     fun setOpensOnLast(on: Boolean) {
         _opensOnLast.value = on
-        prefs()?.edit()?.putBoolean(KEY_OPENS_LAST, on)?.apply()
+        prefs()?.putBoolean(KEY_OPENS_LAST, on)
     }
 
-    fun acceptBias() { biasOk = true; prefs()?.edit()?.putBoolean(KEY_BIAS_OK, true)?.apply() }
+    fun acceptBias() { biasOk = true; prefs()?.putBoolean(KEY_BIAS_OK, true) }
 
     /** Remember the app last opened, for "opens on: last app". Settings is never the one remembered. */
     fun noteOpened(app: MayhemApp) {
         if (app == MayhemApp.SETTINGS) return
-        prefs()?.edit()?.putString(KEY_LAST, app.name)?.apply()
+        prefs()?.putString(KEY_LAST, app.name)
     }
 
-    fun lastApp(): MayhemApp? = prefs()?.getString(KEY_LAST, null)?.let { n -> MayhemApp.byName(n)?.takeIf { it.barKey() in all() } }
+    fun lastApp(): MayhemApp? = prefs()?.getString(KEY_LAST)?.let { n -> MayhemApp.byName(n)?.takeIf { it.barKey() in all() } }
 
     /** The band Flight Messages was last on: ACARS (131), VDL2 (136.975) or HFDL (HF). A choice saved before HFDL (VDL2 or not) is read too. */
     fun flightBand(): MayhemApp {
         val p = prefs() ?: return MayhemApp.ACARS
-        return when (p.getString("flight_band", null)) {
+        return when (p.getString("flight_band")) {
             "VDL2" -> MayhemApp.VDL2
             "HFDL" -> MayhemApp.HFDL
             "ACARS" -> MayhemApp.ACARS
             else -> if (p.getBoolean("flight_band_vdl", false)) MayhemApp.VDL2 else MayhemApp.ACARS
         }
     }
-    fun setFlightBand(app: MayhemApp) { prefs()?.edit()?.putString("flight_band", app.name)?.putBoolean("flight_band_vdl", app == MayhemApp.VDL2)?.apply() }
+    fun setFlightBand(app: MayhemApp) {
+        prefs()?.putString("flight_band", app.name)
+        prefs()?.putBoolean("flight_band_vdl", app == MayhemApp.VDL2)
+    }
 
-    private fun prefs() = ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun prefs() = store
 
     private fun sync(save: Boolean = true) {
         _bar.value = _order.value.filter { it in _checked.value }
-        if (save) prefs()?.edit()
-            ?.putString(KEY_ORDER, _order.value.joinToString(",") { it.name })
-            ?.putString(KEY_CHECKED, _checked.value.joinToString(",") { it.name })
-            ?.putString(KEY_KNOWN, all().joinToString(",") { it.name })
-            ?.apply()
+        if (save) {
+            prefs()?.putString(KEY_ORDER, _order.value.joinToString(",") { it.name })
+            prefs()?.putString(KEY_CHECKED, _checked.value.joinToString(",") { it.name })
+            prefs()?.putString(KEY_KNOWN, all().joinToString(",") { it.name })
+        }
     }
 }

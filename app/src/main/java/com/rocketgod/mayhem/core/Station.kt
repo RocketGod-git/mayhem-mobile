@@ -1,8 +1,9 @@
 package com.rocketgod.mayhem.core
 
-import android.content.Context
 import com.rocketgod.mayhem.core.ham.gridToLatLon
 import com.rocketgod.mayhem.core.ham.latLonToGrid
+import com.rocketgod.mayhem.core.platform.CorePlatform
+import com.rocketgod.mayhem.core.platform.KeyValueStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,11 +18,12 @@ object Station {
 
     private val _info = MutableStateFlow(Info())
     val info: StateFlow<Info> = _info.asStateFlow()
-    private var ctx: Context? = null
+    private var store: KeyValueStore? = null
 
-    fun load(c: Context) {
-        ctx = c.applicationContext
-        val s = c.getSharedPreferences("mayhem", Context.MODE_PRIVATE).getString("station", null) ?: return
+    fun load() {
+        val p = CorePlatform.require().keyValue("mayhem")
+        store = p
+        val s = p.getString("station") ?: return
         runCatching {
             val j = JSONObject(s)
             _info.value = Info(j.optString("call"), j.optString("name"), j.optString("grid"), j.optString("license"),
@@ -33,7 +35,7 @@ object Station {
         val v = f(_info.value); _info.value = v
         val j = JSONObject().put("call", v.call).put("name", v.name).put("grid", v.grid).put("license", v.license)
             .put("dmrId", v.dmrId).put("aprsSsid", v.aprsSsid)
-        ctx?.getSharedPreferences("mayhem", Context.MODE_PRIVATE)?.edit()?.putString("station", j.toString())?.apply()
+        store?.putString("station", j.toString())
     }
 
     /** The grid as set, or worked out from the phone's position. */
