@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.platform.Font
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.rocketgod.mayhem.core.platform.CorePlatform
 import kotlinx.coroutines.delay
 import java.io.File
 import kotlin.math.PI
@@ -192,12 +193,20 @@ fun GlassGround(modifier: Modifier = Modifier) {
 /** The instrument voice: the bundled JetBrains Mono under Layered Glass, the system monospace when it is missing. */
 val Mono: FontFamily = loadJetBrainsMono()
 
+/** UI diagnostics to the installed platform log: the desktop build writes them to its log file and the console. */
+internal fun appLog(message: String) {
+    runCatching { CorePlatform.installed?.log?.log("App", message) }
+}
+
 /** The phone's variable font at the weights it registers (400, 500, 700, 800), so a weight is the font's own axis. */
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
 private fun loadJetBrainsMono(): FontFamily {
     val file = findFont("JetBrainsMono.ttf", "app/src/main/res/font/jetbrains_mono.ttf")
-    if (file == null) return FontFamily.Monospace
-    return runCatching {
+    if (file == null) {
+        appLog("fonts: JetBrainsMono.ttf not found (cwd ${File("").absolutePath}); using system monospace")
+        return FontFamily.Monospace
+    }
+    return try {
         FontFamily(
             listOf(400, 500, 700, 800).map { w ->
                 Font(
@@ -208,7 +217,13 @@ private fun loadJetBrainsMono(): FontFamily {
                 )
             },
         )
-    }.getOrDefault(FontFamily.Monospace)
+    } catch (e: Exception) {
+        appLog(
+            "fonts: cannot load ${file.absolutePath} (${e.javaClass.name}: ${e.message}); using system monospace\n" +
+                e.stackTraceToString(),
+        )
+        FontFamily.Monospace
+    }
 }
 
 /** The repo's own font file: the app's res/font copy or the web app's assets, from the run or build directory. */

@@ -2,6 +2,8 @@ package com.rocketgod.mayhem.desktop.platform
 
 import com.rocketgod.mayhem.core.platform.AudioOutput
 import com.rocketgod.mayhem.core.platform.AudioOutputs
+import com.rocketgod.mayhem.core.platform.CorePlatform
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.BooleanControl
@@ -22,6 +24,7 @@ internal const val AUDIO_RATE = 48_000
  */
 class DesktopAudioOutputs : AudioOutputs {
     private var callback: (() -> Unit)? = null
+    private val logged = HashSet<String>()
 
     /** A desktop output is stereo or 5.1; the engine opens at most what this says. */
     override fun maxOutputChannels(): Int = 2
@@ -42,18 +45,36 @@ class DesktopAudioOutputs : AudioOutputs {
      */
     override fun open(channels: Int): AudioOutput? {
         val ch = if (channels >= 6) 6 else 2
-        return runCatching { openLine(ch) }.getOrNull()
+        return try {
+            openLine(ch)
+        } catch (e: Exception) {
+            logOnce("open:$ch:${e.javaClass.name}:${e.message}", "open $ch ch failed: ${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
     }
 
     private fun openLine(channels: Int): AudioOutput? {
         val format = AudioFormat(AUDIO_RATE.toFloat(), 16, channels, true, false)
         val info = DataLine.Info(SourceDataLine::class.java, format)
-        if (!AudioSystem.isLineSupported(info)) return null
+        if (!AudioSystem.isLineSupported(info)) {
+            logOnce("unsupported:$channels", "no $channels-channel 48 kHz PCM line supported")
+            return null
+        }
         val line = AudioSystem.getLine(info) as SourceDataLine
-        // half a second of cushion, as on Android: writes never wait, and the queue must survive a slow decode
-        line.open(format, AUDIO_RATE / 2 * format.frameSize)
-        line.start()
+        try {
+            // half a second of cushion, as on Android: writes never wait, and the queue must survive a slow decode
+            line.open(format, AUDIO_RATE / 2 * format.frameSize)
+            line.start()
+        } catch (e: Exception) {
+            runCatching { line.close() }
+            throw e
+        }
         return DesktopAudioOutput(line)
+    }
+
+    private fun logOnce(key: String, message: String) {
+        val first = synchronized(logged) { logged.add(key) }
+        if (first) CorePlatform.installed?.log?.log("Audio", message)
     }
 }
 
@@ -66,6 +87,7 @@ class DesktopAudioOutputs : AudioOutputs {
  */
 class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
     private val frameSize: Int = line.format.frameSize.coerceAtLeast(1)
+    private val noGainLogged = AtomicBoolean(false)
 
     override fun play() {
         runCatching { line.start() }
@@ -98,7 +120,10 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
                 gain.value = db.coerceIn(gain.minimum, gain.maximum)
             } else if (line.isControlSupported(FloatControl.Type.VOLUME)) {
                 val vol = line.getControl(FloatControl.Type.VOLUME) as FloatControl
+                setMute(v <= 0f)
                 vol.value = v.coerceIn(vol.minimum, vol.maximum)
+            } else if (noGainLogged.compareAndSet(false, true)) {
+                CorePlatform.installed?.log?.log("Audio", "no MASTER_GAIN or VOLUME control; volume changes are ignored")
             }
         }
     }

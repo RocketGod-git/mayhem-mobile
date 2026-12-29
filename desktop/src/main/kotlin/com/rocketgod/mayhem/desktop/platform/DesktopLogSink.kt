@@ -21,6 +21,13 @@ class DesktopLogSink(private val file: File) : LogSink {
     private var out: BufferedWriter? = null
     private var broken = false
 
+    /** The write failure that stopped file logging, or null while the file is still healthy. */
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    fun healthy(): Boolean = synchronized(lock) { !broken }
+
     override fun log(tag: String, message: String) {
         val line = synchronized(lock) {
             val text = "${stamp.format(Date())} $tag: $message"
@@ -32,8 +39,12 @@ class DesktopLogSink(private val file: File) : LogSink {
                     w.flush()
                 } catch (e: Exception) {
                     broken = true
+                    val cause = "${e.javaClass.simpleName}: ${e.message}"
+                    lastError = cause
                     runCatching { out?.close() }
                     out = null
+                    // A packaged app has no console: one stderr line makes the loss of the field log visible.
+                    System.err.println("DesktopLogSink: file logging disabled for ${file.absolutePath}: $cause")
                 }
             }
             text

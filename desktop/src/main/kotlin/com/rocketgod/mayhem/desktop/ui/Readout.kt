@@ -221,6 +221,9 @@ fun FreqReadout(
 @Composable
 private fun Spacer8() = Box(Modifier.width(8.dp))
 
+/** The keypad entry's length cap, shared by the guard and the visible hint so a dropped key is never a silent no-op. */
+private const val MAX_ENTRY = 12
+
 /**
  * The app's keypad, reduced to a desktop pad: the entry reads back in MHz as it is typed, ← takes a digit off, ✓
  * tunes, × leaves the dial alone. Same mono tiles and hairline borders as the phone's `ui/Keypad.kt`.
@@ -229,26 +232,35 @@ private fun Spacer8() = Box(Modifier.width(8.dp))
 fun FreqKeypad(hz: Long, accent: Color, onDone: (Long?) -> Unit) {
     var entry by remember { mutableStateOf("%.6f".format(Locale.US, hz / 1e6).trimEnd('0').trimEnd('.')) }
     val value = entry.toDoubleOrNull()
+    // A dial has to be a positive frequency: empty, "." and zero cannot be tuned (the phone rejects v <= 0 too).
+    val target = value?.takeIf { it.isFinite() && it > 0.0 }?.let { Math.round(it * 1e6) }?.takeIf { it > 0 }
+    val full = entry.length >= MAX_ENTRY
+    val hint = "%.6f".format(Locale.US, hz / 1e6).trimEnd('0').trimEnd('.')
     fun key(k: String) {
         when (k) {
             "←" -> if (entry.isNotEmpty()) entry = entry.dropLast(1)
             // round, not truncate: 92.3 MHz typed back must reach 92_300_000, not 92_299_999
-            "✓" -> onDone(value?.let { Math.round(it * 1e6) })
+            "✓" -> target?.let(onDone)
             "×" -> onDone(null)
-            else -> if (entry.length < 12 && !(k == "." && entry.contains('.'))) entry += k
+            else -> if (!full && !(k == "." && entry.contains('.'))) entry += k
         }
     }
     Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "${entry.ifEmpty { "0" }} MHz",
-                color = accent,
+                // An empty field shows the dial dim as a hint, as the phone does, never a fake "0 MHz".
+                if (entry.isEmpty()) "$hint MHz" else "$entry MHz",
+                color = if (entry.isEmpty()) Palette.muted else accent,
                 fontFamily = Mono,
                 fontWeight = FontWeight.Black,
                 fontSize = 20.sp,
                 modifier = Modifier.weight(1f),
                 textAlign = TextAlign.Start,
             )
+            if (full) {
+                Text("$MAX_ENTRY digits max", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 0.5.sp)
+                Spacer8()
+            }
             PadKey("×") { key("×") }
         }
         for (row in listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf(".", "0", "←"))) {
@@ -257,16 +269,20 @@ fun FreqKeypad(hz: Long, accent: Color, onDone: (Long?) -> Unit) {
             }
         }
         Row(Modifier.fillMaxWidth()) {
-            PadKey("✓ TUNE", wide = true, accent = true) { key("✓") }
+            PadKey("✓ TUNE", wide = true, accent = true, enabled = target != null) { key("✓") }
         }
     }
 }
 
 @Composable
-private fun PadKey(text: String, wide: Boolean = false, accent: Boolean = false, onClick: () -> Unit) {
+private fun PadKey(text: String, wide: Boolean = false, accent: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     Text(
         text,
-        color = if (accent) Palette.accent else Palette.ink,
+        color = when {
+            !enabled -> Palette.muted.copy(alpha = 0.45f)
+            accent -> Palette.accent
+            else -> Palette.ink
+        },
         fontFamily = Mono,
         fontWeight = FontWeight.Bold,
         fontSize = 13.sp,
@@ -276,8 +292,8 @@ private fun PadKey(text: String, wide: Boolean = false, accent: Boolean = false,
             .height(34.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(Palette.surface)
-            .border(1.dp, if (accent) Palette.accent else Palette.line, RoundedCornerShape(8.dp))
-            .clickable { onClick() }
+            .border(1.dp, if (accent && enabled) Palette.accent else Palette.line, RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled) { onClick() }
             .padding(vertical = 8.dp),
     )
 }

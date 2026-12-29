@@ -82,6 +82,10 @@ fun ReceiverScreen() {
     val stopRequested = remember { AtomicBoolean(false) }
     val statusText by status.collectAsState()
     val sessionNow by session.collectAsState()
+    // The engine's own marker that IQ is flowing: the session is open as soon as the engine says so, even when the
+    // driver's status callback never ran (SdrEngine.setActive(true) is wrapped in runCatching in the transport).
+    val active by SdrEngine.active.collectAsState()
+    val liveSession = if (active) Session.OPEN else sessionNow
 
     val kind by Radio.kind.collectAsState()
     val freq by SdrEngine.freqHz.collectAsState()
@@ -104,8 +108,11 @@ fun ReceiverScreen() {
     // the radio's LNA / VGA in the GAIN panel.
     var volume by remember { mutableIntStateOf(100) }
 
+    // Decided at click time from the live values, never from a composition frame that can lag a state change.
+    fun liveSessionNow(): Session = if (SdrEngine.active.value) Session.OPEN else session.value
+
     fun connect() {
-        if (session.value != Session.IDLE) return
+        if (liveSessionNow() != Session.IDLE) return
         // The engine already holds the dial (start-up configure) and carries it to the transport through syncDriver:
         // configuring again here would throw an in-span tuning offset away (configure() zeroes _offsetHz).
         session.value = Session.OPENING
@@ -114,19 +121,19 @@ fun ReceiverScreen() {
         DesktopHackRf.prepare()
         status.value = "HackRF: opening…"
         val t = Thread({
-            runCatching {
-                DesktopHackRf.start { s ->
-                    status.value = s
-                    // a live radio is the engine's own marker: the driver sets running before it opens the device,
-                    // so only the engine's active flag means a session is really streaming
-                    if (SdrEngine.active.value) session.value = Session.OPEN
-                }
-            }.onFailure { status.value = "HackRF: ${it.message ?: it.javaClass.simpleName}" }
-            // Order matters: leave the STOP state first, then settle the line. A session the user stopped says so; a
-            // bring-up that failed keeps the driver's own line, which already says why.
-            session.value = Session.IDLE
-            if (!DesktopHackRf.running) Radio.attached(Radio.Kind.NONE)
-            if (stopRequested.get()) status.value = "HackRF: stopped — attach a HackRF One (WinUSB) and connect."
+            try {
+                DesktopHackRf.start { s -> status.value = s }
+            } catch (e: Exception) {
+                val detail = "${e.javaClass.name}: ${e.message}"
+                appLog("HackRF start failed: $detail\n${e.stackTraceToString()}")
+                status.value = "HackRF: ${e.javaClass.simpleName.ifEmpty { e.javaClass.name }}${e.message?.let { ": $it" } ?: ""}"
+            } finally {
+                // Order matters: leave the STOP state first, then settle the line. A session the user stopped says so;
+                // a bring-up that failed keeps the driver's own line, which already says why.
+                session.value = Session.IDLE
+                if (!DesktopHackRf.running) Radio.attached(Radio.Kind.NONE)
+                if (stopRequested.get()) status.value = "HackRF: stopped — attach a HackRF One (WinUSB) and connect."
+            }
         }, "desktop-hackrf")
         // Not a daemon: closing the window aborts, and the JVM then waits for start()'s finally to switch RX off and
         // release libusb instead of killing it mid-transfer.
@@ -135,7 +142,9 @@ fun ReceiverScreen() {
     }
 
     fun stop() {
-        if (session.value != Session.OPEN) return
+        // OPENING is stoppable too: the driver honours the abort latch before bring-up and in the RX loop, so a stuck
+        // open can always be ended.
+        if (liveSessionNow() == Session.IDLE) return
         stopRequested.set(true)
         DesktopHackRf.abort()
         status.value = "HackRF: stopping…"
@@ -170,9 +179,9 @@ fun ReceiverScreen() {
                     rate = rate,
                     mode = mode,
                     level = level,
-                    session = sessionNow,
+                    session = liveSession,
                     wide = wide,
-                    onToggle = { if (sessionNow == Session.OPEN) stop() else connect() },
+                    onToggle = { if (liveSessionNow() == Session.IDLE) connect() else stop() },
                 )
                 if (wide) {
                     Row(
@@ -307,12 +316,13 @@ private fun RadioChip(kind: Radio.Kind) {
     )
 }
 
-/** The one switch: lit to stop a live session, plainly inert while one is opening or when nothing is attached. */
+/** The one switch: lit to stop a live session or abort one still opening, plainly inert only when nothing is attached. */
 @Composable
 private fun SwitchButton(session: Session, onToggle: () -> Unit) {
     val (label, tint, enabled) = when (session) {
         Session.OPEN -> Triple("STOP", Palette.danger, true)
-        Session.OPENING -> Triple("CONNECTING…", Palette.accent, false)
+        // Bring-up can be aborted: the STOP stays live while the transport opens, so a stuck open can always be ended.
+        Session.OPENING -> Triple("STOP", Palette.accent, true)
         else -> Triple("CONNECT HACKRF", Palette.accent, true)
     }
     Text(
@@ -371,13 +381,25 @@ private fun SpectrumPane(
         // the history is as tall as the pane can show, rounded to 8 rows like the phone's waterfall sizes
         val rows = (max(8f, min(600f, bodyPx)) / 8f).toInt() * 8
         val history = remember(cols, rows) { WaterfallHistory(cols, rows) }
+        // The ring lives outside Compose state: this counter is what redraws the canvas after each push.
+        var frame by remember(history) { mutableIntStateOf(0) }
 
         LaunchedEffect(cols) { SdrEngine.specBinsWanted = SdrEngine.specBinsFor(cols) }
         DisposableEffect(Unit) {
             onDispose { SdrEngine.specBinsWanted = SdrEngine.SPEC_BINS }
         }
+        // The ring is keyed to the span and centre (a change clears it), and a new spectrum frame — never the same
+        // array twice — lays down one row. Pushed here, not in the draw lambda, so an unpainted frame loses no row.
+        LaunchedEffect(spectrum, history, rate, freq) {
+            val cleared = history.key(rate, freq)
+            if (spectrum.isNotEmpty() && (cleared || spectrum !== history.lastSpec)) {
+                history.push(spectrum, rate, freq)
+                frame++
+            } else if (cleared) frame++
+        }
 
         Canvas(Modifier.fillMaxSize()) {
+            frame
             val w = size.width
             val h = size.height
             val bodyH = h - axisH
@@ -388,8 +410,6 @@ private fun SpectrumPane(
             val floorDb = scale.first
             val rangeDb = scale.second
 
-            // A new spectrum frame — never the same array twice — lays down one history row.
-            if (spectrum.isNotEmpty() && spectrum !== history.lastSpec) history.push(spectrum)
             // ---- the history: newest row at the top, drawn as the two slices a ring splits into
             val n = min(history.filled, history.rows)
             if (n > 0) {

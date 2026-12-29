@@ -74,6 +74,9 @@ class WaterfallHistory(val cols: Int, val rows: Int) {
     var filled = 0
     /** The spectrum the newest row was made from, so a frame is laid down once. */
     var lastSpec: FloatArray? = null
+    /** The span and centre the rows were laid against: the ring is keyed to them so no row is relabelled. */
+    var lastSpan = 0
+    var lastCenter = 0L
 
     /** The spectrum resampled to one value per column: what the trace is drawn from. */
     val trace: FloatArray get() = last
@@ -84,8 +87,21 @@ class WaterfallHistory(val cols: Int, val rows: Int) {
         head = 0; filled = 0; peak.fill(0f); last.fill(0f); lastSpec = null
     }
 
-    /** Lay down [spec] (0..1 across the span, any length) as the newest row. */
-    fun push(spec: FloatArray) {
+    /**
+     * Key the ring to [spanHz] and [centerHz]: a new span clears the history as the phone does, and a new centre
+     * (LO) clears it too so old rows never sit under the wrong frequency. Returns whether it cleared.
+     */
+    fun key(spanHz: Int, centerHz: Long): Boolean {
+        if (spanHz <= 0) return false
+        val changed = (lastSpan != 0 && lastSpan != spanHz) || (lastCenter != 0L && lastCenter != centerHz)
+        if (changed) clear()
+        lastSpan = spanHz; lastCenter = centerHz
+        return changed
+    }
+
+    /** Lay down [spec] (0..1 across the span, any length) as the newest row, keyed to [spanHz] and [centerHz]. */
+    fun push(spec: FloatArray, spanHz: Int, centerHz: Long) {
+        key(spanHz, centerHz)
         lastSpec = spec
         resample(spec, last, 0f, spec.size.toFloat() / cols)
         for (x in 0 until cols) {

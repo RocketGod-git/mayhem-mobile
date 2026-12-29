@@ -10,6 +10,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.rocketgod.mayhem.core.SdrEngine
+import com.rocketgod.mayhem.core.Units
 import com.rocketgod.mayhem.core.platform.CorePlatform
 import com.rocketgod.mayhem.desktop.platform.DesktopPlatform
 import com.rocketgod.mayhem.desktop.ui.MayhemColors
@@ -22,7 +24,12 @@ import java.awt.GraphicsEnvironment
 fun main() {
     // Installed once, like MainActivity does: the engine reads these services from its own threads, and a second
     // install would swap them under a running receiver.
-    if (CorePlatform.installed == null) CorePlatform.install(DesktopPlatform())
+    if (CorePlatform.installed == null) {
+        CorePlatform.install(DesktopPlatform())
+        // Same order as MainActivity: units, then gains, so the saved dial, gains and output watch are restored.
+        Units.load()
+        SdrEngine.loadGains()
+    }
     application {
         Window(
             onCloseRequest = {

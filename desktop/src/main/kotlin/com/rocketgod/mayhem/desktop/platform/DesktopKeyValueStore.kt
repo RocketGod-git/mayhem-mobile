@@ -1,5 +1,6 @@
 package com.rocketgod.mayhem.desktop.platform
 
+import com.rocketgod.mayhem.core.platform.CorePlatform
 import com.rocketgod.mayhem.core.platform.KeyValueStore
 import java.io.File
 import java.io.FileOutputStream
@@ -18,11 +19,34 @@ import java.util.Properties
 class DesktopKeyValueStore(private val file: File) : KeyValueStore {
     private val lock = Any()
     private val props = Properties()
+    private var writesBlocked = false
+
+    /** The last failure, or null after a successful write; tells callers when memory and disk have diverged. */
+    @Volatile
+    var lastError: String? = null
+        private set
 
     init {
         synchronized(lock) {
-            runCatching {
-                if (file.isFile) file.inputStream().use { props.load(it) }
+            if (file.isFile) {
+                try {
+                    file.inputStream().use { props.load(it) }
+                } catch (e: Exception) {
+                    val cause = "${e.javaClass.simpleName}: ${e.message}"
+                    log("read failed: ${file.absolutePath}: $cause")
+                    val bad = File(file.parentFile, file.name + ".bad")
+                    val moved = runCatching {
+                        Files.move(file.toPath(), bad.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }.isSuccess
+                    if (moved) {
+                        log("unreadable settings kept as ${bad.absolutePath}")
+                    } else {
+                        // Never overwrite a file we could not read: refuse writes until it is moved aside by hand.
+                        writesBlocked = true
+                        lastError = "read failed: ${file.absolutePath}: $cause"
+                        log("write refused: ${file.absolutePath} could not be renamed to ${bad.absolutePath}")
+                    }
+                }
             }
         }
     }
@@ -101,8 +125,12 @@ class DesktopKeyValueStore(private val file: File) : KeyValueStore {
     }
 
     /** Writes the whole store next to itself and moves it over the old file, so a reader never sees a partial file. */
-    private fun store() {
-        runCatching {
+    private fun store(): Boolean {
+        if (writesBlocked) {
+            lastError = "write refused: ${file.absolutePath} could not be moved aside after a read failure"
+            return false
+        }
+        return try {
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, file.name + ".tmp")
             FileOutputStream(tmp).use { props.store(it, "Mayhem Desktop settings") }
@@ -111,7 +139,19 @@ class DesktopKeyValueStore(private val file: File) : KeyValueStore {
             } catch (e: Exception) {
                 Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
+            lastError = null
+            true
+        } catch (e: Exception) {
+            // In-memory props keep the new value while disk does not; lastError records that divergence.
+            val cause = "write failed: ${file.absolutePath}: ${e.javaClass.simpleName}: ${e.message}"
+            lastError = cause
+            log(cause)
+            false
         }
+    }
+
+    private fun log(message: String) {
+        CorePlatform.installed?.log?.log("Settings", message)
     }
 
     private companion object {

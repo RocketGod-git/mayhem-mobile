@@ -3,6 +3,7 @@ package com.rocketgod.mayhem.desktop.platform
 import com.rocketgod.mayhem.core.Radio
 import com.rocketgod.mayhem.core.platform.AppPaths
 import com.rocketgod.mayhem.core.platform.BuildInfo
+import com.rocketgod.mayhem.core.platform.CorePlatform
 import com.rocketgod.mayhem.core.platform.CorePlatformServices
 import com.rocketgod.mayhem.core.platform.DeviceInfo
 import com.rocketgod.mayhem.core.platform.KeyValueStore
@@ -54,7 +55,7 @@ class DesktopPlatform : CorePlatformServices {
     override fun keyValue(name: String): KeyValueStore =
         stores.computeIfAbsent(name) { DesktopKeyValueStore(File(settingsDir(), "${safeName(it)}.properties")) }
 
-    private fun settingsDir(): File = File(paths.filesDir, "settings").apply { runCatching { mkdirs() } }
+    private fun settingsDir(): File = File(paths.filesDir, "settings").also { DesktopPaths.ensureDir(it) }
 
     /** A store name is a file name: keep it to characters a filesystem takes everywhere. */
     private fun safeName(name: String): String = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "default" }
@@ -66,12 +67,32 @@ class DesktopPlatform : CorePlatformServices {
 
 /** The app's private directories on a desktop: %APPDATA%\MayhemDesktop on Windows, ~/.mayhem elsewhere. */
 internal object DesktopPaths {
+    private val loggedFailures = ConcurrentHashMap.newKeySet<String>()
+
     fun resolve(): AppPaths {
         val files = root()
         val cache = File(files, "cache")
-        runCatching { files.mkdirs() }
-        runCatching { cache.mkdirs() }
+        ensureDir(files)
+        ensureDir(cache)
         return AppPaths(files, cache, null)
+    }
+
+    fun ensureDir(dir: File) {
+        if (dir.isDirectory) return
+        val ok = try {
+            dir.mkdirs()
+        } catch (e: Exception) {
+            logFailure(dir, "${e.javaClass.simpleName}: ${e.message}")
+            return
+        }
+        if (!ok && !dir.isDirectory) logFailure(dir, "mkdirs returned false")
+    }
+
+    private fun logFailure(dir: File, reason: String) {
+        if (!loggedFailures.add(dir.absolutePath)) return
+        val message = "cannot create directory ${dir.absolutePath}: $reason"
+        val log = CorePlatform.installed?.log
+        if (log != null) log.log("Platform", message) else System.err.println("Platform: $message")
     }
 
     private fun root(): File {
