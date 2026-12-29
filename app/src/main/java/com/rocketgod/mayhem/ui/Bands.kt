@@ -22,13 +22,14 @@ val LISTEN_BANDS = listOf(
     ListenBand("AIR", 118_000_000L, 137_000_000L, SdrEngine.Mode.AM, "airband AM"),
     ListenBand("VHF", 144_000_000L, 163_000_000L, SdrEngine.Mode.NFM, "two meters, marine, weather"),
     ListenBand("315", 314_000_000L, 316_000_000L, SdrEngine.Mode.NFM, "American remotes and sensors"),
-    ListenBand("UHF", 430_000_000L, 450_000_000L, SdrEngine.Mode.NFM, "seventy centimetres"),
+    ListenBand("UHF", 430_000_000L, 450_000_000L, SdrEngine.Mode.NFM, "seventy centimeters"),
     ListenBand("433", 433_000_000L, 435_000_000L, SdrEngine.Mode.NFM, "European remotes and sensors"),
     ListenBand("915", 902_000_000L, 928_000_000L, SdrEngine.Mode.NFM, "meters and telemetry"),
     ListenBand("1090", 1_089_000_000L, 1_091_000_000L, SdrEngine.Mode.NFM, "aircraft"),
 )
 
-fun bandAt(hz: Long): ListenBand? = LISTEN_BANDS.firstOrNull { hz in it.lo..it.hi }
+/** The narrowest band holding [hz], so 433.92 lights 433 and not the wider UHF around it. */
+fun bandAt(hz: Long): ListenBand? = LISTEN_BANDS.filter { hz in it.lo..it.hi }.minByOrNull { it.hi - it.lo }
 
 /** Eight chips, four to a row on a phone and one row of eight on a wide screen; the band holding [hz] is lit. */
 @Composable

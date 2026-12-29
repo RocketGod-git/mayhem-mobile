@@ -344,7 +344,8 @@ object Js8 {
         if (frames == null) { status(p.why.ifEmpty { "nothing to send" }); return Sent.REFUSED }
         val speed = _st.value.txSpeed; val m = js8Mode(speed)
         val first = nextSlot(speed, now)
-        val id = "tx-$first"
+        // two messages queued for the same slot would share an id, and the chat list keys its rows by id
+        val id = uniqueId("tx-$first", _st.value.entries)
         // heartbeats and CQs go in the heartbeat part of the passband, the way JS8 stations listen for them
         val hz = if (kind == "hb" || kind == "cq") JS8_HB_LO_HZ + Math.random() * (JS8_HB_HI_HZ - JS8_HB_LO_HZ) else _st.value.txHz
         val shown = asShown(frames)
@@ -360,6 +361,20 @@ object Js8 {
         }
         save(force = true)
         return Sent.QUEUED
+    }
+
+    private fun uniqueId(base: String, entries: List<Entry>): String {
+        val used = entries.mapTo(HashSet()) { it.id }
+        var id = base; var n = 2
+        while (id in used) id = "$base-${n++}"
+        return id
+    }
+    /** Older saves can hold two messages with one id (sent into the same slot); give the later ones their own. */
+    private fun dedupe(entries: List<Entry>): List<Entry> {
+        val used = HashSet<String>()
+        return entries.map { e ->
+            if (used.add(e.id)) e else { var n = 2; while ("${e.id}-$n" in used) n++; e.copy(id = "${e.id}-$n").also { used.add(it.id) } }
+        }
     }
 
     /** Whether anything is waiting for its slot. */
@@ -468,7 +483,7 @@ object Js8 {
                         Entry(x.getString("id"), x.optLong("ms"), Js8Speed.of(x.optString("mode")) ?: Js8Speed.NORMAL, x.optInt("hz"), x.optInt("snr"), x.optDouble("dt"), text,
                             x.optBoolean("complete"), x.optInt("frames"), x.optBoolean("mine"), x.optString("state").ifEmpty { null }?.let { if (it == "queued" || it == "sending") "failed" else it },
                             Js8Msg.parseMessage(text)) }.getOrNull()
-                }.takeLast(600))
+                }.takeLast(600).let(::dedupe))
             }
             o.optJSONArray("activity")?.let { a ->
                 s = s.copy(activity = List(a.length()) { a.getJSONObject(it) }.mapNotNull { x ->

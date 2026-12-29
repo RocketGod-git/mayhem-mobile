@@ -1079,6 +1079,10 @@ const LAUNCH_BANDS: LaunchBand[] = [
   // speaker. They still tune inside the span like everything else; there is just no channel to frame.
   { id: 'adsb', name: '1090', lo: 1_089_000_000, hi: 1_091_000_000, what: 'aircraft', mode: 'NONE' },
 ];
+/** The narrowest band holding [hz], so 433.92 lights 433 and not the wider UHF around it. */
+function launchBandAt(hz: number): LaunchBand | undefined {
+  return LAUNCH_BANDS.filter(b => hz >= b.lo && hz <= b.hi).sort((a, b) => (a.hi - a.lo) - (b.hi - b.lo))[0];
+}
 
 /**
  * Where the launcher is pointing and how wide.
@@ -1103,7 +1107,7 @@ function bandTitle(hz: number): string {
   if (hz >= 430e6 && hz <= 440e6) return '70 CM AMATEUR';
   if (hz >= 902e6 && hz <= 928e6) return 'ISM 915';
   if (hz >= 1089e6 && hz <= 1091e6) return 'ADS-B';
-  return LAUNCH_BANDS.find(b => hz >= b.lo && hz <= b.hi)?.what.toUpperCase() ?? 'GENERAL COVERAGE';
+  return launchBandAt(hz)?.what.toUpperCase() ?? 'GENERAL COVERAGE';
 }
 /**
  * How far the tuned channel stands over the noise, in dB: the mean power of the spectrum bins inside the channel
@@ -1135,7 +1139,7 @@ function gotoBand(id: string): void {
 /** Light the chip for where we are: the picked band on the launcher, the band holding the dial in a receiver. */
 function highlightBands(): void {
   const hz = tunedHz();
-  const cur = state.app === null ? state.launchBand : (LAUNCH_BANDS.find(x => hz >= x.lo && hz <= x.hi)?.id ?? '');
+  const cur = state.app === null ? state.launchBand : (launchBandAt(hz)?.id ?? '');
   qa<HTMLElement>('[data-lband]').forEach(el => el.classList.toggle('on', el.dataset.lband === cur));
 }
 function launcherView(): { center: number; rate: number; mode: Mode } {
@@ -2217,7 +2221,7 @@ function launchAutoPick(): void {
  */
 function audioViewBand(look = true): void {
   if (!radio || spanByHand) return;
-  const b = LAUNCH_BANDS.find(x => state.freq >= x.lo && state.freq <= x.hi);
+  const b = launchBandAt(state.freq);
   if (!b) return;
   const widest = cleanWidest(radio.limits);
   if (widest * 2 < b.hi - b.lo) {
@@ -2571,7 +2575,7 @@ function settleSpanBar(): void {
 function syncLaunchBand(): void {
   if (state.app !== null) return;
   const c = spanCenter();
-  const b = LAUNCH_BANDS.find(x => c >= x.lo && c <= x.hi);
+  const b = launchBandAt(c);
   qa<HTMLElement>('[data-lband]').forEach(el => el.classList.toggle('on', !!b && el.dataset.lband === b.id));
   if (!b || b.id === state.launchBand) return;
   state.launchBand = b.id;
