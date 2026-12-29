@@ -1,0 +1,720 @@
+package com.rocketgod.mayhem.desktop.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.rocketgod.mayhem.core.Radio
+import com.rocketgod.mayhem.core.SdrEngine
+import com.rocketgod.mayhem.core.Signal
+import com.rocketgod.mayhem.desktop.usb.DesktopHackRf
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * The desktop receiver, the phone's receiver screen laid out for a wide window: the same GLASS palette, the same
+ * monospace instrument voice, the same spectrum pane over the same Inferno waterfall, and the same raised panels.
+ * Everything it draws comes from [SdrEngine]'s public flows and everything it moves goes through its public calls;
+ * the transport is [DesktopHackRf], started on its own thread like the Android driver runs on its own.
+ */
+@Composable
+fun ReceiverScreen() {
+    val status = remember { MutableStateFlow("No HackRF session. Attach a HackRF One (WinUSB) and connect.") }
+    // One state for the transport, so the button can never disagree with the thread: IDLE, OPENING (bring-up in
+    // flight), OPEN (a session is streaming). The driver reports its own bring-up and streaming lines to [status].
+    val session = remember { MutableStateFlow(Session.IDLE) }
+    // Which way the session ended: a STOP the user asked for, or the transport stopping on its own (it says why).
+    val stopRequested = remember { AtomicBoolean(false) }
+    val statusText by status.collectAsState()
+    val sessionNow by session.collectAsState()
+
+    val kind by Radio.kind.collectAsState()
+    val freq by SdrEngine.freqHz.collectAsState()
+    val rate by SdrEngine.rateHz.collectAsState()
+    val offset by SdrEngine.offsetHz.collectAsState()
+    val mode by SdrEngine.mode.collectAsState()
+    val level by SdrEngine.levelDb.collectAsState()
+    val health by SdrEngine.rxHealth.collectAsState()
+    val scale by SdrEngine.specScale.collectAsState()
+    val spectrum by SdrEngine.spectrum.collectAsState()
+    val signals by SdrEngine.signals.collectAsState()
+    val lna by SdrEngine.radioLna.collectAsState()
+    val vga by SdrEngine.radioVga.collectAsState()
+    val amp by SdrEngine.radioAmp.collectAsState()
+
+    fun connect() {
+        if (session.value != Session.IDLE) return
+        // The engine already holds the dial (start-up configure) and carries it to the transport through syncDriver:
+        // configuring again here would throw an in-span tuning offset away (configure() zeroes _offsetHz).
+        session.value = Session.OPENING
+        stopRequested.set(false)
+        status.value = "HackRF: opening…"
+        val t = Thread({
+            runCatching {
+                DesktopHackRf.start { s ->
+                    status.value = s
+                    // a live radio is the engine's own marker: the driver sets running before it opens the device,
+                    // so only the engine's active flag means a session is really streaming
+                    if (SdrEngine.active.value) session.value = Session.OPEN
+                }
+            }.onFailure { status.value = "HackRF: ${it.message ?: it.javaClass.simpleName}" }
+            // Order matters: leave the STOP state first, then settle the line. A session the user stopped says so; a
+            // bring-up that failed keeps the driver's own line, which already says why.
+            session.value = Session.IDLE
+            if (!DesktopHackRf.running) Radio.attached(Radio.Kind.NONE)
+            if (stopRequested.get()) status.value = "HackRF: stopped — attach a HackRF One (WinUSB) and connect."
+        }, "desktop-hackrf")
+        t.isDaemon = true
+        t.start()
+    }
+
+    fun stop() {
+        if (session.value != Session.OPEN) return
+        stopRequested.set(true)
+        DesktopHackRf.abort()
+        status.value = "HackRF: stopping…"
+    }
+
+    // A receiver with no radio attached still has a dial: the engine is configured once at start-up, so the frequency,
+    // rate and gain controls move the readouts before CONNECT, and the session opens on what the window shows.
+    LaunchedEffect(Unit) {
+        if (!SdrEngine.listening() && !DesktopHackRf.running) SdrEngine.configure(
+            SdrEngine.Mode.NFM,
+            DesktopHackRf.targetFreqHz,
+            DesktopHackRf.targetRateHz,
+            DesktopHackRf.ovrLnaDb,
+            DesktopHackRf.ovrVgaDb,
+            DesktopHackRf.ovrAmp != 0,
+            null,
+        )
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        // The phone's ground sits behind every pane: the same navy, the same two drifting colour fields.
+        GlassGround()
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // The phone stacks everything; a wide window puts the controls beside the spectrum instead.
+            val wide = maxWidth >= 1000.dp
+            Column(Modifier.fillMaxSize()) {
+                DeviceBar(
+                    status = statusText,
+                    kind = kind,
+                    freq = freq,
+                    offset = offset,
+                    rate = rate,
+                    mode = mode,
+                    level = level,
+                    session = sessionNow,
+                    wide = wide,
+                    onToggle = { if (sessionNow == Session.OPEN) stop() else connect() },
+                )
+                if (wide) {
+                    Row(
+                        Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        SpectrumPane(
+                            Modifier.weight(1f).fillMaxHeight(),
+                            spectrum, scale, freq, rate, offset, mode, level, health, signals,
+                        )
+                        ControlStrip(
+                            Modifier.width(320.dp).fillMaxHeight(),
+                            rate, mode, level, health, lna, vga, amp, signals.size,
+                        )
+                    }
+                } else {
+                    Column(
+                        Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SpectrumPane(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            spectrum, scale, freq, rate, offset, mode, level, health, signals,
+                        )
+                        ControlStrip(
+                            Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                            rate, mode, level, health, lna, vga, amp, signals.size,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- the device bar ----------------------------------------------------------------------------------------------
+
+/** The desktop transport's three states: nothing attached, bring-up in flight, a session streaming. */
+private enum class Session { IDLE, OPENING, OPEN }
+
+/** Identity, the transport status, the two readouts that matter every second, and the one switch. */
+@Composable
+private fun DeviceBar(
+    status: String,
+    kind: Radio.Kind,
+    freq: Long,
+    offset: Int,
+    rate: Int,
+    mode: SdrEngine.Mode,
+    level: Float,
+    session: Session,
+    wide: Boolean,
+    onToggle: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .glassPane(shape = RoundedCornerShape(Glass.rCard))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.widthIn(max = 560.dp)) {
+                Text(
+                    "MAYHEM DESKTOP",
+                    color = Glass.ink,
+                    fontFamily = Mono,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 15.sp,
+                    letterSpacing = 3.sp,
+                )
+                Text(
+                    status,
+                    color = Glass.muted,
+                    fontFamily = Mono,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 1.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (wide) {
+                Readout("RATE", fmtMsps(rate))
+                Spacer(Modifier.width(18.dp))
+                Readout("MODE", mode.name)
+                Spacer(Modifier.width(18.dp))
+            }
+            RadioChip(kind)
+            Spacer(Modifier.width(14.dp))
+            SwitchButton(session = session, onToggle = onToggle)
+        }
+        // The frequency readout spans the bar, as it does across the phone's receiver screen: digits, then the level.
+        FreqReadout(
+            accent = Palette.accent,
+            hz = freq + offset,
+            level = level,
+            big = wide,
+            onCentre = { SdrEngine.recentre() },
+        )
+    }
+}
+
+@Composable
+private fun Readout(label: String, value: String, accent: Color = Glass.ink) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = Glass.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 9.sp, letterSpacing = 2.sp)
+        Text(value, color = accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+    }
+}
+
+/** What the engine has attached, said plainly: the phone's radio label in the header. */
+@Composable
+private fun RadioChip(kind: Radio.Kind) {
+    val text = if (kind == Radio.Kind.NONE) "NO RADIO" else "${kind.name}  ${Radio.label}"
+    Text(
+        text,
+        color = if (kind == Radio.Kind.NONE) Glass.muted else Glass.ink,
+        fontFamily = Mono,
+        fontWeight = FontWeight.Bold,
+        fontSize = 9.5.sp,
+        letterSpacing = 1.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .glassCtl(shape = RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    )
+}
+
+/** The one switch: lit to stop a live session, plainly inert while one is opening or when nothing is attached. */
+@Composable
+private fun SwitchButton(session: Session, onToggle: () -> Unit) {
+    val (label, tint, enabled) = when (session) {
+        Session.OPEN -> Triple("STOP", Palette.danger, true)
+        Session.OPENING -> Triple("CONNECTING…", Palette.accent, false)
+        else -> Triple("CONNECT HACKRF", Palette.accent, true)
+    }
+    Text(
+        label,
+        color = if (enabled) Glass.litInk else Glass.muted,
+        fontFamily = Mono,
+        fontWeight = FontWeight.Black,
+        fontSize = 11.5.sp,
+        letterSpacing = 2.sp,
+        modifier = Modifier
+            .then(if (enabled) Modifier.lit(tint) else Modifier.glassCtl(edge = Palette.line))
+            .clickable(enabled = enabled) { onToggle() }
+            .padding(horizontal = 18.dp, vertical = 11.dp),
+    )
+}
+
+// ---- the spectrum pane and its waterfall --------------------------------------------------------------------------
+
+/**
+ * The waterfall over the live spectrum, drawn the way `ui/Waterfall.kt` draws it: the Inferno history filling the pane
+ * and fading into the spectrum's floor, a dB grid against the noise floor, the accent fill and line, the amber peak
+ * hold, and the frequency ruler under it.
+ */
+@Composable
+private fun SpectrumPane(
+    modifier: Modifier,
+    spectrum: FloatArray,
+    scale: Pair<Float, Float>,
+    freq: Long,
+    rate: Int,
+    offset: Int,
+    mode: SdrEngine.Mode,
+    level: Float,
+    health: String,
+    signals: List<Signal>,
+) {
+    val measurer = rememberTextMeasurer()
+    val labelStyle = TextStyle(color = Palette.muted, fontSize = 9.sp, fontFamily = Mono, letterSpacing = 0.5.sp)
+    val fillPath = remember { Path() }
+    val linePath = remember { Path() }
+    val holdPath = remember { Path() }
+    val density = LocalDensity.current
+
+    BoxWithConstraints(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Palette.paper)
+            .border(1.dp, Palette.line, RoundedCornerShape(12.dp)),
+    ) {
+        val wPx = with(density) { maxWidth.toPx() }
+        val hPx = with(density) { maxHeight.toPx() }
+        val axisH = with(density) { 22.dp.toPx() }
+        // one pixel column per pixel, as on the phone: the spectrum is never smoother than the screen
+        val cols = wPx.roundToInt().coerceIn(64, 8192)
+        val bodyPx = (hPx - axisH).coerceAtLeast(80f)
+        // the history is as tall as the pane can show, rounded to 8 rows like the phone's waterfall sizes
+        val rows = (max(8f, min(600f, bodyPx)) / 8f).toInt() * 8
+        val history = remember(cols, rows) { WaterfallHistory(cols, rows) }
+
+        LaunchedEffect(cols) { SdrEngine.specBinsWanted = SdrEngine.specBinsFor(cols) }
+        DisposableEffect(Unit) {
+            onDispose { SdrEngine.specBinsWanted = SdrEngine.SPEC_BINS }
+        }
+
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val bodyH = h - axisH
+            val traceFrac = 0.26f
+            val wfH = bodyH * (1f - traceFrac)
+            val traceTop = wfH + 2f
+            val traceBase = bodyH
+            val floorDb = scale.first
+            val rangeDb = scale.second
+
+            // A new spectrum frame — never the same array twice — lays down one history row.
+            if (spectrum.isNotEmpty() && spectrum !== history.lastSpec) history.push(spectrum)
+            // ---- the history: newest row at the top, drawn as the two slices a ring splits into
+            val n = min(history.filled, history.rows)
+            if (n > 0) {
+                val a = history.firstSlice()
+                val perRow = wfH / n
+                val split = (a * perRow).roundToInt()
+                drawImage(
+                    history.bitmap,
+                    srcOffset = IntOffset(0, history.head),
+                    srcSize = IntSize(cols, a),
+                    dstOffset = IntOffset(0, 0),
+                    dstSize = IntSize(w.roundToInt(), split),
+                    filterQuality = FilterQuality.None,
+                )
+                if (n - a > 0) drawImage(
+                    history.bitmap,
+                    srcOffset = IntOffset(0, 0),
+                    srcSize = IntSize(cols, n - a),
+                    dstOffset = IntOffset(0, split),
+                    dstSize = IntSize(w.roundToInt(), wfH.roundToInt() - split),
+                    filterQuality = FilterQuality.None,
+                )
+            }
+
+            // The history fades out down the spectrum pane instead of stopping at a hard edge.
+            drawRect(
+                Brush.verticalGradient(
+                    0f to Palette.paper.copy(alpha = 0.15f),
+                    0.45f to Palette.paper.copy(alpha = 0.72f),
+                    1f to Palette.paper.copy(alpha = 0.92f),
+                    startY = wfH,
+                    endY = traceBase,
+                ),
+                topLeft = Offset(0f, wfH),
+                size = Size(w, traceBase - wfH),
+            )
+
+            // ---- the dB grid against the floor, labelled on the right as on the phone
+            val steps = max(2, (rangeDb / 10f).roundToInt())
+            for (k in 1 until steps) {
+                val y = traceBase - (traceBase - traceTop) * k / steps
+                drawLine(Color.White.copy(alpha = 0.07f), Offset(0f, y), Offset(w, y), strokeWidth = 1f)
+                if (!floorDb.isNaN()) {
+                    val layout = measurer.measure("${(floorDb + k * rangeDb / steps).roundToInt()}", labelStyle)
+                    drawText(layout, topLeft = Offset(w - layout.size.width - 4.dp.toPx(), y + 1.dp.toPx()))
+                }
+            }
+
+            // ---- the live spectrum: accent fill, glow, line, amber peak hold
+            if (history.hasTrace && cols > 1) {
+                val tr = history.trace
+                val pk = history.peak
+                val band = traceBase - traceTop
+                val step = w / cols
+                fillPath.reset(); fillPath.moveTo(0f, traceBase); fillPath.lineTo(0f, traceBase - tr[0] * band)
+                for (i in 0 until cols) fillPath.lineTo((i + 0.5f) * step, traceBase - tr[i] * band)
+                fillPath.lineTo(w, traceBase - tr[cols - 1] * band); fillPath.lineTo(w, traceBase); fillPath.close()
+                drawPath(
+                    fillPath,
+                    Brush.verticalGradient(
+                        listOf(Palette.accent.copy(alpha = 0.66f), Palette.accent.copy(alpha = 0.06f)),
+                        startY = traceTop,
+                        endY = traceBase,
+                    ),
+                )
+                linePath.reset(); linePath.moveTo(0.5f * step, traceBase - tr[0] * band)
+                for (i in 1 until cols) linePath.lineTo((i + 0.5f) * step, traceBase - tr[i] * band)
+                drawPath(
+                    linePath,
+                    Palette.accent.copy(alpha = 0.25f),
+                    style = Stroke(5f * density.density / 2f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                drawPath(
+                    linePath,
+                    Palette.accent,
+                    style = Stroke(1.25f * density.density, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                holdPath.reset(); holdPath.moveTo(0.5f * step, traceBase - pk[0] * band)
+                for (i in 1 until cols) holdPath.lineTo((i + 0.5f) * step, traceBase - pk[i] * band)
+                drawPath(holdPath, Palette.hold.copy(alpha = 0.6f), style = Stroke(1f))
+            }
+
+            // ---- the tuned channel, in the signal labels' amber, on a dark casing so it reads over the trace
+            if (offset != 0 && rate > 0) {
+                val x = w / 2f + offset.toFloat() / rate * w
+                drawLine(Color.Black.copy(alpha = 0.6f), Offset(x, 0f), Offset(x, bodyH), strokeWidth = 3.5f * density.density)
+                drawLine(Palette.hold.copy(alpha = 0.85f), Offset(x, 0f), Offset(x, bodyH), strokeWidth = 1f * density.density)
+            }
+
+            // ---- the signals in view, marked where the phone marks them: a tick up to a label
+            if (!floorDb.isNaN() && rate > 0 && signals.isNotEmpty()) {
+                val band = traceBase - traceTop
+                var labelled = 0
+                for (s in signals.sortedByDescending { it.snr }) {
+                    val f = 0.5 + (s.hz - freq) / rate
+                    if (f < 0.0 || f > 1.0) continue
+                    val x = (f * w).toFloat()
+                    val y = traceBase - ((s.db.toFloat() - floorDb) / rangeDb).coerceIn(0f, 1f) * band
+                    drawLine(Palette.hold.copy(alpha = 0.8f), Offset(x, y - 6.dp.toPx()), Offset(x, y), strokeWidth = 1.5f * density.density)
+                    if (labelled >= 4) continue
+                    labelled++
+                    val text = "%.3f%s %ddB".format(
+                        Locale.US, s.hz / 1e6,
+                        if (s.cls.isEmpty()) "" else " ${s.cls}${if (s.conf < 0.6) "?" else ""}",
+                        s.db.roundToInt(),
+                    )
+                    val layout = measurer.measure(text, labelStyle.copy(color = Palette.hold.copy(alpha = 0.8f)))
+                    val lx = (x - layout.size.width / 2f).coerceIn(3.dp.toPx(), w - layout.size.width - 3.dp.toPx())
+                    drawText(layout, topLeft = Offset(lx, y - 6.dp.toPx() - layout.size.height))
+                }
+            }
+
+            // ---- the span bar under the pane: the whole span as the phone draws its waterfall bar, the ends named
+            drawLine(Palette.line, Offset(0f, traceBase), Offset(w, traceBase), strokeWidth = 1f)
+            drawRoundRect(
+                Palette.accent.copy(alpha = 0.85f),
+                topLeft = Offset(4.dp.toPx(), traceBase + 2.dp.toPx()),
+                size = Size(w - 8.dp.toPx(), 5.dp.toPx()),
+                cornerRadius = CornerRadius(2.dp.toPx()),
+            )
+            if (rate > 0) {
+                val labelTop = traceBase + 8.dp.toPx()
+                val lo = measurer.measure(fmtMhzAlone(freq - rate / 2L, 2), labelStyle)
+                val hi = measurer.measure(fmtMhzAlone(freq + rate / 2L, 2), labelStyle)
+                drawText(lo, topLeft = Offset(4.dp.toPx(), labelTop))
+                drawText(hi, topLeft = Offset(w - hi.size.width - 4.dp.toPx(), labelTop))
+            }
+
+            // ---- the corner note: how loudly the band is coming in, and what the transport says
+            val note = buildString {
+                if (level.isFinite() && level != 0f) append("%+.0f dB".format(Locale.US, level))
+                if (signals.isNotEmpty()) append("  ${signals.size} signals")
+                if (health.isNotEmpty()) append("  $health")
+                if (mode == SdrEngine.Mode.NONE) append("  no demodulator")
+            }
+            if (note.isNotEmpty()) {
+                val noteLayout = measurer.measure(note, labelStyle)
+                drawRect(
+                    Palette.paper.copy(alpha = 0.72f),
+                    topLeft = Offset(8.dp.toPx(), 6.dp.toPx()),
+                    size = Size(noteLayout.size.width + 8.dp.toPx(), noteLayout.size.height.toFloat()),
+                )
+                drawText(noteLayout, topLeft = Offset(12.dp.toPx(), 6.dp.toPx()))
+            }
+        }
+
+        // The phone's − / span / + row on the waterfall's corner: the span's own steps, drawn over the pane.
+        Row(
+            Modifier.align(Alignment.TopEnd).padding(4.dp)
+                .background(Palette.surface.copy(alpha = 0.82f), RoundedCornerShape(6.dp)),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ZoomBtn("−", enabled = SdrEngine.stepSpan(-1, ZoomCap, dry = true)) { SdrEngine.stepSpan(-1, ZoomCap) }
+            Text(fmtMsps(rate), color = Palette.muted, fontFamily = Mono, fontSize = 10.sp)
+            ZoomBtn("+", enabled = SdrEngine.stepSpan(1, ZoomCap, dry = true)) { SdrEngine.stepSpan(1, ZoomCap) }
+        }
+    }
+}
+
+// ---- the control strip ---------------------------------------------------------------------------------------------
+
+/** Frequency, rate, gain and the readouts: the essentials, one raised panel each, as the phone raises them. */
+@Composable
+private fun ControlStrip(
+    modifier: Modifier,
+    rate: Int,
+    mode: SdrEngine.Mode,
+    level: Float,
+    health: String,
+    lna: Int,
+    vga: Int,
+    amp: Boolean,
+    signals: Int,
+) {
+    Column(
+        modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Panel("RATE") {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // A preset can be chosen before CONNECT: the engine clamps and keeps it, and the next session applies
+                // it. These are ordinary HackRF rates (1..20 MHz takes any value); the zoom row walks the engine's own
+                // span ladder instead (1.92 / 3.84 / 7.68 / 15.36 / 19.2), which is a different set on purpose.
+                for (preset in intArrayOf(2_000_000, 8_000_000, 20_000_000)) {
+                    Chip(fmtMsps(preset), on = rate == preset, onClick = { SdrEngine.setRate(preset) })
+                }
+            }
+            Text(
+                "span %s wide".format(Locale.US, fmtMsps(rate)),
+                color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 0.5.sp,
+            )
+        }
+        Panel("GAIN") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("LNA", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 1.sp)
+                Stepper("−8", "$lna dB", "+8", onStep = { d -> SdrEngine.setRadioLna((lna + d * 8).coerceIn(0, 40)) })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("VGA", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 1.sp)
+                Stepper("−2", "$vga dB", "+2", onStep = { d -> SdrEngine.setRadioVga((vga + d * 2).coerceIn(0, SdrEngine.vgaMax())) })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip("AMP +14 dB", on = amp, onClick = { SdrEngine.toggleRadioAmp() })
+            }
+        }
+        Panel("READOUT") {
+            KeyValue("LEVEL", if (level.isFinite()) "%+.0f dB".format(Locale.US, level) else "—")
+            KeyValue("MODE", mode.name)
+            KeyValue("SIGNALS", if (signals > 0) "$signals in view" else "none in view")
+            if (health.isNotEmpty()) Text(health, color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 0.5.sp)
+        }
+    }
+}
+
+@Composable
+private fun Panel(title: String, tint: Color = Palette.accent, content: @Composable ColumnScope.() -> Unit) {
+    // The phone's tile: the skin's surface lifted toward the accent at the top, its own tint in the hairline, 12 dp.
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Brush.verticalGradient(listOf(lerp(Palette.surface, tint, 0.10f), Palette.surface)))
+            .border(1.dp, lerp(Palette.line, tint, 0.35f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Text(title, color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 9.sp, letterSpacing = 2.sp)
+        content()
+    }
+}
+
+/** − value +, the width of its panel: the phone's stepped readout. */
+@Composable
+private fun Stepper(minus: String, value: String, plus: String, onStep: (Int) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Palette.surface)
+            .border(1.dp, Palette.line, RoundedCornerShape(12.dp)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.fillMaxHeight().clickable { onStep(-1) }.padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) { Text(minus, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Text(
+                value, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                fontSize = 11.5.sp, letterSpacing = 1.sp,
+            )
+        }
+        Box(
+            Modifier.fillMaxHeight().clickable { onStep(1) }.padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) { Text(plus, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+    }
+}
+
+/** A small control: a rate preset, a switch. The phone's badge: accent-filled when it is on. */
+@Composable
+private fun Chip(text: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    // The whole badge is the hit target, not only its label: a Box around the Text, as the phone's chips are.
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (on) Palette.accent else Palette.panel)
+            .border(1.dp, if (on) Palette.accent else Palette.line, RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            color = if (on) Palette.paper else if (enabled) Palette.ink else Palette.muted,
+            fontFamily = Mono,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.5.sp,
+            letterSpacing = 1.sp,
+        )
+    }
+}
+
+@Composable
+private fun SmallButton(text: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Palette.panel)
+            .border(1.dp, Palette.line, RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            color = Palette.accent,
+            fontFamily = Mono,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.5.sp,
+            letterSpacing = 1.sp,
+        )
+    }
+}
+
+@Composable
+private fun KeyValue(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Palette.muted, fontFamily = Mono, fontSize = 8.5.sp, letterSpacing = 1.2.sp)
+        Spacer(Modifier.weight(1f))
+        Text(value, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 10.5.sp)
+    }
+}
+
+// ---- formatting ----------------------------------------------------------------------------------------------------
+
+/** The radio's stepped-span cap: the phone's wide layout passes 20 MHz to the zoom ladder. */
+private const val ZoomCap = 20_000_000
+
+/** The phone's zoom key: dimmed and inert at either end of the ladder. */
+@Composable
+private fun ZoomBtn(t: String, enabled: Boolean = true, onClick: () -> Unit) = Box(
+    Modifier.clickable(enabled = enabled) { onClick() }.padding(horizontal = 10.dp, vertical = 5.dp),
+    contentAlignment = Alignment.Center,
+) {
+    Text(
+        t,
+        color = if (enabled) Palette.ink else Palette.ink.copy(alpha = 0.3f),
+        fontFamily = Mono,
+        fontWeight = FontWeight.Bold,
+        fontSize = 23.sp,
+    )
+}
+
+/** 92.300 MHz, the way the phone writes a dial. */
+private fun fmtMhz(hz: Long): String = "%.3f MHz".format(Locale.US, hz / 1e6)
+
+/** Just the number, for a bar end: 92.30. */
+private fun fmtMhzAlone(hz: Long, dec: Int): String = "%.${dec}f".format(Locale.US, hz / 1e6)
+
+/** 2 Msps, 1.92 Msps: the rate as the radio says it. */
+private fun fmtMsps(hz: Int): String =
+    if (hz % 1_000_000 == 0) "%d Msps".format(Locale.US, hz / 1_000_000)
+    else "%.2f Msps".format(Locale.US, hz / 1e6)
