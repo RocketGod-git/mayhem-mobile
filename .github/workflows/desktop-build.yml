@@ -1,0 +1,73 @@
+# DRAFT — owned by the Mayhem Desktop Port fork (https://github.com/Pinaplast/mayhem-mobile).
+# The desktop module is not an upstream product yet: this workflow must NOT be sent to
+# RocketGod-git/mayhem-mobile without the owner's explicit approval (upstream would have to agree
+# to own the CI cost and to the desktop scope in the first place).
+
+name: Desktop Build
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'core/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Desktop app image
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # Caches the Gradle distribution, the dependency cache and the build cache.
+      - uses: gradle/actions/setup-gradle@v6
+
+      # The root build still contains the Android module, so the hosted runner's Android SDK
+      # (ANDROID_HOME) is what lets Gradle configure :app while the desktop tasks run.
+      - name: Core tests and app image
+        run: .\gradlew.bat :core:test :desktop:createDistributable --no-daemon --stacktrace
+
+      - name: Zip the app image
+        run: Compress-Archive -Path "desktop\build\compose\binaries\main\app" -DestinationPath "mayhem-desktop-app.zip"
+
+      # The MSI needs the WiX 3 toolchain; Compose downloads it itself, but a blocked download or a
+      # locked file must not turn the app image build red. The step is allowed to fail and is flagged.
+      - name: MSI (best effort)
+        continue-on-error: true
+        run: |
+          Write-Host "::warning title=MSI packaging is best effort::The MSI needs WiX 3 (downloaded by Compose). A failure here leaves the app image as the only artifact."
+          .\gradlew.bat :desktop:packageMsi --no-daemon --stacktrace
+
+      - name: Flag a missing MSI
+        run: |
+          if (-not (Get-ChildItem "desktop\build\compose\binaries\main\msi\*.msi" -ErrorAction SilentlyContinue)) {
+            Write-Host "::warning title=No MSI was produced::WiX 3 was unavailable or the packaging failed; only the app image was built."
+          }
+
+      - name: Upload the app image
+        uses: actions/upload-artifact@v7
+        with:
+          name: mayhem-desktop-app-image
+          path: mayhem-desktop-app.zip
+          if-no-files-found: error
+
+      - name: Upload the MSI
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: mayhem-desktop-msi
+          path: desktop/build/compose/binaries/main/msi/*.msi
+          if-no-files-found: warn

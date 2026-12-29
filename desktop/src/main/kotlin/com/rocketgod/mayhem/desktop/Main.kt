@@ -20,6 +20,7 @@ import com.rocketgod.mayhem.desktop.ui.ReceiverScreen
 import com.rocketgod.mayhem.desktop.usb.DesktopHackRf
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
+import java.awt.HeadlessException
 
 fun main() {
     // Installed once, like MainActivity does: the engine reads these services from its own threads, and a second
@@ -50,10 +51,17 @@ fun main() {
 
 /** Nine tenths of the screen, in dp: the window opens beside the phone's proportions, not off the edge. */
 private fun initialWindowDp(): DpSize {
-    val config = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+    val config = try {
+        GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+    } catch (e: HeadlessException) {
+        null
+    }
+    // Measured on this 125 % display: WindowState's DpSize lays out 1:1 in user space while the content is drawn at
+    // density 1.25, so the scale has to be divided out or the panes run off the right edge (the old 1444×795 window
+    // fitted exactly). Headless or a display without bounds gets a fixed size instead of a zero one.
+    val bounds = config?.bounds
+    if (bounds == null || bounds.width <= 0 || bounds.height <= 0) return DpSize(1200.dp, 760.dp)
     val scale = config.defaultTransform.scaleX.toFloat().coerceAtLeast(1f)
-    val w = config.bounds.width / scale
-    val h = config.bounds.height / scale
-    return DpSize((w * 0.94f).dp, (h * 0.92f).dp)
+    return DpSize((bounds.width / scale * 0.94f).dp, (bounds.height / scale * 0.92f).dp)
 }
 

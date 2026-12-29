@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -281,8 +280,10 @@ private fun DeviceBar(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // Wide: identity, the two constant readouts, the radio, and the switch, one line. Narrow: the identity keeps
+        // its line and the transport controls get their own, so a small window can never push the switch off the pane.
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.widthIn(max = 560.dp)) {
+            Column(Modifier.weight(1f)) {
                 Text(
                     "MAYHEM DESKTOP",
                     color = Glass.ink,
@@ -301,16 +302,26 @@ private fun DeviceBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.weight(1f))
             if (wide) {
                 Readout("RATE", fmtMsps(rate))
                 Spacer(Modifier.width(18.dp))
                 Readout("MODE", mode.name)
                 Spacer(Modifier.width(18.dp))
+                RadioChip(kind)
+                Spacer(Modifier.width(14.dp))
+                SwitchButton(session = session, onToggle = onToggle)
             }
-            RadioChip(kind)
-            Spacer(Modifier.width(14.dp))
-            SwitchButton(session = session, onToggle = onToggle)
+        }
+        if (!wide) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioChip(kind)
+                Spacer(Modifier.width(14.dp))
+                SwitchButton(session = session, onToggle = onToggle)
+            }
         }
         // The frequency readout spans the bar, as it does across the phone's receiver screen: digits, then the level.
         FreqReadout(
@@ -674,7 +685,11 @@ private fun ControlStrip(
             // steps. It is not the radio's LNA / VGA in the GAIN panel below; this scales what comes out of the demod.
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("VOL", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 1.sp)
-                Stepper("−10", "$volume%", "+10", onStep = { d -> onVolume((volume + d * 10).coerceIn(0, 150)) })
+                Stepper(
+                    "−10", "$volume%", "+10",
+                    atMin = volume <= 0, atMax = volume >= 150,
+                    onStep = { d -> onVolume((volume + d * 10).coerceIn(0, 150)) },
+                )
             }
             Text(
                 "demod output gain, 0–150 %",
@@ -688,6 +703,7 @@ private fun ControlStrip(
                     "−2",
                     if (squelch == 0) "OFF" else "$squelch dB",
                     "+2",
+                    atMin = squelch <= 0, atMax = squelch >= 40,
                     onStep = { d -> SdrEngine.setSquelch((squelch + d * 2).coerceIn(0, 40)) },
                 )
             }
@@ -713,11 +729,19 @@ private fun ControlStrip(
         Panel("GAIN") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("LNA", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 1.sp)
-                Stepper("−8", "$lna dB", "+8", onStep = { d -> SdrEngine.setRadioLna((lna + d * 8).coerceIn(0, 40)) })
+                Stepper(
+                    "−8", "$lna dB", "+8",
+                    atMin = lna <= 0, atMax = lna >= 40,
+                    onStep = { d -> SdrEngine.setRadioLna((lna + d * 8).coerceIn(0, 40)) },
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("VGA", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 1.sp)
-                Stepper("−2", "$vga dB", "+2", onStep = { d -> SdrEngine.setRadioVga((vga + d * 2).coerceIn(0, SdrEngine.vgaMax())) })
+                Stepper(
+                    "−2", "$vga dB", "+2",
+                    atMin = vga <= 0, atMax = vga >= SdrEngine.vgaMax(),
+                    onStep = { d -> SdrEngine.setRadioVga((vga + d * 2).coerceIn(0, SdrEngine.vgaMax())) },
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Chip("AMP +14 dB", on = amp, onClick = { SdrEngine.toggleRadioAmp() })
@@ -749,9 +773,16 @@ private fun Panel(title: String, tint: Color = Palette.accent, content: @Composa
     }
 }
 
-/** − value +, the width of its panel: the phone's stepped readout. */
+/** − value +, the width of its panel: the phone's stepped readout. An arrow at a bound is dimmed and inert. */
 @Composable
-private fun Stepper(minus: String, value: String, plus: String, onStep: (Int) -> Unit) {
+private fun Stepper(
+    minus: String,
+    value: String,
+    plus: String,
+    atMin: Boolean = false,
+    atMax: Boolean = false,
+    onStep: (Int) -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -762,9 +793,11 @@ private fun Stepper(minus: String, value: String, plus: String, onStep: (Int) ->
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.fillMaxHeight().clickable { onStep(-1) }.padding(horizontal = 12.dp),
+            Modifier.fillMaxHeight().clickable(enabled = !atMin) { onStep(-1) }.padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
-        ) { Text(minus, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+        ) {
+            Text(minus, color = if (atMin) Palette.muted else Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             Text(
                 value, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold,
@@ -772,9 +805,11 @@ private fun Stepper(minus: String, value: String, plus: String, onStep: (Int) ->
             )
         }
         Box(
-            Modifier.fillMaxHeight().clickable { onStep(1) }.padding(horizontal = 12.dp),
+            Modifier.fillMaxHeight().clickable(enabled = !atMax) { onStep(1) }.padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
-        ) { Text(plus, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+        ) {
+            Text(plus, color = if (atMax) Palette.muted else Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        }
     }
 }
 

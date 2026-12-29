@@ -4,6 +4,7 @@ import com.rocketgod.mayhem.core.platform.AudioOutput
 import com.rocketgod.mayhem.core.platform.AudioOutputs
 import com.rocketgod.mayhem.core.platform.CorePlatform
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.BooleanControl
@@ -19,23 +20,19 @@ internal const val AUDIO_RATE = 48_000
 /**
  * The speaker side of the shared core's platform seam, backed by Java Sound.
  *
- * The desktop has no "which outputs are attached" story worth watching, so [watch] only keeps the callback; the
- * engine asks for it when a route change could matter, and nothing here changes behind its back.
+ * Java Sound has no output-route callback, so [watch] reports nothing: the desktop has no "which outputs are
+ * attached" story to watch. The engine still calls it once, and its channel count stays 2.
  */
 class DesktopAudioOutputs : AudioOutputs {
-    private var callback: (() -> Unit)? = null
     private val logged = HashSet<String>()
 
     /** A desktop output is stereo or 5.1; the engine opens at most what this says. */
     override fun maxOutputChannels(): Int = 2
 
-    override fun watch(onChange: () -> Unit) {
-        callback = onChange
-    }
+    /** No route changes on the desktop: there is no callback to report them. */
+    override fun watch(onChange: () -> Unit) = Unit
 
-    override fun stopWatching() {
-        callback = null
-    }
+    override fun stopWatching() = Unit
 
     /**
      * 48 kHz PCM16, the requested channel count or stereo.
@@ -93,6 +90,9 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
     private val noGainLogged = AtomicBoolean(false)
     /** Set as soon as release is attempted: the line is closed or broken, so the output is unusable from then on. */
     private val dead = AtomicBoolean(false)
+    /** Gaps counted on the DSP thread, read by the one-second diagnostics on the same thread; written once here. */
+    private val gaps = AtomicInteger()
+    private var wrote = false
 
     override fun play() {
         if (dead.get()) return
@@ -161,6 +161,12 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
         return try {
             val room = line.available() / frameSize
             if (room <= 0) return 0
+            // Java Sound keeps no underrun counter, so a gap is observed instead: the whole buffer being free at
+            // write time means playback ran dry since the last write (silence the radio never queued).
+            // shortcut: counted per draining write, not per hardware event; upgrade if the line exposes a counter.
+            if (wrote && line.isRunning && room >= line.bufferSize / frameSize) {
+                gaps.incrementAndGet()
+            }
             val shortsPerFrame = frameSize / 2
             val n = min(size, room * shortsPerFrame).coerceAtMost(samples.size - offset).coerceAtLeast(0)
             if (n <= 0) return 0
@@ -172,6 +178,7 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
                 bytes[b++] = ((v shr 8) and 0xFF).toByte()
             }
             line.write(bytes, 0, bytes.size)
+            wrote = true
             n
         } catch (e: Exception) {
             AudioOutput.ERROR_DEAD_OBJECT
@@ -183,5 +190,5 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
 
     override fun bufferSizeInFrames(): Int = runCatching { line.bufferSize / frameSize }.getOrDefault(AUDIO_RATE / 2)
 
-    override fun underrunCount(): Int = 0
+    override fun underrunCount(): Int = gaps.get()
 }
