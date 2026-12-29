@@ -213,6 +213,9 @@ private fun loadJetBrainsMono(): FontFamily {
 
 /** The repo's own font file: the app's res/font copy or the web app's assets, from the run or build directory. */
 private fun findFont(asset: String, androidRes: String): File? {
+    // A packaged app image carries `desktop/resources` here; the repo files below only exist when running from source.
+    val packaged = System.getProperty("compose.application.resources.dir")?.let { File("$it/fonts/$asset") }
+    if (packaged != null && packaged.isFile) return packaged
     val roots = listOf("", "..", "../..", "../../..")
     for (r in roots) {
         for (name in listOf("web/assets/fonts/$asset", androidRes)) {

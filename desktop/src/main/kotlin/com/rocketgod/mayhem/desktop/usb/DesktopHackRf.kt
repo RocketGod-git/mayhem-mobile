@@ -36,7 +36,10 @@ object DesktopHackRf {
     @Volatile var running = false; private set
     @Volatile private var stop = false
 
-    /** Stops the session; the RX loop leaves between buffers. */
+    /** Clears the abort latch for a new session; must happen before spawning the worker so a later [abort] is not lost. */
+    fun prepare() { stop = false }
+
+    /** Stops the session; the RX loop leaves between buffers. Sticky until the next [prepare]. */
     fun abort() { stop = true }
 
     // ---- Live control (set by the engine via RadioControl; applied by the RX loop) --------------------------------
@@ -123,7 +126,7 @@ object DesktopHackRf {
      */
     fun start(onStatus: (String) -> Unit) {
         if (running) return
-        running = true; stop = false
+        running = true
         appliedFreq = 0L; applied = null
         boardLabel = ""; firmware = ""
         var handle: DeviceHandle? = null
@@ -131,6 +134,8 @@ object DesktopHackRf {
         var antennaOn = false
         var initialized = false
         try {
+            // The latch is cleared only by prepare() before the worker starts, so an abort that lands after spawn still wins.
+            if (stop) return
             runCatching { SdrEngine.syncDriver() }   // pull the engine's current mode/freq/gain into our target fields
             val initRc = LibUsb.init(null)
             if (initRc != LibUsb.SUCCESS) {

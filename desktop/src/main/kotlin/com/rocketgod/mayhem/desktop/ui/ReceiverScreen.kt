@@ -101,6 +101,8 @@ fun ReceiverScreen() {
         // configuring again here would throw an in-span tuning offset away (configure() zeroes _offsetHz).
         session.value = Session.OPENING
         stopRequested.set(false)
+        // Ordering: clear the driver's abort latch here, before t.start(); an abort after that must stay latched.
+        DesktopHackRf.prepare()
         status.value = "HackRF: opening…"
         val t = Thread({
             runCatching {
@@ -117,7 +119,9 @@ fun ReceiverScreen() {
             if (!DesktopHackRf.running) Radio.attached(Radio.Kind.NONE)
             if (stopRequested.get()) status.value = "HackRF: stopped — attach a HackRF One (WinUSB) and connect."
         }, "desktop-hackrf")
-        t.isDaemon = true
+        // Not a daemon: closing the window aborts, and the JVM then waits for start()'s finally to switch RX off and
+        // release libusb instead of killing it mid-transfer.
+        t.isDaemon = false
         t.start()
     }
 

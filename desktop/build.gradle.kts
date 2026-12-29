@@ -1,3 +1,4 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -48,5 +49,15 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.rocketgod.mayhem.desktop.MainKt"
+        nativeDistributions {
+            // The bundled font ships inside the app image; the runtime path is the compose.application.resources.dir property.
+            appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
+            targetFormats(TargetFormat.Msi)
+            packageName = "Mayhem Desktop"
+            packageVersion = "0.9.109"
+            description = "HackRF One receiver and spectrum analyzer for the Mayhem Mobile project"
+            vendor = "Mayhem Mobile contributors"
+            licenseFile.set(project.file("../LICENSE"))
+        }
     }
 }

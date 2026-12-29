@@ -3,6 +3,7 @@ package com.rocketgod.mayhem.desktop
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -15,6 +16,7 @@ import com.rocketgod.mayhem.desktop.ui.MayhemColors
 import com.rocketgod.mayhem.desktop.ui.Palette
 import com.rocketgod.mayhem.desktop.ui.ReceiverScreen
 import com.rocketgod.mayhem.desktop.usb.DesktopHackRf
+import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 
 fun main() {
@@ -31,6 +33,7 @@ fun main() {
             // A receiver wants room, but never more than the screen has: a window wider than the display is clipped.
             state = rememberWindowState(size = initialWindowDp()),
         ) {
+            LaunchedEffect(Unit) { window.minimumSize = Dimension(900, 560) }
             MaterialTheme(colorScheme = MayhemColors) {
                 Surface(modifier = Modifier.fillMaxSize(), color = Palette.paper) { ReceiverScreen() }
             }
