@@ -96,6 +96,9 @@ object HackRfOne {
     private const val CTRL_OUT = 0x40
     private const val CTRL_TIMEOUT = 300
     private const val FREQ_ONE_MHZ = 1_000_000L
+    /** No IQ buffer for this long in the stream loop: the request pool is dead — it only ever shrinks, since a
+     *  failed requeue closes its slot for good — so run() is handed control to rebuild it. */
+    private const val STALL_MS = 2000L
 
     /** The MAX2837's baseband filter bandwidths (libhackrf max2837_ft), in hertz, ascending. */
     val BB_FILTER_BW = intArrayOf(
@@ -199,13 +202,19 @@ object HackRfOne {
                 while (streamLoop(c, rx, onStatus) && !stop && txJob == null) { /* another rate, another pool */ }
                 val job = txJob ?: break
                 txJob = null
-                if (stop) break
+                // a stop that raced the queue never reaches doTransmit: complete the job here or Tx stays
+                // "already transmitting" until the process dies
+                if (stop) { job.onDone("stopped"); break }
                 doTransmit(c, epTx, job, onStatus)
             }
         } catch (t: Throwable) {
             Diag.log("HackRF error: ${t.message}")
             onStatus("HackRF stopped: ${t.message}")
         } finally {
+            // a job still queued as the driver died never reaches doTransmit: complete it or Tx stays
+            // "already transmitting" forever. The loop nulls txJob before doTransmit runs, so a job
+            // doTransmit already finished is never told twice.
+            txJob?.let { txJob = null; it.onDone("stopped") }
             SdrEngine.setActive(false)
             runCatching { setTransceiverMode(TRANSCEIVER_MODE_OFF) }
             // Never leave DC on the antenna port after we let go of the radio.
@@ -338,15 +347,24 @@ object HackRfOne {
         }
         val scratch = ByteArray(bufSz)
         var lastStatus = 0L
+        // The pool only ever shrinks: a requeue that fails closes its slot for good, and once no requests are left
+        // every wait below times out and the loop would spin silently forever — no data, no status, no retry.
+        // Remember when a buffer last arrived: none for 2 s, or a long run of empty waits, and control goes back
+        // to run(), which re-enters here with a fresh pool.
+        var lastData = System.currentTimeMillis()
+        var emptyWaits = 0
         SdrEngine.streamStart(rate, nbuf * bufSz / 2, bufSz / 2)
         try {
             while (!stop && txJob == null) {
+                if (System.currentTimeMillis() - lastData > STALL_MS) return true
                 if (applyPendingRetune(onStatus)) {
                     val now = applied?.rateHz ?: rate
                     if (readPool(now) != readPool(rate)) return true
                     SdrEngine.streamStart(now, nbuf * bufSz / 2, bufSz / 2)
                 }
-                val req = try { c.requestWait(100L) } catch (e: TimeoutException) { null } ?: continue
+                val req = try { c.requestWait(100L) } catch (e: TimeoutException) { null }
+                if (req == null) { if (++emptyWaits >= 200) return true; continue }
+                emptyWaits = 0
                 val idx = req.clientData as? Int ?: -1
                 if (idx in 0 until nbuf) {
                     val b = buffers[idx]
@@ -379,7 +397,7 @@ object HackRfOne {
                             nr.clientData = idx; b.clear(); if (runCatching { nr.queue(b) }.getOrDefault(false)) reqs[idx] = nr
                         }
                     }
-                    if (len > 0) runCatching { SdrEngine.onIq(scratch, len) }
+                    if (len > 0) { lastData = System.currentTimeMillis(); runCatching { SdrEngine.onIq(scratch, len) } }
                     val now = System.currentTimeMillis()
                     if (now - lastStatus > 1000L) { lastStatus = now; onStatus("$boardLabel · %.3f MHz".format(appliedFreq / 1e6)) }
                 }

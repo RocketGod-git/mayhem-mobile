@@ -51,7 +51,6 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val status = MutableStateFlow("no radio, plug in a HackRF, an RTL-SDR or a PlutoSDR via USB-OTG, or connect one on your network in RADIO")
     private val connected = MutableStateFlow(false)
-    private var rxThread: Thread? = null
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -110,6 +109,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         hideStatusBar()
+        // the radio drivers are process singletons and their thread outlives Activity recreation: a recreated
+        // Activity starts with the radio it already has, not with "no radio" over a live stream
+        connected.value = radioRunning() || RadioChoice.running != null
         // the auto-pick shows the whole listening band the dial is in, as wide as the band chips show it on this
         // screen, before it picks
         com.rocketgod.mayhem.core.AutoPick.viewWholeBand = viewWholeBand@{ look ->
@@ -614,6 +616,11 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val ACTION_PIP_MUTE = "com.rocketgod.mayhem.PIP_MUTE"
         const val ACTION_PIP_SKIP = "com.rocketgod.mayhem.PIP_SKIP"
+
+        /** The radio drivers are process singletons and their thread outlives Activity recreation, so the one
+         *  thread reference is process-wide too: a recreated Activity must see (and join) the thread the old
+         *  one started, not start a second radio beside it. */
+        @Volatile var rxThread: Thread? = null
     }
 
     override fun onDestroy() {
