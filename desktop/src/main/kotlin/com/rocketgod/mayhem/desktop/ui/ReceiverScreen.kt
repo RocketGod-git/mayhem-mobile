@@ -28,7 +28,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +96,13 @@ fun ReceiverScreen() {
     val lna by SdrEngine.radioLna.collectAsState()
     val vga by SdrEngine.radioVga.collectAsState()
     val amp by SdrEngine.radioAmp.collectAsState()
+    val squelch by SdrEngine.squelchDb.collectAsState()
+    val muted by SdrEngine.muted.collectAsState()
+    // The demod output gain has a setter but no flow of its own in SdrEngine (a private field that starts at 1), so
+    // the window keeps the readout here, at the engine's own 100 %, and every step hands the engine the same number.
+    // It lives above the wide/narrow split so resizing the window never loses it. This is the speaker side gain, not
+    // the radio's LNA / VGA in the GAIN panel.
+    var volume by remember { mutableIntStateOf(100) }
 
     fun connect() {
         if (session.value != Session.IDLE) return
@@ -177,6 +186,8 @@ fun ReceiverScreen() {
                         ControlStrip(
                             Modifier.width(320.dp).fillMaxHeight(),
                             rate, mode, level, health, lna, vga, amp, signals.size,
+                            squelch, muted, volume,
+                            onVolume = { pct -> volume = pct; SdrEngine.setAppGain(pct / 100f) },
                         )
                     }
                 } else {
@@ -191,6 +202,8 @@ fun ReceiverScreen() {
                         ControlStrip(
                             Modifier.fillMaxWidth().heightIn(max = 320.dp),
                             rate, mode, level, health, lna, vga, amp, signals.size,
+                            squelch, muted, volume,
+                            onVolume = { pct -> volume = pct; SdrEngine.setAppGain(pct / 100f) },
                         )
                     }
                 }
@@ -538,7 +551,15 @@ private fun SpectrumPane(
 
 // ---- the control strip ---------------------------------------------------------------------------------------------
 
-/** Frequency, rate, gain and the readouts: the essentials, one raised panel each, as the phone raises them. */
+/** The phone's Audio demodulators, in its own order (`ui/AudioScreen.kt`'s MODES); NONE is no demodulator, not a choice. */
+private val AudioModes = listOf(
+    SdrEngine.Mode.WFM, SdrEngine.Mode.NFM, SdrEngine.Mode.AM, SdrEngine.Mode.USB, SdrEngine.Mode.LSB,
+)
+
+/**
+ * Audio, rate, gain and the readouts: the essentials, one raised panel each, as the phone raises them. AUDIO leads
+ * the strip the way the mode row, volume and squelch lead the phone's Audio controls.
+ */
 @Composable
 private fun ControlStrip(
     modifier: Modifier,
@@ -550,11 +571,46 @@ private fun ControlStrip(
     vga: Int,
     amp: Boolean,
     signals: Int,
+    squelch: Int,
+    muted: Boolean,
+    volume: Int,
+    onVolume: (Int) -> Unit,
 ) {
     Column(
         modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Panel("AUDIO") {
+            // The phone's Audio modes in its own order, one chip each: the lit one is what SdrEngine is demodulating.
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (m in AudioModes) Chip(m.name, on = mode == m, onClick = { SdrEngine.setMode(m) })
+            }
+            // The speaker side of the receiver: the demodulated audio's gain (SdrEngine.setAppGain, 0..1.5), in 10 %
+            // steps. It is not the radio's LNA / VGA in the GAIN panel below; this scales what comes out of the demod.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("VOL", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 1.sp)
+                Stepper("−10", "$volume%", "+10", onStep = { d -> onVolume((volume + d * 10).coerceIn(0, 150)) })
+            }
+            Text(
+                "demod output gain, 0–150 %",
+                color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 0.5.sp,
+            )
+            // Squelch: 0 dB is off and reads OFF, as the phone's SQL bar writes it; the threshold itself lives in the
+            // engine and is read straight back from it, so the panel and the gate can never disagree.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("SQL", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 1.sp)
+                Stepper(
+                    "−2",
+                    if (squelch == 0) "OFF" else "$squelch dB",
+                    "+2",
+                    onStep = { d -> SdrEngine.setSquelch((squelch + d * 2).coerceIn(0, 40)) },
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Lit while muted: the one badge in the panel that says the speaker is silenced right now.
+                Chip(if (muted) "MUTED" else "MUTE", on = muted, onClick = { SdrEngine.toggleMute() })
+            }
+        }
         Panel("RATE") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 // A preset can be chosen before CONNECT: the engine clamps and keeps it, and the next session applies
