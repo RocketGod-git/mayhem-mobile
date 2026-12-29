@@ -58,6 +58,11 @@ compose.desktop {
             description = "HackRF One receiver and spectrum analyzer for the Mayhem Mobile project"
             vendor = "Mayhem Mobile contributors"
             licenseFile.set(project.file("../LICENSE"))
+            // A Start-menu entry; the uuid lets a later MSI upgrade the installed version instead of sitting beside it.
+            windows {
+                menu = true
+                upgradeUuid = "af845c0f-65e6-447f-8175-9a2ed5a3982f"
+            }
         }
     }
 }
