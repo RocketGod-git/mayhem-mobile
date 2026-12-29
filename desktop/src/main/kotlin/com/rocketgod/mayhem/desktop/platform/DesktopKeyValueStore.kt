@@ -88,14 +88,18 @@ class DesktopKeyValueStore(private val file: File) : KeyValueStore {
 
     override fun remove(key: String) {
         synchronized(lock) {
-            if (props.remove(key) == null) return
-            store()
+            val prev = props.getProperty(key) ?: return
+            props.remove(key)
+            if (!store()) props.setProperty(key, prev)   // disk kept it: memory must match disk
         }
     }
 
-    /** Applies the block to a copy, then commits and rewrites once: a throw from the block changes nothing. */
+    /** Applies the block to a copy, then commits and rewrites once: a throw from the block changes nothing, and a
+     * failed rewrite rolls memory back to what the file still says. */
     override fun edit(block: (KeyValueStore.Editor) -> Unit) {
         synchronized(lock) {
+            val before = Properties()
+            before.putAll(props)
             val staged = Properties()
             staged.putAll(props)
             block(object : KeyValueStore.Editor {
@@ -107,7 +111,11 @@ class DesktopKeyValueStore(private val file: File) : KeyValueStore {
             })
             props.clear()
             props.putAll(staged)
-            store()
+            if (!store()) {
+                // The file still says what it said before the block: put memory back so getters match disk.
+                props.clear()
+                props.putAll(before)
+            }
         }
     }
 
@@ -115,8 +123,12 @@ class DesktopKeyValueStore(private val file: File) : KeyValueStore {
 
     private fun write(key: String, value: String) {
         synchronized(lock) {
+            val prev = props.getProperty(key)
             props.setProperty(key, value)
-            store()
+            if (!store()) {
+                // Disk kept the old value: roll the staged change back so getters match the file.
+                if (prev == null) props.remove(key) else props.setProperty(key, prev)
+            }
         }
     }
 
@@ -142,7 +154,7 @@ class DesktopKeyValueStore(private val file: File) : KeyValueStore {
             lastError = null
             true
         } catch (e: Exception) {
-            // In-memory props keep the new value while disk does not; lastError records that divergence.
+            // The caller rolls its staged change back so memory matches the file; lastError records what failed.
             val cause = "write failed: ${file.absolutePath}: ${e.javaClass.simpleName}: ${e.message}"
             lastError = cause
             log(cause)

@@ -59,6 +59,7 @@ import com.rocketgod.mayhem.core.Radio
 import com.rocketgod.mayhem.core.SdrEngine
 import com.rocketgod.mayhem.core.Signal
 import com.rocketgod.mayhem.desktop.usb.DesktopHackRf
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -80,8 +81,12 @@ fun ReceiverScreen() {
     val session = remember { MutableStateFlow(Session.IDLE) }
     // Which way the session ended: a STOP the user asked for, or the transport stopping on its own (it says why).
     val stopRequested = remember { AtomicBoolean(false) }
+    // True while a STOP is waiting for the transport to confirm it: while set, the driver's own status lines
+    // cannot dislodge the "stopping…" line, and a watchdog bounds how long that line can stay up.
+    val stopPending = remember { MutableStateFlow(false) }
     val statusText by status.collectAsState()
     val sessionNow by session.collectAsState()
+    val stopPendingNow by stopPending.collectAsState()
     // The engine's own marker that IQ is flowing: the session is open as soon as the engine says so, even when the
     // driver's status callback never ran (SdrEngine.setActive(true) is wrapped in runCatching in the transport).
     val active by SdrEngine.active.collectAsState()
@@ -108,7 +113,8 @@ fun ReceiverScreen() {
     // the radio's LNA / VGA in the GAIN panel.
     var volume by remember { mutableIntStateOf(100) }
 
-    // Decided at click time from the live values, never from a composition frame that can lag a state change.
+    // The click-time guards: the switch's label and its decision share one composition snapshot ([liveSession]),
+    // and these re-read the live values so a click that raced a state change is an idempotent no-op.
     fun liveSessionNow(): Session = if (SdrEngine.active.value) Session.OPEN else session.value
 
     fun connect() {
@@ -117,28 +123,41 @@ fun ReceiverScreen() {
         // configuring again here would throw an in-span tuning offset away (configure() zeroes _offsetHz).
         session.value = Session.OPENING
         stopRequested.set(false)
+        stopPending.value = false
         // Ordering: clear the driver's abort latch here, before t.start(); an abort after that must stay latched.
         DesktopHackRf.prepare()
         status.value = "HackRF: opening…"
-        val t = Thread({
-            try {
-                DesktopHackRf.start { s -> status.value = s }
-            } catch (e: Exception) {
-                val detail = "${e.javaClass.name}: ${e.message}"
-                appLog("HackRF start failed: $detail\n${e.stackTraceToString()}")
-                status.value = "HackRF: ${e.javaClass.simpleName.ifEmpty { e.javaClass.name }}${e.message?.let { ": $it" } ?: ""}"
-            } finally {
-                // Order matters: leave the STOP state first, then settle the line. A session the user stopped says so;
-                // a bring-up that failed keeps the driver's own line, which already says why.
-                session.value = Session.IDLE
-                if (!DesktopHackRf.running) Radio.attached(Radio.Kind.NONE)
-                if (stopRequested.get()) status.value = "HackRF: stopped — attach a HackRF One (WinUSB) and connect."
-            }
-        }, "desktop-hackrf")
-        // Not a daemon: closing the window aborts, and the JVM then waits for start()'s finally to switch RX off and
-        // release libusb instead of killing it mid-transfer.
-        t.isDaemon = false
-        t.start()
+        // The launch boundary is narrow: the worker's catch only sees what runs inside the thread, so a thread that
+        // cannot be created or started is handled here instead of stranding the session in OPENING.
+        try {
+            val t = Thread({
+                try {
+                    // While a stop is pending, the driver's intermediate lines cannot overwrite "stopping…".
+                    DesktopHackRf.start { s -> if (!stopPending.value) status.value = s }
+                } catch (e: Exception) {
+                    val detail = "${e.javaClass.name}: ${e.message}"
+                    appLog("HackRF start failed: $detail\n${e.stackTraceToString()}")
+                    status.value = "HackRF: ${e.javaClass.simpleName.ifEmpty { e.javaClass.name }}${e.message?.let { ": $it" } ?: ""}"
+                } finally {
+                    // Order matters: leave the STOP state first, then settle the line. A session the user stopped says so;
+                    // a bring-up that failed keeps the driver's own line, which already says why.
+                    session.value = Session.IDLE
+                    stopPending.value = false
+                    if (!DesktopHackRf.running) Radio.attached(Radio.Kind.NONE)
+                    if (stopRequested.get()) status.value = "HackRF: stopped — attach a HackRF One (WinUSB) and connect."
+                }
+            }, "desktop-hackrf")
+            // Not a daemon: closing the window aborts, and the JVM then waits for start()'s finally to switch RX off and
+            // release libusb instead of killing it mid-transfer.
+            t.isDaemon = false
+            t.start()
+        } catch (e: Throwable) {
+            val cls = e.javaClass.simpleName.ifEmpty { e.javaClass.name }
+            appLog("HackRF thread launch failed: ${e.javaClass.name}: ${e.message}\n${e.stackTraceToString()}")
+            session.value = Session.IDLE
+            Radio.attached(Radio.Kind.NONE)
+            status.value = "HackRF: could not start the receiver thread ($cls${e.message?.let { ": $it" } ?: ""})"
+        }
     }
 
     fun stop() {
@@ -146,6 +165,7 @@ fun ReceiverScreen() {
         // open can always be ended.
         if (liveSessionNow() == Session.IDLE) return
         stopRequested.set(true)
+        stopPending.value = true
         DesktopHackRf.abort()
         status.value = "HackRF: stopping…"
     }
@@ -162,6 +182,18 @@ fun ReceiverScreen() {
             DesktopHackRf.ovrAmp != 0,
             null,
         )
+    }
+
+    // A STOP the transport never confirms must not leave the window saying "stopping…" forever: eight seconds in,
+    // the watchdog names the way out. Keying the effect on the flag cancels the wait the moment the worker's
+    // finally confirms the stop by clearing it.
+    LaunchedEffect(stopPendingNow) {
+        if (!stopPendingNow) return@LaunchedEffect
+        delay(8_000)
+        if (stopPending.value) {
+            appLog("HackRF stop not confirmed after 8 s (session=${session.value}, running=${DesktopHackRf.running})")
+            status.value = "HackRF: stop not confirmed — close the window to abort"
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -181,7 +213,9 @@ fun ReceiverScreen() {
                     level = level,
                     session = liveSession,
                     wide = wide,
-                    onToggle = { if (liveSessionNow() == Session.IDLE) connect() else stop() },
+                    // The label and the decision are the same snapshot, so the switch can never do the opposite
+                    // of what it says; connect()/stop() re-check the live values and stay idempotent.
+                    onToggle = { if (liveSession == Session.IDLE) connect() else stop() },
                 )
                 if (wide) {
                     Row(
@@ -190,7 +224,7 @@ fun ReceiverScreen() {
                     ) {
                         SpectrumPane(
                             Modifier.weight(1f).fillMaxHeight(),
-                            spectrum, scale, freq, rate, offset, mode, level, health, signals,
+                            spectrum, scale, freq, rate, offset, mode, level, health, signals, active,
                         )
                         ControlStrip(
                             Modifier.width(320.dp).fillMaxHeight(),
@@ -206,7 +240,7 @@ fun ReceiverScreen() {
                     ) {
                         SpectrumPane(
                             Modifier.weight(1f).fillMaxWidth(),
-                            spectrum, scale, freq, rate, offset, mode, level, health, signals,
+                            spectrum, scale, freq, rate, offset, mode, level, health, signals, active,
                         )
                         ControlStrip(
                             Modifier.fillMaxWidth().heightIn(max = 320.dp),
@@ -358,6 +392,7 @@ private fun SpectrumPane(
     level: Float,
     health: String,
     signals: List<Signal>,
+    active: Boolean,
 ) {
     val measurer = rememberTextMeasurer()
     val labelStyle = TextStyle(color = Palette.muted, fontSize = 9.sp, fontFamily = Mono, letterSpacing = 0.5.sp)
@@ -375,11 +410,13 @@ private fun SpectrumPane(
         val wPx = with(density) { maxWidth.toPx() }
         val hPx = with(density) { maxHeight.toPx() }
         val axisH = with(density) { 22.dp.toPx() }
-        // one pixel column per pixel, as on the phone: the spectrum is never smoother than the screen
-        val cols = wPx.roundToInt().coerceIn(64, 8192)
+        // one pixel column per screen pixel, as on the phone: the spectrum is never smoother than the screen. The
+        // width is quantised to 64-px steps so a drag holds the history key steady instead of rebuilding the ring
+        // per pixel step, and the ring never grows past the phone's pixel budget, rows shrinking first.
+        val cols = ((wPx.roundToInt() / 64).coerceAtLeast(1) * 64).coerceIn(64, 8192)
         val bodyPx = (hPx - axisH).coerceAtLeast(80f)
-        // the history is as tall as the pane can show, rounded to 8 rows like the phone's waterfall sizes
-        val rows = (max(8f, min(600f, bodyPx)) / 8f).toInt() * 8
+        // the history is as tall as the pane can show, in the same 64-px steps, and never past the pixel budget
+        val rows = min((max(8f, min(600f, bodyPx)) / 64f).toInt() * 64, (MEM_PX / cols) / 8 * 8)
         val history = remember(cols, rows) { WaterfallHistory(cols, rows) }
         // The ring lives outside Compose state: this counter is what redraws the canvas after each push.
         var frame by remember(history) { mutableIntStateOf(0) }
@@ -388,14 +425,27 @@ private fun SpectrumPane(
         DisposableEffect(Unit) {
             onDispose { SdrEngine.specBinsWanted = SdrEngine.SPEC_BINS }
         }
+        // A stopped session must not look live: when the engine's stream ends, the rows still in the ring belong
+        // to a session that is gone, so the ring is cleared and the pane says it is paused until a new session
+        // lays rows down again. Declared before the push so both see one composition in the same order.
+        LaunchedEffect(active, history) {
+            if (!active) {
+                history.clear()
+                frame++
+            }
+        }
         // The ring is keyed to the span and centre (a change clears it), and a new spectrum frame — never the same
         // array twice — lays down one row. Pushed here, not in the draw lambda, so an unpainted frame loses no row.
+        // The frame the key changed in is skipped: the spectrum in hand is still the old span's, and laying it
+        // down would relabel it; the next new frame from the engine is the new span's first row.
         LaunchedEffect(spectrum, history, rate, freq) {
             val cleared = history.key(rate, freq)
-            if (spectrum.isNotEmpty() && (cleared || spectrum !== history.lastSpec)) {
+            if (cleared) {
+                frame++
+            } else if (spectrum.isNotEmpty() && spectrum !== history.lastSpec) {
                 history.push(spectrum, rate, freq)
                 frame++
-            } else if (cleared) frame++
+            }
         }
 
         Canvas(Modifier.fillMaxSize()) {
@@ -553,6 +603,21 @@ private fun SpectrumPane(
                     size = Size(noteLayout.size.width + 8.dp.toPx(), noteLayout.size.height.toFloat()),
                 )
                 drawText(noteLayout, topLeft = Offset(12.dp.toPx(), 6.dp.toPx()))
+            }
+
+            // ---- a pane with no stream says so: dim, centred in the body, in the phone's instrument voice
+            if (!active) {
+                val paused = measurer.measure("PAUSED", labelStyle.copy(color = Palette.muted.copy(alpha = 0.85f)))
+                val pad = 6.dp.toPx()
+                val px = (w - paused.size.width) / 2f
+                val py = (bodyH - paused.size.height) / 2f
+                drawRoundRect(
+                    Palette.paper.copy(alpha = 0.66f),
+                    topLeft = Offset(px - pad, py - pad / 2f),
+                    size = Size(paused.size.width + 2 * pad, paused.size.height + pad),
+                    cornerRadius = CornerRadius(4.dp.toPx()),
+                )
+                drawText(paused, topLeft = Offset(px, py))
             }
         }
 
@@ -772,6 +837,9 @@ private fun KeyValue(label: String, value: String) {
 
 /** The radio's stepped-span cap: the phone's wide layout passes 20 MHz to the zoom ladder. */
 private const val ZoomCap = 20_000_000
+
+/** The waterfall history's pixel budget, the phone's `MEM_PX`: a resize never allocates a ring past this. */
+private const val MEM_PX = 2_500_000
 
 /** The phone's zoom key: dimmed and inert at either end of the ladder. */
 @Composable

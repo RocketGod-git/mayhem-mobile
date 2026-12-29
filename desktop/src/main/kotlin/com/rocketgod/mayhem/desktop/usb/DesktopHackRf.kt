@@ -95,6 +95,10 @@ object DesktopHackRf {
     private const val RX_WATCHDOG_MS = 2_000L
     /** Consecutive buffers whose IQ consumer threw before the session is ended. */
     private const val ONIQ_FAIL_LIMIT = 8
+    /** Consecutive failed [applyPending] passes that end the session as stuck. */
+    private const val APPLY_FAIL_LIMIT = 20
+    /** A stuck streak must also have lasted this long, so a short blip is not fatal (~20 stalled reads). */
+    private const val APPLY_FAIL_MS = 10_000L
     /** Placeholder recorded in [applied] for a setting whose control write failed, so it is retried. */
     private const val UNWRITTEN = Int.MIN_VALUE
 
@@ -122,6 +126,17 @@ object DesktopHackRf {
     /** Exactly what was last written to the radio (null: nothing yet). */
     private var applied: RxSettings? = null
 
+    /** Consecutive [applyPending] passes with a failed control write; a fully successful pass resets it. */
+    private var applyFails = 0
+    /** When the current failure streak began, so a stuck streak is time-boxed as well as count-boxed. */
+    private var applyFailSince = 0L
+    /** Set when [applyPending] gave up on a setting it cannot land; the RX loop then ends the session. */
+    private var applyStuck = false
+    /** True while a retry streak quiets the per-write control log (see [applyPending]). */
+    private var ctrlQuiet = false
+    /** True once any antenna-power write went to the radio this session, so teardown always attempts OFF. */
+    private var antennaTouched = false
+
     private fun snapshot() = RxSettings(targetRateHz, targetFreqHz, bbFilterHz, targetGainTenthDb, ovrLnaDb, ovrVgaDb, ovrAmp, biasT, ppm)
 
     /**
@@ -132,10 +147,10 @@ object DesktopHackRf {
         if (running) return
         running = true
         appliedFreq = 0L; applied = null
+        applyFails = 0; applyFailSince = 0L; applyStuck = false; ctrlQuiet = false; antennaTouched = false
         boardLabel = ""; firmware = ""
         var handle: DeviceHandle? = null
         var claimed = false
-        var antennaOn = false
         var initialized = false
         try {
             // The latch is cleared only by prepare() before the worker starts, so an abort that lands after spawn still wins.
@@ -190,10 +205,20 @@ object DesktopHackRf {
             firmware = readVersionString(h)
             log("board id = $boardId ($boardLabel) fw='$firmware' boardRev=${readBoardRev(h)}")
             onStatus("HackRF: $boardLabel, firmware ${firmware.ifEmpty { "?" }}")
-            runCatching { Radio.attached(Radio.Kind.HACKRF) }
-            runCatching { SdrEngine.onBoard() }
+            // The engine must know the radio before bring-up: a session that cannot stream or apply Pro
+            // gains is not a connection, so a throw here aborts instead of being swallowed.
+            try { Radio.attached(Radio.Kind.HACKRF) } catch (t: Exception) {
+                log("Radio.attached threw: ${t.javaClass.name}: ${describe(t)}")
+                onStatus("HackRF: engine cannot register the radio (${describe(t)})")
+                return
+            }
+            try { SdrEngine.onBoard() } catch (t: Exception) {
+                log("SdrEngine.onBoard threw: ${t.javaClass.name}: ${describe(t)}")
+                onStatus("HackRF: engine board init failed (${describe(t)})")
+                return
+            }
 
-            if (!bringUpRx(h, onStatus) { antennaOn = it }) return
+            if (!bringUpRx(h, onStatus)) return
             streamLoop(h, epIn, onStatus)
         } catch (t: Throwable) {
             val why = describe(t)
@@ -202,13 +227,15 @@ object DesktopHackRf {
         } finally {
             // RF state that could not be restored: mode OFF leaving the radio transmitting/receiving, or antenna power
             // leaving 3.3 V on the SMA pin. Both are reported instead of being swallowed; close/exit always run.
+            ctrlQuiet = false   // teardown logs fully even if a retry streak had quieted the control log
             val notes = mutableListOf<String>()
             try { SdrEngine.setActive(false) } catch (t: Throwable) { log("setActive(false) threw: ${describe(t)}") }
             val h = handle
             if (h != null) {
                 failure("mode OFF") { setTransceiverMode(h, TRANSCEIVER_MODE_OFF) }?.let { notes += it }
-                // Never leave DC on the antenna port after we let go of the radio.
-                if (antennaOn || biasT) failure("antenna power OFF") { setAntennaPower(h, false) }?.let { notes += it }
+                // Never leave DC on the antenna port after we let go of the radio: any antenna-power write
+                // this session (confirmed or not) makes teardown attempt OFF.
+                if (antennaTouched) failure("antenna power OFF") { setAntennaPower(h, false) }?.let { notes += it }
                 if (claimed) failure("releaseInterface") { LibUsb.releaseInterface(h, 0) }?.let { log(it) }
                 voidFailure("close") { LibUsb.close(h) }?.let { log(it) }
             }
@@ -290,9 +317,10 @@ object DesktopHackRf {
     /**
      * RX bring-up: clean slate, configure, RECEIVE, then the Pro's cache-busting re-tune. A HackRF left in a stale
      * RECEIVE (a crashed prior session) makes a second RECEIVE a firmware NO-OP that streams all zeros, and a left-on
-     * HW sync makes it wait for an external trigger; both are cleared first. [onAntenna] reports the port power.
+     * HW sync makes it wait for an external trigger; both are cleared first. The antenna-power write marks the port
+     * as touched even when it fails, so teardown still attempts OFF.
      */
-    private fun bringUpRx(h: DeviceHandle, onStatus: (String) -> Unit, onAntenna: (Boolean) -> Unit): Boolean {
+    private fun bringUpRx(h: DeviceHandle, onStatus: (String) -> Unit): Boolean {
         val rcOff = setTransceiverMode(h, TRANSCEIVER_MODE_OFF); Thread.sleep(100)
         val rcSync = setHwSyncMode(h, false)
 
@@ -311,7 +339,8 @@ object DesktopHackRf {
         setCenterFreq(h, hz + FREQ_ONE_MHZ)
         val rcFq2 = setCenterFreq(h, hz)
         val (rcAmp2, rcLna2, rcVga2) = setGains(h, amp, lna, vga)
-        val rcAnt = setAntennaPower(h, want.bias); onAntenna(want.bias)
+        val rcAnt = setAntennaPower(h, want.bias)
+        antennaTouched = true   // even a failed write leaves the port state uncertain: teardown must try OFF
         Thread.sleep(60)
         log("cfg rc (>=0 ok, <0 FAILED): modeOff=$rcOff sync=$rcSync rate=$rcSr bb=$rcBb freq=$rcFq amp=$rcAmp lna=$rcLna vga=$rcVga rx=$rcRx · post-RX $rcFq2/$rcAmp2/$rcLna2/$rcVga2/bias=$rcAnt")
 
@@ -346,7 +375,12 @@ object DesktopHackRf {
         SdrEngine.sourceLabel = boardLabel
         SdrEngine.onSource(want.rateHz)
         SdrEngine.driftAudio = false
-        runCatching { SdrEngine.setActive(true) }
+        try { SdrEngine.setActive(true) } catch (t: Exception) {
+            // Without active=true the UI can never stop this session, so abort instead of streaming on.
+            log("SdrEngine.setActive(true) threw: ${t.javaClass.name}: ${describe(t)}")
+            onStatus("HackRF: engine would not start (${describe(t)})")
+            return false
+        }
         log("streaming IQ @ %.3f MHz, %.2f Msps".format(want.freqHz / 1e6, want.rateHz / 1e6))
         onStatus("$boardLabel · %.3f MHz".format(want.freqHz / 1e6))
         if (want.bias && rcAnt < 0) onStatus("HackRF: antenna power (bias tee) ON failed (${error(rcAnt)})")
@@ -379,6 +413,7 @@ object DesktopHackRf {
                 rate = now
                 SdrEngine.streamStart(rate, size / 2, size / 2)
             }
+            if (applyStuck) return   // applyPending has already reported the stuck setting and its last rc
             transferred.put(0, 0)   // a timeout leaves the old count in place; only this transfer's count may be read
             val rc = LibUsb.bulkTransfer(h, epIn, buf, transferred, BULK_TIMEOUT_MS)
             val n = transferred.get(0)
@@ -422,6 +457,10 @@ object DesktopHackRf {
     /**
      * Apply any freq / rate / gain / antenna change the engine requested since the last buffer. Returns true when the
      * stream paused over it (a new rate or a retune settles), so the caller can restart the delivery meter.
+     *
+     * A control write that keeps failing is retried every buffer, but only the first failure and every 10th pass
+     * after it are reported; a streak that outlives [APPLY_FAIL_LIMIT] passes and [APPLY_FAIL_MS] sets [applyStuck],
+     * and the RX loop then ends the session.
      */
     private fun applyPending(h: DeviceHandle, onStatus: (String) -> Unit): Boolean {
         val want = snapshot()
@@ -432,7 +471,12 @@ object DesktopHackRf {
         val bias = have == null || have.bias != want.bias
         val gain = have == null || have.gainTenthDb != want.gainTenthDb || have.lna != want.lna ||
             have.vga != want.vga || have.amp != want.amp
-        if (!(rate || freq || bb || bias || gain)) return false
+        if (!(rate || freq || bb || bias || gain)) { applyFails = 0; applyFailSince = 0L; return false }
+        // A control failure would repeat its writes, logs and status lines before every buffer: report the
+        // first failed pass and then every 10th, and end the session outright once a streak outlives the
+        // bounds above. The passes in between only retry.
+        val report = applyFails == 0 || applyFails % 10 == 0
+        ctrlQuiet = !report
         // Every control write is checked: a negative rc (ctrl returns it, it does not throw) is a failed transfer.
         // Nothing that failed is recorded as applied, so the next pass tries it again.
         val rcSr = if (rate) attempt("SAMPLERATE") { setSampleRate(h, want.rateHz) } else 0
@@ -441,33 +485,55 @@ object DesktopHackRf {
         val rcBb = if (rate || bb) attempt("BBFILTER") { setBasebandFilter(h, bbFor(want)) } else 0
         val bbOk = rcBb >= 0
         val rcBias = if (bias) attempt("ANTPOWER") { setAntennaPower(h, want.bias) } else 0
+        if (bias) antennaTouched = true
         val biasOk = rcBias >= 0
-        if (!biasOk) onStatus("HackRF: antenna power ${if (want.bias) "ON" else "OFF"} failed (${error(rcBias)})")
+        if (!biasOk && report) onStatus("HackRF: antenna power ${if (want.bias) "ON" else "OFF"} failed (${error(rcBias)})")
         val tune = freq || (rate && rateOk)
         var tuneOk = true
+        var tuneRc = 0
         if (tune) {
             val hz = hackrfTuneHz(want.freqHz, want.ppm)
             val rcPre = attempt("SETFREQ") { setCenterFreq(h, hz + FREQ_ONE_MHZ) }
             val rcFinal = attempt("SETFREQ") { setCenterFreq(h, hz) }
-            tuneOk = rcPre >= 0 && rcFinal >= 0
+            tuneRc = rcFinal
+            // Only the final write is the landing: a failed cache-buster leaves the radio on its old
+            // frequency (nothing moved), so it is not a failure; a failed final write is.
+            tuneOk = rcFinal >= 0
             if (tuneOk) {
                 appliedFreq = want.freqHz
                 Thread.sleep(50)   // let the LO relock + the Pro's quarter shift settle before the next read
                 onStatus("$boardLabel · %.3f MHz".format(want.freqHz / 1e6))
             } else {
-                val rc = if (rcFinal < 0) rcFinal else rcPre
-                onStatus("HackRF: retune to %.3f MHz failed (${error(rc)})".format(want.freqHz / 1e6))
+                // A landed pre-tune left the radio at hz + 1 MHz, not at the old centre: move it back to
+                // what `applied` records (when there is one) so state and RF agree, then say where it is.
+                var leftHz = if (rcPre >= 0) hz + FREQ_ONE_MHZ else appliedFreq
+                if (rcPre >= 0 && have != null) {
+                    val rcBack = attempt("SETFREQ") { setCenterFreq(h, hackrfTuneHz(have.freqHz, have.ppm)) }
+                    if (rcBack >= 0) {
+                        leftHz = have.freqHz
+                        Thread.sleep(50)   // the restore is a real tune: let the LO relock too
+                    }
+                }
+                if (report) onStatus(
+                    "HackRF: retune to %.3f MHz failed (${error(rcFinal)}) — radio left at %.3f MHz".format(
+                        want.freqHz / 1e6, leftHz / 1e6
+                    )
+                )
             }
         }
         var gainOk = true
+        var gainWhy = ""
         if (gain) {
             val (amp, lna, vga) = gainStages(want)
             val (rcAmp, rcLna, rcVga) = try { setGains(h, amp, lna, vga) } catch (t: Throwable) {
-                log("setGains threw: ${describe(t)}")
+                if (report) log("setGains threw: ${describe(t)}")
                 Triple(-1, -1, -1)
             }
             gainOk = rcAmp >= 0 && rcLna >= 0 && rcVga >= 0
-            if (!gainOk) onStatus("HackRF: gain change failed (amp=${error(rcAmp)}, lna=${error(rcLna)}, vga=${error(rcVga)})")
+            if (!gainOk) {
+                gainWhy = "amp=${error(rcAmp)}, lna=${error(rcLna)}, vga=${error(rcVga)}"
+                if (report) onStatus("HackRF: gain change failed ($gainWhy)")
+            }
         }
         val prev = have
         applied = if (prev == null) {
@@ -483,6 +549,27 @@ object DesktopHackRf {
             vga = if (gainOk) want.vga else prev.vga,
             amp = if (gainOk) want.amp else prev.amp,
         )
+        if (rateOk && bbOk && biasOk && tuneOk && gainOk) {
+            applyFails = 0; applyFailSince = 0L; ctrlQuiet = false
+        } else {
+            applyFails++
+            if (applyFailSince == 0L) applyFailSince = System.currentTimeMillis()
+            val stuck = buildList {
+                if (!rateOk) add("sample rate (${error(rcSr)})")
+                if (!bbOk) add("baseband filter (${error(rcBb)})")
+                if (!biasOk) add("antenna power (${error(rcBias)})")
+                if (!tuneOk) add("tune (${error(tuneRc)})")
+                if (!gainOk) add("gain ($gainWhy)")
+            }
+            if (report) log("applyPending: $applyFails consecutive failed passes: ${stuck.joinToString(", ")}")
+            if (applyFails >= APPLY_FAIL_LIMIT && System.currentTimeMillis() - applyFailSince >= APPLY_FAIL_MS) {
+                ctrlQuiet = false
+                val msg = "HackRF: ${stuck.joinToString(", ")} — stuck after $applyFails attempts, stopping"
+                log(msg)
+                onStatus(msg)
+                applyStuck = true
+            }
+        }
         return (rate && rateOk) || (tune && tuneOk)
     }
 
@@ -534,11 +621,12 @@ object DesktopHackRf {
     /**
      * Control-transfer wrapper: logs the exact request / wValue / wIndex / data / rc of every RF-config transfer, so a
      * field log shows precisely what the host sent. Volume is low — config transfers happen at bring-up and on a user
-     * retune, never per IQ buffer. [data] is null when the request has no data stage (wLength 0).
+     * retune, never per IQ buffer. [data] is null when the request has no data stage (wLength 0). A retry streak in
+     * [applyPending] quiets this log except on its report passes.
      */
     private fun ctrl(h: DeviceHandle, dir: Byte, req: Int, wValue: Int, wIndex: Int, data: ByteBuffer?, tag: String): Int {
         val rc = LibUsb.controlTransfer(h, dir, req.toByte(), (wValue and 0xffff).toShort(), (wIndex and 0xffff).toShort(), data, CTRL_TIMEOUT)
-        if (rc < 0) log("$tag req=$req wV=$wValue wI=$wIndex rc=${error(rc)}")
+        if (rc < 0 && !ctrlQuiet) log("$tag req=$req wV=$wValue wI=$wIndex rc=${error(rc)}")
         return rc
     }
 
@@ -617,9 +705,10 @@ object DesktopHackRf {
     /** Short cause for a status line: the exception message, or its class when the message is null. */
     private fun describe(t: Throwable): String = t.message ?: t.javaClass.simpleName
 
-    /** Runs one control write and returns its rc; a throw is logged with [tag] and reported as a failure (-1). */
+    /** Runs one control write and returns its rc; a throw is logged with [tag] (unless a retry streak has quieted
+     * the control log) and reported as a failure (-1). */
     private fun attempt(tag: String, body: () -> Int): Int =
-        try { body() } catch (t: Throwable) { log("$tag threw: ${describe(t)}"); -1 }
+        try { body() } catch (t: Throwable) { if (!ctrlQuiet) log("$tag threw: ${describe(t)}"); -1 }
 
     /** Runs one step and returns a failure description (rc < 0 or throw), or null on success. */
     private fun failure(tag: String, body: () -> Int): String? =

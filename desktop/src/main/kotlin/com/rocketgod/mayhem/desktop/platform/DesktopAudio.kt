@@ -66,7 +66,10 @@ class DesktopAudioOutputs : AudioOutputs {
             line.open(format, AUDIO_RATE / 2 * format.frameSize)
             line.start()
         } catch (e: Exception) {
-            runCatching { line.close() }
+            // The half-open line must not leak; a close that also fails is recorded instead of swallowed.
+            try { line.close() } catch (t: Exception) {
+                logOnce("openClose:${t.javaClass.name}", "close after failed open threw: ${t.javaClass.simpleName}: ${t.message}")
+            }
             throw e
         }
         return DesktopAudioOutput(line)
@@ -88,8 +91,11 @@ class DesktopAudioOutputs : AudioOutputs {
 class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
     private val frameSize: Int = line.format.frameSize.coerceAtLeast(1)
     private val noGainLogged = AtomicBoolean(false)
+    /** Set as soon as release is attempted: the line is closed or broken, so the output is unusable from then on. */
+    private val dead = AtomicBoolean(false)
 
     override fun play() {
+        if (dead.get()) return
         runCatching { line.start() }
     }
 
@@ -102,25 +108,38 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
     }
 
     override fun stop() {
-        runCatching { line.stop(); line.flush() }
+        runCatching { line.stop() }
+        runCatching { line.flush() }
     }
 
     override fun release() {
-        runCatching { line.stop(); line.flush(); line.close() }
+        if (!dead.compareAndSet(false, true)) return
+        // Each step runs even when an earlier one throws: a short-circuit here would skip close() and leak the line.
+        releaseStep("stop") { line.stop() }
+        releaseStep("flush") { line.flush() }
+        releaseStep("close") { line.close() }
+    }
+
+    /** One teardown step; a failure is recorded instead of being swallowed. */
+    private fun releaseStep(name: String, step: () -> Unit) {
+        try { step() } catch (t: Exception) {
+            CorePlatform.installed?.log?.log("Audio", "release: $name() failed: ${t.javaClass.simpleName}: ${t.message}")
+        }
     }
 
     /** Linear 0..1 on the engine's side, dB on MASTER_GAIN; mute through the MUTE control where there is one. */
     override fun setVolume(volume: Float) {
         runCatching {
             val v = volume.coerceIn(0f, 1f)
+            // MUTE is applied on its own first: a line exposing only MUTE (no gain/volume control) must
+            // still go quiet on zero instead of silently ignoring the request.
+            setMute(v <= 0f)
             if (line.isControlSupported(FloatControl.Type.MASTER_GAIN)) {
                 val gain = line.getControl(FloatControl.Type.MASTER_GAIN) as FloatControl
-                setMute(v <= 0f)
                 val db = if (v <= 0f) gain.minimum else (20.0 * log10(v.toDouble())).toFloat()
                 gain.value = db.coerceIn(gain.minimum, gain.maximum)
             } else if (line.isControlSupported(FloatControl.Type.VOLUME)) {
                 val vol = line.getControl(FloatControl.Type.VOLUME) as FloatControl
-                setMute(v <= 0f)
                 vol.value = v.coerceIn(vol.minimum, vol.maximum)
             } else if (noGainLogged.compareAndSet(false, true)) {
                 CorePlatform.installed?.log?.log("Audio", "no MASTER_GAIN or VOLUME control; volume changes are ignored")
@@ -138,6 +157,7 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
     /** Interleaved PCM16 shorts taken (not bytes), or a negative code; size is in shorts as AudioTrack counts them. */
     override fun write(samples: ShortArray, offset: Int, size: Int): Int {
         if (size <= 0) return 0
+        if (dead.get()) return AudioOutput.ERROR_DEAD_OBJECT
         return try {
             val room = line.available() / frameSize
             if (room <= 0) return 0

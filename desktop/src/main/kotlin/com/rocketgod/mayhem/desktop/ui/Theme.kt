@@ -195,7 +195,17 @@ val Mono: FontFamily = loadJetBrainsMono()
 
 /** UI diagnostics to the installed platform log: the desktop build writes them to its log file and the console. */
 internal fun appLog(message: String) {
-    runCatching { CorePlatform.installed?.log?.log("App", message) }
+    val sink = CorePlatform.installed?.log
+    if (sink == null) {
+        // Nothing is installed yet (the earliest startup lines): stderr still gets the message instead of losing it.
+        System.err.println("Mayhem: $message")
+        return
+    }
+    runCatching { sink.log("App", message) }.onFailure {
+        // The sink refused the line: stderr still gets it. The sink's own lastError (DesktopLogSink) stays the
+        // record of why its file stopped; nothing is added to the UI for it.
+        System.err.println("Mayhem: $message")
+    }
 }
 
 /** The phone's variable font at the weights it registers (400, 500, 700, 800), so a weight is the font's own axis. */
