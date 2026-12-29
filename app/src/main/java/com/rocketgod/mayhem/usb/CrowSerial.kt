@@ -21,7 +21,7 @@ class CrowSerial private constructor(
     private val epIn: UsbEndpoint,
     private val epOut: UsbEndpoint,
 ) : CrowTransport {
-    override var onBytes: ((ByteArray) -> Unit)? = null
+    @Volatile override var onBytes: ((ByteArray) -> Unit)? = null
     @Volatile private var running = true
 
     init {

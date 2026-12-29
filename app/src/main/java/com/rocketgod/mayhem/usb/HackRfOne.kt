@@ -62,11 +62,11 @@ object HackRfOne {
     /** A transmission: the driver leaves RX, streams signed-int8 IQ from [fill] (return bytes written, 0 = done)
      *  on the bulk-OUT pipe at [rateHz] / [freqHz] with TX VGA [txVgaDb] (0..47) and the amp, then brings RX back. */
     class TxJob(val label: String, val freqHz: Long, val rateHz: Int, val txVgaDb: Int, val amp: Boolean, val fill: (ByteArray) -> Int, val onDone: (String?) -> Unit)
-    @Volatile private var txJob: TxJob? = null
+    private val txSlot = TxSlot()
     @Volatile private var txCancel = false
     @Volatile var txActive = false; private set
     /** Queue a transmission; the RX loop picks it up between buffers. False if the radio isn't running or busy. */
-    fun transmit(job: TxJob): Boolean { if (!running || txJob != null || txActive) return false; txCancel = false; txJob = job; return true }
+    fun transmit(job: TxJob): Boolean { if (!running || !txSlot.idle || txActive) return false; txCancel = false; return txSlot.offer(job) }
     fun abortTx() { txCancel = true }
     /** A hop the transmit loop applies before the next buffer goes out (0: none). */
     @Volatile private var txHop = 0L
@@ -199,9 +199,8 @@ object HackRfOne {
 
             while (!stop) {
                 bringUpRx(onStatus)
-                while (streamLoop(c, rx, onStatus) && !stop && txJob == null) { /* another rate, another pool */ }
-                val job = txJob ?: break
-                txJob = null
+                while (streamLoop(c, rx, onStatus) && !stop && txSlot.idle) { /* another rate, another pool */ }
+                val job = txSlot.take() ?: break
                 // a stop that raced the queue never reaches doTransmit: complete the job here or Tx stays
                 // "already transmitting" until the process dies
                 if (stop) { job.onDone("stopped"); break }
@@ -212,9 +211,9 @@ object HackRfOne {
             onStatus("HackRF stopped: ${t.message}")
         } finally {
             // a job still queued as the driver died never reaches doTransmit: complete it or Tx stays
-            // "already transmitting" forever. The loop nulls txJob before doTransmit runs, so a job
-            // doTransmit already finished is never told twice.
-            txJob?.let { txJob = null; it.onDone("stopped") }
+            // "already transmitting" forever. The loop takes a job off the slot before doTransmit runs, so a
+            // job doTransmit already finished is never told twice.
+            txSlot.take()?.onDone("stopped")
             SdrEngine.setActive(false)
             runCatching { setTransceiverMode(TRANSCEIVER_MODE_OFF) }
             // Never leave DC on the antenna port after we let go of the radio.
@@ -349,22 +348,21 @@ object HackRfOne {
         var lastStatus = 0L
         // The pool only ever shrinks: a requeue that fails closes its slot for good, and once no requests are left
         // every wait below times out and the loop would spin silently forever — no data, no status, no retry.
-        // Remember when a buffer last arrived: none for 2 s, or a long run of empty waits, and control goes back
-        // to run(), which re-enters here with a fresh pool.
-        var lastData = System.currentTimeMillis()
-        var emptyWaits = 0
+        // StreamStall remembers when a buffer last arrived: none for 2 s, or a long run of empty waits, and control
+        // goes back to run(), which re-enters here with a fresh pool.
+        val stall = StreamStall(STALL_MS, System.currentTimeMillis())
         SdrEngine.streamStart(rate, nbuf * bufSz / 2, bufSz / 2)
         try {
-            while (!stop && txJob == null) {
-                if (System.currentTimeMillis() - lastData > STALL_MS) return true
+            while (!stop && txSlot.idle) {
+                if (stall.stalled(System.currentTimeMillis())) return true
                 if (applyPendingRetune(onStatus)) {
                     val now = applied?.rateHz ?: rate
                     if (readPool(now) != readPool(rate)) return true
                     SdrEngine.streamStart(now, nbuf * bufSz / 2, bufSz / 2)
                 }
                 val req = try { c.requestWait(100L) } catch (e: TimeoutException) { null }
-                if (req == null) { if (++emptyWaits >= 200) return true; continue }
-                emptyWaits = 0
+                if (req == null) { stall.emptyWait(); if (stall.stalled(System.currentTimeMillis())) return true; continue }
+                stall.request()
                 val idx = req.clientData as? Int ?: -1
                 if (idx in 0 until nbuf) {
                     val b = buffers[idx]
@@ -397,7 +395,7 @@ object HackRfOne {
                             nr.clientData = idx; b.clear(); if (runCatching { nr.queue(b) }.getOrDefault(false)) reqs[idx] = nr
                         }
                     }
-                    if (len > 0) { lastData = System.currentTimeMillis(); runCatching { SdrEngine.onIq(scratch, len) } }
+                    if (len > 0) { stall.data(System.currentTimeMillis()); runCatching { SdrEngine.onIq(scratch, len) } }
                     val now = System.currentTimeMillis()
                     if (now - lastStatus > 1000L) { lastStatus = now; onStatus("$boardLabel · %.3f MHz".format(appliedFreq / 1e6)) }
                 }
@@ -412,7 +410,7 @@ object HackRfOne {
         Diag.log("HackRF: async RX unavailable — synchronous fallback")
         val buf = ByteArray(16384)
         SdrEngine.streamStart(applied?.rateHz ?: targetRateHz, buf.size / 2, buf.size / 2)
-        while (!stop && txJob == null) {
+        while (!stop && txSlot.idle) {
             if (applyPendingRetune(onStatus)) SdrEngine.streamStart(applied?.rateHz ?: targetRateHz, buf.size / 2, buf.size / 2)
             val n = c.bulkTransfer(rx, buf, buf.size, 500)
             if (n > 0) {
@@ -556,4 +554,44 @@ object HackRfOne {
         b[off + 2] = ((v shr 16) and 0xff).toByte()
         b[off + 3] = ((v shr 24) and 0xff).toByte()
     }
+}
+
+/**
+ * The single TX job handed from transmit() to the RX loop. Taking it off the slot transfers the job's completion to
+ * the taker, so a stop racing the queue and the driver teardown can never both call onDone on it.
+ */
+internal class TxSlot {
+    @Volatile private var job: HackRfOne.TxJob? = null
+    /** True when no transmission is waiting (the stream loops run only then). */
+    val idle: Boolean get() = job == null
+    /** Queue a job; false when one is already waiting. */
+    fun offer(j: HackRfOne.TxJob): Boolean {
+        if (job != null) return false
+        job = j
+        return true
+    }
+    /** Take the waiting job; null when there is none, and only the taker completes it. */
+    fun take(): HackRfOne.TxJob? {
+        val j = job
+        job = null
+        return j
+    }
+}
+
+/**
+ * Stall decision for HackRfOne.streamLoop: the async request pool only ever shrinks, so no buffer for [stallMs] or a
+ * long run of empty requestWait passes means it is dead and the loop must hand control back to run() for a rebuild.
+ */
+internal class StreamStall(private val stallMs: Long, nowMs: Long) {
+    private var lastData = nowMs
+    private var emptyWaits = 0
+    /** A rebuild is due: silence past the limit, or a run of timeouts with no request at all. */
+    fun stalled(nowMs: Long): Boolean = nowMs - lastData > stallMs || emptyWaits >= EMPTY_WAITS
+    /** A requestWait pass that returned null. */
+    fun emptyWait() { emptyWaits++ }
+    /** A request arrived (with or without data): the loop is alive, so the timeout run starts over. */
+    fun request() { emptyWaits = 0 }
+    /** An IQ buffer arrived. */
+    fun data(nowMs: Long) { lastData = nowMs }
+    companion object { const val EMPTY_WAITS = 200 }
 }
