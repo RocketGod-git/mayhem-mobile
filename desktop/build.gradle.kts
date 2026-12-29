@@ -17,11 +17,32 @@ kotlin {
     }
 }
 
+/**
+ * usb4java ships its native libusb build as separate per-platform jars (classifiers), not inside the bindings jar,
+ * and Maven/Gradle picks no classifier by itself — so the build host chooses its own. Cross-building for another OS
+ * is not supported by usb4java 1.3.0 (no macOS arm64 natives at all, the rest are x86-64/arm/aarch64).
+ */
+val usb4javaNatives = run {
+    val os = System.getProperty("os.name").orEmpty().lowercase()
+    val arch = System.getProperty("os.arch").orEmpty().lowercase()
+    when {
+        os.contains("win") -> if (arch.contains("64")) "win32-x86-64" else "win32-x86"
+        os.contains("mac") -> "darwin-x86-64"
+        arch.contains("aarch64") -> "linux-aarch64"
+        arch.contains("arm") -> "linux-arm"
+        arch.contains("64") -> "linux-x86-64"
+        else -> "linux-x86"
+    }
+}
+
 dependencies {
     implementation(project(":core"))
     implementation(compose.desktop.currentOs)
     implementation("org.jetbrains.compose.material3:material3:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
+    // HackRF One transport: libusb 1.0 bindings plus this host's native libusb build.
+    implementation("org.usb4java:usb4java:1.3.0")
+    implementation("org.usb4java:libusb4java:1.3.0:$usb4javaNatives")
 }
 
 compose.desktop {
