@@ -153,6 +153,8 @@ const RX_RATE = 1_920_000;
 type AppId = 'transmit' | 'siggen' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'evilcrow' | 'flipper' | 'firmware' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
+/** A desktop browser (a mouse, no touch screen): Signal Gen goes by Jammer there, and keeps its name on phones and tablets. */
+const DESKTOP = !matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: coarse)').matches;
 const APPS: AppDef[] = [
   { id: 'audio', title: 'Audio', blurb: 'WFM · NFM · AM · SSB', cat: 'Receive' },
   { id: 'hd', title: 'HD Radio', blurb: 'station data · art · traffic', cat: 'Receive' },
@@ -195,7 +197,7 @@ const APPS: AppDef[] = [
   { id: 'search', title: 'Search', blurb: 'find active channels', cat: 'Analyze' },
   { id: 'capture', title: 'Capture', blurb: 'record raw IQ', cat: 'Tools' },
   { id: 'transmit', title: 'Transmit', blurb: 'OOK · morse · replay', cat: 'Transmit' },
-  { id: 'siggen', title: 'Signal Gen', blurb: '17 waveforms · live spectrum', cat: 'Transmit' },
+  { id: 'siggen', title: DESKTOP ? 'Jammer' : 'Signal Gen', blurb: '17 waveforms · live spectrum', cat: 'Transmit' },
   { id: 'troll', title: 'Troll', blurb: 'novelty transmitters', cat: 'Transmit' },
   { id: 'evilcrow', title: 'Evil Crow', blurb: 'signal gen · capture · scan', cat: 'Tools' },
   { id: 'flipper', title: 'Flipper Zero', blurb: 'sub-GHz radio · USB', cat: 'Tools' },
@@ -14248,7 +14250,7 @@ const CARD_TITLE: Partial<Record<AppId, [string, string]>> = {
   ert: ['METERS', 'UTILITY METERS'], lora: ['MESH', 'MESH RADIO TEXT'], sondes: ['BALLOONS', 'WEATHER BALLOONS'], btle: ['BLUETOOTH', 'BLUETOOTH DEVICES'], wlan: ['WI-FI', 'NETWORKS · CLIENTS · ZIGBEE'], adsb: ['AIRCRAFT', 'AIRCRAFT OVERHEAD'], ais: ['SHIPS', 'SHIPS NEARBY'], aprs: ['HAM MAP', 'STATIONS ON THE MAP'], uat: ['FLIGHT UAT', 'FLIGHT WEATHER · SMALL PLANES'],
   devices: ['DEVICES', 'KEYS · REMOTES · SENSORS'], protopirate: ['PROTOPIRATE', 'CAR KEY FOBS · ROLLING CODES'], spectrum: ['SPECTRUM', 'ANALYZER · ZERO SPAN'], analyzer: ['ANALYZER', 'CAPTURE · DEMOD · COMPARE'], liveeye: ['LIVE EYE', 'EYE DIAGRAM · I×Q'], capture: ['CAPTURE', 'RAW IQ TO FILE'], prowl: ['PROWL', 'HUNTING FOR VOICE'], lookingglass: ['GLASS', 'WIDEBAND SWEEP'],
   duplex: ['ANTENNA', 'SWR · FILTERS · CABLES'], doppler: ['RADAR', 'MOTION · MICRO-DOPPLER'],
-  search: ['SEARCH', 'ACTIVE FREQUENCIES'], transmit: ['TX', 'IDLE'], siggen: ['SIGNAL GEN', 'ONE RADIO · TEST SIGNALS'], troll: ['TROLL', 'IDLE'],
+  search: ['SEARCH', 'ACTIVE FREQUENCIES'], transmit: ['TX', 'IDLE'], siggen: [DESKTOP ? 'JAMMER' : 'SIGNAL GEN', 'ONE RADIO · TEST SIGNALS'], troll: ['TROLL', 'IDLE'],
 };
 /**
  * Each app's technical name, on its own row under the card's header on every width: the picker keeps the friendly
