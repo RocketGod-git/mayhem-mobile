@@ -27,7 +27,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -109,6 +116,35 @@ val ChatIcon: ImageVector by lazy {
 
 private fun Context.activity(): Activity? { var c: Context? = this; while (c is ContextWrapper) { if (c is Activity) return c; c = c.baseContext }; return null }
 
+/** The keyboard resizes the window instead of sliding the whole window up (a slide plus the lift below doubled the gap). */
+@Suppress("DEPRECATION")
+private fun android.view.Window.resizeForKeyboard() {
+    val m = attributes.softInputMode
+    if (m and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST != WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        setSoftInputMode((m and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST.inv()) or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+}
+
+/**
+ * Lifts the content just clear of the keyboard, measured on screen: only the part of the keyboard that actually
+ * covers this view counts. Phones that shrink the window for the keyboard and still report its full height no
+ * longer get the gap twice, and the app strip and the navigation bar under Chat are not counted again.
+ */
+@Composable
+private fun Modifier.clearOfKeyboard(): Modifier {
+    val density = LocalDensity.current
+    val ctx = LocalContext.current
+    val ime = WindowInsets.ime.getBottom(density)
+    var bottomOnScreen by remember { mutableIntStateOf(-1) }
+    val lift = if (ime <= 0 || bottomOnScreen < 0) 0 else {
+        val screenBottom = if (android.os.Build.VERSION.SDK_INT >= 30)
+            (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager).currentWindowMetrics.bounds.bottom
+        else ctx.resources.displayMetrics.heightPixels
+        (bottomOnScreen - (screenBottom - ime)).coerceAtLeast(0)
+    }
+    return onGloballyPositioned { c -> bottomOnScreen = (c.positionOnScreen().y + c.size.height).roundToInt() }
+        .padding(bottom = with(density) { lift.toDp() })
+}
+
 private val AVATARS = listOf(
     Color(0xFF243457) to Color(0xFF9FC0FF), Color(0xFF4A1D1B) to Color(0xFFFF8A83), Color(0xFF1D3B2B) to Color(0xFF7FE9AD),
     Color(0xFF4A3A12) to Color(0xFFFFD27A), Color(0xFF3A2350) to Color(0xFFD3A6FF), Color(0xFF173F45) to Color(0xFF7FE3F0),
@@ -122,9 +158,11 @@ fun ChatScreen() {
     DisposableEffect(Unit) {
         val w = ctx.activity()?.window
         val before = w?.attributes?.softInputMode
-        w?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        w?.resizeForKeyboard()
+        val ours = w?.attributes?.softInputMode
         Chat.openRoom()
-        onDispose { Chat.closeRoom(); if (w != null && before != null) w.setSoftInputMode(before) }
+        // put back what was there, unless something else changed it since
+        onDispose { Chat.closeRoom(); if (w != null && before != null && w.attributes.softInputMode == ours) w.setSoftInputMode(before) }
     }
     val uid by Chat.uid.collectAsState()
     val name by Chat.myName.collectAsState()
@@ -132,7 +170,7 @@ fun ChatScreen() {
     val banned by Chat.banned.collectAsState()
     // opaque, and nothing under it takes a touch
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(if (Palette.glass) Glass.paneSolid else Palette.paper).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }.imePadding()) {
+        Column(Modifier.fillMaxSize().background(if (Palette.glass) Glass.paneSolid else Palette.paper).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }.clearOfKeyboard()) {
             when {
                 uid != null && banned -> { ChatBar(null); Notice("You can't use Chat") }
                 uid == null || name == null -> SignInScreen(signedIn = uid != null, loading = uid != null && !loadedProfile)
@@ -481,7 +519,8 @@ private fun ColumnScope.Room(me: String, myName: String) {
                 .clickable(enabled = !sending && editing == null) { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 contentAlignment = Alignment.Center) { Text(if (sending) "…" else "+", color = Palette.muted, fontSize = 22.sp) }
             BasicTextField(draft, { v -> draft = v.take(ChatLogic.MAX_TEXT); if (editing == null) Chat.typingChanged(draft.isNotBlank()) },
-                modifier = Modifier.weight(1f), maxLines = 5,
+                // set again as the keyboard opens, in case anything changed it while Chat was open
+                modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) ctx.activity()?.window?.resizeForKeyboard() }, maxLines = 5,
                 textStyle = androidx.compose.ui.text.TextStyle(color = Palette.ink, fontFamily = Mono, fontSize = 14.sp),
                 cursorBrush = SolidColor(Palette.accent), keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 decorationBox = { inner ->
