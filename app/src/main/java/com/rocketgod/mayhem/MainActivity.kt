@@ -196,7 +196,7 @@ class MainActivity : ComponentActivity() {
 
         // a crash since the last launch: offer to send the report to the developer or save it
         val crash = MutableStateFlow(CrashReport.pending(this))
-        setContent {
+        setContent { com.rocketgod.mayhem.ui.SteadySheetMotion {
             val st by status.collectAsState()
             val c by connected.collectAsState()
             MayhemScreen(status = st, connected = c)
@@ -215,7 +215,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onDismiss = { CrashReport.clear(this); crash.value = null })
             }
-        }
+        } }
 
         // Keep the picture-in-picture offer in step with what is open, so leaving the app keeps a receiver on screen.
         lifecycleScope.launch {
