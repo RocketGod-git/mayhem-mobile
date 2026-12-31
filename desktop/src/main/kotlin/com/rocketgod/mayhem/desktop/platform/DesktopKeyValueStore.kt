@@ -4,6 +4,7 @@ import com.rocketgod.mayhem.core.platform.CorePlatform
 import com.rocketgod.mayhem.core.platform.KeyValueStore
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Properties
@@ -30,7 +31,9 @@ class DesktopKeyValueStore(private val file: File) : KeyValueStore {
         synchronized(lock) {
             if (file.isFile) {
                 try {
-                    file.inputStream().use { props.load(it) }
+                    val loaded = Properties()
+                    file.inputStream().use { loaded.load(it) }
+                    props.putAll(loaded)
                 } catch (e: Exception) {
                     val cause = "${e.javaClass.simpleName}: ${e.message}"
                     log("read failed: ${file.absolutePath}: $cause")
@@ -148,7 +151,7 @@ class DesktopKeyValueStore(private val file: File) : KeyValueStore {
             FileOutputStream(tmp).use { props.store(it, "Mayhem Desktop settings") }
             try {
                 Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            } catch (e: Exception) {
+            } catch (e: AtomicMoveNotSupportedException) {
                 Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
             lastError = null

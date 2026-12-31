@@ -61,13 +61,17 @@ class DesktopKeyValueStoreTest {
     fun anUnreadableFileIsKeptAsideAsBad() {
         val file = tempFile()
         // A malformed \u escape is what Properties.load rejects; the old contents must not be lost or overwritten.
-        file.writeText("dial=\\uZZZZ\n")
+        val damaged = "stale=s:old\ndial=\\uZZZZ\n"
+        file.writeText(damaged)
 
         val store = DesktopKeyValueStore(file)
-        assertEquals("dial=\\uZZZZ\n", File(file.parentFile, "${file.name}.bad").readText())
+        assertNull(store.getString("stale"))
+        assertEquals(damaged, File(file.parentFile, "${file.name}.bad").readText())
         assertFalse(file.exists())
 
         store.putString("dial", "92300000")
-        assertEquals("92300000", DesktopKeyValueStore(file).getString("dial"))
+        val reloaded = DesktopKeyValueStore(file)
+        assertEquals("92300000", reloaded.getString("dial"))
+        assertNull(reloaded.getString("stale"))
     }
 }
