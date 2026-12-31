@@ -172,16 +172,27 @@ fun ReceiverScreen() {
     // A receiver with no radio attached still has a dial: the engine is configured once at start-up, so the frequency,
     // rate and gain controls move the readouts before CONNECT, and the session opens on what the window shows.
     LaunchedEffect(Unit) {
-        if (!SdrEngine.listening() && !DesktopHackRf.running) SdrEngine.configure(
-            SdrEngine.Mode.NFM,
-            DesktopHackRf.targetFreqHz,
-            DesktopHackRf.targetRateHz,
-            DesktopHackRf.ovrLnaDb,
-            DesktopHackRf.ovrVgaDb,
-            DesktopHackRf.ovrAmp != 0,
-            null,
-        )
+        if (!SdrEngine.listening() && !DesktopHackRf.running) {
+            // loadGains() already restored the saved dial; configuring the transport's default here would throw it away.
+            val dial = if (SdrEngine.radioFreqHz > 0) SdrEngine.radioFreqHz else DesktopHackRf.targetFreqHz
+            // setRate() keeps no preference in core, so the window remembers the chosen rate through the engine's
+            // existing key-value seam ([SdrEngine.savedLong]/[SdrEngine.saveLong]) instead of a core change.
+            val savedRate = SdrEngine.savedLong(RATE_KEY)
+            SdrEngine.configure(
+                SdrEngine.Mode.NFM,
+                dial,
+                if (savedRate > 0) savedRate.toInt() else DesktopHackRf.targetRateHz,
+                DesktopHackRf.ovrLnaDb,
+                DesktopHackRf.ovrVgaDb,
+                DesktopHackRf.ovrAmp != 0,
+                null,
+            )
+        }
     }
+
+    // The rate the window opens on, kept for the next launch: every path that moves the radio's rate (the presets and
+    // the zoom ladder) lands in this flow, so one effect covers them all.
+    LaunchedEffect(rate) { if (rate > 0) SdrEngine.saveLong(RATE_KEY, rate.toLong()) }
 
     // A STOP the transport never confirms must not leave the window saying "stopping…" forever: eight seconds in,
     // the watchdog names the way out. Keying the effect on the flag cancels the wait the moment the worker's
@@ -875,6 +886,9 @@ private const val ZoomCap = 20_000_000
 
 /** The waterfall history's pixel budget, the phone's `MEM_PX`: a resize never allocates a ring past this. */
 private const val MEM_PX = 2_500_000
+
+/** Where the window keeps the rate it opened on; core persists the dial but has no rate key. */
+private const val RATE_KEY = "desktop_rate"
 
 /** The phone's zoom key: dimmed and inert at either end of the ladder. */
 @Composable

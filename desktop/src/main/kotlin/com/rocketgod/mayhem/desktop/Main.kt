@@ -21,6 +21,7 @@ import com.rocketgod.mayhem.desktop.usb.DesktopHackRf
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.awt.HeadlessException
+import kotlin.system.exitProcess
 
 fun main() {
     // Installed once, like MainActivity does: the engine reads these services from its own threads, and a second
@@ -31,7 +32,7 @@ fun main() {
         Units.load()
         SdrEngine.loadGains()
     }
-    application {
+    application(exitProcessOnExit = false) {
         Window(
             onCloseRequest = {
                 DesktopHackRf.abort()
@@ -47,6 +48,20 @@ fun main() {
             }
         }
     }
+    // exitProcessOnExit = false above: Compose's default ends the process inside exitApplication(), which can land
+    // between abort() and the RX worker's finally block — leaving the radio in RX with antenna power on. The worker
+    // clears DesktopHackRf.running only after mode OFF, antenna OFF, close and libusb exit, so wait for it here.
+    val deadline = System.nanoTime() + 2_000_000_000L
+    while (DesktopHackRf.running && System.nanoTime() < deadline) Thread.sleep(20)
+    val stillOpen = DesktopHackRf.running
+    val msg = if (stillOpen) {
+        "radio teardown did not finish within 2 s — exiting with the HackRF still open"
+    } else {
+        "window closed, radio torn down"
+    }
+    runCatching { CorePlatform.installed?.log?.log("Desktop", msg) }
+    if (stillOpen) System.err.println("Mayhem: $msg")
+    exitProcess(0)
 }
 
 /** Nine tenths of the screen, in dp: the window opens beside the phone's proportions, not off the edge. */

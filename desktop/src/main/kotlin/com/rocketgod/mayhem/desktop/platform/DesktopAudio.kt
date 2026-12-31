@@ -88,6 +88,8 @@ class DesktopAudioOutputs : AudioOutputs {
 class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
     private val frameSize: Int = line.format.frameSize.coerceAtLeast(1)
     private val noGainLogged = AtomicBoolean(false)
+    /** Distinct causes of a refused volume write, so a per-gain-step retry is logged once instead of per step. */
+    private val volumeFails = HashSet<String>()
     /** Set as soon as release is attempted: the line is closed or broken, so the output is unusable from then on. */
     private val dead = AtomicBoolean(false)
     /** Gaps counted on the DSP thread, read by the one-second diagnostics on the same thread; written once here. */
@@ -129,8 +131,8 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
 
     /** Linear 0..1 on the engine's side, dB on MASTER_GAIN; mute through the MUTE control where there is one. */
     override fun setVolume(volume: Float) {
-        runCatching {
-            val v = volume.coerceIn(0f, 1f)
+        val v = volume.coerceIn(0f, 1f)
+        try {
             // MUTE is applied on its own first: a line exposing only MUTE (no gain/volume control) must
             // still go quiet on zero instead of silently ignoring the request.
             setMute(v <= 0f)
@@ -144,6 +146,12 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
             } else if (noGainLogged.compareAndSet(false, true)) {
                 CorePlatform.installed?.log?.log("Audio", "no MASTER_GAIN or VOLUME control; volume changes are ignored")
             }
+        } catch (t: Exception) {
+            // A refused control is left where it was and the engine cannot read a result back (AudioOutput has no error
+            // channel), so the log is the only record. Once per distinct cause: setVolume runs on every gain step.
+            val cause = "$v:${t.javaClass.name}:${t.message}"
+            val first = synchronized(volumeFails) { volumeFails.add(cause) }
+            if (first) CorePlatform.installed?.log?.log("Audio", "volume $v ignored: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 

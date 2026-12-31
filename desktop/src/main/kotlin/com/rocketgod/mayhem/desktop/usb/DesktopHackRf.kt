@@ -241,13 +241,15 @@ object DesktopHackRf {
             }
             applied = null
             if (initialized) voidFailure("libusb exit") { LibUsb.exit(null) }?.let { log(it) }
-            running = false
             if (notes.isNotEmpty()) {
                 val msg = "HackRF: shutdown incomplete (${notes.joinToString(", ")})"
                 log(msg)
                 runCatching { onStatus(msg) }
             }
             log("RX loop stopped")
+            // Cleared last: a closing window waits on this flag, and only now is the radio off, libusb released and
+            // the stop line in the log, so the wait cannot cut the teardown short.
+            running = false
         }
     }
 
