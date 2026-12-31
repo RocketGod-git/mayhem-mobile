@@ -28,7 +28,7 @@ import os
 import subprocess
 import sys
 
-EXPECTED_COUNT = 71
+EXPECTED_COUNT = 133
 
 # Obfuscation constants. This is obfuscation at rest (so the bundle holds no plain
 # key strings), not cryptographic protection; the matching loaders use the same
