@@ -1223,6 +1223,7 @@ private fun AboutGroup(accent: Color) {
     Group(listOf(
         SRow("version") { ValueRow("Mayhem Mobile", "v${BuildConfig.VERSION_NAME}", "build ${BuildConfig.GIT_SHA} · ${BuildConfig.VERSION_CODE}") },
         SRow("web app") { LinkRow("Web app", "Same build in Chrome or Edge, over WebUSB", "https://rocketgod-git.github.io/mayhem-mobile") },
+        SRow("stats users how many") { LinkRow("Stats", "How many people use Mayhem, on every platform", "https://rocketgod.dev/mayhem-stats/") },
         SRow("source") { LinkRow("Source", "github.com/RocketGod-git/mayhem-mobile", "https://github.com/RocketGod-git/mayhem-mobile") },
         SRow("upstream") { LinkRow("Upstream", "github.com/portapack-mayhem/mayhem-firmware", "https://github.com/portapack-mayhem/mayhem-firmware") },
         SRow("license") { ValueRow("License", "GPL-3.0", "Mayhem-derived") },
