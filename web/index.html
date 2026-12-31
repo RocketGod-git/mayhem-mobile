@@ -24,6 +24,17 @@
   <link rel="apple-touch-icon" href="./icon.svg">
   <link rel="preload" href="./assets/fonts/JetBrainsMono.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="stylesheet" href="./styles.css">
+  <!-- Visit counter for rocketgod-git.github.io only. sdr.land and rocketgod.dev already get Cloudflare's own counter,
+       so it never loads there (no double counting). Cloudflare Web Analytics: no cookies, nothing personal. -->
+  <script>
+    if (location.hostname === 'rocketgod-git.github.io') {
+      var cf = document.createElement('script');
+      cf.defer = true;
+      cf.src = 'https://static.cloudflareinsights.com/beacon.min.js';
+      cf.setAttribute('data-cf-beacon', '{"token": "2dc3449c6d24422c92d9145629261f21"}');
+      document.head.appendChild(cf);
+    }
+  </script>
 </head>
 <body>
   <!-- Phone shell (the Android app's): HOME · FAVES · MUTE · SETTINGS on top, the apps along the bottom. -->
