@@ -49,8 +49,6 @@ import kotlinx.coroutines.launch
  * thread. Everything after "IQ is flowing" is [com.rocketgod.mayhem.core.SdrEngine] + the Compose screen.
  */
 class MainActivity : ComponentActivity() {
-    private val status = MutableStateFlow("no radio, plug in a HackRF, an RTL-SDR or a PlutoSDR via USB-OTG, or connect one on your network in RADIO")
-    private val connected = MutableStateFlow(false)
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -588,8 +586,13 @@ class MainActivity : ComponentActivity() {
         val app = applicationContext
         val prev = RadioChoice.running?.takeIf { it != d.deviceName }?.let { n -> RadioChoice.attached(this).firstOrNull { it.deviceName == n } }
         Thread({
-            if (radioUsbRunning() || rxThread?.isAlive == true) { HackRfOne.abort(); RtlSdr.abort(); PlutoSdr.abort(); runCatching { rxThread?.join(3000) } }
-            runOnUiThread {
+            if (radioUsbRunning() || rxThread?.isAlive == true) {
+                HackRfOne.abort(); RtlSdr.abort(); PlutoSdr.abort()
+                runCatching { rxThread?.join(3000) }
+            }
+            // still winding down: say so here, or the engage below refuses (Diag only) and the USE looks ignored
+            if (rxThread?.isAlive == true) status.value = "the previous radio is still stopping — try again"
+            else runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 when {
                     HackRfUsb.isMayhemSerial(d) -> if (HackRfUsb.hasPermission(this, d)) Thread({ HackRfUsb.portapackToHackRf(app, d) }, "portapack-switch").start()
@@ -621,6 +624,11 @@ class MainActivity : ComponentActivity() {
          *  thread reference is process-wide too: a recreated Activity must see (and join) the thread the old
          *  one started, not start a second radio beside it. */
         @Volatile var rxThread: Thread? = null
+
+        /** What that thread says about the radio is process-wide as well: a recreated Activity shows the stream
+         *  that is still running (and later its death) instead of the "no radio" it started with. */
+        val status = MutableStateFlow("no radio, plug in a HackRF, an RTL-SDR or a PlutoSDR via USB-OTG, or connect one on your network in RADIO")
+        val connected = MutableStateFlow(false)
     }
 
     override fun onDestroy() {

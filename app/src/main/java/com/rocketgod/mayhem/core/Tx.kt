@@ -89,8 +89,11 @@ object Tx {
             _status.value = if (err == null) "done · $label" else "TX failed: $err"
             if (err != null) Diag.log("TX: $err")
         }
-        if (!pipe.transmit(job)) { _status.value = "radio busy"; return false }
+        // keyed before the job is handed over: a job that finishes at once (no bulk-OUT endpoint, a stop racing the
+        // queue) clears [active] in [job]'s callback, so setting it after the hand-over would latch "already transmitting"
         _active.value = true; _status.value = "TX · $label"
+        val started = runCatching { pipe.transmit(job) }.getOrElse { e -> Diag.log("TX: $e"); false }
+        if (!started) { _active.value = false; _status.value = "radio busy"; return false }
         return true
     }
     fun stop() { pipe.abort() }

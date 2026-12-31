@@ -167,19 +167,13 @@ object HackRfOne {
         appliedFreq = 0L; applied = null; dbgBuffers = 0; zeroHintShown = false
         SdrEngine.syncDriver()   // pull the engine's current mode/freq/gain into our target fields before bring-up
         val mgr = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
-        val c = mgr.openDevice(device) ?: run { onStatus("HackRF: couldn't open device"); running = false; return }
+        var c = mgr.openDevice(device) ?: run { onStatus("HackRF: couldn't open device"); running = false; return }
         conn = c
-        var epRx: UsbEndpoint? = null
-        var epTx: UsbEndpoint? = null
+        val reopenTimes = ArrayList<Long>()
         try {
-            val intf = device.getInterface(0)
-            c.claimInterface(intf, true)
-            for (i in 0 until intf.endpointCount) {
-                val ep = intf.getEndpoint(i)
-                if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && ep.direction == UsbConstants.USB_DIR_IN && epRx == null) epRx = ep
-                if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && ep.direction == UsbConstants.USB_DIR_OUT && epTx == null) epTx = ep
-            }
-            val rx = epRx ?: run { Diag.log("HackRF: no bulk-IN endpoint"); onStatus("HackRF: no IQ endpoint"); return }
+            val ports = claimPorts(c, device) ?: run { Diag.log("HackRF: no bulk-IN endpoint"); onStatus("HackRF: no IQ endpoint"); return }
+            var rx = ports.first
+            var epTx = ports.second
             Diag.log("HackRF: RX endpoint=0x%02x interfaces=%d (expect ep 0x81)".format(rx.address, device.interfaceCount))
             // NOTE: no CLEAR_FEATURE(HALT) here — libhackrf never issues one; it only perturbs the endpoint.
 
@@ -199,7 +193,34 @@ object HackRfOne {
 
             while (!stop) {
                 bringUpRx(onStatus)
-                while (streamLoop(c, rx, onStatus) && !stop && txSlot.idle) { /* another rate, another pool */ }
+                // Another rate wants another pool: straight back in. A stall means the pool is dead.
+                var end = streamLoop(c, rx, onStatus)
+                while (end == StreamEnd.RATE && !stop && txSlot.idle) end = streamLoop(c, rx, onStatus)
+                if (end == StreamEnd.STALL && !stop && txSlot.idle) {
+                    // A stream that stops delivering has only ever been fixed by a fresh open of the radio (what
+                    // reconnecting by hand did), so reopen it. Each rebuild can park the requests that never came
+                    // back — UsbRequests never closes an in-flight one, since closing it crashes the next wait — so
+                    // only a burst, more than 6 in 10 s, means the radio has really failed.
+                    val now = System.currentTimeMillis()
+                    reopenTimes.removeAll { now - it >= 10_000L }
+                    reopenTimes.add(now)
+                    if (reopenTimes.size > 6) {
+                        Diag.log("HackRF: reopened the radio 6 times in 10 s and it still fails — stopping")
+                        onStatus("HackRF: stopped streaming — replug it")
+                        break
+                    }
+                    Diag.log("HackRF: no IQ for ${STALL_MS} ms — reopening the radio (${reopenTimes.size} in 10 s)")
+                    runCatching { c.releaseInterface(device.getInterface(0)) }
+                    runCatching { c.close() }
+                    Thread.sleep(100)
+                    val nc = mgr.openDevice(device)
+                    if (nc == null) { Diag.log("HackRF: could not reopen the radio"); onStatus("HackRF: lost the radio, replug it"); break }
+                    c = nc; conn = nc
+                    val np = claimPorts(nc, device)
+                    if (np == null) { Diag.log("HackRF: no bulk-IN endpoint after reopening"); onStatus("HackRF: no IQ endpoint, replug it"); break }
+                    rx = np.first; epTx = np.second
+                    continue
+                }
                 val job = txSlot.take() ?: break
                 // a stop that raced the queue never reaches doTransmit: complete the job here or Tx stays
                 // "already transmitting" until the process dies
@@ -212,17 +233,32 @@ object HackRfOne {
         } finally {
             // a job still queued as the driver died never reaches doTransmit: complete it or Tx stays
             // "already transmitting" forever. The loop takes a job off the slot before doTransmit runs, so a
-            // job doTransmit already finished is never told twice.
-            txSlot.take()?.onDone("stopped")
-            SdrEngine.setActive(false)
-            runCatching { setTransceiverMode(TRANSCEIVER_MODE_OFF) }
+            // job doTransmit already finished is never told twice. Every step below catches its own failure: a
+            // throwing callback must not skip the radio going OFF, the DC bias dropping, or running = false.
+            runCatching { txSlot.take()?.onDone("stopped") }.onFailure { Diag.log("HackRF: TX completion failed — ${it.message}") }
+            runCatching { SdrEngine.setActive(false) }.onFailure { Diag.log("HackRF: engine stop failed — ${it.message}") }
+            runCatching { setTransceiverMode(TRANSCEIVER_MODE_OFF) }.onFailure { Diag.log("HackRF: transceiver OFF failed — ${it.message}") }
             // Never leave DC on the antenna port after we let go of the radio.
-            if (biasT || applied?.bias == true) runCatching { setAntennaPower(false) }
+            if (biasT || applied?.bias == true) runCatching { setAntennaPower(false) }.onFailure { Diag.log("HackRF: DC bias drop failed — ${it.message}") }
             applied = null
             runCatching { c.close() }
             running = false
             Diag.log("HackRF: RX loop stopped")
         }
+    }
+
+    /** Claim interface 0 and find its bulk endpoints: the IQ one (required) and the TX one (may be absent). */
+    private fun claimPorts(c: UsbDeviceConnection, device: UsbDevice): Pair<UsbEndpoint, UsbEndpoint?>? {
+        val intf = device.getInterface(0)
+        c.claimInterface(intf, true)
+        var epRx: UsbEndpoint? = null
+        var epTx: UsbEndpoint? = null
+        for (i in 0 until intf.endpointCount) {
+            val ep = intf.getEndpoint(i)
+            if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && ep.direction == UsbConstants.USB_DIR_IN && epRx == null) epRx = ep
+            if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && ep.direction == UsbConstants.USB_DIR_OUT && epTx == null) epTx = ep
+        }
+        return epRx?.let { it to epTx }
     }
 
     /** RX bring-up: clean slate, configure, RECEIVE, then the Pro's cache-busting re-tune. Re-run after every TX. */
@@ -304,14 +340,15 @@ object HackRfOne {
             repeat(2) { c.bulkTransfer(epTx, buf, buf.size, 500) }
             Diag.log("HackRF TX: done, %.1f MB sent%s".format(sent / 1e6, if (txCancel) " (stopped)" else ""))
         } catch (t: Throwable) {
-            err = t.message
+            err = t.message ?: t.javaClass.simpleName
+            Diag.log("HackRF TX failed: ${t.javaClass.simpleName}: ${t.message}")
         } finally {
             runCatching { setTransceiverMode(TRANSCEIVER_MODE_OFF) }
             runCatching { setAmp(false) }
-            Thread.sleep(60)
+            runCatching { Thread.sleep(60) }
             txActive = false
             appliedFreq = 0L; applied = null
-            job.onDone(err)
+            job.onDone(err ?: if (txCancel) "stopped" else null)   // an abort is never a success
         }
     }
 
@@ -326,8 +363,12 @@ object HackRfOne {
         else if (rate >= 1_500_000 && android.os.Build.VERSION.SDK_INT >= 28) 16 to 65536
         else 12 to 16384
 
-    /** Streams until stop, a transmission, or a rate that wants another pool (true: stream again). */
-    private fun streamLoop(c: UsbDeviceConnection, rx: UsbEndpoint, onStatus: (String) -> Unit): Boolean {
+    /** Why the RX stream loop let go of the radio: a stop or a queued transmission (leave), another sample rate
+     *  (another pool), or a dead async pool (a stall — reopen the radio). */
+    private enum class StreamEnd { STOP, RATE, STALL }
+
+    /** Streams until stop, a transmission, a rate that wants another pool ([RATE]), or a stall ([STALL]). */
+    private fun streamLoop(c: UsbDeviceConnection, rx: UsbEndpoint, onStatus: (String) -> Unit): StreamEnd {
         val rate = applied?.rateHz ?: targetRateHz
         val (nbuf, bufSz) = readPool(rate)
         val buffers = Array(nbuf) { ByteBuffer.allocateDirect(bufSz) }
@@ -335,14 +376,26 @@ object HackRfOne {
         var ok = true
         for (i in 0 until nbuf) {
             val r = UsbRequest()
-            if (!r.initialize(c, rx)) { ok = false; break }
+            val init = runCatching { r.initialize(c, rx) }
+            if (!init.getOrDefault(false)) {
+                ok = false
+                Diag.log("HackRF: request $i/$nbuf initialize failed — ${init.exceptionOrNull()?.javaClass?.simpleName ?: "returned false"}")
+                runCatching { r.close() }
+                break
+            }
             r.clientData = i; buffers[i].clear()
-            if (!r.queue(buffers[i])) { ok = false; break }
+            val queued = runCatching { r.queue(buffers[i]) }
+            if (!queued.getOrDefault(false)) {
+                ok = false
+                Diag.log("HackRF: request $i/$nbuf queue failed — ${queued.exceptionOrNull()?.javaClass?.simpleName ?: "returned false"}")
+                runCatching { r.close() }   // a request that never queued is not left for the finalizer
+                break
+            }
             reqs.add(r)
         }
         if (!ok) {
             UsbRequests.drainAndClose(c, reqs)
-            streamLoopSync(c, rx, onStatus); return false
+            streamLoopSync(c, rx, onStatus); return StreamEnd.STOP
         }
         val scratch = ByteArray(bufSz)
         var lastStatus = 0L
@@ -354,14 +407,14 @@ object HackRfOne {
         SdrEngine.streamStart(rate, nbuf * bufSz / 2, bufSz / 2)
         try {
             while (!stop && txSlot.idle) {
-                if (stall.stalled(System.currentTimeMillis())) return true
+                if (stall.stalled(System.currentTimeMillis())) return StreamEnd.STALL
                 if (applyPendingRetune(onStatus)) {
                     val now = applied?.rateHz ?: rate
-                    if (readPool(now) != readPool(rate)) return true
+                    if (readPool(now) != readPool(rate)) return StreamEnd.RATE
                     SdrEngine.streamStart(now, nbuf * bufSz / 2, bufSz / 2)
                 }
                 val req = try { c.requestWait(100L) } catch (e: TimeoutException) { null }
-                if (req == null) { stall.emptyWait(); if (stall.stalled(System.currentTimeMillis())) return true; continue }
+                if (req == null) { stall.emptyWait(); if (stall.stalled(System.currentTimeMillis())) return StreamEnd.STALL; continue }
                 stall.request()
                 val idx = req.clientData as? Int ?: -1
                 if (idx in 0 until nbuf) {
@@ -389,10 +442,20 @@ object HackRfOne {
                     }
                     b.clear()
                     if (!runCatching { req.queue(b) }.getOrDefault(false)) {
+                        Diag.log("HackRF: requeue slot $idx failed — rebuilding it")
                         runCatching { req.close() }
                         val nr = UsbRequest()
-                        if (runCatching { nr.initialize(c, rx) }.getOrDefault(false)) {
-                            nr.clientData = idx; b.clear(); if (runCatching { nr.queue(b) }.getOrDefault(false)) reqs[idx] = nr
+                        val init = runCatching { nr.initialize(c, rx) }
+                        if (init.getOrDefault(false)) {
+                            nr.clientData = idx; b.clear()
+                            val queued = runCatching { nr.queue(b) }
+                            if (queued.getOrDefault(false)) reqs[idx] = nr
+                            else {
+                                runCatching { nr.close() }
+                                Diag.log("HackRF: rebuilt slot $idx queue failed — ${queued.exceptionOrNull()?.javaClass?.simpleName ?: "returned false"}; the pool is one smaller")
+                            }
+                        } else {
+                            Diag.log("HackRF: rebuilt slot $idx initialize failed — ${init.exceptionOrNull()?.javaClass?.simpleName ?: "returned false"}; the pool is one smaller")
                         }
                     }
                     if (len > 0) { stall.data(System.currentTimeMillis()); runCatching { SdrEngine.onIq(scratch, len) } }
@@ -403,7 +466,7 @@ object HackRfOne {
         } finally {
             UsbRequests.drainAndClose(c, reqs)
         }
-        return false
+        return StreamEnd.STOP
     }
 
     private fun streamLoopSync(c: UsbDeviceConnection, rx: UsbEndpoint, onStatus: (String) -> Unit) {
@@ -580,7 +643,8 @@ internal class TxSlot {
 
 /**
  * Stall decision for HackRfOne.streamLoop: the async request pool only ever shrinks, so no buffer for [stallMs] or a
- * long run of empty requestWait passes means it is dead and the loop must hand control back to run() for a rebuild.
+ * long run of empty requestWait passes means it is dead and the loop must hand control back to run(), which reopens
+ * the radio.
  */
 internal class StreamStall(private val stallMs: Long, nowMs: Long) {
     private var lastData = nowMs
