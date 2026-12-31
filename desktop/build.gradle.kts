@@ -44,6 +44,8 @@ dependencies {
     // HackRF One transport: libusb 1.0 bindings plus this host's native libusb build.
     implementation("org.usb4java:usb4java:1.3.0")
     implementation("org.usb4java:libusb4java:1.3.0:$usb4javaNatives")
+    // Same JUnit 4 the :core and :app tests use: plain assertions, no test framework beyond it.
+    testImplementation("junit:junit:4.13.2")
 }
 
 compose.desktop {

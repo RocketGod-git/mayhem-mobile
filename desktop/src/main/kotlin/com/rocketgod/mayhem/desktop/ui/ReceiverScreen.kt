@@ -173,14 +173,16 @@ fun ReceiverScreen() {
     // rate and gain controls move the readouts before CONNECT, and the session opens on what the window shows.
     LaunchedEffect(Unit) {
         if (!SdrEngine.listening() && !DesktopHackRf.running) {
-            // loadGains() already restored the saved dial; configuring the transport's default here would throw it away.
-            val dial = if (SdrEngine.radioFreqHz > 0) SdrEngine.radioFreqHz else DesktopHackRf.targetFreqHz
+            // loadGains() restores only an FM dial, so the window keeps its own: any dial it left on comes back here,
+            // and [SdrEngine.radioFreqHz] covers the first launch (and a dial the engine itself restored).
+            val dial = SdrEngine.savedLong(DIAL_KEY)
+            val openAt = if (dial > 0) dial else SdrEngine.radioFreqHz
             // setRate() keeps no preference in core, so the window remembers the chosen rate through the engine's
             // existing key-value seam ([SdrEngine.savedLong]/[SdrEngine.saveLong]) instead of a core change.
             val savedRate = SdrEngine.savedLong(RATE_KEY)
             SdrEngine.configure(
                 SdrEngine.Mode.NFM,
-                dial,
+                openAt,
                 if (savedRate > 0) savedRate.toInt() else DesktopHackRf.targetRateHz,
                 DesktopHackRf.ovrLnaDb,
                 DesktopHackRf.ovrVgaDb,
@@ -193,6 +195,10 @@ fun ReceiverScreen() {
     // The rate the window opens on, kept for the next launch: every path that moves the radio's rate (the presets and
     // the zoom ladder) lands in this flow, so one effect covers them all.
     LaunchedEffect(rate) { if (rate > 0) SdrEngine.saveLong(RATE_KEY, rate.toLong()) }
+
+    // The dial the window opens on, kept the same way and keyed on the centre frequency, not the tuned channel: a
+    // restart lands on the same span, whatever it was tuned to inside it.
+    LaunchedEffect(freq) { if (freq > 0) SdrEngine.saveLong(DIAL_KEY, freq) }
 
     // A STOP the transport never confirms must not leave the window saying "stopping…" forever: eight seconds in,
     // the watchdog names the way out. Keying the effect on the flag cancels the wait the moment the worker's
@@ -849,28 +855,6 @@ private fun Chip(text: String, on: Boolean, enabled: Boolean = true, onClick: ()
 }
 
 @Composable
-private fun SmallButton(text: String, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Palette.panel)
-            .border(1.dp, Palette.line, RoundedCornerShape(8.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text,
-            color = Palette.accent,
-            fontFamily = Mono,
-            fontWeight = FontWeight.Bold,
-            fontSize = 9.5.sp,
-            letterSpacing = 1.sp,
-        )
-    }
-}
-
-@Composable
 private fun KeyValue(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Palette.muted, fontFamily = Mono, fontSize = 8.5.sp, letterSpacing = 1.2.sp)
@@ -890,6 +874,9 @@ private const val MEM_PX = 2_500_000
 /** Where the window keeps the rate it opened on; core persists the dial but has no rate key. */
 private const val RATE_KEY = "desktop_rate"
 
+/** Where the window keeps the dial it opened on: core's own key restores an FM dial only, this one restores any. */
+private const val DIAL_KEY = "desktop_dial"
+
 /** The phone's zoom key: dimmed and inert at either end of the ladder. */
 @Composable
 private fun ZoomBtn(t: String, enabled: Boolean = true, onClick: () -> Unit) = Box(
@@ -904,9 +891,6 @@ private fun ZoomBtn(t: String, enabled: Boolean = true, onClick: () -> Unit) = B
         fontSize = 23.sp,
     )
 }
-
-/** 92.300 MHz, the way the phone writes a dial. */
-private fun fmtMhz(hz: Long): String = "%.3f MHz".format(Locale.US, hz / 1e6)
 
 /** Just the number, for a bar end: 92.30. */
 private fun fmtMhzAlone(hz: Long, dec: Int): String = "%.${dec}f".format(Locale.US, hz / 1e6)

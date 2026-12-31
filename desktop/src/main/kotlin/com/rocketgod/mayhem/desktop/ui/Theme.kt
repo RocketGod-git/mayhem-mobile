@@ -60,7 +60,6 @@ object Palette {
     /** The secondary accent: signal marks, the meter. */
     val accent2 = Color(0xFFFFAF00)
     val danger = Color(0xFFFF5B52)
-    val ok = Color(0xFF3DDC84)
     /** Peak-hold trace colour: the secondary accent unless it is too dark to read over the spectrum. */
     val hold: Color get() = if (accent2.luminance() < 0.15f) ink.copy(alpha = 0.6f) else accent2
 }
@@ -78,17 +77,13 @@ object Glass {
     // panes
     val pane = Color(22, 30, 46).copy(alpha = 0.80f)
     val paneSolid = Color(0xFF121A29)
-    val paneDeep = Color(14, 20, 32).copy(alpha = 0.96f)
     val line = Color(160, 190, 255).copy(alpha = 0.14f)
     val lineHi = Color(160, 190, 255).copy(alpha = 0.26f)
-    val highlight = Color.White.copy(alpha = 0.10f)
     // raised controls
     val raiseTop = Color(40, 52, 78).copy(alpha = 0.92f)
     val raiseBottom = Color(18, 24, 38).copy(alpha = 0.95f)
     val ctl = Color(28, 38, 58).copy(alpha = 0.86f)
     val ctlLine = Color(160, 190, 255).copy(alpha = 0.17f)
-    // recessed wells: segment bars, fields, switches
-    val well = Color(4, 7, 13).copy(alpha = 0.58f)
     // the lit state's dark text
     val litInk = Color(0xFF06101F)
     // text on raised surfaces, a step brighter than the canvases' muted so it keeps 4.5:1 on the lightest card
@@ -108,10 +103,6 @@ object Glass {
 
 /** Pane shape: the phone's 20 dp corners. */
 val PaneShape: Shape = RoundedCornerShape(Glass.rPane)
-/** Card shape: the phone's 18 dp corners. */
-val CardShape: Shape = RoundedCornerShape(Glass.rCard)
-/** Control shape: the phone's 12 dp corners. */
-val CtlShape: Shape = RoundedCornerShape(Glass.rCtl)
 /** Chip shape: the phone's 16 dp corners. */
 val ChipShape: Shape = RoundedCornerShape(Glass.rChip)
 
@@ -121,18 +112,6 @@ fun Modifier.glassPane(shape: Shape = PaneShape, fill: Color = Glass.pane, eleva
     .clip(shape)
     .background(fill, shape)
     .border(1.dp, Brush.verticalGradient(listOf(Glass.lineHi, Glass.line, Glass.line)), shape)
-
-/** A raised card: the 160 degree gradient, a hairline with a top highlight, its own shadow. */
-fun Modifier.raised(shape: Shape = CardShape, edge: Color? = null, elevation: Dp = 6.dp): Modifier = this
-    .shadow(elevation, shape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)
-    .clip(shape)
-    .background(Brush.linearGradient(listOf(Glass.raiseTop, Glass.raiseBottom)), shape)
-    .border(
-        1.dp,
-        if (edge != null) Brush.verticalGradient(listOf(edge.copy(alpha = 0.85f), edge.copy(alpha = 0.55f)))
-        else Brush.verticalGradient(listOf(Glass.lineHi, Glass.line)),
-        shape,
-    )
 
 /** A resting control (chip, toggle, small button): a translucent fill, a hairline, a small shadow. */
 fun Modifier.glassCtl(shape: Shape = ChipShape, edge: Color? = null): Modifier = this
@@ -147,12 +126,6 @@ fun Modifier.lit(tint: Color, shape: Shape = ChipShape, glow: Dp = 8.dp): Modifi
     .clip(shape)
     .background(Brush.verticalGradient(listOf(lerp(tint, Color.White, 0.36f), tint)), shape)
     .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.55f), Color.Transparent)), shape)
-
-/** A recessed well: segment bars, fields, switches. */
-fun Modifier.well(shape: Shape = CtlShape): Modifier = this
-    .clip(shape)
-    .background(Glass.well, shape)
-    .border(1.dp, Color(160, 190, 255).copy(alpha = 0.09f), shape)
 
 /**
  * The ground: navy with two soft colour fields (blue top-left, violet bottom-right) drifting a few percent over 40 s,

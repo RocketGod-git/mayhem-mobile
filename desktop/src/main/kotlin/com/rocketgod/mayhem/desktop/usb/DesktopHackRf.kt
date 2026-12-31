@@ -346,6 +346,10 @@ object DesktopHackRf {
         Thread.sleep(60)
         log("cfg rc (>=0 ok, <0 FAILED): modeOff=$rcOff sync=$rcSync rate=$rcSr bb=$rcBb freq=$rcFq amp=$rcAmp lna=$rcLna vga=$rcVga rx=$rcRx · post-RX $rcFq2/$rcAmp2/$rcLna2/$rcVga2/bias=$rcAnt")
 
+        // An abort during bring-up (STOP, or a closing window) ends it here instead of completing a session nobody
+        // wants; [start]'s finally still takes the radio out of RX either way.
+        if (stop) { log("bring-up aborted while configuring"); return false }
+
         // Mode OFF (a stale RECEIVE turns the next one into an all-zero no-op), sample rate, the post-RX tune and
         // RECEIVE are mandatory: without them the radio would otherwise be announced as connected while streaming
         // zeros. Fail bring-up before setActive and leave nothing recorded as applied.
@@ -373,6 +377,8 @@ object DesktopHackRf {
             vga = if (gainOk) want.vga else UNWRITTEN,
             amp = if (gainOk) want.amp else UNWRITTEN,
         )
+
+        if (stop) { log("bring-up aborted before streaming"); return false }
 
         SdrEngine.sourceLabel = boardLabel
         SdrEngine.onSource(want.rateHz)

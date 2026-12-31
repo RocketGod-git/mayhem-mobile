@@ -37,8 +37,8 @@ jobs:
 
       # The root build still contains the Android module, so the hosted runner's Android SDK
       # (ANDROID_HOME) is what lets Gradle configure :app while the desktop tasks run.
-      - name: Core tests and app image
-        run: .\gradlew.bat :core:test :desktop:createDistributable --no-daemon --stacktrace
+      - name: Core and desktop tests and app image
+        run: .\gradlew.bat :core:test :desktop:test :desktop:createDistributable --no-daemon --stacktrace
 
       - name: Zip the app image
         run: Compress-Archive -Path "desktop\build\compose\binaries\main\app" -DestinationPath "mayhem-desktop-app.zip"

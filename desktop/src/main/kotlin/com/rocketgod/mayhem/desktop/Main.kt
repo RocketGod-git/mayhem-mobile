@@ -50,12 +50,13 @@ fun main() {
     }
     // exitProcessOnExit = false above: Compose's default ends the process inside exitApplication(), which can land
     // between abort() and the RX worker's finally block — leaving the radio in RX with antenna power on. The worker
-    // clears DesktopHackRf.running only after mode OFF, antenna OFF, close and libusb exit, so wait for it here.
-    val deadline = System.nanoTime() + 2_000_000_000L
+    // clears DesktopHackRf.running only after mode OFF, antenna OFF, close and libusb exit, so wait for it here. Six
+    // seconds also covers a wedged bring-up (its sleeps and 300 ms control transfers), which [bringUpRx] aborts.
+    val deadline = System.nanoTime() + 6_000_000_000L
     while (DesktopHackRf.running && System.nanoTime() < deadline) Thread.sleep(20)
     val stillOpen = DesktopHackRf.running
     val msg = if (stillOpen) {
-        "radio teardown did not finish within 2 s — exiting with the HackRF still open"
+        "radio teardown did not finish within 6 s — exiting with the HackRF still open"
     } else {
         "window closed, radio torn down"
     }

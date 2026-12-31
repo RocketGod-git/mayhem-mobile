@@ -90,28 +90,32 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
     private val noGainLogged = AtomicBoolean(false)
     /** Distinct causes of a refused volume write, so a per-gain-step retry is logged once instead of per step. */
     private val volumeFails = HashSet<String>()
+    /** Distinct causes of a refused play/pause/flush/stop/write, so a per-buffer retry is logged once instead. */
+    private val callFails = HashSet<String>()
     /** Set as soon as release is attempted: the line is closed or broken, so the output is unusable from then on. */
     private val dead = AtomicBoolean(false)
+    /** Set when a write found the line closed or broken: later writes are refused instead of retried. */
+    private val unusable = AtomicBoolean(false)
     /** Gaps counted on the DSP thread, read by the one-second diagnostics on the same thread; written once here. */
     private val gaps = AtomicInteger()
     private var wrote = false
 
     override fun play() {
         if (dead.get()) return
-        runCatching { line.start() }
+        once("start") { line.start() }
     }
 
     override fun pause() {
-        runCatching { line.stop() }
+        once("stop") { line.stop() }
     }
 
     override fun flush() {
-        runCatching { line.flush() }
+        once("flush") { line.flush() }
     }
 
     override fun stop() {
-        runCatching { line.stop() }
-        runCatching { line.flush() }
+        once("stop") { line.stop() }
+        once("flush") { line.flush() }
     }
 
     override fun release() {
@@ -127,6 +131,18 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
         try { step() } catch (t: Exception) {
             CorePlatform.installed?.log?.log("Audio", "release: $name() failed: ${t.javaClass.simpleName}: ${t.message}")
         }
+    }
+
+    /** One line call; a failure is recorded once per distinct cause instead of being swallowed. */
+    private fun once(name: String, step: () -> Unit) {
+        try { step() } catch (t: Exception) {
+            logOnce("$name:${t.javaClass.name}:${t.message}", "$name() failed: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    private fun logOnce(key: String, message: String) {
+        val first = synchronized(callFails) { callFails.add(key) }
+        if (first) CorePlatform.installed?.log?.log("Audio", message)
     }
 
     /** Linear 0..1 on the engine's side, dB on MASTER_GAIN; mute through the MUTE control where there is one. */
@@ -165,7 +181,7 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
     /** Interleaved PCM16 shorts taken (not bytes), or a negative code; size is in shorts as AudioTrack counts them. */
     override fun write(samples: ShortArray, offset: Int, size: Int): Int {
         if (size <= 0) return 0
-        if (dead.get()) return AudioOutput.ERROR_DEAD_OBJECT
+        if (dead.get() || unusable.get()) return AudioOutput.ERROR_DEAD_OBJECT
         return try {
             val room = line.available() / frameSize
             if (room <= 0) return 0
@@ -189,6 +205,9 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
             wrote = true
             n
         } catch (e: Exception) {
+            // A closed or broken line reports itself as these; it will not become usable again, so stop writing to it.
+            if (e is IllegalStateException || e is IllegalArgumentException) unusable.set(true)
+            logOnce("write:${e.javaClass.name}:${e.message}", "write failed: ${e.javaClass.simpleName}: ${e.message}")
             AudioOutput.ERROR_DEAD_OBJECT
         }
     }
