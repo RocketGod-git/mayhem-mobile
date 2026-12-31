@@ -12588,6 +12588,7 @@ function renderSettings(view: HTMLElement): void {
       <div class="kv"><span>Offline</span><span id="offline-state">${esc(offlineText)}</span></div>
       <div class="kv"><span>Device</span><span>${state.board ? (radio?.kind === 'rtlsdr' ? state.board : `${state.board} · fw ${state.firmware}`) : 'no radio attached'}</span></div>
       <div class="kv"><span>What it is</span><span>PortaPack Mayhem's receivers ported to run in the browser from raw HackRF IQ over WebUSB</span></div>
+      <div class="kv"><span>Stats</span><span><a href="https://rocketgod.dev/mayhem-stats/" target="_blank" rel="noopener">How many people use Mayhem, on every platform</a></span></div>
       <div class="kv"><span>Source</span><span><a href="https://github.com/RocketGod-git/mayhem-mobile">github.com/RocketGod-git/mayhem-mobile</a></span></div>
       <div class="kv"><span>Upstream</span><span><a href="https://github.com/portapack-mayhem/mayhem-firmware">portapack-mayhem/mayhem-firmware</a></span></div>
       <div class="kv"><span>License</span><span>GPL-3.0 (Mayhem-derived)</span></div>
