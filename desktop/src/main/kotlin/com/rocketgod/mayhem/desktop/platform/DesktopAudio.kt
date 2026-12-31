@@ -99,6 +99,8 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
     /** Gaps counted on the DSP thread, read by the one-second diagnostics on the same thread; written once here. */
     private val gaps = AtomicInteger()
     private var wrote = false
+    private var muted = false
+    private var bytes = ByteArray(0)
 
     override fun play() {
         if (dead.get()) return
@@ -145,13 +147,13 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
         if (first) CorePlatform.installed?.log?.log("Audio", message)
     }
 
-    /** Linear 0..1 on the engine's side, dB on MASTER_GAIN; mute through the MUTE control where there is one. */
+    /** Silence new PCM even on lines without controls. Hardware MUTE also covers already queued audio. */
+    @Synchronized
     override fun setVolume(volume: Float) {
         val v = volume.coerceIn(0f, 1f)
+        muted = v <= 0f
         try {
-            // MUTE is applied on its own first: a line exposing only MUTE (no gain/volume control) must
-            // still go quiet on zero instead of silently ignoring the request.
-            setMute(v <= 0f)
+            setMute(muted)
             if (line.isControlSupported(FloatControl.Type.MASTER_GAIN)) {
                 val gain = line.getControl(FloatControl.Type.MASTER_GAIN) as FloatControl
                 val db = if (v <= 0f) gain.minimum else (20.0 * log10(v.toDouble())).toFloat()
@@ -160,7 +162,7 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
                 val vol = line.getControl(FloatControl.Type.VOLUME) as FloatControl
                 vol.value = v.coerceIn(vol.minimum, vol.maximum)
             } else if (noGainLogged.compareAndSet(false, true)) {
-                CorePlatform.installed?.log?.log("Audio", "no MASTER_GAIN or VOLUME control; volume changes are ignored")
+                CorePlatform.installed?.log?.log("Audio", "no MASTER_GAIN or VOLUME control; only mute is available")
             }
         } catch (t: Exception) {
             // A refused control is left where it was and the engine cannot read a result back (AudioOutput has no error
@@ -179,6 +181,7 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
     override fun isPlaying(): Boolean = runCatching { line.isRunning }.getOrDefault(false)
 
     /** Interleaved PCM16 shorts taken (not bytes), or a negative code; size is in shorts as AudioTrack counts them. */
+    @Synchronized
     override fun write(samples: ShortArray, offset: Int, size: Int): Int {
         if (size <= 0) return 0
         if (dead.get() || unusable.get()) return AudioOutput.ERROR_DEAD_OBJECT
@@ -188,22 +191,28 @@ class DesktopAudioOutput(private val line: SourceDataLine) : AudioOutput {
             // Java Sound keeps no underrun counter, so a gap is observed instead: the whole buffer being free at
             // write time means playback ran dry since the last write (silence the radio never queued).
             // shortcut: counted per draining write, not per hardware event; upgrade if the line exposes a counter.
-            if (wrote && line.isRunning && room >= line.bufferSize / frameSize) {
-                gaps.incrementAndGet()
-            }
+            val drained = wrote && line.isRunning && room >= line.bufferSize / frameSize
             val shortsPerFrame = frameSize / 2
             val n = min(size, room * shortsPerFrame).coerceAtMost(samples.size - offset).coerceAtLeast(0)
             if (n <= 0) return 0
-            val bytes = ByteArray(n * 2)
-            var b = 0
-            for (i in offset until offset + n) {
-                val v = samples[i].toInt()
-                bytes[b++] = (v and 0xFF).toByte()
-                bytes[b++] = ((v shr 8) and 0xFF).toByte()
+            val length = n * 2
+            if (bytes.size < length) bytes = ByteArray(length)
+            if (muted) {
+                bytes.fill(0, 0, length)
+            } else {
+                var b = 0
+                for (i in offset until offset + n) {
+                    val v = samples[i].toInt()
+                    bytes[b++] = v.toByte()
+                    bytes[b++] = (v shr 8).toByte()
+                }
             }
-            line.write(bytes, 0, bytes.size)
-            wrote = true
-            n
+            val accepted = line.write(bytes, 0, length) / 2
+            if (accepted > 0) {
+                if (drained) gaps.incrementAndGet()
+                wrote = true
+            }
+            accepted
         } catch (e: Exception) {
             // A closed or broken line reports itself as these; it will not become usable again, so stop writing to it.
             if (e is IllegalStateException || e is IllegalArgumentException) unusable.set(true)

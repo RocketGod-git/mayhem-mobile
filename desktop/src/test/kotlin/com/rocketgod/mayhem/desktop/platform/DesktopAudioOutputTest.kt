@@ -6,7 +6,9 @@ import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.SourceDataLine
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 private val FORMAT = AudioFormat(48_000f, 16, 2, true, false)
@@ -15,8 +17,11 @@ private val FORMAT = AudioFormat(48_000f, 16, 2, true, false)
  * A [SourceDataLine] that records what the output asked of it. Java Sound has no usable fake and a real line needs a
  * sound card, so the calls the output makes are answered here instead.
  */
-private class FakeLine(private val availableBytes: Int, private val throwOnWrite: Exception? = null) : InvocationHandler {
+private class FakeLine(var availableBytes: Int, private val throwOnWrite: Exception? = null) : InvocationHandler {
+    private val capacity = availableBytes
     var written: ByteArray? = null
+    var buffer: ByteArray? = null
+    var writeLimit = availableBytes
     var writeCalls = 0
 
     val line: SourceDataLine = Proxy.newProxyInstance(
@@ -26,7 +31,7 @@ private class FakeLine(private val availableBytes: Int, private val throwOnWrite
     override fun invoke(proxy: Any, method: Method, args: Array<Any?>?): Any? = when (method.name) {
         "getFormat" -> FORMAT
         "available" -> availableBytes
-        "getBufferSize" -> availableBytes
+        "getBufferSize" -> capacity
         "getLongFramePosition" -> 0L
         "isRunning" -> true
         "isControlSupported" -> false
@@ -34,8 +39,10 @@ private class FakeLine(private val availableBytes: Int, private val throwOnWrite
             writeCalls++
             throwOnWrite?.let { throw it }
             val a = args!!
-            written = (a[0] as ByteArray).copyOfRange(a[1] as Int, a[1] as Int + (a[2] as Int))
-            a[2] as Int
+            val data = a[0] as ByteArray
+            buffer = data
+            written = data.copyOfRange(a[1] as Int, a[1] as Int + (a[2] as Int))
+            minOf(writeLimit, a[2] as Int)
         }
         else -> null
     }
@@ -43,6 +50,45 @@ private class FakeLine(private val availableBytes: Int, private val throwOnWrite
 
 /** The write contract of [DesktopAudioOutput]: how much it takes, how it packs, and when it stops writing. */
 class DesktopAudioOutputTest {
+
+    @Test
+    fun muteSilencesReusedPcmWithoutControlsAndUnmuteRestoresIt() {
+        val line = FakeLine(availableBytes = 4096)
+        val out = DesktopAudioOutput(line.line)
+        val samples = shortArrayOf(1, 2, 3, 4)
+        assertEquals(4, out.write(samples, 0, 4))
+        val buffer = line.buffer
+
+        out.setVolume(0f)
+        assertEquals(4, out.write(samples, 0, 4))
+        assertArrayEquals(ByteArray(8), line.written)
+
+        out.setVolume(1f)
+        assertEquals(2, out.write(samples, 2, 2))
+        assertSame(buffer, line.buffer)
+        assertArrayEquals(byteArrayOf(3, 0, 4, 0), line.written)
+    }
+
+    @Test
+    fun onlyAcceptedShortsCountAsWritten() {
+        val line = FakeLine(availableBytes = 4096)
+        val out = DesktopAudioOutput(line.line)
+        val samples = shortArrayOf(1, 2, 3, 4)
+        line.writeLimit = 0
+        assertEquals(0, out.write(samples, 0, 4))
+        line.writeLimit = 4
+        line.availableBytes = 2048
+        assertEquals(2, out.write(samples, 0, 4))
+        assertEquals(2, out.write(samples, 0, 4))
+        assertEquals(0, out.underrunCount())
+        line.availableBytes = 4096
+        line.writeLimit = 0
+        assertEquals(0, out.write(samples, 2, 2))
+        assertEquals(0, out.underrunCount())
+        line.writeLimit = 4
+        assertEquals(2, out.write(samples, 2, 2))
+        assertEquals(1, out.underrunCount())
+    }
 
     @Test
     fun writePacksPcm16LittleEndian() {
