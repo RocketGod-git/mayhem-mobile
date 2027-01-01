@@ -17,6 +17,24 @@ export function squawkOf(id13: number): string {
 /** What a special squawk means, as the Flights card says it (the native apps' wording). */
 export const squawkMeaning = (s: string) => s === '7500' ? 'HIJACK' : s === '7600' ? 'RADIO FAILURE' : s === '7700' ? 'EMERGENCY' : '';
 
+export function groundVelocity(msg: ArrayLike<number>): { gs?: number; track?: number; vr?: number } {
+  const sub = msg[4] & 7, out: { gs?: number; track?: number; vr?: number } = {};
+  if (sub !== 1 && sub !== 2) return out;
+  const ewDir = (msg[5] & 4) >> 2, ewV = ((msg[5] & 3) << 8) | msg[6];
+  const nsDir = (msg[7] & 0x80) >> 7, nsV = ((msg[7] & 0x7f) << 3) | ((msg[8] & 0xe0) >> 5);
+  const vrSign = (msg[8] & 8) >> 3, vr = ((msg[8] & 7) << 6) | ((msg[9] & 0xfc) >> 2);
+  if (ewV !== 0 && nsV !== 0) {
+    // subtype 2 (supersonic) counts in 4 kt steps
+    const unit = sub === 2 ? 4 : 1;
+    const ew = (ewV - 1) * unit * (ewDir ? -1 : 1), ns = (nsV - 1) * unit * (nsDir ? -1 : 1);
+    out.gs = Math.round(Math.sqrt(ew * ew + ns * ns));
+    let hdg = Math.atan2(ew, ns) * 180 / Math.PI; if (hdg < 0) hdg += 360;
+    out.track = Math.floor(hdg);
+  }
+  if (vr !== 0) out.vr = (vr - 1) * 64 * (vrSign ? -1 : 1);
+  return out;
+}
+
 const PREAMBLE = 8, LONG_BITS = 112, SHORT_BITS = 56, FULL_LEN = PREAMBLE + LONG_BITS;
 const AIS_CHARS = '?ABCDEFGHIJKLMNOPQRSTUVWXYZ????? ???????????????0123456789??????';
 const CRC_TABLE = [
@@ -143,19 +161,9 @@ export class AdsbDecoder implements IqProcessor {
       const pos = this.cprUpdate(icao, odd, rawLat, rawLon);
       if (pos) { a.lat = pos[0]; a.lon = pos[1]; }
     } else if (tc === 19) {
-      const sub = msg[4] & 7;
-      if (sub === 1 || sub === 2) {
-        const ewDir = (msg[5] & 4) >> 2, ewV = ((msg[5] & 3) << 8) | msg[6];
-        const nsDir = (msg[7] & 0x80) >> 7, nsV = ((msg[7] & 0x7f) << 3) | ((msg[8] & 0xe0) >> 5);
-        const vrSign = (msg[8] & 8) >> 3, vr = ((msg[8] & 7) << 6) | ((msg[9] & 0xfc) >> 2);
-        if (ewV !== 0 && nsV !== 0) {
-          const ew = (ewV - 1) * (ewDir ? -1 : 1), ns = (nsV - 1) * (nsDir ? -1 : 1);
-          a.gs = Math.round(Math.sqrt(ew * ew + ns * ns));
-          let hdg = Math.atan2(ew, ns) * 180 / Math.PI; if (hdg < 0) hdg += 360;
-          a.track = Math.floor(hdg);
-        }
-        if (vr !== 0) a.vr = (vr - 1) * 64 * (vrSign ? -1 : 1);
-      }
+      const v = groundVelocity(msg);
+      if (v.gs !== undefined) { a.gs = v.gs; a.track = v.track; }
+      if (v.vr !== undefined) a.vr = v.vr;
     } else if (tc === 28 && (msg[4] & 7) === 1) {
       // emergency / priority status: the Mode A code rides in it too
       const id13 = ((msg[5] << 8) | msg[6]) & 0x1fff;

@@ -176,7 +176,9 @@ let jscLoading: Promise<void> | null = null;
 /** The dictionary is large: it is loaded once, the first time JS8 needs it. */
 export function loadJsc(url = './assets/js8-jsc.json'): Promise<void> {
   if (jsc) return Promise.resolve();
-  jscLoading ??= fetch(url).then(r => r.json()).then((d: Jsc) => { jsc = d; });
+  jscLoading ??= fetch(url)
+    .then(r => { if (!r.ok) throw new Error(`JS8 dictionary: HTTP ${r.status}`); return r.json(); })
+    .then((d: Jsc) => { jsc = d; }, (e: unknown) => { jscLoading = null; throw e; });
   return jscLoading;
 }
 /** For tests and workers: hand the dictionary in directly. */

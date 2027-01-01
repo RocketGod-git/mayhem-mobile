@@ -38,7 +38,12 @@ export class AtscPool {
     const id = ++this.seq;
     return new Promise(res => { this.waiting.set(id, res); this.workers[k].postMessage({ id, iq, rate, st }, [iq.buffer]); });
   }
-  close(): void { for (const w of this.workers) w.terminate(); }
+  close(): void {
+    for (const w of this.workers) w.terminate();
+    // bursts still out would never answer: each caller counts it in flight until it does
+    for (const cb of this.waiting.values()) cb(null);
+    this.waiting.clear();
+  }
 }
 
 /** A pool worker: decodes each burst it is given. */
