@@ -90,13 +90,16 @@ object ChatLogic {
     const val FAV_PREF = "mm.chat.react.fav"
     const val USAGE_PREF = "mm.chat.react.usage"
 
-    enum class Fx { HEARTS, SIREN, WAVES, CONFETTI }
+    enum class Fx { HEARTS, SIREN, WAVES, CONFETTI, ROCKET, MONEY, LIGHTNING }
 
     private val FX_EMOJI: Map<Fx, List<String>> = mapOf(
         Fx.HEARTS to listOf("❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🩷", "🩵", "💖", "💕", "💗", "💓", "💞", "😍", "🥰"),
         Fx.SIREN to listOf("🚨", "🚓"),
         Fx.WAVES to listOf("📡", "📶", "🛰️"),
         Fx.CONFETTI to listOf("🎉", "🎊", "🥳"),
+        Fx.ROCKET to listOf("🚀"),
+        Fx.MONEY to listOf("💸", "💰", "🤑", "💵"),
+        Fx.LIGHTNING to listOf("⚡", "🌩️"),
     )
     private val FX_BY_KEY: Map<String, Fx> by lazy {
         HashMap<String, Fx>().also { m -> FX_EMOJI.forEach { (fx, list) -> list.forEach { e -> reactionKey(e)?.let { m[it] = fx } } } }

@@ -706,6 +706,61 @@ function playFx(f: Fx, from: HTMLElement, emoji: string): void {
       ring.animate([{ transform: 'translate(-50%, -50%) scale(.3)', opacity: .9 }, { transform: 'translate(-50%, -50%) scale(3.2)', opacity: 0 }],
         { duration: 900, delay: i * 150, easing: 'ease-out', fill: 'backwards' }).onfinish = () => ring.remove();
     }
+  } else if (f === 'rocket') {
+    // a rocket launching from the bottom center up and off the top, speeding up, with a wobble and a smoke trail
+    const rk = el('span', 'c-rocket', '🚀');
+    rk.style.left = `${W / 2}px`; rk.style.top = `${H + 30}px`;
+    layer.appendChild(rk);
+    const frames: Keyframe[] = [];
+    for (let i = 0; i <= 20; i++) {
+      const s = i / 20, e = .45 * s + .55 * s * s;
+      frames.push({ transform: `translate(calc(-50% + ${7 * Math.sin(s * 14)}px), ${-(H + 90) * e}px) rotate(${-45 + 6 * Math.cos(s * 14)}deg)`, offset: s });
+    }
+    rk.animate(frames, { duration: 1200, easing: 'linear' }).onfinish = () => rk.remove();
+    for (let i = 0; i < 12; i++) {
+      const puff = el('span', 'c-puff');
+      layer.appendChild(puff);
+      const t0 = i / 12, e = .45 * t0 + .55 * t0 * t0;   // where the nozzle is at that moment
+      puff.style.left = `${W / 2 + 7 * Math.sin(t0 * 14)}px`; puff.style.top = `${H + 75 - (H + 90) * e}px`;
+      puff.animate([{ transform: 'translate(-50%, -50%) scale(.4)', opacity: .45 }, { transform: 'translate(-50%, -50%) scale(1.8)', opacity: 0 }],
+        { duration: 600, delay: t0 * 1200, easing: 'ease-out', fill: 'backwards' }).onfinish = () => puff.remove();
+    }
+  } else if (f === 'money') {
+    // the emoji raining down at random sizes and speeds, tumbling
+    for (let i = 0; i < 22; i++) {
+      const s = el('span', 'c-float', emoji);
+      s.style.left = `${Math.random() * (W - 30)}px`; s.style.top = '-50px';
+      s.style.fontSize = `${24 + Math.random() * 20}px`;
+      layer.appendChild(s);
+      const spin = Math.random() * 540 - 270, drift = Math.random() * 60 - 30;
+      s.animate([
+        { transform: 'translate(0, 0) rotate(0)', opacity: 1 },
+        { transform: `translate(${drift}px, ${H + 100}px) rotate(${spin}deg)`, opacity: .9 },
+      ], { duration: 900 + Math.random() * 700, delay: Math.random() * 900, easing: 'cubic-bezier(.4,.1,.8,1)', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  } else if (f === 'lightning') {
+    // two quick soft white flashes and a jagged bolt with a fork drawn top to bottom, then fading
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'c-bolt'); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    let x = .3 + Math.random() * .4;
+    const pts: [number, number][] = [];
+    for (let i = 0; i <= 10; i++) { if (i) x = Math.min(.92, Math.max(.08, x + (Math.random() - .5) * .14)); pts.push([x * W, i / 10 * H]); }
+    const dir = Math.random() < .5 ? 1 : -1, [fx0, fy0] = pts[4];
+    const fork: [number, number][] = [[fx0, fy0], [fx0 + dir * .07 * W, fy0 + .08 * H], [fx0 + dir * .11 * W, fy0 + .17 * H]];
+    const line = (p: [number, number][], w: number, c: string) => {
+      const n = document.createElementNS(NS, 'polyline');
+      n.setAttribute('points', p.map(q => q.join(',')).join(' '));
+      n.setAttribute('fill', 'none'); n.setAttribute('stroke', c); n.setAttribute('stroke-width', String(w));
+      n.setAttribute('stroke-linecap', 'round'); n.setAttribute('stroke-linejoin', 'round'); n.setAttribute('pathLength', '1');
+      n.style.strokeDasharray = '1'; svg.appendChild(n); return n;
+    };
+    const parts = [line(pts, 10, 'rgba(185,200,255,.22)'), line(pts, 2.5, 'rgba(255,255,255,.8)'), line(fork, 7, 'rgba(185,200,255,.16)'), line(fork, 1.6, 'rgba(255,255,255,.6)')];
+    const flash = el('div', 'c-flash');
+    layer.append(flash, svg);
+    flash.animate([{ opacity: 0 }, { opacity: 1, offset: .07 }, { opacity: 0, offset: .14 }, { opacity: 0, offset: .22 }, { opacity: 1, offset: .29 }, { opacity: 0, offset: .36 }, { opacity: 0 }], { duration: 700 });
+    parts.forEach((n, i) => n.animate([{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], { duration: 126, delay: i >= 2 ? 50 : 0, fill: 'both' }));
+    svg.animate([{ opacity: 1 }, { opacity: 1, offset: .45 }, { opacity: 0 }], { duration: 700 }).onfinish = () => { svg.remove(); flash.remove(); };
   } else {
     const COLORS = ['#ff4d6d', '#ffd54a', '#39d98a', '#00e5ff', '#b44cff', '#ff9f1c'];
     for (let i = 0; i < 24; i++) {

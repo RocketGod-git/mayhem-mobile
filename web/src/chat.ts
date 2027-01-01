@@ -124,12 +124,15 @@ export function quickStrip(favs: string[], usage: Usage[], n = QUICK_SLOTS): str
 /** Stars or unstars a key, newest favorite last. */
 export const toggleFav = (favs: string[], key: string) => (favs.includes(key) ? favs.filter(k => k !== key) : [...favs, key]);
 
-export type Fx = 'hearts' | 'siren' | 'waves' | 'confetti';
+export type Fx = 'hearts' | 'siren' | 'waves' | 'confetti' | 'rocket' | 'money' | 'lightning';
 const FX: Record<Fx, string[]> = {
   hearts: ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🩷', '🩵', '💖', '💕', '💗', '💓', '💞', '😍', '🥰'],
   siren: ['🚨', '🚓'],
   waves: ['📡', '📶', '🛰️'],
   confetti: ['🎉', '🎊', '🥳'],
+  rocket: ['🚀'],
+  money: ['💸', '💰', '🤑', '💵'],
+  lightning: ['⚡', '🌩️'],
 };
 /** The full-chat effect a reaction plays when you add it, if any. */
 export function fxFor(key: string): Fx | null {

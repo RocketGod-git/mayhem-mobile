@@ -453,6 +453,9 @@ fun ChatFxLayer(modifier: Modifier = Modifier) {
             ChatLogic.Fx.HEARTS -> FloatUp(ChatFx.emoji, modifier)
             ChatLogic.Fx.SIREN -> SirenFlash(modifier)
             ChatLogic.Fx.CONFETTI -> Confetti(modifier)
+            ChatLogic.Fx.ROCKET -> RocketLaunch(modifier)
+            ChatLogic.Fx.MONEY -> EmojiRain(ChatFx.emoji, modifier)
+            ChatLogic.Fx.LIGHTNING -> Lightning(modifier)
             else -> {}
         }
     }
@@ -523,6 +526,123 @@ private fun Confetti(modifier: Modifier) {
             rotate(b.spin * t, pivot = Offset(x, y)) {
                 drawRect(b.color.copy(alpha = (1f - t * t * t).coerceIn(0f, 1f)), topLeft = Offset(x - w / 2, y - h / 2), size = Size(w, h))
             }
+        }
+    }
+}
+
+/** ~1.2 s, a 🚀 launching from the bottom center up and off the top, speeding up, with a wobble, a flickering flame and
+ *  a short smoke trail. */
+@Composable
+private fun RocketLaunch(modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(1200, easing = LinearEasing)); done = true }
+    if (done) return
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
+        val d = LocalDensity.current
+        val boxPx = with(d) { 56.dp.toPx() }
+        val wobblePx = with(d) { 7.dp.toPx() }
+        val nozzlePx = boxPx * 0.38f
+        fun posAt(s: Float): Offset {
+            val e = 0.45f * s + 0.55f * s * s
+            return Offset(wPx / 2f + wobblePx * kotlin.math.sin(s * 14f), hPx + boxPx - (hPx + 2f * boxPx) * e)
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val t = p.value
+            for (i in 1..12) {
+                val s = t - i * 0.022f
+                if (s < 0f) break
+                val c = posAt(s); val k = i / 12f
+                drawCircle(Color(0xFFB0B4BC).copy(alpha = 0.32f * (1f - k)), radius = (4f + 10f * k).dp.toPx(), center = Offset(c.x, c.y + nozzlePx))
+            }
+            val c = posAt(t)
+            val flick = 0.85f + 0.15f * kotlin.math.sin(t * 90f)
+            drawCircle(Color(0xFFFF8A3D).copy(alpha = 0.75f), radius = 9.dp.toPx() * flick, center = Offset(c.x, c.y + nozzlePx))
+            drawCircle(Color(0xFFFFD54A).copy(alpha = 0.9f), radius = 5.dp.toPx() * flick, center = Offset(c.x, c.y + nozzlePx - 2.dp.toPx()))
+        }
+        Box(Modifier.offset { val c = posAt(p.value); IntOffset((c.x - boxPx / 2f).roundToInt(), (c.y - boxPx / 2f).roundToInt()) }
+            .size(56.dp)
+            // the emoji points up and to the right: turned 45 degrees so it flies straight up
+            .graphicsLayer { rotationZ = -45f + 6f * kotlin.math.cos(p.value * 14f) }, contentAlignment = Alignment.Center) {
+            Text("🚀", fontSize = 40.sp)
+        }
+    }
+}
+
+/** ~2 s, 22 copies of the emoji falling from the top at random sizes and speeds, tumbling, fading at the end. */
+@Composable
+private fun EmojiRain(emoji: String, modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(2000, easing = LinearEasing)); done = true }
+    if (done) return
+    class Bit(val x: Float, val delay: Float, val speed: Float, val size: Int, val drift: Float, val spin: Float)
+    val bits = remember { val r = java.util.Random(); List(22) { Bit(0.02f + r.nextFloat() * 0.86f, r.nextFloat() * 0.5f, 1.2f + r.nextFloat() * 0.9f, 24 + r.nextInt(20), (r.nextFloat() - 0.5f) * 0.1f, (r.nextFloat() - 0.5f) * 540f) } }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
+        val fade = (1f - (p.value - 0.82f) / 0.18f).coerceIn(0f, 1f)
+        for (b in bits) {
+            Text(emoji, fontSize = b.size.sp, modifier = Modifier.offset {
+                val f = ((p.value - b.delay) * b.speed).coerceIn(0f, 1.2f)
+                IntOffset(((b.x + b.drift * f) * wPx).roundToInt(), (-80f + (hPx + 160f) * f).roundToInt())
+            }.graphicsLayer {
+                val f = (p.value - b.delay) * b.speed
+                alpha = if (f <= 0f || f >= 1.15f) 0f else fade
+                rotationZ = b.spin * f.coerceIn(0f, 1f)
+            })
+        }
+    }
+}
+
+/** ~700 ms, two quick soft white flashes and a jagged bolt with a fork drawn top to bottom, then fading. */
+@Composable
+private fun Lightning(modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(700, easing = LinearEasing)); done = true }
+    if (done) return
+    val bolt = remember {
+        val r = java.util.Random()
+        var x = 0.3f + r.nextFloat() * 0.4f
+        List(11) { i -> if (i > 0) x = (x + (r.nextFloat() - 0.5f) * 0.14f).coerceIn(0.08f, 0.92f); Offset(x, i / 10f) }
+    }
+    val fork = remember {
+        val start = bolt[4]; val dir = if (java.util.Random().nextBoolean()) 1f else -1f
+        listOf(start, Offset(start.x + dir * 0.07f, start.y + 0.08f), Offset(start.x + dir * 0.11f, start.y + 0.17f))
+    }
+    Canvas(modifier.fillMaxSize()) {
+        val t = p.value
+        fun bump(a: Float, b: Float): Float = if (t <= a || t >= b) 0f else kotlin.math.sin(Math.PI.toFloat() * (t - a) / (b - a))
+        val f2 = bump(0.22f, 0.36f)
+        val flash = maxOf(bump(0f, 0.14f), f2)
+        if (flash > 0f) drawRect(Color.White.copy(alpha = 0.16f * flash))
+        val reveal = (t / 0.18f).coerceIn(0f, 1f)
+        val fade = if (t < 0.45f) 1f else (1f - (t - 0.45f) / 0.55f).coerceIn(0f, 1f)
+        val boltA = fade * (if (f2 > 0f) 1f else 0.85f)
+        if (boltA <= 0f) return@Canvas
+        fun pathOf(pts: List<Offset>, upTo: Float): Path {
+            val path = Path()
+            val segs = pts.size - 1
+            val reach = upTo * segs
+            path.moveTo(pts[0].x * size.width, pts[0].y * size.height)
+            for (i in 1..segs) {
+                val a = pts[i - 1]; val b = pts[i]
+                val k = (reach - (i - 1)).coerceIn(0f, 1f)
+                if (k <= 0f) break
+                path.lineTo((a.x + (b.x - a.x) * k) * size.width, (a.y + (b.y - a.y) * k) * size.height)
+            }
+            return path
+        }
+        val glow = Color(0xFFB9C8FF)
+        val main = pathOf(bolt, reveal)
+        drawPath(main, glow.copy(alpha = 0.22f * boltA), style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(main, Color.White.copy(alpha = 0.8f * boltA), style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+        val forkReveal = ((reveal - 0.4f) / 0.4f).coerceIn(0f, 1f)
+        if (forkReveal > 0f) {
+            val side = pathOf(fork, forkReveal)
+            drawPath(side, glow.copy(alpha = 0.16f * boltA), style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(side, Color.White.copy(alpha = 0.6f * boltA), style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round))
         }
     }
 }

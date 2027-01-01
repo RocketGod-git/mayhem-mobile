@@ -73,6 +73,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -477,6 +479,7 @@ private fun ColumnScope.Room(me: String, myName: String) {
             items(shown, key = { it.id }) { m ->
                 val (head, day) = rowInfo[m.id] ?: (true to null)
                 MessageRow(m, byId[m.re ?: ""], me, myName, owners, admins, ChatLogic.reactionsOf(reacts, m.id), head, day, table, sheen,
+                    selected = sheetFor?.id == m.id || pickEmojiFor?.id == m.id || whoFor?.id == m.id,
                     canReact = !amMuted,
                     onLong = { if (!m.deleted) sheetFor = m },
                     onQuote = { m.re?.let { jumpTo(it) } },
@@ -653,7 +656,7 @@ private fun PinCard(p: Chat.Pin, onLong: () -> Unit) {
 @Composable
 private fun MessageRow(
     m: Msg, replied: Msg?, me: String, myName: String, owners: Set<String>, admins: Set<String>, reacts: Map<String, Set<String>>,
-    head: Boolean, day: String?, table: EmojiStore.Loaded?, sheen: androidx.compose.runtime.State<Float>, canReact: Boolean,
+    head: Boolean, day: String?, table: EmojiStore.Loaded?, sheen: androidx.compose.runtime.State<Float>, selected: Boolean, canReact: Boolean,
     onLong: () -> Unit, onQuote: () -> Unit, onReact: (String) -> Unit, onWho: () -> Unit, onAdd: () -> Unit, onPhoto: (ImageBitmap) -> Unit,
 ) {
     val owner = m.uid in owners
@@ -682,7 +685,18 @@ private fun MessageRow(
                     maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Clip)
             }
         }
-        Box(Modifier.fillMaxWidth()) {
+        // the message being acted on (its sheet or picker is open): a 2 dp accent outline, fading out over 350 ms
+        val selA by androidx.compose.animation.core.animateFloatAsState(if (selected) 1f else 0f,
+            androidx.compose.animation.core.tween(if (selected) 120 else 350), label = "selected")
+        Box(Modifier.fillMaxWidth().drawWithContent {
+            drawContent()
+            if (selA > 0.01f) {
+                val sw = 2.dp.toPx(); val pad = 6.dp.toPx()
+                drawRoundRect(Palette.accent.copy(alpha = 0.55f * selA), topLeft = Offset(-pad + sw / 2, -pad / 2),
+                    size = androidx.compose.ui.geometry.Size(size.width + 2 * pad - sw, size.height + pad),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()), style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+            }
+        }) {
             Row(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = onLong, onDoubleClick = doubleTap), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (head) ChatAvatar(m.name, 38.dp, owner, mod) else Spacer(Modifier.width(38.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
