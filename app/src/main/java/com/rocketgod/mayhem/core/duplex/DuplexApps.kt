@@ -6,6 +6,7 @@ import com.rocketgod.mayhem.core.MayhemApp
 import com.rocketgod.mayhem.core.Radio
 import com.rocketgod.mayhem.core.SdrEngine
 import com.rocketgod.mayhem.core.Tx
+import com.rocketgod.mayhem.core.TxBands
 import com.rocketgod.mayhem.usb.PlutoSdr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,6 +96,9 @@ object DuplexApps {
     /** A transmission still running (one just stopped may take a moment to end). */
     fun txBusy(): Boolean = Tx.active.value
     fun needsPrompt(): Boolean = Tx.needsPrompt.value
+    fun toneRefusal(hz: Long): String = Tx.refusal(longArrayOf(hz + TONE_OFFSET))
+    /** Whether Settings allows transmitting in protected bands (off: a sweep leaves out the steps in them). */
+    fun allowProtected(): Boolean = Tx.allowProtected.value
     /** Every receive block to [f] while set, and [gap] when the radio drops samples. */
     fun tap(f: ((ByteArray, Int) -> Unit)?, gap: (() -> Unit)? = null) {
         SdrEngine.gapTap = if (f != null) gap else null
@@ -110,7 +114,7 @@ object DuplexApps {
 /** One frequency's reading as the plot draws it: raw dBFS, or against the reference. */
 typealias DxValue = SweepValue
 class DxHistory(val v: DoubleArray, val key: String)
-class DxCal(val key: String, val db: DoubleArray)
+class DxCal(val key: String, val db: DoubleArray, val skipped: List<Int>)
 class DxHeld(val hz: Double, val overDb: Double, val at: Long)
 
 /**
@@ -144,6 +148,8 @@ class DuplexCtl(val radarApp: Boolean) {
     @Volatile private var cal: Map<DuplexMode, DxCal> = emptyMap()
     @Volatile var calNext = false; private set
     @Volatile var note = ""; private set
+    /** Which steps the sweep leaves out for protected bands ("" for none). */
+    @Volatile var skipNote = ""; private set
     /** The frequency under a finger on the plot, for the readout there (0: none). */
     @Volatile var cursorHz = 0L
     // MOTION
@@ -198,7 +204,7 @@ class DuplexCtl(val radarApp: Boolean) {
 
     /** A setting the live sweep must start over for. */
     private fun changed(clearTrace: Boolean = true) {
-        if (clearTrace) { trace = emptyList(); history = emptyList(); lastFull = emptyList() }
+        if (clearTrace) { trace = emptyList(); history = emptyList(); lastFull = emptyList(); skipNote = "" }
         dirty = true
         sweep?.stop()
         refresh()
@@ -267,6 +273,9 @@ class DuplexCtl(val radarApp: Boolean) {
                 val lo = max(startHz, r.limits.minHz); val hi = min(stopHz, r.limits.maxHz)
                 if (hi <= lo) { note = "${r.label} tunes ${dxMhz(r.limits.minHz)} to ${dxMhz(r.limits.maxHz)} MHz"; break }
                 val freqs = sweepFreqs(lo, hi, points)
+                val skip = sweepSkip { DuplexApps.allowProtected() }
+                val first = sweepStart(freqs, skip)
+                if (first == null) { skipNote = ""; note = TxBands.message(TxBands.blocked(freqs[0] + TONE_OFFSET)!!); break }
                 // the tone starts over when its level or the loopback changes; otherwise it keeps on, retuned by each step
                 val want = "$level:${mode == DuplexMode.LOOP}"
                 if (want != toneKey) {
@@ -276,14 +285,14 @@ class DuplexCtl(val radarApp: Boolean) {
                     var on = false
                     for (i in 0 until 20) {
                         if (!alive()) break
-                        on = DuplexApps.toneOn(freqs[0], DUPLEX_LEVELS[level].second)
+                        on = DuplexApps.toneOn(first, DUPLEX_LEVELS[level].second)
                         if (on || !DuplexApps.txBusy()) break
                         Thread.sleep(100)
                     }
-                    if (!on) { toneKey = ""; note = if (DuplexApps.needsPrompt()) "answer the transmit question to start" else "the transmitter is busy with another app"; break }
+                    if (!on) { toneKey = ""; note = if (DuplexApps.needsPrompt()) "answer the transmit question to start" else DuplexApps.toneRefusal(first).ifEmpty { "the transmitter is busy with another app" }; break }
                     toneKey = want
                     // running now: a note about why it could not start has had its day
-                    if (note.startsWith("answer the transmit") || note.startsWith("the transmitter is busy")) note = ""
+                    if (note.startsWith("answer the transmit") || note.startsWith("the transmitter is busy") || note.startsWith("transmit is switched off") || note.startsWith("blocked: ")) note = ""
                     if (dirty) continue   // changed while the tone was starting: read the settings again
                 }
                 if (!heldGain) { DuplexApps.holdGain(SWEEP_GAIN); heldGain = true }
@@ -292,12 +301,13 @@ class DuplexCtl(val radarApp: Boolean) {
                 DuplexApps.tap({ b, n -> s.feed(b, n) }); tapped = true
                 val takingCal = calNext
                 trace = emptyList()
+                skipNote = leftOutNote(freqs.filter(skip))
                 refresh()
-                val pts = s.run(freqs) { p, _ -> trace = trace + p; stepHz = p.hz; refresh() }
+                val pts = s.run(freqs, skip) { p, _ -> trace = trace + p; stepHz = p.hz; refresh() }
                 if (!alive()) break
                 if (dirty || pts.size != freqs.size) continue   // a setting changed or PAUSE: start over, or stop
                 if (takingCal) {
-                    cal = cal + (mode to DxCal(key(), DoubleArray(pts.size) { pts[it].db }))
+                    cal = cal + (mode to DxCal(key(), DoubleArray(pts.size) { pts[it].db }, s.skipped))
                     calNext = false; history = emptyList(); lastFull = values()
                     note = when (mode) {
                         DuplexMode.REFLECT -> "reference taken, now put the antenna on the test port"
@@ -347,7 +357,7 @@ class DuplexCtl(val radarApp: Boolean) {
                 Thread.sleep(100)
             }
             if (on && !alive()) { DuplexApps.toneOff(); return }   // left while it was starting: nothing is left on
-            if (!on) { note = if (DuplexApps.needsPrompt()) "answer the transmit question to start" else "the transmitter is busy with another app"; return }
+            if (!on) { note = if (DuplexApps.needsPrompt()) "answer the transmit question to start" else DuplexApps.toneRefusal(hz).ifEmpty { "the transmitter is busy with another app" }; return }
             DuplexApps.holdGain(RADAR_GAIN)
             DuplexApps.sweepRadio.tuneBoth(hz)
             if (!alive()) { DuplexApps.toneOff(); DuplexApps.holdGain(null); return }
@@ -427,8 +437,9 @@ class DuplexCtl(val radarApp: Boolean) {
 
     /** The trace as the mode reads it: raw dB full scale, or against the reference. */
     fun values(): List<DxValue> {
-        val c = calFor()
-        return trace.mapIndexed { i, p -> DxValue(p.hz, if (c != null && i < c.size && c[i].isFinite()) p.db - c[i] else p.db) }
+        val c = calFor(); val left = cal[mode]?.skipped
+        // a step the reference left out has nothing to be read against, so it has no value either
+        return trace.mapIndexed { i, p -> DxValue(p.hz, if (c != null && i < c.size && c[i].isFinite()) p.db - c[i] else if (c != null && left?.contains(i) == true) Double.NaN else p.db) }
     }
 
     /** The status line's head: what is running, in words. */

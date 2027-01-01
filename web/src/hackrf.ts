@@ -242,14 +242,26 @@ export class HackRf implements Radio {
       const N = 4; const inflight: Promise<USBOutTransferResult>[] = [];
       this.txFilled = 0; this.txHops = [];
       const fillOne = (): Int8Array | null => { const n = job.fill(buf); this.txFilled++; if (n <= 0) return null; return buf.slice(0, n); };
-      for (let i = 0; i < N; i++) { const c = fillOne(); if (c) inflight.push(this.dev.transferOut(this.epOut, c)); }
-      let sent = 0;
-      while (inflight.length && !this.stopFlag && !this.txCancel) {
+      let ended = false;
+      const topUp = async (): Promise<string | null> => {
+        while (!ended && inflight.length < N && !this.stopFlag && !this.txCancel) {
+          const c = fillOne(); if (!c) { ended = true; break; }
+          if (this.txHops.length) {
+            const hz = this.txHops[this.txHops.length - 1].hz; this.txHops = [];
+            // the queued buffers belong to the dwell before, so they go out first
+            for (const r of await Promise.all(inflight.splice(0))) if (r.status !== 'ok') return `bulk OUT ${r.status}`;
+            // one SET_FREQ: the Pro's +1 MHz cache-bust pair would transmit off the list, and a changed frequency never hits the cache
+            await this.setFreq(hackrfTuneHz(hz, this.ppm));
+          }
+          inflight.push(this.dev.transferOut(this.epOut, c));
+        }
+        return null;
+      };
+      err = await topUp();
+      while (!err && inflight.length && !this.stopFlag && !this.txCancel) {
         const r = await inflight.shift()!;
         if (r.status !== 'ok') { err = `bulk OUT ${r.status}`; break; }
-        sent++;
-        while (this.txHops.length && this.txHops[0].seq <= sent) await this.setFreq(hackrfTuneHz(this.txHops.shift()!.hz, this.ppm));
-        const c = fillOne(); if (c) inflight.push(this.dev.transferOut(this.epOut, c));
+        err = await topUp();
       }
       await Promise.allSettled(inflight);
       const zero = new Int8Array(32768);

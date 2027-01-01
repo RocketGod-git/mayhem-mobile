@@ -1,4 +1,5 @@
 import { fft } from './fft.js';
+import { blockedBand } from './tx-bands.js';
 
 /**
  * The network analyzer a full-duplex radio makes possible: the transmitter puts out one tone, both LOs step across a
@@ -55,6 +56,24 @@ export function sweepFreqs(start: number, stop: number, points: number): number[
   return Array.from({ length: n }, (_, i) => Math.round(start + (stop - start) * i / (n - 1)));
 }
 
+/** A test for the steps a sweep leaves out: those whose tone lands in a protected band, unless they are allowed. */
+export function sweepSkip(allowProtected: () => boolean): (hz: number) => boolean {
+  return (hz) => !allowProtected() && blockedBand(hz + TONE_OFFSET) !== null;
+}
+
+/** Where a sweep starts its tone: the first step it does not leave out, or null when it leaves out every step. */
+export function sweepStart(freqs: number[], skip: (hz: number) => boolean): number | null {
+  return freqs.find(f => !skip(f)) ?? null;
+}
+
+/** The line that says which steps a sweep leaves out, by the protected bands their tones land in ('' for none). */
+export function leftOutNote(left: number[]): string {
+  if (!left.length) return '';
+  const names = [...new Set(left.map(hz => blockedBand(hz + TONE_OFFSET)?.name ?? ''))].filter(Boolean);
+  const named = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
+  return `${left.length === 1 ? '1 step in a protected band' : `${left.length} steps in protected bands`} left out (${named}). Allow protected bands in Settings to include them.`;
+}
+
 /** Return loss (positive dB) to SWR. */
 export function swrFromRl(rlDb: number): number {
   const g = Math.pow(10, -Math.abs(rlDb) / 20);
@@ -67,6 +86,8 @@ export function swrFromRl(rlDb: number): number {
  */
 export class NetSweep {
   points: SweepPoint[] = [];
+  /** The indexes the last run left out. */
+  skipped: number[] = [];
   running = false;
   private stopFlag = false;
   private waitFor = 0;
@@ -88,13 +109,21 @@ export class NetSweep {
 
   stop(): void { this.stopFlag = true; const g = this.got; this.got = null; g?.(NaN); }
 
-  async run(freqs: number[], onPoint: (p: SweepPoint, i: number) => void): Promise<SweepPoint[]> {
-    this.running = true; this.stopFlag = false; this.points = [];
+  /** [skip]: steps not to tune or measure. Each still gets a point with no value, so a whole sweep has one per step. */
+  async run(freqs: number[], onPoint: (p: SweepPoint, i: number) => void, skip?: (hz: number) => boolean): Promise<SweepPoint[]> {
+    this.running = true; this.stopFlag = false; this.points = []; this.skipped = [];
+    let tuned = 0;
     try {
       for (let i = 0; i < freqs.length && !this.stopFlag; i++) {
+        if (skip?.(freqs[i])) {
+          const p = { hz: freqs[i], db: NaN };
+          this.points.push(p); this.skipped.push(i);
+          onPoint(p, i);
+          continue;
+        }
         const mark = await this.radio.tuneBoth(freqs[i]);
         // the first step also waits out the transmitter starting (its buffers on their way, about 0.2 s)
-        this.waitFor = mark + this.settleBlocks + (i === 0 ? 10 : 0);
+        this.waitFor = mark + this.settleBlocks + (tuned++ === 0 ? 10 : 0);
         this.acc = [];
         const db = await new Promise<number>((res) => {
           this.got = res;

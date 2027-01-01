@@ -11,7 +11,8 @@
  * receiver has.
  */
 
-import { DopplerRadar, NetSweep, SWEEP_RATE, TONE_OFFSET, antennaMatch, passband, swrFromRl, sweepFreqs, type DuplexMode, type SweepPoint, type SweepRadio } from './duplex.js';
+import { DopplerRadar, NetSweep, SWEEP_RATE, TONE_OFFSET, antennaMatch, leftOutNote, passband, swrFromRl, sweepFreqs, sweepSkip, sweepStart, type DuplexMode, type SweepPoint, type SweepRadio } from './duplex.js';
+import { blockedBand, blockedMessage } from './tx-bands.js';
 import { alpha, colors } from './analyzer-paint.js';
 import { heat } from './wf-palette.js';
 import { fmtSpeedMs } from './units.js';
@@ -25,6 +26,9 @@ export interface Host {
   txBusy(): boolean;
   /** Whether the transmit safety question is still to be answered. */
   needsPrompt(): boolean;
+  toneRefusal(hz: number): string;
+  /** Whether Settings allows transmitting in protected bands (off: a sweep leaves out the steps in them). */
+  allowProtected(): boolean;
   toneOff(): void;
   /** Every receive block to [f] while set, and [gap] when the radio drops samples. */
   tap(f: ((b: Int8Array) => void) | null, gap?: () => void): void;
@@ -95,9 +99,11 @@ export class DuplexUi {
   /** The last whole sweep, as the plot read it (with its reference, if any), for the reading line. */
   private lastFull: { hz: number; v: number }[] = [];
   /** The reference per mode, with the band and points it was taken on (a CAL holds for that sweep only). */
-  private cal: Partial<Record<DuplexMode, { key: string; db: number[] }>> = {};
+  private cal: Partial<Record<DuplexMode, { key: string; db: number[]; skipped: number[] }>> = {};
   private calNext = false;
   private note = '';
+  /** Which steps the sweep leaves out for protected bands ('' for none). */
+  private skipNote = '';
   /** The frequency being measured right now, for the dial (0: none). */
   stepHz = 0;
   /** The frequency under a finger or the pointer on the plot, for the readout there (0: none). */
@@ -174,7 +180,7 @@ export class DuplexUi {
 
   /** A setting the live sweep must start over for. */
   private changed(clearTrace = true): void {
-    if (clearTrace) { this.trace = []; this.history = []; this.lastFull = []; }
+    if (clearTrace) { this.trace = []; this.history = []; this.lastFull = []; this.skipNote = ''; }
     this.dirty = true;
     this.sweep?.stop();
     this.refresh();
@@ -269,6 +275,9 @@ export class DuplexUi {
         const lo = Math.max(this.startHz, r.limits.minHz), hi = Math.min(this.stopHz, r.limits.maxHz);
         if (hi <= lo) { this.note = `${r.label} tunes ${mhz(r.limits.minHz)} to ${mhz(r.limits.maxHz)} MHz`; break; }
         const freqs = sweepFreqs(lo, hi, this.points);
+        const skip = sweepSkip(() => this.host.allowProtected());
+        const first = sweepStart(freqs, skip);
+        if (first === null) { this.skipNote = ''; this.note = blockedMessage(blockedBand(freqs[0] + TONE_OFFSET)!); break; }
         // the tone starts over when its level or the loopback changes; otherwise it keeps on, retuned by each step
         const want = `${this.level}:${this.mode === 'loop'}`;
         if (want !== toneKey) {
@@ -276,11 +285,11 @@ export class DuplexUi {
           if (!alive()) break;
           r.loopback = this.mode === 'loop';
           let on = false;
-          for (let i = 0; i < 20 && alive() && !(on = this.host.toneOn(freqs[0], LEVELS[this.level].vga)) && this.host.txBusy(); i++) await sleep(100);
-          if (!on) { toneKey = ''; this.note = this.host.needsPrompt() ? 'answer the transmit question to start' : 'the transmitter is busy with another app'; break; }
+          for (let i = 0; i < 20 && alive() && !(on = this.host.toneOn(first, LEVELS[this.level].vga)) && this.host.txBusy(); i++) await sleep(100);
+          if (!on) { toneKey = ''; this.note = this.host.needsPrompt() ? 'answer the transmit question to start' : this.host.toneRefusal(first) || 'the transmitter is busy with another app'; break; }
           toneKey = want;
           // running now: a note about why it could not start has had its day
-          if (this.note.startsWith('answer the transmit') || this.note.startsWith('the transmitter is busy')) this.note = '';
+          if (this.note.startsWith('answer the transmit') || this.note.startsWith('the transmitter is busy') || this.note.startsWith('transmit is switched off') || this.note.startsWith('blocked: ')) this.note = '';
           if (this.dirty) continue;   // changed while the tone was starting: read the settings again
         }
         if (!held) { this.host.holdGain(SWEEP_GAIN); held = true; }
@@ -288,12 +297,13 @@ export class DuplexUi {
         this.host.tap(b => s.feed(b)); tapped = true;
         const cal = this.calNext;
         this.trace = [];
+        this.skipNote = leftOutNote(freqs.filter(skip));
         this.refresh();
-        const pts = await s.run(freqs, (p) => { this.trace.push(p); this.stepHz = p.hz; this.host.stepped?.(); this.schedule(); });
+        const pts = await s.run(freqs, (p) => { this.trace.push(p); this.stepHz = p.hz; this.host.stepped?.(); this.schedule(); }, skip);
         if (!alive()) break;
         if (this.dirty || pts.length !== freqs.length) continue;   // a setting changed or PAUSE: start over, or stop
         if (cal) {
-          this.cal[this.mode] = { key: this.key(), db: pts.map(p => p.db) };
+          this.cal[this.mode] = { key: this.key(), db: pts.map(p => p.db), skipped: s.skipped };
           this.calNext = false; this.history = []; this.lastFull = this.values();
           this.note = this.mode === 'reflect' ? 'reference taken, now put the antenna on the test port' : this.mode === 'thru' ? 'reference taken, now put the device in place of the cable' : 'reference taken';
         } else {
@@ -332,7 +342,7 @@ export class DuplexUi {
       // a tone still ending (the last band's, a moment ago) is let finish first
       for (let i = 0; i < 20 && alive() && !(on = this.host.toneOn(hz, LEVELS[this.level].vga)) && this.host.txBusy(); i++) await sleep(100);
       if (on && !alive()) { this.host.toneOff(); return; }   // left while it was starting: nothing is left on
-      if (!on) { this.note = this.host.needsPrompt() ? 'answer the transmit question to start' : 'the transmitter is busy with another app'; this.refresh(); return; }
+      if (!on) { this.note = this.host.needsPrompt() ? 'answer the transmit question to start' : this.host.toneRefusal(hz) || 'the transmitter is busy with another app'; this.refresh(); return; }
       this.host.holdGain(RADAR_GAIN);
       await r.tuneBoth(hz);
       if (!alive()) { this.host.toneOff(); this.host.holdGain(null); return; }
@@ -399,8 +409,9 @@ export class DuplexUi {
 
   /** The trace as the mode reads it: raw dB full scale, or against the reference. */
   private values(): { hz: number; v: number }[] {
-    const c = this.calFor();
-    return this.trace.map((p, i) => ({ hz: p.hz, v: c && Number.isFinite(c[i]) ? p.db - c[i] : p.db }));
+    const c = this.calFor(), left = this.cal[this.mode]?.skipped;
+    // a step the reference left out has nothing to be read against, so it has no value either
+    return this.trace.map((p, i) => ({ hz: p.hz, v: c && Number.isFinite(c[i]) ? p.db - c[i] : c && left?.includes(i) ? NaN : p.db }));
   }
 
   refresh(): void {
@@ -426,7 +437,7 @@ export class DuplexUi {
       } else {
         const step = (this.stopHz - this.startHz) / Math.max(1, this.points - 1);
         const words = [`${this.points} points`, `${step >= 1e6 ? `${(step / 1e6).toFixed(2)} MHz` : `${Math.round(step / 1e3)} kHz`} steps`, this.calFor() ? 'CALIBRATED' : 'NOT CALIBRATED', this.live ? 'LIVE' : 'PAUSED'];
-        html = `<span class="dx-head">${esc(words.join(' · '))}</span>${this.note ? `<div class="dx-why">${esc(this.note)}</div>` : ''}`;
+        html = `<span class="dx-head">${esc(words.join(' · '))}</span>${this.note ? `<div class="dx-why">${esc(this.note)}</div>` : ''}${this.skipNote ? `<div class="dx-why">${esc(this.skipNote)}</div>` : ''}`;
       }
       if (st.innerHTML !== html) st.innerHTML = html;
     }

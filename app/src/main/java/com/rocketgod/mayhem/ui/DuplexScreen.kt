@@ -196,6 +196,7 @@ private fun DuplexControls(ctl: DuplexCtl, accent: Color) {
     Column(Modifier.fillMaxWidth().padding(top = d.dp(2f)), verticalArrangement = Arrangement.spacedBy(d.dp(3f))) {
         Text(ctl.head(), color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 1.2.sp)
         if (ctl.note.isNotEmpty()) Text(ctl.note, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))
+        if (ctl.skipNote.isNotEmpty()) Text(ctl.skipNote, color = Palette.muted, fontFamily = Mono, fontSize = d.sp(11f))
     }
     DxRow("MODE") {
         SegBar(DUPLEX_MODES.map { it.word }, DUPLEX_MODES.indexOfFirst { it.mode == ctl.mode }, accent, Modifier.weight(1f)) { ctl.pickMode(DUPLEX_MODES[it].mode) }
