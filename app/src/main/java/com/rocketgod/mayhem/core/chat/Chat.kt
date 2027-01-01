@@ -153,6 +153,8 @@ object Chat {
     private fun startRoom() {
         liveTree = LinkedHashMap(); olderTree.clear(); reactTree = LinkedHashMap(); typingTree = LinkedHashMap(); onlineTree = LinkedHashMap()
         loaded.value = false; hasOlder.value = true; reactFrom = null
+        // everyone's current name in one read, so old messages show who wrote them as they are called now
+        roomJobs.add(scope.launch { loadUsers() })
         roomJobs.add(scope.launch {
             refreshRoles()
             if (banned.value) return@launch
@@ -204,7 +206,14 @@ object Chat {
     private fun rebuild() {
         val all = java.util.TreeMap<String, Any?>()
         all.putAll(olderTree); all.putAll(liveTree)
-        msgs.value = all.mapNotNull { (k, v) -> ChatLogic.parseMsg(k, v) }
+        val raw = all.mapNotNull { (k, v) -> ChatLogic.parseMsg(k, v) }
+        synchronized(namesLock) {
+            rawMsgs = raw
+            // a rename shows up on the person's next message
+            val next = ChatLogic.noteNames(nameTimes, raw)
+            if (next !== nameTimes) { nameTimes = next; userNames.value = userNames.value + next.mapValues { it.value.name } }
+            msgs.value = ChatLogic.withCurrentNames(raw, nameTimes)
+        }
         if (roomJobs.isNotEmpty()) markRead()
         val oldest = if (all.isEmpty()) null else all.firstKey()
         if (oldest != null && oldest != reactFrom) {
@@ -464,6 +473,9 @@ object Chat {
         idToken = null; refreshToken = null; expiry = 0
         prefs.edit().remove("refresh").remove("uid").remove("src").remove("name").apply()
         uid.value = null; src.value = null; myName.value = null; profileLoaded.value = false
+        synchronized(namesLock) { nameTimes = emptyMap(); rawMsgs = emptyList() }
+        synchronized(nameAsked) { nameAsked.clear() }
+        userNames.value = emptyMap()
         msgs.value = emptyList(); unread.value = false; banned.value = false; linked.value = null
         reconcile()
     }
@@ -520,6 +532,7 @@ object Chat {
             withContext(Dispatchers.Main) {
                 myName.value = name; profileLoaded.value = true
                 prefs.edit().putString("name", name).apply()
+                applyNames { ChatLogic.noteName(it, me, name, maxOf(System.currentTimeMillis(), (it[me]?.ts ?: 0L) + 1)) }
                 reconcile()
             }
             null
@@ -638,18 +651,43 @@ object Chat {
         reactPrefsVersion.value++
     }
 
-    // ---- chat names by uid, for WHO REACTED (one GET per unknown uid, kept for the session)
+    // ---- current chat names by uid: every author line, reply quote and WHO REACTED goes by these, not the name a
+    // message was sent with. Filled by one read of users when the room opens, moved forward by newer messages, and
+    // set at once for my own rename. Until it loads, a message shows the name stored with it.
 
     val userNames = MutableStateFlow<Map<String, String?>>(emptyMap())
     private val nameAsked = HashSet<String>()
+    private val namesLock = Any()
+    private var nameTimes: Map<String, ChatLogic.NameAt> = emptyMap()
+    private var rawMsgs: List<ChatLogic.Msg> = emptyList()
+
+    private fun applyNames(update: (Map<String, ChatLogic.NameAt>) -> Map<String, ChatLogic.NameAt>) {
+        synchronized(namesLock) {
+            val next = update(nameTimes)
+            if (next === nameTimes) return
+            nameTimes = next
+            userNames.value = userNames.value + next.mapValues { it.value.name }
+            msgs.value = ChatLogic.withCurrentNames(rawMsgs, next)
+        }
+    }
+
+    private suspend fun loadUsers() {
+        val u = try { ChatLogic.parseUsers(db("GET", "users")) } catch (e: CancellationException) { throw e } catch (_: Exception) { return }
+        applyNames { ChatLogic.mergeNames(it, u) }
+    }
 
     fun ensureNames(uids: Collection<String>) {
-        val want = synchronized(nameAsked) { uids.filter { nameAsked.add(it) } }
+        val known = synchronized(namesLock) { nameTimes.keys }
+        val want = synchronized(nameAsked) { uids.filter { it !in known && nameAsked.add(it) } }
         for (u in want) scope.launch {
             val n = try { db("GET", "users/$u/name") as? String } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 synchronized(nameAsked) { nameAsked.remove(u) }; return@launch
             }
-            withContext(Dispatchers.Main) { userNames.value = userNames.value + (u to n) }
+            withContext(Dispatchers.Main) {
+                userNames.value = userNames.value + (u to n)
+                // time 0: any real sighting of this uid wins over a lone lookup
+                if (n != null) applyNames { ChatLogic.noteName(it, u, n, 0L) }
+            }
         }
     }
 

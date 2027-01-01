@@ -354,6 +354,7 @@ private fun ColumnScope.Room(me: String, myName: String) {
     val typingTree by Chat.typing.collectAsState()
     val onlineTree by Chat.online.collectAsState()
     val pin by Chat.pin.collectAsState()
+    val currentNames by Chat.userNames.collectAsState()
     val owners by Chat.owners.collectAsState()
     val admins by Chat.admins.collectAsState()
     val mutedSet by Chat.muted.collectAsState()
@@ -470,7 +471,7 @@ private fun ColumnScope.Room(me: String, myName: String) {
     ChatBar(myName, onlineCount) { meSheet = true }
     val line = note.ifEmpty { streamStatus }
     if (line.isNotEmpty()) Text(line, color = Palette.danger, fontFamily = Mono, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
-    pin?.let { p -> PinCard(p, onLong = { if (amOwner) pinSheet = true }) }
+    pin?.let { p -> PinCard(p.copy(name = currentNames[p.by] ?: p.name), onLong = { if (amOwner) pinSheet = true }) }
 
     Box(Modifier.weight(1f).fillMaxWidth()) {
         if (!loaded) Notice("Loading…")
@@ -508,7 +509,7 @@ private fun ColumnScope.Room(me: String, myName: String) {
     // ---- composer
     Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
     Column(Modifier.fillMaxWidth().background(Palette.surface).padding(horizontal = 14.dp, vertical = 10.dp)) {
-        val ctxLine = editing?.let { "Editing message" } ?: replyTo?.let { "Replying to ${it.name}" }
+        val ctxLine = editing?.let { "Editing message" } ?: replyTo?.let { "Replying to ${currentNames[it.uid] ?: it.name}" }
         if (ctxLine != null && !amMuted) Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(ctxLine, color = Palette.accent, fontFamily = Mono, fontSize = 12.sp, modifier = Modifier.weight(1f))
             Text("✕", color = Palette.muted, fontSize = 15.sp, modifier = Modifier.clickable { if (editing != null) draft = ""; editing = null; replyTo = null }.padding(horizontal = 8.dp))

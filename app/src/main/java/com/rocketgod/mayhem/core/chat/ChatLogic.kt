@@ -406,6 +406,55 @@ object ChatLogic {
             edited = num(c["edited"]), deleted = deleted, deletedBy = c["deletedBy"] as? String)
     }
 
+    // ---------------------------------------------------------------- current names by uid
+
+    /** A chat name and the server time it is known from: users/<uid>.ts, or the ts of a message that carried it. */
+    data class NameAt(val name: String, val ts: Long)
+
+    /** The whole users node in one read: uid to current name and when it was claimed. */
+    fun parseUsers(any: Any?): Map<String, NameAt> {
+        val c = (if (any is JSONObject) plain(any) else any) as? Map<*, *> ?: return emptyMap()
+        val out = LinkedHashMap<String, NameAt>()
+        for ((k, v) in c) {
+            val u = v as? Map<*, *> ?: continue
+            val n = u["name"] as? String ?: continue
+            if (n.isNotEmpty()) out[k.toString()] = NameAt(n, num(u["ts"]))
+        }
+        return out
+    }
+
+    /**
+     * One sighting of [uid] going by [name] at server time [ts]; the newer sighting wins, so an old message loaded
+     * later never undoes a rename. Returns [names] itself when nothing changed.
+     */
+    fun noteName(names: Map<String, NameAt>, uid: String, name: String, ts: Long): Map<String, NameAt> {
+        if (uid.isEmpty() || name.isEmpty() || name == "?") return names
+        val cur = names[uid]
+        if (cur != null && (cur.name == name || ts <= cur.ts)) return names
+        return names + (uid to NameAt(name, ts))
+    }
+
+    /** Every message's own name noted in turn (a message only moves an entry forward in time). */
+    fun noteNames(names: Map<String, NameAt>, msgs: List<Msg>): Map<String, NameAt> {
+        var out = names
+        for (m in msgs) out = noteName(out, m.uid, m.name, m.ts)
+        return out
+    }
+
+    /** Two maps merged entry by entry, the newer sighting winning. */
+    fun mergeNames(a: Map<String, NameAt>, b: Map<String, NameAt>): Map<String, NameAt> {
+        var out = a
+        for ((u, n) in b) out = noteName(out, u, n.name, n.ts)
+        return out
+    }
+
+    /** Who wrote [m] as they are called now: the current name by uid, else the name stored with the message. */
+    fun authorName(names: Map<String, NameAt>, m: Msg): String = names[m.uid]?.name ?: m.name
+
+    /** Every message drawn under its author's current name (avatar, colors, quotes and grouping all follow it). */
+    fun withCurrentNames(msgs: List<Msg>, names: Map<String, NameAt>): List<Msg> =
+        if (names.isEmpty()) msgs else msgs.map { m -> authorName(names, m).let { n -> if (n == m.name) m else m.copy(name = n) } }
+
     /** "↳ name: text…" for a reply quote or a sheet preview. */
     fun snippet(m: Msg?, max: Int = 60): String = when {
         m == null -> "an earlier message"

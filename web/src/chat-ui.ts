@@ -8,9 +8,9 @@ import {
   actionsFor, applyMsgs, applySse, avatarHue, nameHues, checkName, claimPatch, dbQuery, fitPhoto, freshEntries, handleKey, isUnread,
   mentionParts, onlineCount, parseMsg, photoQuota, pushId, randomNonce, reactionChips, reactionKey, sha256hex, signInReady, typingLine,
   PROVIDER_NAME, accountCleanupPatch, linkButtons, linkedLabel, linkedText,
-  MAYHEM_REACTS, FREQUENT_MAX, HEART_KEY, bumpUsage, dayLabel, fxFor, groupsWith, newDay, parseUsage, quickStrip, reactionEmoji, saveUsage,
+  MAYHEM_REACTS, FREQUENT_MAX, HEART_KEY, bumpUsage, dayLabel, fxFor, groupsWith, newDay, parseUsage, parseUsers, noteName, noteNames, mergeNames, withCurrentName, quickStrip, reactionEmoji, saveUsage,
   searchEmoji, toggleFav, isReactKey, isSpriteKey, parseSprites, searchSprites, RAIN_IMG,
-  type Action, type EmojiEntry, type Fx, type SpriteEntry, type Msg, type Provider, type Roles,
+  type Action, type EmojiEntry, type Fx, type SpriteEntry, type Msg, type NameMap, type Provider, type Roles,
 } from './chat.js';
 import { CHAT_CONFIG } from './chat-config.js';
 
@@ -346,7 +346,12 @@ async function claimName(name: string, old: string | null): Promise<boolean> {
     if (holder !== null && holder !== c.auth.uid) { say('Taken'); signSay('That name is taken, try another'); return false; }
     await c.call('PATCH', '', claimPatch(c.auth.uid, name, c.auth.src, old, holder === c.auth.uid));
     c.setName(name);
-    if (room) room.me.name = name;
+    if (room) {
+      room.me.name = name;
+      // my old messages take the new name at once
+      const uid = c.auth.uid, prev = room.nameAt[uid]?.ts ?? 0;
+      room.nameAt = noteName(room.nameAt, uid, name, Math.max(Date.now(), prev + 1));
+    }
     if (!old) await enterRoom();
     return true;
   } catch (e) {
@@ -381,7 +386,7 @@ interface Room {
   reacts: Record<string, unknown>;
   typing: Record<string, unknown>;
   online: Record<string, unknown>;
-  pin: { text: string; name: string } | null;
+  pin: { text: string; name: string; by: string } | null;
   roles: Roles;
   noOlder: boolean;
   replyTo: Msg | null;
@@ -400,6 +405,8 @@ interface Room {
   /** Newest message id at the last render. */
   newest: string | null;
   names: Map<string, string>;
+  /** Everyone's current name by uid (users read when the room opens, moved forward by newer messages). */
+  nameAt: NameMap;
   reactsLoaded: boolean;
   ui: {
     list: HTMLElement; msgs: HTMLElement; older: HTMLButtonElement; pin: HTMLElement; online: HTMLElement; meBtn: HTMLButtonElement;
@@ -497,7 +504,7 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   room = {
     me: { uid, name }, stops: [], timers: [], msgs: {}, extra: new Map(), reacts: {}, typing: {}, online: {}, pin: null, roles,
     noOlder: false, replyTo: null, editing: null, lastSend: 0, lastTyping: 0, typingSet: false, els: new Map(),
-    counts: new Map(), myAdd: null, unseen: 0, newest: null, names: new Map(), reactsLoaded: false,
+    counts: new Map(), myAdd: null, unseen: 0, newest: null, names: new Map(), nameAt: {}, reactsLoaded: false,
     ui: { list, msgs, older, pin, online, meBtn, typing, status, mode, input, send, plus, file, jump, fx }, io: null, first: true,
   };
   const r = room;
@@ -519,6 +526,12 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   applyMuted();
 
   const c = cl();
+  // everyone's current name in one read; until it lands a message shows the name stored with it
+  void c.call('GET', 'users').then((v) => {
+    if (room !== r) return;
+    r.nameAt = mergeNames(r.nameAt, parseUsers(v));
+    render(); renderPin();
+  }).catch(() => { /* stored names stay */ });
   r.stops.push(c.listen('msgs', dbQuery({ orderBy: '$key', limitToLast: 100 }), (ev, p, d) => {
     if (room !== r) return;
     r.msgs = applyMsgs(r.msgs, ev, p, d);
@@ -543,7 +556,8 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   r.stops.push(c.listen('pin', '', (ev, p, d) => {
     if (room !== r) return;
     pinTree = p === '/' && ev === 'put' ? (d && typeof d === 'object' ? { ...(d as Record<string, unknown>) } : {}) : applySse(pinTree, ev, p, d);
-    r.pin = typeof pinTree.text === 'string' ? { text: pinTree.text, name: typeof pinTree.name === 'string' ? pinTree.name : '' } : null;
+    r.pin = typeof pinTree.text === 'string'
+      ? { text: pinTree.text, name: typeof pinTree.name === 'string' ? pinTree.name : '', by: typeof pinTree.by === 'string' ? pinTree.by : '' } : null;
     renderPin();
   }));
   const beat = async () => {
@@ -574,12 +588,16 @@ function newestKey(): string | null { const ks = Object.keys(room?.msgs ?? {}).s
 function allMsgs(): Msg[] {
   const r = room!; const out: Msg[] = [];
   for (const [id, v] of Object.entries(r.msgs)) { const m = parseMsg(id, v); if (m) out.push(m); }
-  return out.sort((a, b) => (a.id < b.id ? -1 : 1));
+  out.sort((a, b) => (a.id < b.id ? -1 : 1));
+  // a rename shows up on the person's next message
+  r.nameAt = noteNames(r.nameAt, out);
+  return out.map(m => withCurrentName(m, r.nameAt));
 }
 
 function findMsg(id: string): Msg | null {
   const r = room; if (!r) return null;
-  return parseMsg(id, r.msgs[id]) ?? r.extra.get(id) ?? null;
+  const m = parseMsg(id, r.msgs[id]) ?? r.extra.get(id) ?? null;
+  return m && withCurrentName(m, r.nameAt);
 }
 
 /** Brings the message list up to date, keeping each unchanged message's element. */
@@ -1313,7 +1331,8 @@ function renderPin(): void {
   if (!p) return;
   const ico = el('span', 'c-pin-ico'); ico.innerHTML = svg(ICON.pin);
   const body = el('div', 'c-pin-body');
-  body.append(el('b', '', `PINNED${p.name ? ' · ' + p.name.toUpperCase() : ''}`), el('div', '', p.text));
+  const who = (p.by && r.nameAt[p.by]?.name) || p.name;
+  body.append(el('b', '', `PINNED${who ? ' · ' + who.toUpperCase() : ''}`), el('div', '', p.text));
   r.ui.pin.append(ico, body);
 }
 
@@ -1553,13 +1572,13 @@ async function whoSheet(m: Msg): Promise<void> {
   const draw = () => {
     for (const [uids, box] of lists) {
       box.replaceChildren(...uids.map(u => {
-        const nm = u === r.me.uid ? 'You' : r.names.get(u) || 'someone';
+        const nm = u === r.me.uid ? 'You' : r.nameAt[u]?.name || r.names.get(u) || 'someone';
         const s = el('span', 'c-who-name', nm); s.style.setProperty('--h', String(avatarHue(u))); return s;
       }));
     }
   };
   draw();
-  const unknown = [...new Set(lists.flatMap(([u]) => u))].filter(u => u !== r.me.uid && !r.names.has(u));
+  const unknown = [...new Set(lists.flatMap(([u]) => u))].filter(u => u !== r.me.uid && !r.nameAt[u] && !r.names.has(u));
   await Promise.all(unknown.slice(0, 60).map(async (u) => {
     try { const n = await cl().call('GET', `users/${u}/name`); r.names.set(u, typeof n === 'string' ? n : ''); } catch { /* stays "someone" */ }
   }));

@@ -326,6 +326,59 @@ export function parseMsg(id: string, v: unknown): Msg | null {
   };
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Current names by uid: a message keeps the name it was sent with, but is drawn under its author's name now
+
+/** A chat name and the server time it is known from: users/<uid>.ts, or the ts of a message that carried it. */
+export interface NameAt { name: string; ts: number }
+export type NameMap = Record<string, NameAt>;
+
+/** The whole users node in one read: uid to current name and when it was claimed. */
+export function parseUsers(v: unknown): NameMap {
+  const out: NameMap = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [uid, u] of Object.entries(v as Record<string, unknown>)) {
+    if (!u || typeof u !== 'object') continue;
+    const { name, ts } = u as { name?: unknown; ts?: unknown };
+    if (typeof name === 'string' && name) out[uid] = { name, ts: typeof ts === 'number' && isFinite(ts) ? ts : 0 };
+  }
+  return out;
+}
+
+/**
+ * One sighting of `uid` going by `name` at server time `ts`; the newer sighting wins, so an old message loaded later
+ * never undoes a rename. Returns `names` itself when nothing changed.
+ */
+export function noteName(names: NameMap, uid: string, name: string, ts: number): NameMap {
+  if (!uid || !name || name === '?') return names;
+  const cur = names[uid];
+  if (cur && (cur.name === name || ts <= cur.ts)) return names;
+  return { ...names, [uid]: { name, ts } };
+}
+
+/** Every message's own name noted in turn (a message only moves an entry forward in time). */
+export function noteNames(names: NameMap, msgs: readonly Msg[]): NameMap {
+  let out = names;
+  for (const m of msgs) out = noteName(out, m.uid, m.name, m.ts);
+  return out;
+}
+
+/** Two maps merged entry by entry, the newer sighting winning. */
+export function mergeNames(a: NameMap, b: NameMap): NameMap {
+  let out = a;
+  for (const [uid, n] of Object.entries(b)) out = noteName(out, uid, n.name, n.ts);
+  return out;
+}
+
+/** Who wrote `m` as they are called now: the current name by uid, else the name stored with the message. */
+export const authorName = (names: NameMap, m: Pick<Msg, 'uid' | 'name'>): string => names[m.uid]?.name ?? m.name;
+
+/** `m` under its author's current name (avatar, colors, quotes and grouping all follow it). */
+export function withCurrentName(m: Msg, names: NameMap): Msg {
+  const n = authorName(names, m);
+  return n === m.name ? m : { ...m, name: n };
+}
+
 /** Parts of a message's text with @mentions of my name marked, for highlighting. */
 export function mentionParts(text: string, me: string | null): { t: string; me: boolean }[] {
   if (!me) return [{ t: text, me: false }];
