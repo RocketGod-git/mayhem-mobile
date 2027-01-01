@@ -55,13 +55,14 @@ fun main() {
     val deadline = System.nanoTime() + 6_000_000_000L
     while (DesktopHackRf.running && System.nanoTime() < deadline) Thread.sleep(20)
     val stillOpen = DesktopHackRf.running
-    val msg = if (stillOpen) {
-        "radio teardown did not finish within 6 s — exiting with the HackRF still open"
-    } else {
-        "window closed, radio torn down"
+    val issue = DesktopHackRf.shutdownIssue
+    val msg = when {
+        stillOpen -> "radio teardown did not finish within 6 s — exiting without confirmation"
+        issue != null -> "window closed, $issue"
+        else -> "window closed, radio worker not running"
     }
     runCatching { CorePlatform.installed?.log?.log("Desktop", msg) }
-    if (stillOpen) System.err.println("Mayhem: $msg")
+    if (stillOpen || issue != null) System.err.println("Mayhem: $msg")
     exitProcess(0)
 }
 

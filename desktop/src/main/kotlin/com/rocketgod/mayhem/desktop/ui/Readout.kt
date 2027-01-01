@@ -37,6 +37,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -177,9 +178,13 @@ fun FreqReadout(
     onCentre: (() -> Unit)? = null,
 ) {
     var keying by remember { mutableStateOf(false) }
-    if (keying) FreqKeypad(hz, accent) { f ->
-        keying = false
-        if (f != null) onTune?.invoke(f)
+    if (keying) {
+        Dialog(onDismissRequest = { keying = false }) {
+            FreqKeypad(hz, accent) { f ->
+                keying = false
+                if (f != null) onTune?.invoke(f)
+            }
+        }
     }
     FreqDigits(hz, accent, big = big, glow = accent, modifier = Modifier.fillMaxWidth(), onTune = onTune)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -224,10 +229,7 @@ private fun Spacer8() = Box(Modifier.width(8.dp))
 /** The keypad entry's length cap, shared by the guard and the visible hint so a dropped key is never a silent no-op. */
 private const val MAX_ENTRY = 12
 
-/**
- * The app's keypad, reduced to a desktop pad: the entry reads back in MHz as it is typed, ← takes a digit off, ✓
- * tunes, × leaves the dial alone. Same mono tiles and hairline borders as the phone's `ui/Keypad.kt`.
- */
+/** Modal MHz entry. Closing without tuning leaves the dial alone. */
 @Composable
 fun FreqKeypad(hz: Long, accent: Color, onDone: (Long?) -> Unit) {
     var entry by remember { mutableStateOf("%.6f".format(Locale.US, hz / 1e6).trimEnd('0').trimEnd('.')) }
@@ -239,13 +241,13 @@ fun FreqKeypad(hz: Long, accent: Color, onDone: (Long?) -> Unit) {
     fun key(k: String) {
         when (k) {
             "←" -> if (entry.isNotEmpty()) entry = entry.dropLast(1)
-            // round, not truncate: 92.3 MHz typed back must reach 92_300_000, not 92_299_999
-            "✓" -> target?.let(onDone)
-            "×" -> onDone(null)
             else -> if (!full && !(k == "." && entry.contains('.'))) entry += k
         }
     }
-    Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(
+        Modifier.width(360.dp).glassPane(fill = Glass.paneSolid).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 // An empty field shows the dial dim as a hint, as the phone does, never a fake "0 MHz".
@@ -254,28 +256,26 @@ fun FreqKeypad(hz: Long, accent: Color, onDone: (Long?) -> Unit) {
                 fontFamily = Mono,
                 fontWeight = FontWeight.Black,
                 fontSize = 20.sp,
+                maxLines = 1,
                 modifier = Modifier.weight(1f),
                 textAlign = TextAlign.Start,
             )
-            if (full) {
-                Text("$MAX_ENTRY digits max", color = Palette.muted, fontFamily = Mono, fontSize = 9.sp, letterSpacing = 0.5.sp)
-                Spacer8()
-            }
-            PadKey("×") { key("×") }
+            PadKey("Close", Modifier.width(64.dp)) { onDone(null) }
+        }
+        if (full) {
+            Text("$MAX_ENTRY characters max", color = Palette.muted, fontFamily = Mono, fontSize = 10.sp)
         }
         for (row in listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf(".", "0", "←"))) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (k in row) PadKey(k, wide = true) { key(k) }
+                for (k in row) PadKey(k, Modifier.weight(1f)) { key(k) }
             }
         }
-        Row(Modifier.fillMaxWidth()) {
-            PadKey("✓ TUNE", wide = true, accent = true, enabled = target != null) { key("✓") }
-        }
+        PadKey("TUNE", Modifier.fillMaxWidth(), accent = true, enabled = target != null) { target?.let(onDone) }
     }
 }
 
 @Composable
-private fun PadKey(text: String, wide: Boolean = false, accent: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+private fun PadKey(text: String, modifier: Modifier, accent: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     Text(
         text,
         color = when {
@@ -287,13 +287,12 @@ private fun PadKey(text: String, wide: Boolean = false, accent: Boolean = false,
         fontWeight = FontWeight.Bold,
         fontSize = 13.sp,
         textAlign = TextAlign.Center,
-        modifier = Modifier
-            .then(if (wide) Modifier.fillMaxWidth(0.32f) else Modifier)
-            .height(34.dp)
+        modifier = modifier
+            .height(38.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(Palette.surface)
             .border(1.dp, if (accent && enabled) Palette.accent else Palette.line, RoundedCornerShape(8.dp))
             .clickable(enabled = enabled) { onClick() }
-            .padding(vertical = 8.dp),
+            .padding(vertical = 10.dp),
     )
 }

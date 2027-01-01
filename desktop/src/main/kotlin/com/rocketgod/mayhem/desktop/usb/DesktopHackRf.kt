@@ -34,6 +34,7 @@ import kotlin.math.roundToLong
  */
 object DesktopHackRf {
     @Volatile var running = false; private set
+    @Volatile var shutdownIssue: String? = null; private set
     @Volatile private var stop = false
 
     /** Clears the abort latch for a new session; must happen before spawning the worker so a later [abort] is not lost. */
@@ -146,11 +147,12 @@ object DesktopHackRf {
     fun start(onStatus: (String) -> Unit) {
         if (running) return
         running = true
+        shutdownIssue = null
         appliedFreq = 0L; applied = null
         applyFails = 0; applyFailSince = 0L; applyStuck = false; ctrlQuiet = false; antennaTouched = false
         boardLabel = ""; firmware = ""
         var handle: DeviceHandle? = null
-        var claimed = false
+        var claimRc: Int? = null
         var initialized = false
         try {
             // The latch is cleared only by prepare() before the worker starts, so an abort that lands after spawn still wins.
@@ -173,20 +175,18 @@ object DesktopHackRf {
             }
             initialized = true
             val h = DeviceHandle()
-            val opened = openFirst(h, onStatus)
+            val opened = openFirst(h, onStatus) { handle = h }
             if (opened == null) {
                 onStatus("HackRF: no HackRF found (1d50:6089), or it could not be opened")
                 return
             }
             val (epIn, epTx) = opened
-            handle = h
             onStatus("HackRF: opened device")
             log("RX endpoint=0x%02x, TX endpoint=%s (expect ep 0x81)".format(epIn.toInt() and 0xff, epTx?.let { "0x%02x".format(it.toInt() and 0xff) } ?: "none"))
             // libusb on Windows cannot claim (WinUSB returns NOT_SUPPORTED); it is also not needed there, so that
             // failure stays a log warning. A busy or otherwise refused interface is surfaced in the status.
-            val claimRc = LibUsb.claimInterface(h, 0)
-            claimed = claimRc == LibUsb.SUCCESS
-            if (!claimed) {
+            claimRc = LibUsb.claimInterface(h, 0)
+            if (claimRc != LibUsb.SUCCESS) {
                 if (claimRc == LibUsb.ERROR_NOT_SUPPORTED) {
                     log("claimInterface(0) returned ${error(claimRc)} — continuing (WinUSB needs no claim)")
                 } else if (claimRc == LibUsb.ERROR_BUSY) {
@@ -196,6 +196,7 @@ object DesktopHackRf {
                     log("claimInterface(0) failed (${error(claimRc)})")
                     onStatus("HackRF: cannot claim interface (${error(claimRc)})")
                 }
+                if (!canControlRadio(claimRc)) return
             }
 
             onStatus("HackRF · initializing…")
@@ -232,33 +233,36 @@ object DesktopHackRf {
             try { SdrEngine.setActive(false) } catch (t: Throwable) { log("setActive(false) threw: ${describe(t)}") }
             val h = handle
             if (h != null) {
-                failure("mode OFF") { setTransceiverMode(h, TRANSCEIVER_MODE_OFF) }?.let { notes += it }
-                // Never leave DC on the antenna port after we let go of the radio: any antenna-power write
-                // this session (confirmed or not) makes teardown attempt OFF.
-                if (antennaTouched) failure("antenna power OFF") { setAntennaPower(h, false) }?.let { notes += it }
-                if (claimed) failure("releaseInterface") { LibUsb.releaseInterface(h, 0) }?.let { log(it) }
-                voidFailure("close") { LibUsb.close(h) }?.let { log(it) }
+                if (canControlRadio(claimRc)) {
+                    failure("mode OFF") { setTransceiverMode(h, TRANSCEIVER_MODE_OFF) }?.let { notes += it }
+                    // Even an unconfirmed antenna write may have left DC on the port.
+                    if (antennaTouched) failure("antenna power OFF") { setAntennaPower(h, false) }?.let { notes += it }
+                }
+                if (claimRc == LibUsb.SUCCESS) failure("releaseInterface") { LibUsb.releaseInterface(h, 0) }?.let { notes += it }
+                voidFailure("close") { LibUsb.close(h) }?.let { notes += it }
             }
             applied = null
-            if (initialized) voidFailure("libusb exit") { LibUsb.exit(null) }?.let { log(it) }
+            if (initialized) voidFailure("libusb exit") { LibUsb.exit(null) }?.let { notes += it }
             if (notes.isNotEmpty()) {
                 val msg = "HackRF: shutdown incomplete (${notes.joinToString(", ")})"
+                shutdownIssue = msg
                 log(msg)
                 runCatching { onStatus(msg) }
             }
             log("RX loop stopped")
-            // Cleared last: a closing window waits on this flag, and only now is the radio off, libusb released and
-            // the stop line in the log, so the wait cannot cut the teardown short.
+            // Publish the teardown outcome before the closing window stops waiting.
             running = false
         }
     }
 
     // ---- Enumeration ----------------------------------------------------------------------------------------------
 
+    internal fun canControlRadio(rc: Int?) = rc == LibUsb.SUCCESS || rc == LibUsb.ERROR_NOT_SUPPORTED
+
     /** The first HackRF-shaped device on the bus, opened: matches 1d50:{6089, 604b, cc15}, opens the handle and reads
      *  its bulk endpoints. The device list is freed afterwards (which an open handle survives). Returns the endpoints —
      *  bulk-IN, bulk-OUT — or null when nothing matched or the device could not be opened. */
-    private fun openFirst(h: DeviceHandle, onStatus: (String) -> Unit): Pair<Byte, Byte?>? {
+    private fun openFirst(h: DeviceHandle, onStatus: (String) -> Unit, onOpened: () -> Unit): Pair<Byte, Byte?>? {
         val list = DeviceList()
         val rc = LibUsb.getDeviceList(null, list)
         if (rc < 0) { log("getDeviceList failed (${error(rc)})"); return null }
@@ -273,6 +277,7 @@ object DesktopHackRf {
                 log("found %04x:%04x at bus ${LibUsb.getBusNumber(d)} address ${LibUsb.getDeviceAddress(d)}".format(vid, pid))
                 val openRc = LibUsb.open(d, h)
                 if (openRc != LibUsb.SUCCESS) { log("open failed (${error(openRc)})"); return null }
+                onOpened() // Transfer ownership before endpoint lookup, callbacks or freeDeviceList can throw.
                 val (epIn, epTx) = endpoints(d)
                 if (epIn == null) {
                     // No bulk-IN endpoint found in the active configuration: keep the HackRF One's fixed 0x81 as a
@@ -409,8 +414,9 @@ object DesktopHackRf {
         var lastData = System.currentTimeMillis()
         var lastStatus = 0L
         var iqFails = 0
+        val tuning = RetuneState()
         while (!stop) {
-            if (applyPending(h, onStatus)) {
+            if (applyPending(h, onStatus, tuning)) {
                 val now = applied?.rateHz ?: rate
                 if (readSize(now) != size) {
                     size = readSize(now)
@@ -426,8 +432,7 @@ object DesktopHackRf {
             val rc = LibUsb.bulkTransfer(h, epIn, buf, transferred, BULK_TIMEOUT_MS)
             val n = transferred.get(0)
             if (n > 0) {
-                buf.get(scratch, 0, n)                    // absolute get: the buffer's position stays at 0
-                for (k in 0 until n) scratch[k] = (scratch[k].toInt() xor 0x80).toByte()   // signed int8 → offset-128
+                copyIq(buf, scratch, n)
                 // A consumer that keeps throwing drops every buffer; without counting, lastData kept advancing and
                 // the watchdog never fired, so the session looked alive while nothing was decoded.
                 val iqError = try { SdrEngine.onIq(scratch, n); null } catch (t: Throwable) { t }
@@ -460,7 +465,21 @@ object DesktopHackRf {
     }
 
     /** Largest read that still returns promptly: 64 KB from 1.5 Msps (16 ms of IQ at 2), else 16 KB. */
+    internal fun copyIq(buf: ByteBuffer, scratch: ByteArray, n: Int) {
+        buf.get(0, scratch, 0, n) // Absolute read: reuse the direct buffer without moving its position.
+        for (k in 0 until n) scratch[k] = (scratch[k].toInt() xor 0x80).toByte() // signed int8 → offset-128
+    }
+
     private fun readSize(rate: Int): Int = if (rate >= 1_500_000) 65536 else 16384
+
+    // A successful rate change requires a tune even if the requested frequency has not changed.
+    internal class RetuneState {
+        private var pending = false
+
+        fun required(freqChanged: Boolean) = pending || freqChanged
+
+        fun record(finalRc: Int) { pending = finalRc < 0 }
+    }
 
     /**
      * Apply any freq / rate / gain / antenna change the engine requested since the last buffer. Returns true when the
@@ -470,16 +489,16 @@ object DesktopHackRf {
      * after it are reported; a streak that outlives [APPLY_FAIL_LIMIT] passes and [APPLY_FAIL_MS] sets [applyStuck],
      * and the RX loop then ends the session.
      */
-    private fun applyPending(h: DeviceHandle, onStatus: (String) -> Unit): Boolean {
+    private fun applyPending(h: DeviceHandle, onStatus: (String) -> Unit, tuning: RetuneState): Boolean {
         val want = snapshot()
         val have = applied
         val rate = have == null || have.rateHz != want.rateHz
-        val freq = have == null || have.freqHz != want.freqHz || have.ppm != want.ppm
+        val needsTune = tuning.required(have == null || have.freqHz != want.freqHz || have.ppm != want.ppm)
         val bb = have == null || have.bbHz != want.bbHz
         val bias = have == null || have.bias != want.bias
         val gain = have == null || have.gainTenthDb != want.gainTenthDb || have.lna != want.lna ||
             have.vga != want.vga || have.amp != want.amp
-        if (!(rate || freq || bb || bias || gain)) { applyFails = 0; applyFailSince = 0L; return false }
+        if (!(rate || needsTune || bb || bias || gain)) { applyFails = 0; applyFailSince = 0L; return false }
         // A control failure would repeat its writes, logs and status lines before every buffer: report the
         // first failed pass and then every 10th, and end the session outright once a streak outlives the
         // bounds above. The passes in between only retry.
@@ -489,14 +508,15 @@ object DesktopHackRf {
         // Nothing that failed is recorded as applied, so the next pass tries it again.
         val rcSr = if (rate) attempt("SAMPLERATE") { setSampleRate(h, want.rateHz) } else 0
         val rateOk = rcSr >= 0
-        if (rate && rateOk) SdrEngine.onSource(want.rateHz)
+        val rateApplied = rate && rateOk
+        if (rateApplied) SdrEngine.onSource(want.rateHz)
         val rcBb = if (rate || bb) attempt("BBFILTER") { setBasebandFilter(h, bbFor(want)) } else 0
         val bbOk = rcBb >= 0
         val rcBias = if (bias) attempt("ANTPOWER") { setAntennaPower(h, want.bias) } else 0
         if (bias) antennaTouched = true
         val biasOk = rcBias >= 0
         if (!biasOk && report) onStatus("HackRF: antenna power ${if (want.bias) "ON" else "OFF"} failed (${error(rcBias)})")
-        val tune = freq || (rate && rateOk)
+        val tune = needsTune || rateApplied
         var tuneOk = true
         var tuneRc = 0
         if (tune) {
@@ -504,6 +524,7 @@ object DesktopHackRf {
             val rcPre = attempt("SETFREQ") { setCenterFreq(h, hz + FREQ_ONE_MHZ) }
             val rcFinal = attempt("SETFREQ") { setCenterFreq(h, hz) }
             tuneRc = rcFinal
+            tuning.record(rcFinal)
             // Only the final write is the landing: a failed cache-buster leaves the radio on its old
             // frequency (nothing moved), so it is not a failure; a failed final write is.
             tuneOk = rcFinal >= 0
@@ -543,9 +564,10 @@ object DesktopHackRf {
                 if (report) onStatus("HackRF: gain change failed ($gainWhy)")
             }
         }
+        val allOk = rateOk && bbOk && biasOk && tuneOk && gainOk
         val prev = have
         applied = if (prev == null) {
-            if (rateOk && bbOk && biasOk && tuneOk && gainOk) want else null
+            if (allOk) want else null
         } else prev.copy(
             rateHz = if (rateOk) want.rateHz else prev.rateHz,
             bbHz = if (bbOk) want.bbHz else prev.bbHz,
@@ -557,7 +579,7 @@ object DesktopHackRf {
             vga = if (gainOk) want.vga else prev.vga,
             amp = if (gainOk) want.amp else prev.amp,
         )
-        if (rateOk && bbOk && biasOk && tuneOk && gainOk) {
+        if (allOk) {
             applyFails = 0; applyFailSince = 0L; ctrlQuiet = false
         } else {
             applyFails++
@@ -578,7 +600,7 @@ object DesktopHackRf {
                 applyStuck = true
             }
         }
-        return (rate && rateOk) || (tune && tuneOk)
+        return rateApplied || (tune && tuneOk)
     }
 
     // ---- HackRF vendor protocol (libhackrf hackrf.c) ---------------------------------------------------------------

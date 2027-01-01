@@ -1,11 +1,50 @@
 package com.rocketgod.mayhem.desktop.usb
 
 import java.nio.ByteBuffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.usb4java.LibUsb
 
 /** The pure HackRF vendor-protocol maths, with no USB handle anywhere. */
 class DesktopHackRfProtocolTest {
+    @Test
+    fun repeatedFullAndShortIqReadsReuseTheSameDirectBuffer() {
+        val buf = ByteBuffer.allocateDirect(16_384)
+        val scratch = ByteArray(buf.capacity())
+        for ((pass, n) in listOf(buf.capacity(), buf.capacity(), 18, 6, buf.capacity()).withIndex()) {
+            val raw = ByteArray(n) { (it + pass * 37).toByte() }
+            buf.put(0, raw, 0, n)
+            scratch.fill(42)
+            DesktopHackRf.copyIq(buf, scratch, n)
+            assertEquals(0, buf.position())
+            assertArrayEquals(ByteArray(scratch.size) { if (it < n) (raw[it] + 128).toByte() else 42 }, scratch)
+        }
+    }
+
+    @Test
+    fun radioControlRequiresClaimOrWinUsbException() {
+        assertFalse(DesktopHackRf.canControlRadio(null))
+        assertFalse(DesktopHackRf.canControlRadio(LibUsb.ERROR_BUSY))
+        assertFalse(DesktopHackRf.canControlRadio(LibUsb.ERROR_ACCESS))
+        assertTrue(DesktopHackRf.canControlRadio(LibUsb.SUCCESS))
+        assertTrue(DesktopHackRf.canControlRadio(LibUsb.ERROR_NOT_SUPPORTED))
+    }
+
+    @Test
+    fun failedRateOnlyRetuneRetriesUntilSuccessWithinOneSession() {
+        val tuning = DesktopHackRf.RetuneState()
+        assertFalse(tuning.required(freqChanged = false))
+        tuning.record(-1)
+        assertTrue(tuning.required(freqChanged = false))
+        assertFalse(DesktopHackRf.RetuneState().required(false))
+        tuning.record(8) // SET_FREQ transferred the full eight-byte payload.
+        assertFalse(tuning.required(false))
+        assertTrue(tuning.required(true))
+    }
+
 
     /**
      * Calls one helper of the transport object. [putLe32] and [gainStages] are private, so they are reached through

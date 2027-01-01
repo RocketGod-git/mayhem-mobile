@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -138,12 +137,14 @@ fun ReceiverScreen() {
                     appLog("HackRF start failed: $detail\n${e.stackTraceToString()}")
                     status.value = "HackRF: ${e.javaClass.simpleName.ifEmpty { e.javaClass.name }}${e.message?.let { ": $it" } ?: ""}"
                 } finally {
-                    // Order matters: leave the STOP state first, then settle the line. A session the user stopped says so;
-                    // a bring-up that failed keeps the driver's own line, which already says why.
-                    session.value = Session.IDLE
-                    stopPending.value = false
-                    if (!DesktopHackRf.running) Radio.attached(Radio.Kind.NONE)
-                    if (stopRequested.get()) status.value = "HackRF: stopped — attach a HackRF One (WinUSB) and connect."
+                    synchronized(stopPending) {
+                        stopPending.value = false
+                        val issue = DesktopHackRf.shutdownIssue
+                        if (issue != null) status.value = issue
+                        else if (stopRequested.get()) status.value = "HackRF: stopped — attach a HackRF One (WinUSB) and connect."
+                        session.value = Session.IDLE
+                        if (!DesktopHackRf.running) Radio.attached(Radio.Kind.NONE)
+                    }
                 }
             }, "desktop-hackrf")
             // Not a daemon: closing the window aborts, and the JVM then waits for start()'s finally to switch RX off and
@@ -159,10 +160,10 @@ fun ReceiverScreen() {
         }
     }
 
-    fun stop() {
+    fun stop() = synchronized(stopPending) {
         // OPENING is stoppable too: the driver honours the abort latch before bring-up and in the RX loop, so a stuck
         // open can always be ended.
-        if (liveSessionNow() == Session.IDLE) return
+        if (liveSessionNow() == Session.IDLE) return@synchronized
         stopRequested.set(true)
         stopPending.value = true
         DesktopHackRf.abort()
@@ -233,38 +234,24 @@ fun ReceiverScreen() {
                     // of what it says; connect()/stop() re-check the live values and stay idempotent.
                     onToggle = { if (liveSession == Session.IDLE) connect() else stop() },
                 )
-                if (wide) {
-                    Row(
-                        Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        SpectrumPane(
-                            Modifier.weight(1f).fillMaxHeight(),
-                            spectrum, scale, freq, rate, offset, mode, level, health, signals, active,
-                        )
-                        ControlStrip(
-                            Modifier.width(320.dp).fillMaxHeight(),
-                            rate, mode, level, health, lna, vga, amp, signals.size,
-                            squelch, muted, volume,
-                            onVolume = { pct -> volume = pct; SdrEngine.setAppGain(pct / 100f) },
-                        )
-                    }
-                } else {
-                    Column(
-                        Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SpectrumPane(
-                            Modifier.weight(1f).fillMaxWidth(),
-                            spectrum, scale, freq, rate, offset, mode, level, health, signals, active,
-                        )
-                        ControlStrip(
-                            Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                            rate, mode, level, health, lna, vga, amp, signals.size,
-                            squelch, muted, volume,
-                            onVolume = { pct -> volume = pct; SdrEngine.setAppGain(pct / 100f) },
-                        )
-                    }
+                // Keep both panes at the same composition sites across the breakpoint. In a short
+                // window the controls scroll within their share instead of consuming the whole body.
+                BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    val controlsWidth = 320.dp
+                    val controlsHeight = minOf(320.dp, maxHeight * 0.45f)
+                    val gap = 10.dp
+                    SpectrumPane(
+                        if (wide) Modifier.width(maxWidth - controlsWidth - gap).fillMaxHeight()
+                        else Modifier.fillMaxWidth().height(maxHeight - controlsHeight - gap),
+                        spectrum, scale, freq, rate, offset, mode, level, health, signals, active,
+                    )
+                    ControlStrip(
+                        if (wide) Modifier.align(Alignment.TopEnd).width(controlsWidth).fillMaxHeight()
+                        else Modifier.align(Alignment.BottomStart).fillMaxWidth().height(controlsHeight),
+                        rate, mode, level, health, lna, vga, amp, signals.size,
+                        squelch, muted, volume,
+                        onVolume = { pct -> volume = pct; SdrEngine.setAppGain(pct / 100f) },
+                    )
                 }
             }
         }
@@ -297,8 +284,7 @@ private fun DeviceBar(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Wide: identity, the two constant readouts, the radio, and the switch, one line. Narrow: the identity keeps
-        // its line and the transport controls get their own, so a small window can never push the switch off the pane.
+        // Keep transport visible on the same line; only the secondary readouts need a wide window.
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
@@ -324,21 +310,10 @@ private fun DeviceBar(
                 Spacer(Modifier.width(18.dp))
                 Readout("MODE", mode.name)
                 Spacer(Modifier.width(18.dp))
-                RadioChip(kind)
-                Spacer(Modifier.width(14.dp))
-                SwitchButton(session = session, onToggle = onToggle)
             }
-        }
-        if (!wide) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioChip(kind)
-                Spacer(Modifier.width(14.dp))
-                SwitchButton(session = session, onToggle = onToggle)
-            }
+            RadioChip(kind)
+            Spacer(Modifier.width(14.dp))
+            SwitchButton(session = session, onToggle = onToggle)
         }
         // The frequency readout spans the bar, as it does across the phone's receiver screen: digits, then the level.
         FreqReadout(
@@ -435,17 +410,15 @@ private fun SpectrumPane(
             .background(Palette.paper)
             .border(1.dp, Palette.line, RoundedCornerShape(12.dp)),
     ) {
-        val wPx = with(density) { maxWidth.toPx() }
-        val hPx = with(density) { maxHeight.toPx() }
         val axisH = with(density) { 22.dp.toPx() }
-        // one pixel column per screen pixel, as on the phone: the spectrum is never smoother than the screen. The
-        // width is quantised to 64-px steps so a drag holds the history key steady instead of rebuilding the ring
-        // per pixel step, and the ring never grows past the phone's pixel budget, rows shrinking first.
-        val cols = ((wPx.roundToInt() / 64).coerceAtLeast(1) * 64).coerceIn(64, 8192)
-        val bodyPx = (hPx - axisH).coerceAtLeast(80f)
-        // the history is as tall as the pane can show, in the same 64-px steps, and never past the pixel budget
-        val rows = min((max(8f, min(600f, bodyPx)) / 64f).toInt() * 64, (MEM_PX / cols) / 8 * 8)
-        val history = remember(cols, rows) { WaterfallHistory(cols, rows) }
+        // Sample at the pane's resolution when RX starts. Resize only the drawing destination:
+        // the rows, peak hold and requested FFT size stay stable for the entire session.
+        val history = remember(active) {
+            val cols = constraints.maxWidth.coerceIn(64, 8192)
+            val rows = (constraints.maxHeight - axisH.roundToInt()).coerceIn(80, 600)
+            WaterfallHistory(cols, min(rows, MEM_PX / cols))
+        }
+        val cols = history.cols
         // The ring lives outside Compose state: this counter is what redraws the canvas after each push.
         var frame by remember(history) { mutableIntStateOf(0) }
 
@@ -453,20 +426,12 @@ private fun SpectrumPane(
         DisposableEffect(Unit) {
             onDispose { SdrEngine.specBinsWanted = SdrEngine.SPEC_BINS }
         }
-        // A stopped session must not look live: when the engine's stream ends, the rows still in the ring belong
-        // to a session that is gone, so the ring is cleared and the pane says it is paused until a new session
-        // lays rows down again. Declared before the push so both see one composition in the same order.
-        LaunchedEffect(active, history) {
-            if (!active) {
-                history.clear()
-                frame++
-            }
-        }
         // The ring is keyed to the span and centre (a change clears it), and a new spectrum frame — never the same
         // array twice — lays down one row. Pushed here, not in the draw lambda, so an unpainted frame loses no row.
         // The frame the key changed in is skipped: the spectrum in hand is still the old span's, and laying it
         // down would relabel it; the next new frame from the engine is the new span's first row.
         LaunchedEffect(spectrum, history, rate, freq) {
+            if (!active) return@LaunchedEffect
             val cleared = history.key(rate, freq)
             if (cleared) {
                 frame++
