@@ -105,7 +105,10 @@ object ChatLogic {
     const val USAGE_PREF = "mm.chat.react.usage"
 
     /** DOUBLOONS and PEEN rain a picture (the doubloon, the peen) over the chat, the TPP skull's and peen's own effects. */
-    enum class Fx { HEARTS, SIREN, WAVES, CONFETTI, ROCKET, MONEY, LIGHTNING, DOUBLOONS, PEEN }
+    enum class Fx {
+        HEARTS, SIREN, WAVES, CONFETTI, ROCKET, MONEY, LIGHTNING, DOUBLOONS, PEEN,
+        FIRE, LAUGH, SKULL, EYES, THUMBS, TARGET, FLYBY, BALLOONS, SOUND, RADIATION, PIRATE,
+    }
 
     /** Picture triggers, as Wardrive Go plays them (the catalog's `fx` for x_tpp and peen, and the chest's confetti). */
     private val FX_SPRITES: Map<String, Fx> = mapOf("x_tpp" to Fx.DOUBLOONS, "peen" to Fx.PEEN, "x_loot" to Fx.CONFETTI)
@@ -121,6 +124,17 @@ object ChatLogic {
         Fx.ROCKET to listOf("🚀"),
         Fx.MONEY to listOf("💸", "💰", "🤑", "💵"),
         Fx.LIGHTNING to listOf("⚡", "🌩️"),
+        Fx.FIRE to listOf("🔥"),
+        Fx.LAUGH to listOf("😂", "🤣"),
+        Fx.SKULL to listOf("💀", "☠️"),
+        Fx.EYES to listOf("👀"),
+        Fx.THUMBS to listOf("👍", "💯"),
+        Fx.TARGET to listOf("🎯"),
+        Fx.FLYBY to listOf("✈️", "🛸", "🚁"),
+        Fx.BALLOONS to listOf("🎈"),
+        Fx.SOUND to listOf("📻", "🔊", "🎧"),
+        Fx.RADIATION to listOf("☢️", "🧪"),
+        Fx.PIRATE to listOf("🏴‍☠️"),
     )
     private val FX_BY_KEY: Map<String, Fx> by lazy {
         HashMap<String, Fx>().also { m ->

@@ -782,6 +782,193 @@ function playFx(f: Fx, from: HTMLElement, emoji: string): void {
     flash.animate([{ opacity: 0 }, { opacity: 1, offset: .07 }, { opacity: 0, offset: .14 }, { opacity: 0, offset: .22 }, { opacity: 1, offset: .29 }, { opacity: 0, offset: .36 }, { opacity: 0 }], { duration: 700 });
     parts.forEach((n, i) => n.animate([{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], { duration: 126, delay: i >= 2 ? 50 : 0, fill: 'both' }));
     svg.animate([{ opacity: 1 }, { opacity: 1, offset: .45 }, { opacity: 0 }], { duration: 700 }).onfinish = () => { svg.remove(); flash.remove(); };
+  } else if (f === 'fire') {
+    // flames rising from the bottom edge, flickering and gone by two thirds height, over a soft orange glow
+    const glow = el('div', 'c-glow fire');
+    layer.appendChild(glow);
+    glow.animate([{ opacity: 0 }, { opacity: 1, offset: .2 }, { opacity: 1, offset: .6 }, { opacity: 0 }], { duration: 1600, easing: 'ease-in-out' }).onfinish = () => glow.remove();
+    for (let i = 0; i < 18; i++) {
+      const s = el('span', 'c-float', '🔥'), size = 20 + Math.random() * 20;
+      s.style.left = `${Math.random() * W - size / 2}px`; s.style.top = `${H}px`; s.style.fontSize = `${size}px`;
+      layer.appendChild(s);
+      const rise = H * .67 + size, sway = Math.random() * 30 - 15, frames: Keyframe[] = [];
+      for (let k = 0; k <= 12; k++) {
+        const t = k / 12, sc = k % 2 ? 1.15 : .85;
+        frames.push({ transform: `translate(${sway * t}px, ${-rise * t}px) scale(${sc})`, opacity: t < .15 ? t / .15 : 1 - (t - .15) / .85, offset: t });
+      }
+      s.animate(frames, { duration: 1000 + Math.random() * 300, delay: Math.random() * 300, easing: 'ease-out', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  } else if (f === 'laugh') {
+    // copies of the emoji hopping in from the bottom across the screen, two parabolic hops each, wobbling
+    for (let i = 0; i < 7; i++) {
+      const s = el('span', 'c-float', emoji), size = 34 + Math.random() * 16;
+      s.style.left = '0px'; s.style.top = '0px'; s.style.fontSize = `${size}px`;
+      layer.appendChild(s);
+      const dir = i % 2 ? 1 : -1, x0 = (i + .5) / 7 * W - size / 2, dx = dir * (W * (.15 + Math.random() * .15));
+      const yOut = H + 10, yMid = H * (.72 + Math.random() * .12) - size, h1 = H * (.25 + Math.random() * .15), h2 = h1 * .7;
+      const frames: Keyframe[] = [];
+      for (let k = 0; k <= 24; k++) {
+        const t = k / 24, hop = t < .5 ? t * 2 : (t - .5) * 2;
+        const y = t < .5 ? yOut + (yMid - yOut) * hop - h1 * 4 * hop * (1 - hop) : yMid + (yOut - yMid) * hop - h2 * 4 * hop * (1 - hop);
+        frames.push({ transform: `translate(${x0 + dx * t}px, ${y}px) rotate(${15 * Math.sin(t * Math.PI * 6)}deg)`, opacity: t > .8 ? (1 - t) / .2 : 1, offset: t });
+      }
+      s.animate(frames, { duration: 1300 + Math.random() * 300, delay: Math.random() * 200, easing: 'linear', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  } else if (f === 'skull') {
+    // the chat dims, one big emoji fades and scales in at center, holds, then drops off the bottom as the dim lifts
+    const dim = el('div', 'c-dim'), s = el('span', 'c-float', emoji);
+    s.style.left = `${W / 2}px`; s.style.top = `${H / 2}px`; s.style.fontSize = '120px';
+    layer.append(dim, s);
+    dim.animate([{ opacity: 0 }, { opacity: 1, offset: .15 }, { opacity: 1, offset: .6 }, { opacity: 0 }], { duration: 1400, easing: 'ease-in-out' });
+    s.animate([
+      { transform: 'translate(-50%, -50%) scale(.6)', opacity: 0 },
+      { transform: 'translate(-50%, -50%) scale(1.08)', opacity: 1, offset: .2 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .3 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .6, easing: 'cubic-bezier(.5,0,.9,.6)' },
+      { transform: `translate(-50%, calc(-50% + ${H / 2 + 140}px)) scale(1)`, opacity: 1 },
+    ], { duration: 1400 }).onfinish = () => { s.remove(); dim.remove(); };
+  } else if (f === 'eyes') {
+    // big eyes peek in from the left edge, pause, shake, and slide back out
+    const s = el('span', 'c-float', '👀');
+    s.style.left = '0px'; s.style.top = `${H / 2}px`; s.style.fontSize = '90px';
+    layer.appendChild(s);
+    const inX = W * .2 - 45, out = -110, y = 'translateY(-50%)';
+    s.animate([
+      { transform: `translateX(${out}px) ${y}`, offset: 0, easing: 'cubic-bezier(.2,.8,.3,1)' },
+      { transform: `translateX(${inX}px) ${y}`, offset: .25 },
+      { transform: `translateX(${inX}px) ${y}`, offset: .45 },
+      { transform: `translateX(${inX - 7}px) ${y}`, offset: .5 },
+      { transform: `translateX(${inX + 7}px) ${y}`, offset: .55 },
+      { transform: `translateX(${inX - 7}px) ${y}`, offset: .6 },
+      { transform: `translateX(${inX}px) ${y}`, offset: .65 },
+      { transform: `translateX(${inX}px) ${y}`, offset: .75, easing: 'cubic-bezier(.6,0,.8,.4)' },
+      { transform: `translateX(${out}px) ${y}`, offset: 1 },
+    ], { duration: 1600 }).onfinish = () => s.remove();
+  } else if (f === 'thumbs') {
+    // the emoji pops at center with short accent rays bursting out from behind it
+    const cx = W / 2, cy = H / 2;
+    for (let i = 0; i < 12; i++) {
+      const ray = el('span', 'c-ray');
+      ray.style.left = `${cx}px`; ray.style.top = `${cy}px`;
+      layer.appendChild(ray);
+      const a = i * 30;
+      ray.animate([
+        { transform: `translate(-50%, -50%) rotate(${a}deg) translateY(-40px) scaleY(.4)`, opacity: 0 },
+        { transform: `translate(-50%, -50%) rotate(${a}deg) translateY(-70px) scaleY(1)`, opacity: 1, offset: .3 },
+        { transform: `translate(-50%, -50%) rotate(${a}deg) translateY(-120px) scaleY(.6)`, opacity: 0 },
+      ], { duration: 700, delay: 120, easing: 'ease-out', fill: 'backwards' }).onfinish = () => ray.remove();
+    }
+    const s = el('span', 'c-float', emoji);
+    s.style.left = `${cx}px`; s.style.top = `${cy}px`; s.style.fontSize = '110px';
+    layer.appendChild(s);
+    s.animate([
+      { transform: 'translate(-50%, -50%) scale(0)', opacity: 1 },
+      { transform: 'translate(-50%, -50%) scale(1.25)', opacity: 1, offset: .2 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .35 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .7 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 0 },
+    ], { duration: 1200, easing: 'ease-out' }).onfinish = () => s.remove();
+  } else if (f === 'target') {
+    // three red rings close in on the center one after another, then a white flash and the emoji pops there
+    const cx = W / 2, cy = H / 2, d = Math.hypot(W, H);
+    for (let i = 0; i < 3; i++) {
+      const ring = el('span', 'c-target');
+      ring.style.left = `${cx}px`; ring.style.top = `${cy}px`;
+      layer.appendChild(ring);
+      // size, not scale, so the stroke stays 3 px all the way in
+      ring.animate([{ width: `${d}px`, height: `${d}px`, opacity: 0 }, { width: `${d * .75}px`, height: `${d * .75}px`, opacity: 1, offset: .2 }, { width: '8px', height: '8px', opacity: 1 }],
+        { duration: 560, delay: i * 120, easing: 'cubic-bezier(.5,0,.9,.7)', fill: 'backwards' }).onfinish = () => ring.remove();
+    }
+    const flash = el('span', 'c-dot'), s = el('span', 'c-float', '🎯');
+    flash.style.left = s.style.left = `${cx}px`; flash.style.top = s.style.top = `${cy}px`;
+    flash.style.width = flash.style.height = '80px'; flash.style.background = 'rgba(255, 255, 255, .6)'; flash.style.opacity = '0';
+    s.style.fontSize = '64px';
+    layer.append(flash, s);
+    flash.animate([{ transform: 'translate(-50%, -50%) scale(.5)', opacity: 1 }, { transform: 'translate(-50%, -50%) scale(1.3)', opacity: 0 }],
+      { duration: 400, delay: 800, easing: 'ease-out' }).onfinish = () => flash.remove();
+    s.animate([
+      { transform: 'translate(-50%, -50%) scale(0)', opacity: 1 },
+      { transform: 'translate(-50%, -50%) scale(1.2)', opacity: 1, offset: .3 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .5 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 0 },
+    ], { duration: 420, delay: 800, easing: 'ease-out', fill: 'backwards' }).onfinish = () => s.remove();
+  } else if (f === 'flyby') {
+    // the emoji flies left to right along a gentle wave at about 35% height with a short trail of fading dots
+    const y0 = H * .35, size = 56, ufo = emoji.startsWith('🛸'), plane = emoji.startsWith('✈');
+    const path = (rot: boolean) => {
+      const frames: Keyframe[] = [];
+      for (let k = 0; k <= 20; k++) {
+        const t = k / 20, x = -size + (W + size * 2) * t, y = y0 + 20 * Math.sin(t * Math.PI * 3);
+        const r = !rot ? 0 : ufo ? 10 * Math.sin(t * Math.PI * 8) : plane ? -8 : 0;
+        frames.push({ transform: `translate(${x}px, ${y}px) translate(-50%, -50%) rotate(${r}deg)`, offset: t });
+      }
+      return frames;
+    };
+    for (let i = 6; i >= 1; i--) {
+      const dot = el('span', 'c-dot');
+      dot.style.left = dot.style.top = '0px'; dot.style.width = dot.style.height = `${10 - i}px`;
+      dot.style.background = `rgba(255, 255, 255, ${.5 - i * .06})`;
+      layer.appendChild(dot);
+      dot.animate(path(false), { duration: 1600, delay: i * 55, easing: 'linear', fill: 'backwards' }).onfinish = () => dot.remove();
+    }
+    const s = el('span', 'c-float', emoji);
+    s.style.left = s.style.top = '0px'; s.style.fontSize = `${size}px`;
+    layer.appendChild(s);
+    s.animate(path(true), { duration: 1600, easing: 'linear' }).onfinish = () => s.remove();
+  } else if (f === 'balloons') {
+    // balloons float up from below the bottom edge with a slow sway and tilt, exiting off the top
+    for (let i = 0; i < 9; i++) {
+      const s = el('span', 'c-float', '🎈'), size = 30 + Math.random() * 20;
+      s.style.left = `${(i + .2 + Math.random() * .6) / 9 * W - size / 2}px`; s.style.top = `${H}px`; s.style.fontSize = `${size}px`;
+      layer.appendChild(s);
+      const amp = 10 + Math.random() * 14, ph = Math.random() * Math.PI * 2, rise = H + size * 2.4, frames: Keyframe[] = [];
+      for (let k = 0; k <= 16; k++) {
+        const t = k / 16, sw = Math.sin(ph + t * Math.PI * 2.5);
+        frames.push({ transform: `translate(${amp * sw}px, ${-rise * t}px) rotate(${6 * sw}deg)`, offset: t });
+      }
+      s.animate(frames, { duration: 1500 + Math.random() * 300, delay: Math.random() * 350, easing: 'ease-in', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  } else if (f === 'sound') {
+    // an equalizer along the bottom edge bouncing a few times and settling, the emoji pulsing above it
+    const bw = W / 24, step = W / 16, top = H * .25;
+    for (let i = 0; i < 16; i++) {
+      const bar = el('span', 'c-eq');
+      bar.style.left = `${step * (i + .5) - bw / 2}px`; bar.style.width = `${bw}px`; bar.style.height = `${top}px`;
+      layer.appendChild(bar);
+      const frames: Keyframe[] = [{ transform: 'scaleY(0)', offset: 0 }];
+      for (let k = 1; k <= 5; k++) frames.push({ transform: `scaleY(${.15 + Math.random() * .85})`, offset: k / 6.5 });
+      frames.push({ transform: 'scaleY(0)', offset: 1 });
+      bar.animate(frames, { duration: 1400, easing: 'ease-in-out' }).onfinish = () => bar.remove();
+    }
+    const s = el('span', 'c-float', emoji);
+    s.style.left = `${W / 2}px`; s.style.top = `${H - top - 34}px`; s.style.fontSize = '48px';
+    layer.appendChild(s);
+    s.animate([
+      { transform: 'translate(-50%, -50%) scale(.6)', opacity: 0 },
+      { transform: 'translate(-50%, -50%) scale(1.15)', opacity: 1, offset: .12 },
+      { transform: 'translate(-50%, -50%) scale(.95)', opacity: 1, offset: .3 },
+      { transform: 'translate(-50%, -50%) scale(1.15)', opacity: 1, offset: .48 },
+      { transform: 'translate(-50%, -50%) scale(.95)', opacity: 1, offset: .66 },
+      { transform: 'translate(-50%, -50%) scale(1.1)', opacity: 1, offset: .82 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 0 },
+    ], { duration: 1400, easing: 'ease-in-out' }).onfinish = () => s.remove();
+  } else if (f === 'radiation') {
+    // a green glow pulsing twice from the center, and green bubbles rising from the bottom with a sway
+    const glow = el('div', 'c-glow rad');
+    layer.appendChild(glow);
+    glow.animate([{ opacity: 0 }, { opacity: 1, offset: .22 }, { opacity: .15, offset: .45 }, { opacity: 1, offset: .67 }, { opacity: 0 }], { duration: 1600, easing: 'ease-in-out' }).onfinish = () => glow.remove();
+    for (let i = 0; i < 16; i++) {
+      const b = el('span', 'c-dot'), d = 8 + Math.random() * 12;
+      b.style.left = `${Math.random() * W}px`; b.style.top = `${H + d}px`; b.style.width = b.style.height = `${d}px`;
+      b.style.background = 'rgba(57, 255, 106, .6)';
+      layer.appendChild(b);
+      const amp = 6 + Math.random() * 12, ph = Math.random() * Math.PI * 2, rise = H * (.5 + Math.random() * .4), frames: Keyframe[] = [];
+      for (let k = 0; k <= 12; k++) {
+        const t = k / 12;
+        frames.push({ transform: `translate(calc(-50% + ${amp * Math.sin(ph + t * Math.PI * 3)}px), ${-rise * t}px)`, opacity: t < .7 ? 1 : (1 - t) / .3, offset: t });
+      }
+      b.animate(frames, { duration: 1100 + Math.random() * 400, delay: Math.random() * 300, easing: 'ease-out', fill: 'backwards' }).onfinish = () => b.remove();
+    }
   } else {
     const COLORS = ['#ff4d6d', '#ffd54a', '#39d98a', '#00e5ff', '#b44cff', '#ff9f1c'];
     for (let i = 0; i < 24; i++) {

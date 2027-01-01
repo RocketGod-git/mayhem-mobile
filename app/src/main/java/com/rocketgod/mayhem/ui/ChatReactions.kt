@@ -455,7 +455,7 @@ object ChatFx {
 }
 
 /** Draws [ChatFx] over its parent. Only Canvas and plain Text, so touches go straight through. DOUBLOONS and PEEN rain
- *  a picture ([SpriteRain]), like Wardrive Go's TPP skull and peen. */
+ *  a picture ([SpriteRain]), like Wardrive Go's TPP skull and peen; PIRATE rains the doubloon too. */
 @Composable
 fun ChatFxLayer(modifier: Modifier = Modifier) {
     val seq = ChatFx.seq
@@ -470,6 +470,17 @@ fun ChatFxLayer(modifier: Modifier = Modifier) {
             ChatLogic.Fx.LIGHTNING -> Lightning(modifier)
             ChatLogic.Fx.DOUBLOONS -> SpriteRain(com.rocketgod.mayhem.R.drawable.rx_doubloon, modifier)
             ChatLogic.Fx.PEEN -> SpriteRain(com.rocketgod.mayhem.R.drawable.adult_toy_rain, modifier)
+            ChatLogic.Fx.FIRE -> FireRise(modifier)
+            ChatLogic.Fx.LAUGH -> LaughBounce(ChatFx.emoji, modifier)
+            ChatLogic.Fx.SKULL -> SkullDrop(ChatFx.emoji, modifier)
+            ChatLogic.Fx.EYES -> EyesPeek(modifier)
+            ChatLogic.Fx.THUMBS -> ThumbsPop(ChatFx.emoji, modifier)
+            ChatLogic.Fx.TARGET -> TargetLock(modifier)
+            ChatLogic.Fx.FLYBY -> FlyBy(ChatFx.emoji, modifier)
+            ChatLogic.Fx.BALLOONS -> Balloons(modifier)
+            ChatLogic.Fx.SOUND -> SoundBars(ChatFx.emoji, modifier)
+            ChatLogic.Fx.RADIATION -> RadiationGlow(modifier)
+            ChatLogic.Fx.PIRATE -> SpriteRain(com.rocketgod.mayhem.R.drawable.rx_doubloon, modifier)
             else -> {}
         }
     }
@@ -657,6 +668,330 @@ private fun Lightning(modifier: Modifier) {
             val side = pathOf(fork, forkReveal)
             drawPath(side, glow.copy(alpha = 0.16f * boltA), style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round))
             drawPath(side, Color.White.copy(alpha = 0.6f * boltA), style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round))
+        }
+    }
+}
+
+private fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+/** 0 before [a], 1 after [b], linear between. */
+private fun spanOf(t: Float, a: Float, b: Float): Float = ((t - a) / (b - a)).coerceIn(0f, 1f)
+
+/** ~1.6 s, 18 🔥 rising from the bottom edge with a fast flicker, gone by two thirds height, over a soft orange glow. */
+@Composable
+private fun FireRise(modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(1600, easing = LinearEasing)); done = true }
+    if (done) return
+    class Bit(val x: Float, val delay: Float, val size: Int, val phase: Float, val speed: Float, val rise: Float)
+    val bits = remember { val r = java.util.Random(); List(18) { Bit(0.02f + r.nextFloat() * 0.9f, r.nextFloat() * 0.35f, 20 + r.nextInt(21), r.nextFloat() * 6.28f, 40f + r.nextFloat() * 25f, 0.55f + r.nextFloat() * 0.12f) } }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
+        Canvas(Modifier.fillMaxSize()) {
+            val t = p.value
+            val a = 0.35f * spanOf(t, 0f, 0.15f) * (1f - spanOf(t, 0.6f, 1f))
+            if (a > 0f) drawRect(Brush.radialGradient(listOf(Color(0xFFFF7A1A).copy(alpha = a), Color.Transparent),
+                center = Offset(size.width / 2f, size.height), radius = size.maxDimension * 0.6f))
+        }
+        for (b in bits) {
+            Text("🔥", fontSize = b.size.sp, modifier = Modifier.offset {
+                val t = spanOf(p.value, b.delay, 1f)
+                IntOffset((wPx * b.x).roundToInt(), (hPx - hPx * b.rise * t).roundToInt())
+            }.graphicsLayer {
+                val t = spanOf(p.value, b.delay, 1f)
+                val s = 1f + 0.15f * kotlin.math.sin(b.phase + p.value * b.speed)
+                scaleX = s; scaleY = s
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                alpha = if (p.value < b.delay) 0f else (1f - t).coerceIn(0f, 1f)
+            })
+        }
+    }
+}
+
+/** ~1.6 s, 7 copies of the emoji hopping in from the bottom across the screen (2 hops each), wobbling, fading at the end. */
+@Composable
+private fun LaughBounce(emoji: String, modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(1600, easing = LinearEasing)); done = true }
+    if (done) return
+    class Bit(val x0: Float, val dx: Float, val delay: Float, val size: Int, val hop: Float, val ground: Float, val phase: Float)
+    val bits = remember {
+        val r = java.util.Random()
+        // staggered starts, all heading right, so they spread across the screen instead of piling up
+        List(7) {
+            Bit(-0.15f + it * 0.1f + r.nextFloat() * 0.06f, 0.45f + r.nextFloat() * 0.15f, r.nextFloat() * 0.2f, 34 + r.nextInt(17),
+                0.22f + r.nextFloat() * 0.2f, 0.78f + r.nextFloat() * 0.1f, r.nextFloat() * 6.28f)
+        }
+    }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
+        for (b in bits) {
+            Text(emoji, fontSize = b.size.sp, modifier = Modifier.offset {
+                val t = spanOf(p.value, b.delay, 1f)
+                val hops = t * 2f
+                val u = if (hops >= 2f) 1f else hops - kotlin.math.floor(hops)
+                val from = if (hops < 1f) hPx * 1.05f else hPx * b.ground
+                val base = lerpF(from, hPx * b.ground, u)
+                val y = base - hPx * b.hop * 4f * u * (1f - u)
+                IntOffset(((b.x0 + b.dx * t) * wPx).roundToInt(), y.roundToInt())
+            }.graphicsLayer {
+                val t = spanOf(p.value, b.delay, 1f)
+                rotationZ = 15f * kotlin.math.sin(b.phase + t * 18f)
+                alpha = if (p.value < b.delay) 0f else 1f - spanOf(t, 0.8f, 1f)
+            })
+        }
+    }
+}
+
+/** ~1.4 s, the screen dims while one big emoji scales in at the center (with a slight overshoot), holds, then drops off. */
+@Composable
+private fun SkullDrop(emoji: String, modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(1400, easing = LinearEasing)); done = true }
+    if (done) return
+    BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val hPx = constraints.maxHeight.toFloat()
+        Canvas(Modifier.fillMaxSize()) {
+            val t = p.value
+            val a = 0.35f * spanOf(t, 0f, 0.15f) * (1f - spanOf(t, 0.65f, 1f))
+            if (a > 0f) drawRect(Color.Black.copy(alpha = a))
+        }
+        Text(emoji, fontSize = 120.sp, modifier = Modifier.graphicsLayer {
+            val t = p.value
+            val u = spanOf(t, 0f, 0.3f)
+            // ease out back: 0.6 to 1.0 with a slight overshoot
+            val c1 = 1.70158f; val c3 = c1 + 1f; val v = u - 1f
+            val back = 1f + c3 * v * v * v + c1 * v * v
+            val s = lerpF(0.6f, 1f, back)
+            scaleX = s; scaleY = s
+            alpha = spanOf(t, 0f, 0.2f)
+            val drop = spanOf(t, 0.62f, 1f)
+            translationY = hPx * 0.75f * drop * drop
+        })
+    }
+}
+
+/** ~1.6 s, a big 👀 slides in from the left edge, pauses, shakes 3 times, then slides back out the left edge. */
+@Composable
+private fun EyesPeek(modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(1600, easing = LinearEasing)); done = true }
+    if (done) return
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
+        val d = LocalDensity.current
+        val boxPx = with(d) { 130.dp.toPx() }
+        val jitterPx = with(d) { 7.dp.toPx() }
+        Box(Modifier.offset {
+            val t = p.value
+            val shown = wPx * 0.2f - boxPx / 2f
+            val hidden = -boxPx
+            val inE = 1f - (1f - spanOf(t, 0f, 0.22f)).let { it * it }
+            val outE = spanOf(t, 0.75f, 1f).let { it * it }
+            val shake = spanOf(t, 0.4f, 0.6f)
+            val jx = if (shake > 0f && shake < 1f) jitterPx * kotlin.math.sin(shake * 3f * 2f * Math.PI.toFloat()) else 0f
+            val x = lerpF(hidden, shown, inE) + (hidden - shown) * outE + jx
+            IntOffset(x.roundToInt(), (hPx / 2f - boxPx / 2f).roundToInt())
+        }.size(130.dp), contentAlignment = Alignment.Center) {
+            Text("👀", fontSize = 90.sp)
+        }
+    }
+}
+
+/** ~1.2 s, the emoji pops at the center (0 to 1.25 to 1.0) over 12 accent rays bursting outward, then fades. */
+@Composable
+private fun ThumbsPop(emoji: String, modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(1200, easing = LinearEasing)); done = true }
+    if (done) return
+    val accent = Palette.accent
+    val angles = remember { val r = java.util.Random(); List(12) { (it * 30f + (r.nextFloat() - 0.5f) * 10f) * Math.PI.toFloat() / 180f } }
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val e = spanOf(p.value, 0.1f, 0.6f)
+            if (e <= 0f || e >= 1f) return@Canvas
+            val ease = 1f - (1f - e) * (1f - e)
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val inner = (50f + 90f * ease).dp.toPx(); val len = (26f * (1f - 0.5f * ease)).dp.toPx()
+            for (a in angles) {
+                val dx = kotlin.math.cos(a); val dy = kotlin.math.sin(a)
+                drawLine(accent.copy(alpha = 1f - e), Offset(c.x + dx * inner, c.y + dy * inner), Offset(c.x + dx * (inner + len), c.y + dy * (inner + len)),
+                    4.dp.toPx(), StrokeCap.Round)
+            }
+        }
+        Text(emoji, fontSize = 110.sp, modifier = Modifier.graphicsLayer {
+            val t = p.value
+            val s = when {
+                t < 0.22f -> 1.25f * (t / 0.22f)
+                t < 0.38f -> lerpF(1.25f, 1f, (t - 0.22f) / 0.16f)
+                else -> 1f
+            }
+            scaleX = s; scaleY = s
+            alpha = 1f - spanOf(t, 0.72f, 1f)
+        })
+    }
+}
+
+/** ~1.2 s, three red rings shrink onto the center 120 ms apart, then a white flash and a 🎯 pop there, fading. */
+@Composable
+private fun TargetLock(modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(1200, easing = LinearEasing)); done = true }
+    if (done) return
+    val red = Color(0xFFFF4D4D)
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val ms = p.value * 1200f
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val full = kotlin.math.hypot(size.width / 2f, size.height / 2f)
+            for (i in 0 until 3) {
+                val t = (ms - i * 120f) / 480f
+                if (t <= 0f || t >= 1f) continue
+                val e = t * t
+                drawCircle(red.copy(alpha = 0.9f * (1f - 0.6f * t)), radius = lerpF(full, 6.dp.toPx(), e), center = c, style = Stroke(width = 3.dp.toPx()))
+            }
+            val f = (ms - 720f) / 360f
+            if (f > 0f && f < 1f) drawCircle(Color.White.copy(alpha = 0.6f * (1f - f)), radius = 40.dp.toPx(), center = c)
+        }
+        Text("🎯", fontSize = 64.sp, modifier = Modifier.graphicsLayer {
+            val u = spanOf(p.value, 0.6f, 0.72f)
+            val s = if (u < 0.7f) 1.2f * (u / 0.7f) else lerpF(1.2f, 1f, (u - 0.7f) / 0.3f)
+            scaleX = s; scaleY = s
+            alpha = if (p.value < 0.6f) 0f else 1f - spanOf(p.value, 0.85f, 1f)
+        })
+    }
+}
+
+/** ~1.6 s, the emoji flies left to right along a gentle wave at about 35% height, a faint trail of 6 dots behind it. */
+@Composable
+private fun FlyBy(emoji: String, modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(1600, easing = LinearEasing)); done = true }
+    if (done) return
+    val dotColor = Palette.muted
+    val ufo = emoji.startsWith("🛸")
+    val plane = emoji.startsWith("✈")
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
+        val d = LocalDensity.current
+        val boxPx = with(d) { 72.dp.toPx() }
+        val ampPx = with(d) { 20.dp.toPx() }
+        fun posAt(s: Float): Offset = Offset(-boxPx + (wPx + 2f * boxPx) * s, hPx * 0.35f + ampPx * kotlin.math.sin(s * 3f * Math.PI.toFloat()))
+        Canvas(Modifier.fillMaxSize()) {
+            for (i in 1..6) {
+                val s = p.value - i * 0.025f
+                if (s < 0f) break
+                val c = posAt(s)
+                drawCircle(dotColor.copy(alpha = 0.45f * (1f - i / 7f)), radius = (5f - i * 0.5f).dp.toPx(), center = Offset(c.x - boxPx * 0.3f, c.y))
+            }
+        }
+        Box(Modifier.offset { val c = posAt(p.value); IntOffset((c.x - boxPx / 2f).roundToInt(), (c.y - boxPx / 2f).roundToInt()) }
+            .size(72.dp)
+            .graphicsLayer {
+                rotationZ = when {
+                    ufo -> 10f * kotlin.math.sin(p.value * 20f)
+                    // the emoji points up and to the right: turned so the nose is just above level
+                    plane -> 35f
+                    else -> 0f
+                }
+            }, contentAlignment = Alignment.Center) {
+            Text(emoji, fontSize = 56.sp)
+        }
+    }
+}
+
+/** ~2 s, 9 🎈 floating up from below the bottom edge with a slow sway and tilt, off the top. */
+@Composable
+private fun Balloons(modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(2000, easing = LinearEasing)); done = true }
+    if (done) return
+    class Bit(val x: Float, val delay: Float, val size: Int, val sway: Float, val phase: Float)
+    val bits = remember { val r = java.util.Random(); List(9) { Bit(0.03f + r.nextFloat() * 0.85f, r.nextFloat() * 0.3f, 30 + r.nextInt(21), 12f + r.nextFloat() * 14f, r.nextFloat() * 6.28f) } }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
+        val d = LocalDensity.current
+        for (b in bits) {
+            Text("🎈", fontSize = b.size.sp, modifier = Modifier.offset {
+                val t = spanOf(p.value, b.delay, 1f)
+                val sizePx = with(d) { (b.size * 1.6f).dp.toPx() }
+                val x = wPx * b.x + with(d) { b.sway.dp.toPx() } * kotlin.math.sin(b.phase + t * 5f)
+                IntOffset(x.roundToInt(), lerpF(hPx + sizePx * 0.2f, -sizePx, t).roundToInt())
+            }.graphicsLayer {
+                rotationZ = 8f * kotlin.math.sin(b.phase + spanOf(p.value, b.delay, 1f) * 5f + 1.2f)
+                alpha = if (p.value < b.delay) 0f else 1f
+            })
+        }
+    }
+}
+
+/** ~1.4 s, 16 accent equalizer bars bouncing along the bottom edge, settling to zero, with the emoji pulsing above them. */
+@Composable
+private fun SoundBars(emoji: String, modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(1400, easing = LinearEasing)); done = true }
+    if (done) return
+    val accent = Palette.accent
+    // per bar: 0, 5 random heights, 0 (fractions of the 25% band)
+    val keys = remember { val r = java.util.Random(); List(16) { List(7) { k -> if (k == 0 || k == 6) 0f else 0.25f + r.nextFloat() * 0.75f } } }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val hPx = constraints.maxHeight.toFloat()
+        val d = LocalDensity.current
+        Canvas(Modifier.fillMaxSize()) {
+            val u = p.value * 6f
+            val i = u.toInt().coerceAtMost(5); val f = u - i
+            val sm = f * f * (3f - 2f * f)
+            val slot = size.width / 16f; val bw = size.width / 24f
+            for (b in 0 until 16) {
+                val h = size.height * 0.25f * lerpF(keys[b][i], keys[b][i + 1], sm)
+                if (h < 1f) continue
+                drawRoundRect(accent.copy(alpha = 0.85f), topLeft = Offset(slot * b + (slot - bw) / 2f, size.height - h),
+                    size = Size(bw, h + bw), cornerRadius = androidx.compose.ui.geometry.CornerRadius(bw / 2f, bw / 2f))
+            }
+        }
+        val boxPx = with(d) { 64.dp.toPx() }
+        Box(Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -(hPx * 0.25f + boxPx * 0.1f).roundToInt()) }.size(64.dp)
+            .graphicsLayer {
+                val t = p.value
+                val s = 1f + 0.15f * kotlin.math.abs(kotlin.math.sin(t * 6f * Math.PI.toFloat()))
+                scaleX = s; scaleY = s
+                alpha = spanOf(t, 0f, 0.1f) * (1f - spanOf(t, 0.8f, 1f))
+            }, contentAlignment = Alignment.Center) {
+            Text(emoji, fontSize = 48.sp)
+        }
+    }
+}
+
+/** ~1.6 s, a green glow pulsing twice from the center while 16 small green bubbles rise from the bottom with sway, fading. */
+@Composable
+private fun RadiationGlow(modifier: Modifier) {
+    val p = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(1600, easing = LinearEasing)); done = true }
+    if (done) return
+    val green = Color(0xFF39FF6A)
+    class Bit(val x: Float, val delay: Float, val r: Float, val sway: Float, val phase: Float, val rise: Float)
+    val bits = remember { val r = java.util.Random(); List(16) { Bit(0.04f + r.nextFloat() * 0.92f, r.nextFloat() * 0.4f, 4f + r.nextFloat() * 6f, 8f + r.nextFloat() * 14f, r.nextFloat() * 6.28f, 0.45f + r.nextFloat() * 0.4f) } }
+    Canvas(modifier.fillMaxSize()) {
+        val t = p.value
+        val pulse = kotlin.math.sin(Math.PI.toFloat() * ((t * 2f) % 1f)).coerceIn(0f, 1f)
+        if (pulse > 0f) drawRect(Brush.radialGradient(listOf(green.copy(alpha = 0.3f * pulse), Color.Transparent),
+            center = Offset(size.width / 2f, size.height / 2f), radius = size.maxDimension * 0.55f))
+        for (b in bits) {
+            if (t < b.delay) continue
+            val u = spanOf(t, b.delay, 1f)
+            val x = size.width * b.x + b.sway.dp.toPx() * kotlin.math.sin(b.phase + u * 8f)
+            val y = size.height + b.r.dp.toPx() - size.height * b.rise * u
+            drawCircle(green.copy(alpha = 0.6f * (1f - u * u)), radius = b.r.dp.toPx(), center = Offset(x, y))
         }
     }
 }

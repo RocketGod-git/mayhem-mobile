@@ -134,8 +134,9 @@ export function quickStrip(favs: string[], usage: Usage[], n = QUICK_SLOTS): str
 /** Stars or unstars a key, newest favorite last. */
 export const toggleFav = (favs: string[], key: string) => (favs.includes(key) ? favs.filter(k => k !== key) : [...favs, key]);
 
-export type Fx = 'hearts' | 'siren' | 'waves' | 'confetti' | 'rocket' | 'money' | 'lightning' | 'doubloons' | 'peen';
-const FX: Record<Fx, string[]> = {
+export type Fx = 'hearts' | 'siren' | 'waves' | 'confetti' | 'rocket' | 'money' | 'lightning' | 'doubloons' | 'peen'
+  | 'fire' | 'laugh' | 'skull' | 'eyes' | 'thumbs' | 'target' | 'flyby' | 'balloons' | 'sound' | 'radiation';
+const FX: Partial<Record<Fx, string[]>> = {
   hearts: ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🩷', '🩵', '💖', '💕', '💗', '💓', '💞', '😍', '🥰'],
   siren: ['🚨', '🚓'],
   waves: ['📡', '📶', '🛰️'],
@@ -143,6 +144,17 @@ const FX: Record<Fx, string[]> = {
   rocket: ['🚀'],
   money: ['💸', '💰', '🤑', '💵'],
   lightning: ['⚡', '🌩️'],
+  fire: ['🔥'],
+  laugh: ['😂', '🤣'],
+  skull: ['💀', '☠️'],
+  eyes: ['👀'],
+  thumbs: ['👍', '💯'],
+  target: ['🎯'],
+  flyby: ['✈️', '🛸', '🚁'],
+  balloons: ['🎈'],
+  sound: ['📻', '🔊', '🎧'],
+  radiation: ['☢️', '🧪'],
+  doubloons: ['🏴‍☠️'],   // the pirate flag plays the same doubloon rain as the x_tpp picture
 };
 /** Picture keys with an effect (the `fx` field in reactions.json, as Wardrive Go plays them). */
 const SPRITE_FX: Record<string, Fx> = { x_tpp: 'doubloons', peen: 'peen' };
