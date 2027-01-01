@@ -21,6 +21,8 @@ permissions:
 
 jobs:
   listing:
+    # Upstream only: a fork has none of the secrets, Play app, Pages site or branches this job uses.
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -114,7 +116,7 @@ jobs:
 
       - name: Save the live images
         if: inputs.mode == 'read'
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: live-listing
           path: live-listing/

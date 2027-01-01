@@ -51,13 +51,15 @@ on:
 permissions:
   contents: read
 
-# one upload to a track at a time; a push's internal build gives way to a newer push
+# a push's internal build gives way to a newer push; manual runs go one per track and a push never cancels them
 concurrency:
-  group: play-${{ inputs.track || 'internal' }}
+  group: play-${{ github.event_name }}-${{ inputs.track || 'internal' }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   play:
+    # Upstream only: a fork has none of the secrets, Play app, Pages site or branches this job uses.
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
     name: AAB → Play
     runs-on: ubuntu-latest
     steps:
@@ -69,7 +71,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         if: ${{ !inputs.version_code }}
 
       - name: Check the secrets this workflow needs

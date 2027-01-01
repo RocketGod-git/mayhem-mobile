@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: firmware-mirror
@@ -18,6 +18,10 @@ concurrency:
 
 jobs:
   mirror:
+    permissions:
+      contents: write
+    # Upstream only: a fork has none of the secrets, Play app, Pages site or branches this job uses.
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
     runs-on: ubuntu-latest
     steps:
       - name: Download the latest stable and nightly packages
@@ -61,7 +65,7 @@ jobs:
           touch out/.nojekyll
 
       - name: Publish to the firmware-mirror branch
-        uses: peaceiris/actions-gh-pages@v4
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./out

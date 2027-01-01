@@ -1,7 +1,8 @@
 name: Android Build
 
-# Compile check for branches and PRs: assembles the DEBUG APK and the release bundle (no secrets needed; the release
-# build falls back to the debug key), and uploads the APK as a workflow
+# Compile check for branches and PRs: type-checks, tests and bundles the web app, runs the Android unit tests,
+# assembles the DEBUG APK and the qa bundle (the release build type signed with
+# the debug key, so no secrets are needed), and uploads the APK as a workflow
 # artifact. main is built and published by release.yml (APK + web site from the same commit).
 on:
   push:
@@ -24,7 +25,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Assemble debug
         run: |
@@ -32,10 +33,24 @@ jobs:
           ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee android_build.log
 
       # The release build is the one that runs R8 and packs native symbols; catch its failures before main does.
-      - name: Release bundle
+      # qa is the release build type on the debug key, since release itself refuses to build without the keystore.
+      - name: Release-optimized bundle (qa)
         run: |
           set -o pipefail
-          ./gradlew bundleRelease --no-daemon --stacktrace 2>&1 | tee -a android_build.log
+          ./gradlew bundleQa --no-daemon --stacktrace 2>&1 | tee -a android_build.log
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          ./gradlew testDebugUnitTest --no-daemon 2>&1 | tee -a android_build.log
+
+      - name: Upload test report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore
 
       - name: Upload debug APK
         if: ${{ success() }}
@@ -51,3 +66,23 @@ jobs:
         with:
           name: android_build.log
           path: android_build.log
+
+  web:
+    name: Web check, test and bundle
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run bundle

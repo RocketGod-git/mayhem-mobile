@@ -1,12 +1,14 @@
 name: Release
 
-# One release per push to main: the Android APK + AAB go to the rolling "latest" GitHub release (or a v* tag's
-# release), then the web app is deployed to GitHub Pages from the same commit. The app is on Google Play, so the
+# One release per push to main: the Android APK + AAB and the web app are built and tested first, then the APK + AAB
+# go to the rolling "latest" GitHub release (or a v* tag's release) and the web app is deployed to GitHub Pages from
+# the same commit. Nothing is published unless both builds pass. The app is on Google Play, so the
 # site sends Android users there; it no longer carries an APK of its own.
 #
-# Signing: with ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD (optional
-# ANDROID_KEY_ALIAS) set as repo secrets the APK is release-signed; without them it is debug-signed and still
-# published so it can be sideloaded. Play upload is deliberately not wired yet.
+# Signing: ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD (optional ANDROID_KEY_ALIAS)
+# must be set as repo secrets. Without them the release fails and nothing is published: a debug-signed APK would
+# carry a different key on every run, so a sideloaded copy could never update in place.
+# android-play.yml uploads to Google Play.
 on:
   push:
     branches: [ main ]
@@ -14,7 +16,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
@@ -22,7 +24,9 @@ concurrency:
 
 jobs:
   android:
-    name: Android APK + AAB → GitHub release
+    # Upstream only: a fork has none of the secrets, Play app, Pages site or branches this job uses.
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
+    name: Android APK + AAB
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -39,7 +43,7 @@ jobs:
           # newer - the sideload APK here or a Play upload - always carries the higher code and installs as an update.
           C=$(( ($(date -u +%s) - $(date -u -d 2026-01-01 +%s)) / 60 ))
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="latest"; fi
-          [ -n "$V" ] && [ -n "$C" ] || { echo "::error::could not read versionName / BASE_VERSION_CODE from app/build.gradle.kts"; exit 1; }
+          [ -n "$V" ] && [ -n "$C" ] || { echo "::error::could not read versionName from app/build.gradle.kts"; exit 1; }
           echo "version=$V" >> "$GITHUB_OUTPUT"; echo "code=$C" >> "$GITHUB_OUTPUT"; echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version $V ($C) → release $TAG"
 
@@ -48,7 +52,10 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
       - name: Materialize keystore from secret
         id: ks
@@ -60,8 +67,7 @@ jobs:
             echo "path=$RUNNER_TEMP/release.keystore" >> "$GITHUB_OUTPUT"
             echo "keystore: from ANDROID_KEYSTORE_B64 secret"
           else
-            echo "path=" >> "$GITHUB_OUTPUT"
-            echo "keystore: none — release will be DEBUG-signed"
+            echo "::error::ANDROID_KEYSTORE_B64 is not set, so the release cannot be signed"; exit 1
           fi
 
       - name: Assemble release APK + AAB
@@ -86,6 +92,29 @@ jobs:
           cp "$(find app/build/outputs/bundle -name '*.aab' | head -1)" mayhem.aab
           ls -la mayhem.apk mayhem.aab
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-release
+          path: |
+            mayhem.apk
+            mayhem.aab
+          if-no-files-found: error
+          retention-days: 1
+
+  github-release:
+    permissions:
+      contents: write
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
+    name: APK + AAB → GitHub release
+    needs: [ android, web ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-release
+
       - name: Roll the "latest" release (non-tag runs)
         if: ${{ github.ref_type != 'tag' }}
         env:
@@ -93,12 +122,12 @@ jobs:
         run: gh release delete latest --yes --cleanup-tag || true
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Latest build · v{0} · {1}', steps.ver.outputs.version, github.sha) }}
+          tag_name: ${{ needs.android.outputs.tag }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Latest build · v{0} · {1}', needs.android.outputs.version, github.sha) }}
           body: |
-            Mayhem Mobile v${{ steps.ver.outputs.version }} (${{ steps.ver.outputs.code }}) — commit ${{ github.sha }}.
+            Mayhem Mobile v${{ needs.android.outputs.version }} (${{ needs.android.outputs.code }}) — commit ${{ github.sha }}.
             The web app at the same commit: https://rocketgod-git.github.io/mayhem-mobile/
           # every build from main is the newest release, so GitHub's Latest and the app's update check point at it
           prerelease: false
@@ -108,7 +137,8 @@ jobs:
             mayhem.aab
 
   web:
-    name: Web app → GitHub Pages (gh-pages branch)
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
+    name: Web app
     needs: android
     runs-on: ubuntu-latest
     steps:
@@ -125,6 +155,13 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Check and test the web app
+        working-directory: web
+        run: |
+          npm ci
+          npm run check
+          npm test
+
       - name: Build web app
         working-directory: web
         # Manufacturer keys for the KeeLoq / car-key decoders. Required on this release build: the generator
@@ -132,9 +169,7 @@ jobs:
         env:
           PP_KEYS: ${{ secrets.PP_KEYS }}
           PP_KEYS_REQUIRE: "1"
-        run: |
-          npm ci
-          npm run build
+        run: npm run build
 
       - name: Assemble site (with version.json naming this commit and the Play listing)
         run: |
@@ -162,6 +197,29 @@ jobs:
           head -c 300 site/precache.json; echo
           touch site/.nojekyll
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: site/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  pages:
+    permissions:
+      contents: write
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
+    name: Web app → GitHub Pages (gh-pages branch)
+    needs: [ android, github-release ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: site
+
       # The Agency Atlas is rebuilt weekly by atlas.yml and kept as the "atlas" release asset. This deploy replaces
       # gh-pages wholesale, so the newest atlas is put back here. It is added after precache.json is written, so the
       # service worker never downloads the whole atlas. No asset yet: the site ships without it, as before.
@@ -178,7 +236,7 @@ jobs:
 
       # Publishes the site to the gh-pages branch. Pages source: Settings → Pages → "Deploy from a branch" →
       # gh-pages / (root). Custom domain: set `cname: mayhem.app` below once DNS points at GitHub Pages (README).
-      - uses: peaceiris/actions-gh-pages@v4
+      - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./site

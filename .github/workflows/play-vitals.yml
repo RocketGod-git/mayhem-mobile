@@ -16,6 +16,8 @@ permissions:
 
 jobs:
   vitals:
+    # Upstream only: a fork has none of the secrets, Play app, Pages site or branches this job uses.
+    if: github.repository == 'RocketGod-git/mayhem-mobile'
     runs-on: ubuntu-latest
     steps:
       - name: Crash and ANR issues

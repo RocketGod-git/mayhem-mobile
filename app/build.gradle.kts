@@ -51,10 +51,9 @@ android {
             isShrinkResources = true
             // Native libraries come from dependencies; their symbol tables go into the bundle for Play's crash reports.
             ndk { debugSymbolLevel = "FULL" }
-            // Signed with the release keystore when the env vars above are present (the release workflow);
-            // otherwise fall back to the debug key so `assembleRelease` still yields an installable APK.
-            signingConfig = if (System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank())
-                signingConfigs.getByName("debug") else signingConfigs.getByName("release")
+            // Signed only with the release keystore from the env vars above. Without them a release task fails
+            // instead of shipping a debug-signed APK; debug and qa builds keep the debug key.
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
