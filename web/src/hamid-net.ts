@@ -9,17 +9,16 @@
  *   · callook.info for US callsigns heard on the air, one at a time, cached 30 days (a miss for a day).
  * What it may not: radioid.net (user list and per-ID answers) and HearHam send no CORS header. A radio ID is looked
  * up one at a time through [radioIdUrl]: by default our own pass-through (firebase/functions, radioidLookup), which
- * forwards one ID to radioid.net's per-ID API and adds the CORS header, storing nothing. radioid.net's own address
- * (RADIOID_API_URL) still works where the page runs without the browser's CORS rule, and a user list file the user
- * picks also works. Android and iOS download radioid.net's list and HearHam's directory directly.
+ * forwards one ID to radioid.net's per-ID API and adds the CORS header, storing nothing. Android and iOS download
+ * radioid.net's list and HearHam's directory directly.
  */
 import { HamIdResolver } from './dsp/hamid/resolve.js';
-import { RadioIdTable, parseCallook, parseBrandmeisterDevices, parseRadioIdApi } from './dsp/hamid/directory.js';
+import { parseCallook, parseBrandmeisterDevices, parseRadioIdApi } from './dsp/hamid/directory.js';
+import { HAMID_CACHE } from './util/cache-names.js';
 
 export const BM_TALKGROUPS_URL = 'https://api.brandmeister.network/v2/talkgroup';
 export const BM_DEVICES_URL = 'https://api.brandmeister.network/v2/device';
 export const RADIOID_USERS_URL = 'https://radioid.net/static/user.csv';
-export const RADIOID_API_URL = (id: number) => `https://radioid.net/api/dmr/user/?id=${id}`;
 export const RADIOID_PROXY_URL = (id: number) => `https://us-central1-wardrive-go-ff393.cloudfunctions.net/radioidLookup?id=${id}`;
 /** NXDN IDs through the same pass-through (radioid.net's NXDN list). */
 export const RADIOID_NXDN_PROXY_URL = (id: number) => `https://us-central1-wardrive-go-ff393.cloudfunctions.net/radioidLookup?id=${id}&kind=nxdn`;
@@ -32,6 +31,25 @@ function store(key: string): { at: number; text: string } | null {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch { return null; }
 }
 function keep(key: string, text: string): void { try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), text })); } catch { /* storage full or blocked: run without it */ } }
+
+const LOOKUP_PREFIXES = ['hamid.id.', 'hamid.nxdn.', 'hamid.call.'];
+// one answer is up to about 1 KB: 500 keeps the lookups far inside the 5 MB the skin, units and chat sign-in share
+export const LOOKUP_MAX = 500;
+function keepLookup(key: string, text: string): void {
+  try {
+    const now = Date.now(), live: { key: string; at: number }[] = [], dead: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || k === key || !LOOKUP_PREFIXES.some(p => k.startsWith(p))) continue;
+      const s = store(k);
+      if (!s || typeof s.at !== 'number' || now - s.at >= (s.text ? MONTH : DAY)) dead.push(k); else live.push({ key: k, at: s.at });
+    }
+    live.sort((a, b) => b.at - a.at);
+    for (const x of live.slice(LOOKUP_MAX - 1)) dead.push(x.key);
+    for (const k of dead) localStorage.removeItem(k);
+  } catch { /* storage blocked */ }
+  keep(key, text);
+}
 
 async function getText(url: string, ms = 10_000): Promise<string> {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms);
@@ -46,7 +64,7 @@ async function cached(key: string, url: string, maxAge: number): Promise<string 
 /** A large cached download in the browser's cache storage (local storage holds a few MB at most). */
 async function cachedLarge(url: string, maxAge: number): Promise<string | null> {
   let cache: Cache | null = null;
-  try { cache = await caches.open('hamid'); } catch { cache = null; }
+  try { cache = await caches.open(HAMID_CACHE); } catch { cache = null; }
   const hit = cache ? await cache.match(url).catch(() => undefined) : undefined;
   const at = Number(hit?.headers.get('x-hamid-at') ?? 0);
   if (hit && Date.now() - at < maxAge) return hit.text();
@@ -70,13 +88,6 @@ export async function loadBrandmeisterRepeaters(res: HamIdResolver): Promise<num
   try { const list = parseBrandmeisterDevices(t); res.repeaters.add(list); return list.length; } catch { return 0; }
 }
 
-/** A user list from a URL the browser may read (a blob: URL of a file the user picked, or a permitted mirror). */
-export async function loadRadioIds(res: HamIdResolver, url: string): Promise<number> {
-  const text = await getText(url, 60_000);
-  res.users = RadioIdTable.fromCsv(text);
-  return res.users.size;
-}
-
 /** Looks up to [max] of the DMR radio IDs the resolver has queued, one request each, cached 30 days (a miss a day). */
 export async function lookupWantedIds(res: HamIdResolver, max = 2, radioIdUrl = RADIOID_PROXY_URL): Promise<number> {
   let n = 0;
@@ -86,7 +97,7 @@ export async function lookupWantedIds(res: HamIdResolver, max = 2, radioIdUrl = 
     try {
       const t = await getText(radioIdUrl(id));
       const u = parseRadioIdApi(t);
-      keep(key, u ? t : '');
+      keepLookup(key, u ? t : '');
       if (u) { res.addUser(u); n++; } else res.wantedIds.delete(id);
     } catch { /* blocked or offline: try again later */ }
   }
@@ -102,18 +113,11 @@ export async function lookupWantedNxdn(res: HamIdResolver, max = 2, url = RADIOI
     try {
       const t = await getText(url(id));
       const u = parseRadioIdApi(t);
-      keep(key, u ? t : '');
+      keepLookup(key, u ? t : '');
       if (u) { res.addNxdnUser(u); n++; } else res.wantedNxdn.delete(id);
     } catch { /* blocked or offline: try again later */ }
   }
   return n;
-}
-
-/** The NXDN ID list from a URL the browser may read (a mirror, or a blob: URL of a file the user picked). */
-export async function loadNxdnIds(res: HamIdResolver, url: string): Promise<number> {
-  const text = await getText(url, 60_000);
-  res.nxdnUsers = RadioIdTable.fromCsv(text);
-  return res.nxdnUsers.size;
 }
 
 /** Looks up to [max] of the callsigns the resolver has queued (US callsigns, callook.info). */
@@ -125,7 +129,7 @@ export async function lookupWanted(res: HamIdResolver, max = 2): Promise<number>
     try {
       const t = await getText(CALLOOK_URL(call));
       const r = parseCallook(t);
-      keep(key, r ? t : '');
+      keepLookup(key, r ? t : '');
       if (r) { res.addCall(r); n++; } else res.wanted.delete(call);
     } catch { /* offline: try again later */ }
   }

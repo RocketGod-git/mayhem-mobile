@@ -11,6 +11,7 @@
  * A tile missing from the index is no data there, never an error. The parts below the loader have no DOM and no
  * network, so the tests and the other apps read the same logic.
  */
+import { ATLAS_CACHE } from './util/cache-names.js';
 
 /** Where the tiles are served. The one place the address lives. */
 export const ATLAS_BASE = 'https://rocketgod.dev/mayhem-mobile/atlas/v1/';
@@ -22,6 +23,8 @@ export const ATLAS_TOL_HZ = 1_250;
 export const ATLAS_FIXED_KM = 40, ATLAS_FIXED_WIDE_KM = 80;
 /** A mobile license counts while the listener is within its operating radius plus this (km). */
 export const ATLAS_MOBILE_PAD_KM = 20;
+/** After a load that found nothing (offline, nothing kept), the same tile is tried again after this (ms). */
+export const ATLAS_RETRY_MS = 60_000;
 /** Airports listed in the Airband picker within this distance (km). */
 export const AIRPORT_PICK_KM = 150;
 
@@ -248,7 +251,7 @@ export interface AtlasStore { get(url: string): Promise<{ at: number; text: stri
 export type FetchText = (url: string) => Promise<string | null>;
 
 /** The browser's cache storage ('atlas'), or nothing when the page may not use it. */
-export function cacheStore(name = 'atlas'): AtlasStore {
+export function cacheStore(name = ATLAS_CACHE): AtlasStore {
   const open = async () => { try { return await caches.open(name); } catch { return null; } };
   return {
     async get(url) { const c = await open(); const r = c ? await c.match(url).catch(() => undefined) : undefined; return r ? { at: Number(r.headers.get('x-atlas-at') ?? 0), text: await r.text() } : null; },
@@ -266,6 +269,7 @@ export class AtlasLoader {
   index: AtlasIndex | null = null;
   center = '';
   private busy: Promise<Atlas | null> | null = null;
+  private failedAt = 0;
   constructor(readonly base = ATLAS_BASE, private readonly fetchFn: FetchText = fetchText, private readonly store: AtlasStore = cacheStore(), private readonly now: () => number = () => Date.now()) {}
 
   /** A file: the kept copy while younger than 7 days, else a fresh one, else the kept copy however old. */
@@ -283,7 +287,7 @@ export class AtlasLoader {
   async around(lat: number, lon: number): Promise<Atlas | null> {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
     const c = tileKey(lat, lon);
-    if (c === this.center && (this.atlas || !this.busy)) return this.atlas;
+    if (c === this.center && (this.atlas || (!this.busy && this.now() - this.failedAt < ATLAS_RETRY_MS))) return this.atlas;
     if (c === this.center && this.busy) return this.busy;
     this.center = c;
     const run = (async () => {
@@ -299,7 +303,7 @@ export class AtlasLoader {
     })();
     this.busy = run;
     const a = await run;
-    if (this.center === c) { this.atlas = a; this.busy = null; }
+    if (this.center === c) { this.atlas = a; this.busy = null; this.failedAt = a ? 0 : this.now(); }
     return a;
   }
   /** The credits of the index, when one was ever read (from the cache too). */

@@ -238,12 +238,15 @@ export function hubTypeName(t: string): string {
  * irregular.
  */
 export function nextLaunchMs(site: HubSite, now = Date.now()): number | null {
-  const hours = site.times.map(t => /^\d+:(\d{1,2}):(\d{2})$/.exec(t.trim())).filter((m): m is RegExpExecArray => !!m).map(m => Number(m[1]) + Number(m[2]) / 60);
-  if (!hours.length) return null;
+  // the day field is 0 for every day, else the weekday 1 (Monday) to 7 (Sunday), as the SondeHub tracker reads it
+  const slots = site.times.map(t => /^([0-7]):(\d{1,2}):(\d{2})$/.exec(t.trim())).filter((m): m is RegExpExecArray => !!m).map(m => ({ day: Number(m[1]), h: Number(m[2]) + Number(m[3]) / 60 }));
+  if (!slots.length) return null;
   const d = new Date(now), day0 = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
   let best: number | null = null;
-  for (let k = -1; k <= 1; k++) for (const h of hours) {
-    const launch = day0 + k * DAY + h * 3_600_000 - 3_600_000;
+  for (let k = -1; k <= 7; k++) for (const { day, h } of slots) {
+    const date = day0 + k * DAY;
+    if (day !== 0 && (new Date(date).getUTCDay() || 7) !== day) continue;
+    const launch = date + h * 3_600_000 - 3_600_000;
     // a launch counts as current for 90 minutes after it goes up (the balloon is still climbing)
     if (launch + 90 * 60_000 >= now && (best === null || launch < best)) best = launch;
   }
