@@ -12580,6 +12580,7 @@ function renderSettings(view: HTMLElement): void {
     <section class="sset" id="sec-how"><div class="sset-h">HOW IT WORKS</div>${howHtml(over)}</section>
     <section class="sset" id="sec-fw" data-keys="firmware update mayhem stable nightly netrf iphone flash backup restore dfu recovery brick"><div class="sset-h">FIRMWARE</div>${srow('Firmware', 'Update Mayhem, add iPhone support, back up and restore the flash, or recover a HackRF that will not start', '<button id="set-fw" class="tog">OPEN</button>')}</section>
     <section class="sset" id="sec-log"><div class="sset-h">LOG</div>${srow('Log', 'Everything the radio and the decoders reported, to read, save or share', '<button id="set-log" class="tog">OPEN</button>')}</section>
+    <section class="sset" id="sec-stats"><div class="sset-h">STATS</div>${srow('Stats', 'How many people use Mayhem, on every platform', '<a class="tog" href="https://rocketgod.dev/mayhem-stats/" target="_blank" rel="noopener">OPEN</a>', 'users installs downloads')}</section>
     <section class="sset" id="sec-about"><div class="sset-h">ABOUT</div>
     <div class="panel about">
       <div class="row"><button id="install" class="chip" ${installPrompt ? '' : 'disabled'}>${installPrompt ? 'INSTALL TO HOME SCREEN' : 'INSTALLED / NOT OFFERED'}</button><a class="chip primary" href="https://play.google.com/store/apps/details?id=com.rocketgod.mayhem" target="_blank" rel="noopener">GET IT ON GOOGLE PLAY</a></div>

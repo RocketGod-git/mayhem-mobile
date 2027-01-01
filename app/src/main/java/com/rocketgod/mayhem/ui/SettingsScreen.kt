@@ -267,6 +267,11 @@ fun SettingsScreen(accent: Color) {
                     }
                 }))
             }
+            if (hit("stats users how many people installs downloads")) {
+                val uri = LocalUriHandler.current
+                SectionHead("stats", "STATS", "how many people use Mayhem, on every platform", tops, folds,
+                    link = { runCatching { uri.openUri("https://rocketgod.dev/mayhem-stats/") } }) {}
+            }
             if (hit(aboutKeys)) SectionHead("about", "ABOUT", null, tops, folds) { AboutGroup(accent) }
             Spacer(Modifier.height(d.dp(16f)))
     }
@@ -854,10 +859,15 @@ private fun SectionHead(key: String, title: String, sub: String?, tops: HashMap<
             else Modifier.clip(shape).background(Palette.surface).border(1.dp, edge, shape))) {
             Row(Modifier.fillMaxWidth().clickable { if (link != null) link() else folds.flip(key) }.padding(horizontal = d.dp(if (glass) 18f else 16f), vertical = d.dp(14f)),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (glass) Text(title.lowercase().replaceFirstChar { it.uppercase() }, color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(17f))
-                else Text(title, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 3.sp)
-                // the note beside a title wraps on a phone rather than being cut off
-                Text(if (sub != null) "  ·  $sub" else "", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+                if (glass) Column(Modifier.weight(1f)) {
+                    // "Radio" style heading, its note on the line under it (wrapped, never cut)
+                    Text(title.lowercase().replaceFirstChar { it.uppercase() }, color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = d.sp(17f))
+                    if (sub != null) Text(sub, color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.padding(top = d.dp(2f)))
+                } else {
+                    Text(title, color = Palette.accent, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = d.sp(11f), letterSpacing = 3.sp)
+                    // the note beside a title wraps on a phone rather than being cut off
+                    Text(if (sub != null) "  ·  $sub" else "", color = Glass.muted, fontFamily = Mono, fontSize = d.sp(10f), modifier = Modifier.weight(1f))
+                }
                 val tint = if (glass) Glass.inkHi else Palette.accent
                 androidx.compose.foundation.Canvas(Modifier.size(d.dp(12f)).graphicsLayer { rotationZ = turn }) {
                     val w = size.width; val h = size.height; val sw = 2.dp.toPx()
