@@ -1,5 +1,10 @@
 # Mayhem Desktop (desktop build)
 
+Development has stopped. This desktop port is experimental and has not been tested
+on HackRF hardware. Builds and unit tests do not establish hardware compatibility
+or safe device shutdown. The code remains available for reference; no further
+development or hardware testing is planned by this fork's author.
+
 A native desktop build of Mayhem for the **HackRF One**: the same DSP, decoders and apps as the
 Android app, in a Compose Multiplatform window on Windows. The desktop module (`:desktop`) reuses the
 shared JVM core (`:core`); it does not change the Android app (`:app`).

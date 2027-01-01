@@ -1,5 +1,13 @@
 # Mayhem Mobile
 
+## Fork status
+
+Development of this fork's experimental desktop port has stopped. The desktop port
+and Android changes proposed by this fork have not been tested on HackRF hardware.
+Builds and unit tests do not establish hardware compatibility or safe device shutdown.
+The code remains available for reference. For the maintained project, see
+[RocketGod-git/mayhem-mobile](https://github.com/RocketGod-git/mayhem-mobile).
+
 A software defined radio that runs on the device in your hand. Mayhem Mobile drives a **HackRF** or an
 **RTL-SDR** straight over USB, does all of the signal work locally, and turns the raw radio into more than
 thirty apps: live aircraft, trunked dispatch, pagers, utility meters, weather balloons, satellites, mesh
