@@ -676,6 +676,139 @@ function burst(from: HTMLElement, key: string): void {
   }
 }
 
+/** How long the fire plays, in ms (Android and the iOS Fx seconds match it). */
+const FIRE_MS = 2400;
+
+/** ~2.4 s of fire along the bottom edge, drawn on one canvas that removes itself: an ignition flash, a flickering heat
+ *  wash, two layers of procedural flame tongues (a darker, taller back row and a bright front row with a hot core) that
+ *  surge, dance and sway, ~40 glowing embers shooting up with drift and curl, and ~10 🔥 rising through it. Over the
+ *  last 0.6 s the flames sink back below the bottom edge and the wash fades while the embers drift out. The layout is
+ *  seeded once, so every frame draws the same fire. */
+function playFire(layer: HTMLElement, W: number, H: number): void {
+  if (W < 2 || H < 2) return;
+  const cv = el('canvas', 'c-fire'), dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const ctx = cv.getContext('2d'); if (!ctx) return;
+  layer.appendChild(cv);
+  let seed = (Date.now() ^ 0x9e3779b9) >>> 0;
+  const rnd = () => { seed = (seed + 0x6d2b79f5) >>> 0; let z = seed; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; };
+  const rf = (lo: number, hi: number) => lo + (hi - lo) * rnd();
+  const span = (t: number, a: number, b: number) => Math.min(1, Math.max(0, (t - a) / (b - a)));
+  type Tongue = { x: number; jitter: number; wide: number; peak: number; f1: number; p1: number; f2: number; p2: number; fs: number; ps: number; sway: number };
+  const row = (n: number, off: number, pLo: number, pHi: number, wLo: number, wHi: number): Tongue[] => Array.from({ length: n }, (_, i) => ({
+    x: (i + off) / n, jitter: rf(-0.15, 0.15), wide: rf(wLo, wHi), peak: rf(pLo, pHi), f1: rf(6, 10), p1: rf(0, 6.28),
+    f2: rf(13, 21), p2: rf(0, 6.28), fs: rf(3, 6), ps: rf(0, 6.28), sway: rf(0.25, 0.5),
+  }));
+  const back = row(14, 0, 0.42, 0.52, 1.8, 2.2), front = row(14, 0.5, 0.35, 0.45, 1.5, 1.9);
+  const mix = (a: number[], b: number[], k: number) => a.map((v, i) => Math.round(v + (b[i] - v) * k));
+  const embers = Array.from({ length: 40 }, () => {
+    const born = rf(0.06, 1.56);
+    return { x: rf(0.02, 0.98), y: rf(0, 0.18), born, life: Math.min(rf(0.7, 1.2), 2.38 - born), rise: rf(0.3, 0.85),
+      drift: rf(-0.1, 0.1), curl: rf(6, 18), curlF: rf(4, 9), phase: rf(0, 6.28), size: rf(2.2, 4.2),
+      rgb: mix([255, 210, 58], [255, 106, 0], rnd()) };
+  });
+  const bits = Array.from({ length: 10 }, () => ({ x: rf(0.04, 0.88), delay: rf(0.1, 0.9), life: rf(1.1, 1.4), rise: rf(0.5, 0.75),
+    size: 24 + Math.floor(rnd() * 21), phase: rf(0, 6.28), rate: rf(30, 45), sway: rf(6, 16) }));
+  // [offset, r, g, b, a] from the base up to the tip
+  const FRONT = [[0, 255, 242, 184, 1], [0.18, 255, 216, 74, 1], [0.45, 255, 154, 31, 1], [0.75, 232, 66, 12, 1], [0.92, 176, 21, 10, 0.85], [1, 160, 16, 10, 0.2]];
+  const BACK = [[0, 255, 179, 71, 1], [0.4, 240, 98, 15, 1], [0.75, 184, 35, 10, 1], [1, 112, 10, 5, 0.13]];
+  const CORE = [[0, 255, 251, 224, 0.8], [0.45, 255, 228, 138, 0.6], [1, 255, 192, 48, 0]];
+
+  const tongues = (ts: Tongue[], t: number, base: number, env: number, stops: number[][], alpha: number, core: boolean) => {
+    const step = W / ts.length;
+    ctx.globalAlpha = alpha;
+    ctx.globalCompositeOperation = core ? 'lighter' : 'source-over';
+    for (const g of ts) {
+      const dance = 0.72 + 0.17 * Math.sin(t * g.f1 + g.p1) + 0.11 * Math.sin(t * g.f2 + g.p2);
+      const fh = H * g.peak * dance * env;
+      if (fh < 1) continue;
+      const cx = (g.x + g.jitter / ts.length) * W, half = step * g.wide * (core ? 0.3 : 0.5);
+      const sway = step * g.sway * Math.sin(t * g.fs + g.ps) * (core ? 0.8 : 1), tipX = cx + sway, tipY = base - fh;
+      const grad = ctx.createLinearGradient(0, base, 0, tipY);
+      for (const s of stops) grad.addColorStop(s[0], `rgba(${s[1]},${s[2]},${s[3]},${s[4]})`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(cx - half, base);
+      ctx.bezierCurveTo(cx - half * 1.3, base - fh * 0.45, cx + sway * 0.6 - half * 0.55, base - fh * 0.8, tipX, tipY);
+      ctx.bezierCurveTo(cx + sway * 0.6 + half * 0.55, base - fh * 0.8, cx + half * 1.3, base - fh * 0.45, cx + half, base);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  };
+
+  const frame = (t: number) => {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const gs = span(t, 0.02, 0.5), grow = 1 - (1 - gs) ** 3 + 0.15 * Math.sin(Math.PI * gs);
+    const ss = span(t, 1.8, 2.4), sink = ss * ss * (3 - 2 * ss);
+    // heat wash: deep red/orange from the bottom edge, gone by 60% height, with a fast flicker
+    const flick = 0.82 + 0.1 * Math.sin(t * 37) + 0.08 * Math.sin(t * 23 + 1.3);
+    const wash = span(t, 0, 0.15) * (1 - ss) * flick;
+    if (wash > 0) {
+      const g = ctx.createLinearGradient(0, H, 0, H * 0.4);
+      g.addColorStop(0, `rgba(230,60,10,${0.5 * wash})`); g.addColorStop(0.4, `rgba(255,100,20,${0.28 * wash})`); g.addColorStop(1, 'rgba(255,100,20,0)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    }
+    // ignition flash: a yellow-white burst along the bottom edge that settles into the wash
+    const flash = t < 0.05 ? t / 0.05 : Math.exp(-(t - 0.05) / 0.08);
+    if (flash > 0.01) {
+      const g = ctx.createLinearGradient(0, H, 0, H * 0.65);
+      g.addColorStop(0, `rgba(255,246,208,${0.85 * flash})`); g.addColorStop(1, 'rgba(255,246,208,0)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      const rg = ctx.createRadialGradient(W / 2, H, 0, W / 2, H, W * 0.75);
+      rg.addColorStop(0, `rgba(255,255,255,${0.5 * flash})`); rg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
+    }
+    const env = grow * (1 - sink), base = H + 4 + sink * H * 0.12;
+    if (env > 0) {
+      tongues(back, t, base, env, BACK, 0.85, false);
+      tongues(front, t, base, env, FRONT, 0.95, false);
+      tongues(front, t, base, env * 0.5, CORE, 0.8, true);
+    }
+    // embers: a soft additive glow and a hot speck each
+    for (const e of embers) {
+      if (t < e.born) continue;
+      const k = (t - e.born) / e.life; if (k >= 1) continue;
+      const ease = 1 - (1 - k) * (1 - k);
+      const x = e.x * W + e.drift * W * k + e.curl * Math.sin(k * e.curlF + e.phase) * k, y = H * (1 - e.y) - H * e.rise * ease;
+      const rad = e.size * (1 - 0.65 * k), a = (1 - k) * (0.75 + 0.25 * Math.sin(t * 40 + e.phase)), [r, g, b] = e.rgb;
+      const rg = ctx.createRadialGradient(x, y, 0, x, y, rad * 4.5);
+      rg.addColorStop(0, `rgba(${r},${g},${b},${0.7 * a})`); rg.addColorStop(0.35, `rgba(${r},${g},${b},${0.28 * a})`); rg.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = rg;
+      ctx.beginPath(); ctx.arc(x, y, rad * 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+      const [cr, cg, cb] = mix([255, 246, 208], e.rgb, 0.35);
+      ctx.fillStyle = `rgba(${cr},${cg},${cb},${a})`;
+      ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2); ctx.fill();
+    }
+    // the 🔥 rising through it, flickering
+    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    for (const b of bits) {
+      const k = span(t, b.delay, b.delay + b.life);
+      if (t < b.delay || k >= 1) continue;
+      const a = (k < 0.12 ? k / 0.12 : k < 0.6 ? 1 : 1 - (k - 0.6) / 0.4) * (0.85 + 0.15 * Math.sin(b.phase * 3 + t * 31));
+      const s = 1 + 0.12 * Math.sin(b.phase + t * b.rate);
+      const x = W * b.x + b.size / 2 + b.sway * Math.sin(b.phase + k * 6), y = H + 10 + b.size - (H * b.rise + 10) * k;
+      ctx.globalAlpha = Math.max(0, a);
+      ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+      ctx.font = `${b.size}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+      ctx.fillText('🔥', 0, 0);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  };
+
+  const t0 = performance.now();
+  const tick = (now: number) => {
+    const ms = now - t0;
+    if (ms >= FIRE_MS || !cv.isConnected) { cv.remove(); return; }
+    frame(ms / 1000);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
 /** The full-chat effect for my own add. Nothing here takes a tap (the layer is pointer-events none). */
 function playFx(f: Fx, from: HTMLElement, emoji: string): void {
   const r = room; if (!r) return;
@@ -783,21 +916,7 @@ function playFx(f: Fx, from: HTMLElement, emoji: string): void {
     parts.forEach((n, i) => n.animate([{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], { duration: 126, delay: i >= 2 ? 50 : 0, fill: 'both' }));
     svg.animate([{ opacity: 1 }, { opacity: 1, offset: .45 }, { opacity: 0 }], { duration: 700 }).onfinish = () => { svg.remove(); flash.remove(); };
   } else if (f === 'fire') {
-    // flames rising from the bottom edge, flickering and gone by two thirds height, over a soft orange glow
-    const glow = el('div', 'c-glow fire');
-    layer.appendChild(glow);
-    glow.animate([{ opacity: 0 }, { opacity: 1, offset: .2 }, { opacity: 1, offset: .6 }, { opacity: 0 }], { duration: 1600, easing: 'ease-in-out' }).onfinish = () => glow.remove();
-    for (let i = 0; i < 18; i++) {
-      const s = el('span', 'c-float', '🔥'), size = 20 + Math.random() * 20;
-      s.style.left = `${Math.random() * W - size / 2}px`; s.style.top = `${H}px`; s.style.fontSize = `${size}px`;
-      layer.appendChild(s);
-      const rise = H * .67 + size, sway = Math.random() * 30 - 15, frames: Keyframe[] = [];
-      for (let k = 0; k <= 12; k++) {
-        const t = k / 12, sc = k % 2 ? 1.15 : .85;
-        frames.push({ transform: `translate(${sway * t}px, ${-rise * t}px) scale(${sc})`, opacity: t < .15 ? t / .15 : 1 - (t - .15) / .85, offset: t });
-      }
-      s.animate(frames, { duration: 1000 + Math.random() * 300, delay: Math.random() * 300, easing: 'ease-out', fill: 'backwards' }).onfinish = () => s.remove();
-    }
+    playFire(layer, W, H);
   } else if (f === 'laugh') {
     // copies of the emoji hopping in from the bottom across the screen, two parabolic hops each, wobbling
     for (let i = 0; i < 7; i++) {

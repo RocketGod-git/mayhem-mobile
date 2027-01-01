@@ -69,14 +69,17 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -470,7 +473,7 @@ fun ChatFxLayer(modifier: Modifier = Modifier) {
             ChatLogic.Fx.LIGHTNING -> Lightning(modifier)
             ChatLogic.Fx.DOUBLOONS -> SpriteRain(com.rocketgod.mayhem.R.drawable.rx_doubloon, modifier)
             ChatLogic.Fx.PEEN -> SpriteRain(com.rocketgod.mayhem.R.drawable.adult_toy_rain, modifier)
-            ChatLogic.Fx.FIRE -> FireRise(modifier)
+            ChatLogic.Fx.FIRE -> FireRise(seq, modifier)
             ChatLogic.Fx.LAUGH -> LaughBounce(ChatFx.emoji, modifier)
             ChatLogic.Fx.SKULL -> SkullDrop(ChatFx.emoji, modifier)
             ChatLogic.Fx.EYES -> EyesPeek(modifier)
@@ -677,36 +680,144 @@ private fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 /** 0 before [a], 1 after [b], linear between. */
 private fun spanOf(t: Float, a: Float, b: Float): Float = ((t - a) / (b - a)).coerceIn(0f, 1f)
 
-/** ~1.6 s, 18 🔥 rising from the bottom edge with a fast flicker, gone by two thirds height, over a soft orange glow. */
+/** How long the fire plays, in ms (the iOS Fx seconds and the web effect match it). */
+private const val FIRE_MS = 2400
+
+/** ~2.4 s of fire along the bottom edge: an ignition flash, a flickering heat wash, two layers of procedural flame
+ *  tongues (a darker, taller back row and a bright front row with a hot core) that surge, dance and sway, ~40 glowing
+ *  embers shooting up with drift and curl, and ~10 🔥 rising through it. Over the last 0.6 s the flames sink back below
+ *  the bottom edge and the wash fades while the embers drift out. Seeded by [seed], so a redraw never jumps. */
 @Composable
-private fun FireRise(modifier: Modifier) {
+private fun FireRise(seed: Long, modifier: Modifier) {
     val p = remember { Animatable(0f) }
     var done by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { p.animateTo(1f, tween(1600, easing = LinearEasing)); done = true }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(FIRE_MS, easing = LinearEasing)); done = true }
     if (done) return
-    class Bit(val x: Float, val delay: Float, val size: Int, val phase: Float, val speed: Float, val rise: Float)
-    val bits = remember { val r = java.util.Random(); List(18) { Bit(0.02f + r.nextFloat() * 0.9f, r.nextFloat() * 0.35f, 20 + r.nextInt(21), r.nextFloat() * 6.28f, 40f + r.nextFloat() * 25f, 0.55f + r.nextFloat() * 0.12f) } }
+    val scene = remember(seed) { FireScene(seed) }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
-        Canvas(Modifier.fillMaxSize()) {
-            val t = p.value
-            val a = 0.35f * spanOf(t, 0f, 0.15f) * (1f - spanOf(t, 0.6f, 1f))
-            if (a > 0f) drawRect(Brush.radialGradient(listOf(Color(0xFFFF7A1A).copy(alpha = a), Color.Transparent),
-                center = Offset(size.width / 2f, size.height), radius = size.maxDimension * 0.6f))
-        }
-        for (b in bits) {
+        Canvas(Modifier.fillMaxSize()) { scene.draw(this, p.value * FIRE_MS / 1000f) }
+        for (b in scene.emoji) {
             Text("🔥", fontSize = b.size.sp, modifier = Modifier.offset {
-                val t = spanOf(p.value, b.delay, 1f)
-                IntOffset((wPx * b.x).roundToInt(), (hPx - hPx * b.rise * t).roundToInt())
+                val k = spanOf(p.value * FIRE_MS / 1000f, b.delay, b.delay + b.life)
+                val x = wPx * b.x + b.swayPx * kotlin.math.sin(b.phase + k * 6f)
+                IntOffset(x.roundToInt(), (hPx + 10f - (hPx * b.rise + 10f) * k).roundToInt())
             }.graphicsLayer {
-                val t = spanOf(p.value, b.delay, 1f)
-                val s = 1f + 0.15f * kotlin.math.sin(b.phase + p.value * b.speed)
+                val t = p.value * FIRE_MS / 1000f
+                val k = spanOf(t, b.delay, b.delay + b.life)
+                val s = 1f + 0.12f * kotlin.math.sin(b.phase + t * b.rate)
                 scaleX = s; scaleY = s
                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
-                alpha = if (p.value < b.delay) 0f else (1f - t).coerceIn(0f, 1f)
+                alpha = if (t < b.delay || k >= 1f) 0f else (if (k < 0.12f) k / 0.12f else if (k < 0.6f) 1f else 1f - (k - 0.6f) / 0.4f) *
+                    (0.8f + 0.2f * kotlin.math.sin(b.phase * 3f + t * 31f))
             })
         }
     }
+}
+
+/** The fixed, seeded layout of one fire: tongue rows, embers and rising emoji. Only [draw] depends on the time. */
+private class FireScene(seed: Long) {
+    class Tongue(val x: Float, val jitter: Float, val wide: Float, val peak: Float, val f1: Float, val p1: Float,
+                 val f2: Float, val p2: Float, val fs: Float, val ps: Float, val sway: Float)
+    class Ember(val x: Float, val y: Float, val born: Float, val life: Float, val rise: Float, val drift: Float,
+                val curl: Float, val curlF: Float, val phase: Float, val size: Float, val color: Color)
+    class Bit(val x: Float, val delay: Float, val life: Float, val rise: Float, val size: Int, val phase: Float,
+              val rate: Float, val swayPx: Float)
+
+    private val r = java.util.Random(seed * 7919L + 17L)
+    private fun rf(lo: Float, hi: Float) = lo + (hi - lo) * r.nextFloat()
+
+    private fun row(n: Int, off: Float, peakLo: Float, peakHi: Float, wideLo: Float, wideHi: Float) = List(n) { i ->
+        Tongue((i + off) / n, rf(-0.15f, 0.15f), rf(wideLo, wideHi), rf(peakLo, peakHi), rf(6f, 10f), rf(0f, 6.28f),
+            rf(13f, 21f), rf(0f, 6.28f), rf(3f, 6f), rf(0f, 6.28f), rf(0.25f, 0.5f))
+    }
+
+    val back = row(14, 0f, 0.42f, 0.52f, 1.8f, 2.2f)
+    val front = row(14, 0.5f, 0.35f, 0.45f, 1.5f, 1.9f)
+    val embers = List(40) {
+        val born = rf(0.06f, 1.56f)
+        Ember(rf(0.02f, 0.98f), rf(0f, 0.18f), born, minOf(rf(0.7f, 1.2f), 2.38f - born), rf(0.3f, 0.85f), rf(-0.1f, 0.1f),
+            rf(6f, 18f), rf(4f, 9f), rf(0f, 6.28f), rf(2.2f, 4.2f), lerp(Color(0xFFFFD23A), Color(0xFFFF6A00), r.nextFloat()))
+    }
+    val emoji = List(10) { Bit(rf(0.04f, 0.88f), rf(0.1f, 0.9f), rf(1.1f, 1.4f), rf(0.5f, 0.75f), 24 + r.nextInt(21),
+        rf(0f, 6.28f), rf(30f, 45f), rf(6f, 16f)) }
+
+    private val frontStops = arrayOf(0f to Color(0xFFFFF2B8), 0.18f to Color(0xFFFFD84A), 0.45f to Color(0xFFFF9A1F),
+        0.75f to Color(0xFFE8420C), 0.92f to Color(0xD9B0150A), 1f to Color(0x33A0100A))
+    private val backStops = arrayOf(0f to Color(0xFFFFB347), 0.4f to Color(0xFFF0620F), 0.75f to Color(0xFFB8230A),
+        1f to Color(0x22700A05))
+    private val coreStops = arrayOf(0f to Color(0xCCFFFBE0), 0.45f to Color(0x99FFE48A), 1f to Color(0x00FFC030))
+
+    /** Draws the fire at [t] seconds since it started. */
+    fun draw(ds: DrawScope, t: Float) = with(ds) {
+        val w = size.width; val h = size.height
+        val grow = spanOf(t, 0.02f, 0.5f).let { s -> 1f - (1f - s) * (1f - s) * (1f - s) + 0.15f * kotlin.math.sin(Math.PI.toFloat() * s) }
+        val sink = spanOf(t, 1.8f, 2.4f).let { s -> s * s * (3f - 2f * s) }
+        // heat wash: deep red/orange from the bottom edge, gone by 60% height, with a fast flicker
+        val flick = 0.82f + 0.1f * kotlin.math.sin(t * 37f) + 0.08f * kotlin.math.sin(t * 23f + 1.3f)
+        val wash = spanOf(t, 0f, 0.15f) * (1f - spanOf(t, 1.8f, 2.4f)) * flick
+        if (wash > 0f) drawRect(Brush.verticalGradient(0f to Color(0xFFE63C0A).copy(alpha = 0.5f * wash),
+            0.4f to Color(0xFFFF6414).copy(alpha = 0.28f * wash), 1f to Color.Transparent, startY = h, endY = h * 0.4f))
+        // ignition flash: a yellow-white burst along the bottom edge that settles into the wash
+        val flash = if (t < 0.05f) t / 0.05f else kotlin.math.exp(-(t - 0.05f) / 0.08f)
+        if (flash > 0.01f) {
+            drawRect(Brush.verticalGradient(0f to Color(0xFFFFF6D0).copy(alpha = 0.85f * flash), 1f to Color.Transparent,
+                startY = h, endY = h * 0.65f))
+            drawRect(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.5f * flash), Color.Transparent),
+                center = Offset(w / 2f, h), radius = w * 0.75f))
+        }
+        val env = grow * (1f - sink)
+        val base = h + 4.dp.toPx() + sink * h * 0.12f
+        if (env > 0f) {
+            tongues(back, t, w, h, base, env * 1.0f, backStops, 0.85f, false)
+            tongues(front, t, w, h, base, env, frontStops, 0.95f, false)
+            tongues(front, t, w, h, base, env * 0.5f, coreStops, 0.8f, true)
+        }
+        embers(t, w, h)
+    }
+
+    private fun DrawScope.tongues(row: List<Tongue>, t: Float, w: Float, h: Float, base: Float, env: Float,
+                                  stops: Array<Pair<Float, Color>>, alpha: Float, core: Boolean) {
+        val step = w / row.size
+        for (g in row) {
+            val dance = 0.72f + 0.17f * kotlin.math.sin(t * g.f1 + g.p1) + 0.11f * kotlin.math.sin(t * g.f2 + g.p2)
+            val fh = h * g.peak * dance * env
+            if (fh < 1f) continue
+            val cx = (g.x + g.jitter / row.size) * w
+            val half = step * g.wide * (if (core) 0.3f else 0.5f)
+            val sway = step * g.sway * kotlin.math.sin(t * g.fs + g.ps) * (if (core) 0.8f else 1f)
+            drawPath(flamePath(cx, base, half, fh, sway), Brush.verticalGradient(*stops, startY = base, endY = base - fh),
+                alpha = alpha, blendMode = if (core) BlendMode.Plus else BlendMode.SrcOver)
+        }
+    }
+
+    private fun DrawScope.embers(t: Float, w: Float, h: Float) {
+        val u = 1.dp.toPx()
+        for (e in embers) {
+            if (t < e.born) continue
+            val k = (t - e.born) / e.life
+            if (k >= 1f) continue
+            val ease = 1f - (1f - k) * (1f - k)
+            val x = e.x * w + e.drift * w * k + e.curl * u * kotlin.math.sin(k * e.curlF + e.phase) * k
+            val y = h * (1f - e.y) - h * e.rise * ease
+            val rad = e.size * u * (1f - 0.65f * k)
+            val a = (1f - k) * (0.75f + 0.25f * kotlin.math.sin(t * 40f + e.phase))
+            val c = Offset(x, y)
+            // a soft glow (a gradient, so no hard rings), then the hot speck
+            drawCircle(Brush.radialGradient(0f to e.color.copy(alpha = 0.7f * a), 0.35f to e.color.copy(alpha = 0.28f * a),
+                1f to Color.Transparent, center = c, radius = rad * 4.5f), rad * 4.5f, c, blendMode = BlendMode.Plus)
+            drawCircle(lerp(Color(0xFFFFF6D0), e.color, 0.35f), rad, c, alpha = a)
+        }
+    }
+}
+
+/** A flame tongue: a teardrop standing on [base], [half] wide each side, [fh] tall, its tip leaning by [sway]. */
+private fun flamePath(cx: Float, base: Float, half: Float, fh: Float, sway: Float): Path = Path().apply {
+    val tipX = cx + sway; val tipY = base - fh
+    moveTo(cx - half, base)
+    cubicTo(cx - half * 1.3f, base - fh * 0.45f, cx + sway * 0.6f - half * 0.55f, base - fh * 0.8f, tipX, tipY)
+    cubicTo(cx + sway * 0.6f + half * 0.55f, base - fh * 0.8f, cx + half * 1.3f, base - fh * 0.45f, cx + half, base)
+    close()
 }
 
 /** ~1.6 s, 7 copies of the emoji hopping in from the bottom across the screen (2 hops each), wobbling, fading at the end. */
