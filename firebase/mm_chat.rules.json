@@ -116,6 +116,17 @@
         ".validate": "newData.isString() && $h.matches(/^[a-z0-9_-]{3,24}$/)"
       }
     },
+    "avatars": {
+      ".read": "auth != null && (auth.token.firebase.sign_in_provider === 'apple.com' || auth.token.firebase.sign_in_provider === 'google.com')",
+      "$uid": {
+        ".write": "auth != null && (auth.token.firebase.sign_in_provider === 'apple.com' || auth.token.firebase.sign_in_provider === 'google.com') && ((auth.uid === $uid && root.child('mm_chat/banned/' + auth.uid).val() !== true) || (!newData.exists() && (root.child('mm_chat/owners/' + auth.uid).val() === true || root.child('mm_chat/admins/' + auth.uid).val() === true)))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['ts']) && (newData.hasChild('img') || newData.hasChild('e')))",
+        "img": { ".validate": "newData.isString() && newData.val().length <= 60000" },
+        "e": { ".validate": "newData.isString() && newData.val().matches(/^(u[0-9a-f]{2,6}(_[0-9a-f]{2,6}){0,7}|peen|x_[a-z0-9]{1,20})$/)" },
+        "ts": { ".validate": "newData.isNumber() && newData.val() <= now + 60000" },
+        "$other": { ".validate": false }
+      }
+    },
     "typing": {
       ".read": "auth != null && (auth.token.firebase.sign_in_provider === 'apple.com' || auth.token.firebase.sign_in_provider === 'google.com')",
       "$uid": {
