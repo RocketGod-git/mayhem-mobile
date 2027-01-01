@@ -5,7 +5,7 @@
  */
 import {
   ChatClient, ChatError, SERVER_TS, ONLINE_EVERY_MS, ONLINE_FRESH_MS, TYPING_EVERY_MS, TYPING_FRESH_MS, MAX_TEXT, PHOTOS_PER_DAY,
-  actionsFor, applyMsgs, applySse, avatarHue, checkName, claimPatch, dbQuery, fitPhoto, freshEntries, handleKey, isUnread,
+  actionsFor, applyMsgs, applySse, avatarHue, nameHues, checkName, claimPatch, dbQuery, fitPhoto, freshEntries, handleKey, isUnread,
   mentionParts, onlineCount, parseMsg, photoQuota, pushId, randomNonce, reactionChips, reactionKey, sha256hex, signInReady, typingLine,
   PROVIDER_NAME, accountCleanupPatch, linkButtons, linkedLabel, linkedText,
   MAYHEM_REACTS, FREQUENT_MAX, HEART_KEY, bumpUsage, dayLabel, fxFor, groupsWith, newDay, parseUsage, quickStrip, reactionEmoji, saveUsage,
@@ -752,28 +752,40 @@ function roleBadge(owner: boolean): HTMLElement {
   return b;
 }
 
+/** Sets --c0..--c2 on a node from the author's name gradient (2 stop gradients repeat the middle as a blend). */
+function paintHues<T extends HTMLElement>(n: T, name: string): T {
+  const c = nameHues(name);
+  n.style.setProperty('--c0', c[0]);
+  n.style.setProperty('--c1', c.length >= 3 ? c[1] : `color-mix(in srgb, ${c[0]}, ${c[c.length - 1]})`);
+  n.style.setProperty('--c2', c[c.length - 1]);
+  return n;
+}
+
 function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | null, grouped = false): HTMLElement {
   const r = room!;
   const row = el('div', 'c-msg' + (grouped ? ' grouped' : '')); row.dataset.id = m.id;
-  const hue = avatarHue(m.uid);
   const owner = r.roles.owners.has(m.uid), mod = !owner && r.roles.admins.has(m.uid);
-  const av = el('div', 'c-av' + (owner ? ' owner' : mod ? ' mod' : ''), grouped ? '' : (m.name[0] ?? '?').toUpperCase());
-  av.style.setProperty('--h', String(hue)); av.setAttribute('aria-hidden', 'true');
+  const av = el('div', 'c-av' + (owner ? ' owner' : mod ? ' mod' : ''));
+  if (!grouped) av.appendChild(el('span', 'c-av-l', [...m.name.trim()][0]?.toUpperCase() ?? '?'));
+  paintHues(av, m.name); av.setAttribute('aria-hidden', 'true');
   const main = el('div', 'c-main');
   /** The photo's pending single-tap timer and when the last heart fired (a touch double-tap can also send dblclick). */
   const tap = { photo: 0, heartAt: 0 };
   if (m.re) {
+    // the reply quote sits above the author line, with a curved connector down to the avatar
     const q = el('button', 'c-quote'); q.type = 'button';
     const qt = quoted ? (quoted.deleted ? 'message deleted' : quoted.text || 'Photo') : 'an earlier message';
-    q.textContent = `↳ ${quoted ? quoted.name + ': ' : ''}${qt.length > 60 ? qt.slice(0, 60) + '…' : qt}`;
+    if (quoted) { const qn = el('b', 'c-quote-name', quoted.name); qn.style.color = nameHues(quoted.name)[0]; q.appendChild(qn); }
+    q.appendChild(el('span', 'c-quote-text', qt.length > 60 ? qt.slice(0, 60) + '…' : qt));
     q.onclick = () => void jumpTo(m.re!);
     if (!quoted) void fetchExtra(m.re);
-    main.appendChild(q);
+    row.classList.add('has-quote');
+    row.appendChild(q);
   }
   if (!grouped) {
     const meta = el('div', 'c-meta');
-    const nm = el('span', 'c-name' + (owner ? ' owner' : mod ? ' mod' : ''), m.name);
-    nm.style.setProperty('--h', String(hue));
+    const nm = el('span', 'c-name c-gname' + (owner ? ' owner' : ''), m.name);
+    paintHues(nm, m.name);
     meta.appendChild(nm);
     if (owner || mod) meta.appendChild(roleBadge(owner));
     meta.appendChild(el('span', 'c-time', fmtTime(m.ts)));
@@ -783,7 +795,7 @@ function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | nu
   else {
     if (m.text) {
       const t = el('div', 'c-text');
-      for (const part of mentionParts(m.text, r.me.name)) t.appendChild(part.me ? el('span', 'c-at', part.t) : document.createTextNode(part.t));
+      for (const part of mentionParts(m.text, r.me.name)) t.appendChild(part.me ? paintHues(el('span', 'c-at c-gname', part.t), r.me.name) : document.createTextNode(part.t));
       if (m.edited) t.appendChild(el('span', 'c-edited', ' (edited)'));
       main.appendChild(t);
     }

@@ -286,6 +286,25 @@ export function mentionParts(text: string, me: string | null): { t: string; me: 
 }
 
 /** An avatar's hue from the uid, so a person keeps one color everywhere. */
+/** Each author's 2 or 3 stop name gradient, shared with Wardrive Go and the Android and Apple apps (same order). */
+const NAME_COMBOS: string[][] = [
+  ['#00E5FF', '#8B5CFF'], ['#FF3CAC', '#FFC93C'], ['#B6FF3B', '#00E5FF'], ['#FF6A3D', '#FF2E93'],
+  ['#A06BFF', '#FF3CAC', '#FFD24A'], ['#FFD24A', '#FF6A3D'], ['#2BFFC6', '#C6FF4A'], ['#7FD8FF', '#B18CFF'],
+  ['#FF4FD8', '#3DE7FF'], ['#FF5E3A', '#FFC93C', '#B6FF3B'], ['#8B5CFF', '#3DE7FF', '#8CFF6B'], ['#FF5C8A', '#FFA14A'],
+];
+const hueCache = new Map<string, string[]>();
+
+/** djb2 over the lower-cased name's code points, unsigned 64-bit wrapping, then the combo at hash mod 12. */
+export function nameHues(name: string): string[] {
+  const hit = hueCache.get(name);
+  if (hit) return hit;
+  let h = 5381n;
+  for (const ch of name.toLowerCase()) h = (h * 33n + BigInt(ch.codePointAt(0)!)) & 0xFFFFFFFFFFFFFFFFn;
+  const c = NAME_COMBOS[Number(h % BigInt(NAME_COMBOS.length))];
+  hueCache.set(name, c);
+  return c;
+}
+
 export function avatarHue(uid: string): number {
   let h = 2166136261;
   for (let i = 0; i < uid.length; i++) { h ^= uid.charCodeAt(i); h = Math.imul(h, 16777619); }
