@@ -8,7 +8,8 @@ import {
   actionsFor, applyMsgs, applySse, avatarHue, nameHues, checkName, claimPatch, dbQuery, fitPhoto, freshEntries, handleKey, isUnread,
   mentionParts, onlineCount, parseMsg, photoQuota, pushId, randomNonce, reactionChips, reactionKey, sha256hex, signInReady, typingLine,
   PROVIDER_NAME, accountCleanupPatch, linkButtons, linkedLabel, linkedText,
-  MAYHEM_REACTS, FREQUENT_MAX, HEART_KEY, bumpUsage, dayLabel, fxFor, groupsWith, newDay, parseUsage, parseUsers, noteName, noteNames, mergeNames, withCurrentName, quickStrip, reactionEmoji, saveUsage,
+  MAYHEM_REACTS, FREQUENT_MAX, HEART_KEY, bumpUsage, dayLabel, fxFor, groupsWith, newDay, parseUsage, parseUsers, noteName, noteNames, mergeNames, withCurrentName,
+  AVATAR_PX, avatarJpeg, avatarPhotoBody, avatarEmojiBody, centerSquare, parseAvatar, type Avatar, quickStrip, reactionEmoji, saveUsage,
   searchEmoji, toggleFav, isReactKey, isSpriteKey, parseSprites, searchSprites, RAIN_IMG,
   type Action, type EmojiEntry, type Fx, type SpriteEntry, type Msg, type NameMap, type Provider, type Roles,
 } from './chat.js';
@@ -473,6 +474,8 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   bar.appendChild(online);
   bar.appendChild(el('span', 'ch-fill'));
   bar.appendChild(el('span', 'c-as', 'as'));
+  const meAv = el('button', 'c-av c-av-sm'); meAv.type = 'button'; meAv.title = 'Your avatar'; meAv.setAttribute('aria-label', 'Your avatar');
+  bar.appendChild(meAv);
   const meBtn = el('button', 'c-me', name); meBtn.type = 'button'; meBtn.title = 'Your chat name';
   bar.appendChild(meBtn);
   const x = iconBtn(ICON.close, 'ch-x', 'Close'); x.onclick = closeChat;
@@ -514,6 +517,8 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   }, { root: list, rootMargin: '300px' }) : null;
 
   meBtn.onclick = () => meSheet();
+  meAv.onclick = () => avatarSheet();
+  paintMeAvatar(meAv, uid, name, roles);
   send.onclick = () => void submit();
   input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void submit(); } };
   input.oninput = () => typingTick();
@@ -1161,12 +1166,158 @@ function paintHues<T extends HTMLElement>(n: T, name: string): T {
   return n;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Avatars, the Wardrive Go way: keyed by uid (never in messages), from the disk cache at once, then one read of
+// avatars/<uid> per session when the row first shows. Kept in memory (most recently drawn 200) and in the Cache API.
+
+const AV_CACHE = 'mm-chat-avatars';
+const AV_MEM_MAX = 200;
+/** uid -> avatar (null = none) for the ones drawn lately. */
+const avMem = new Map<string, Avatar | null>();
+/** Read from the database this session. */
+const avAsked = new Set<string>();
+const avDisk = new Map<string, Promise<void>>();
+
+function avSet(uid: string, a: Avatar | null): void {
+  avMem.delete(uid); avMem.set(uid, a);
+  while (avMem.size > AV_MEM_MAX) { const k = avMem.keys().next().value; if (k === undefined) break; avMem.delete(k); avDisk.delete(k); }
+}
+const avUrl = (uid: string) => `/mm-chat-avatar/${encodeURIComponent(uid)}`;
+async function avDiskGet(uid: string): Promise<Avatar | null | undefined> {
+  try {
+    if (typeof caches === 'undefined') return undefined;
+    const hit = await (await caches.open(AV_CACHE)).match(avUrl(uid));
+    return hit ? parseAvatar(await hit.json()) : undefined;
+  } catch { return undefined; }
+}
+async function avDiskPut(uid: string, a: Avatar | null): Promise<void> {
+  try {
+    if (typeof caches === 'undefined') return;
+    const c = await caches.open(AV_CACHE);
+    if (a) await c.put(avUrl(uid), new Response(JSON.stringify(a), { headers: { 'Content-Type': 'application/json' } }));
+    else await c.delete(avUrl(uid));
+  } catch { /* private mode or storage off: memory only */ }
+}
+
+/** `uid`'s avatar known: memory, else the disk cache, then one database read per session. */
+async function ensureAvatar(uid: string): Promise<void> {
+  if (!uid) return;
+  if (!avMem.has(uid)) {
+    let p = avDisk.get(uid);
+    if (!p) {
+      p = avDiskGet(uid).then((d) => { if (d !== undefined && !avMem.has(uid)) { avSet(uid, d); repaintAvatars(uid); } });
+      avDisk.set(uid, p);
+    }
+    await p;
+  }
+  if (avAsked.has(uid) || !cl().auth) return;
+  avAsked.add(uid);
+  try {
+    const a = parseAvatar(await cl().call('GET', `avatars/${uid}`));
+    avSet(uid, a); void avDiskPut(uid, a); repaintAvatars(uid);
+  } catch { avAsked.delete(uid); /* offline: try again the next time it shows */ }
+}
+
+/** Draws an avatar circle: the photo, the emoji or picture on the tinted circle, else the first letter. */
+function drawAvatar(av: HTMLElement, uid: string, name: string): void {
+  const a = avMem.get(uid);
+  av.replaceChildren();
+  av.classList.remove('has-img', 'has-e');
+  if (a?.img) {
+    const img = el('img', 'c-av-img'); img.alt = ''; img.draggable = false; img.decoding = 'async';
+    img.src = 'data:image/jpeg;base64,' + a.img;
+    av.classList.add('has-img'); av.appendChild(img);
+  } else if (a?.e && (isSpriteKey(a.e) ? spriteKnown(a.e) : !!reactionEmoji(a.e))) {
+    av.classList.add('has-e'); av.appendChild(glyph(a.e, 'c-av-e'));
+  } else av.appendChild(el('span', 'c-av-l', [...name.trim()][0]?.toUpperCase() ?? '?'));
+}
+
+/** An avatar circle for `uid`, looked up the first time it shows. */
+function avatarInto(av: HTMLElement, uid: string, name: string): void {
+  av.dataset.uid = uid; av.dataset.name = name;
+  drawAvatar(av, uid, name);
+  if (!avMem.has(uid) || !avAsked.has(uid)) void ensureAvatar(uid);
+}
+
+/** Every drawn avatar of `uid` again (it changed, or my name did). */
+function repaintAvatars(uid: string): void {
+  if (!card) return;
+  const sel = `.c-av[data-uid="${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(uid) : uid}"]`;
+  card.querySelectorAll<HTMLElement>(sel).forEach((av) => {
+    const name = uid === room?.me.uid ? room.me.name : av.dataset.name ?? '';
+    av.dataset.name = name; paintHues(av, name);
+    drawAvatar(av, uid, name);
+  });
+}
+
+function paintMeAvatar(av: HTMLElement, uid: string, name: string, roles: Roles): void {
+  const owner = roles.owners.has(uid), mod = !owner && roles.admins.has(uid);
+  av.classList.toggle('owner', owner); av.classList.toggle('mod', mod);
+  paintHues(av, name); avatarInto(av, uid, name);
+}
+
+/** Right after I change mine: read it again (its server ts) instead of waiting for the next session. */
+async function refreshMine(uid: string): Promise<void> { avAsked.delete(uid); await ensureAvatar(uid); }
+
+async function setAvatarPhoto(f: File): Promise<void> {
+  const r = room; if (!r) return;
+  const uid = r.me.uid;
+  say('Getting the photo ready…');
+  try {
+    const bmp = await createImageBitmap(f);
+    const { x, y, side } = centerSquare(bmp.width, bmp.height);
+    const cv = document.createElement('canvas'); cv.width = AVATAR_PX; cv.height = AVATAR_PX;
+    const g = cv.getContext('2d')!;
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, AVATAR_PX, AVATAR_PX); // JPEG has no alpha: flattened on white
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(bmp, x, y, side, side, 0, 0, AVATAR_PX, AVATAR_PX);
+    bmp.close();
+    const blob = await avatarJpeg((q) => new Promise<Blob>((ok, bad) => cv.toBlob(b => (b ? ok(b) : bad(new Error('encode'))), 'image/jpeg', q)));
+    if (!blob) { say("That photo can't be made small enough"); return; }
+    const img = await new Promise<string>((ok, bad) => {
+      const fr = new FileReader();
+      fr.onload = () => ok(String(fr.result).replace(/^data:[^,]*,/, '')); fr.onerror = () => bad(fr.error);
+      fr.readAsDataURL(blob);
+    });
+    await cl().call('PUT', `avatars/${uid}`, avatarPhotoBody(img));
+    say('');
+    await refreshMine(uid);
+  } catch (e) { say(e instanceof ChatError ? "Couldn't save your avatar, check your connection" : "Couldn't use that photo"); }
+}
+
+async function setAvatarEmoji(key: string): Promise<void> {
+  const r = room; if (!r || !isReactKey(key)) return;
+  try { await cl().call('PUT', `avatars/${r.me.uid}`, avatarEmojiBody(key)); await refreshMine(r.me.uid); }
+  catch { say("Couldn't save your avatar, check your connection"); }
+}
+
+async function clearAvatar(uid: string): Promise<void> {
+  try { await cl().call('DELETE', `avatars/${uid}`); avSet(uid, null); void avDiskPut(uid, null); repaintAvatars(uid); say(uid === room?.me.uid ? '' : 'Avatar removed'); }
+  catch { say("Couldn't remove the avatar"); }
+}
+
+/** Your avatar: it drawn large, then Choose photo, Pick emoji and Remove avatar. */
+function avatarSheet(): void {
+  const r = room; if (!r) return;
+  const { panel, close } = sheet();
+  const big = el('div', 'c-av c-av-xl'); paintHues(big, r.me.name); avatarInto(big, r.me.uid, r.me.name);
+  const top = el('div', 'c-av-top'); top.appendChild(big); panel.appendChild(top);
+  const acts = el('div', 'c-acts');
+  const file = el('input'); file.type = 'file'; file.accept = 'image/*'; file.hidden = true;
+  file.onchange = () => { const f = file.files?.[0]; file.value = ''; close(); if (f) void setAvatarPhoto(f); };
+  panel.appendChild(file);
+  row(acts, ICON.plus, 'Choose photo', () => file.click());
+  row(acts, ADD_REACT, 'Pick emoji', () => { close(); void pickerSheet(null, (k) => void setAvatarEmoji(k)); });
+  if (avMem.get(r.me.uid)) row(acts, ICON.trash, 'Remove avatar', () => { close(); void clearAvatar(r.me.uid); }, true);
+  panel.appendChild(acts);
+}
+
 function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | null, grouped = false): HTMLElement {
   const r = room!;
   const row = el('div', 'c-msg' + (grouped ? ' grouped' : '')); row.dataset.id = m.id;
   const owner = r.roles.owners.has(m.uid), mod = !owner && r.roles.admins.has(m.uid);
   const av = el('div', 'c-av' + (owner ? ' owner' : mod ? ' mod' : ''));
-  if (!grouped) av.appendChild(el('span', 'c-av-l', [...m.name.trim()][0]?.toUpperCase() ?? '?'));
+  if (!grouped) avatarInto(av, m.uid, m.name);
   paintHues(av, m.name); av.setAttribute('aria-hidden', 'true');
   const main = el('div', 'c-main');
   /** The photo's pending single-tap timer and when the last heart fired (a touch double-tap can also send dblclick). */
@@ -1476,14 +1627,14 @@ function glyph(key: string, cls: string, lazy = false): HTMLSpanElement {
 }
 
 /** One emoji button for the quick strip or the picker; long-press or right-click stars it (picker only). */
-function emojiBtn(m: Msg, key: string, cls: string, close: () => void, starable: boolean): HTMLButtonElement | null {
+function emojiBtn(m: Msg | null, key: string, cls: string, close: () => void, starable: boolean, pick?: (key: string) => void): HTMLButtonElement | null {
   if (isSpriteKey(key) ? !spriteKnown(key) : !reactionEmoji(key)) return null;
-  const mine = mineHas(m, key);
+  const mine = m ? mineHas(m, key) : false;
   const b = el('button', cls + (mine ? ' mine' : '')); b.type = 'button'; b.setAttribute('aria-pressed', String(mine));
   b.appendChild(glyph(key, 'c-g', cls === 'c-pick'));
   if (isSpriteKey(key)) { b.setAttribute('aria-label', reactLabel(key)); b.title = reactLabel(key); }
   let held = false;
-  b.onclick = () => { if (held) { held = false; return; } close(); void toggleReact(m, key); };
+  b.onclick = () => { if (held) { held = false; return; } close(); if (pick) pick(key); else if (m) void toggleReact(m, key); };
   if (starable) {
     const star = () => {
       const was = favs().includes(key);
@@ -1506,17 +1657,17 @@ function loadEmoji(): Promise<{ cats: string[]; emoji: EmojiEntry[] }> {
 }
 
 /** The full picker: search, then FAVORITES, FREQUENTLY USED, MAYHEM and the Unicode groups. */
-async function pickerSheet(m: Msg): Promise<void> {
+async function pickerSheet(m: Msg | null, pick?: (key: string) => void): Promise<void> {
   const r = room; if (!r) return;
   const { panel, close } = sheet();
   panel.classList.add('c-picker');
-  r.els.get(m.id)?.row.classList.add('sel');
+  if (m) r.els.get(m.id)?.row.classList.add('sel');
   const search = el('input', 'c-pick-search'); search.type = 'search'; search.placeholder = 'Search emoji'; search.setAttribute('aria-label', 'Search emoji');
   search.autocomplete = 'off'; search.spellcheck = false;
   const body = el('div', 'c-pick-body');
   panel.append(search, body);
   const section = (title: string, keys: string[]) => {
-    const btns = keys.map(k => emojiBtn(m, k, 'c-pick', close, true)).filter((b): b is HTMLButtonElement => !!b);
+    const btns = keys.map(k => emojiBtn(m, k, 'c-pick', close, true, pick)).filter((b): b is HTMLButtonElement => !!b);
     if (!btns.length) return;
     body.appendChild(el('div', 'c-sheet-label', title));
     const g = el('div', 'c-pick-grid'); g.append(...btns); body.appendChild(g);
@@ -1796,6 +1947,10 @@ function msgSheet(m: Msg): void {
     const danger = a === 'delete' || a === 'report' || a === 'ban';
     row(acts, ACT_ICON[a], LABEL[a](m.name), () => { close(); void act(a, m); }, danger);
   }
+  const staff = r.roles.owners.has(r.me.uid) || r.roles.admins.has(r.me.uid);
+  if (staff && m.uid !== r.me.uid && !r.roles.owners.has(m.uid) && avMem.get(m.uid)) {
+    row(acts, ICON.user, 'Remove avatar', () => { close(); void clearAvatar(m.uid); }, true);
+  }
   panel.appendChild(acts);
 }
 
@@ -1853,6 +2008,7 @@ function meSheet(): void {
   panel.appendChild(el('div', 'c-sheet-label', `YOU ARE ${r.me.name.toUpperCase()}`));
   linkedRow(panel);
   const acts = el('div', 'c-acts');
+  row(acts, ICON.user, 'Change avatar', () => { close(); avatarSheet(); });
   row(acts, ICON.edit, 'Change name', () => { close(); nameSheet(); });
   const b = blocked();
   if (b.size) row(acts, ICON.block, `Unblock everyone (${b.size})`, () => { close(); set(BLOCK_KEY, '[]'); render(); say('Nobody is blocked now'); });
@@ -1931,7 +2087,7 @@ function nameSheet(): void {
     const old = r.me.name, name = inp.value.trim();
     if (await claimName(name, old)) {
       close();
-      r.ui.meBtn.textContent = name; render();
+      r.ui.meBtn.textContent = name; render(); repaintAvatars(r.me.uid);
       void cl().call('PUT', `online/${r.me.uid}`, { name, ts: { ".sv": "timestamp" } }).catch(() => {});
       say(`You are ${name} now`);
     } else { chk.textContent = "Couldn't save that name, try another"; chk.className = 'cname-check bad'; }

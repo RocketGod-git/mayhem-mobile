@@ -517,6 +517,46 @@ object ChatLogic {
         }
     }
 
+    // ---------------------------------------------------------------- avatars (mm_chat/avatars/<uid>, read per uid)
+
+    const val AVATAR_PX = 160
+    const val AVATAR_MAX_B64 = 60_000
+    val AVATAR_QUALITIES = intArrayOf(80, 70, 60, 50, 40)
+
+    /** A photo or emoji avatar; [ts] is its server time (the photo's cache key). */
+    data class Avatar(val ts: Long, val emoji: String?, val hasImg: Boolean)
+
+    /** One avatars/<uid> record: the avatar and, for a photo, its base64 JPEG. Null when empty or malformed. */
+    fun parseAvatar(any: Any?): Pair<Avatar, String?>? {
+        val c = (if (any is JSONObject) plain(any) else any) as? Map<*, *> ?: return null
+        val ts = num(c["ts"])
+        val img = (c["img"] as? String)?.takeIf { it.isNotEmpty() && it.length <= AVATAR_MAX_B64 }
+        if (img != null) return Avatar(ts, null, true) to img
+        val e = (c["e"] as? String)?.takeIf { isReactionKey(it) } ?: return null
+        return Avatar(ts, e, false) to null
+    }
+
+    /** Base64 length (no wrapping, padded) of [bytes] bytes. */
+    fun base64Len(bytes: Int): Int = (bytes + 2) / 3 * 4
+
+    /** The first quality (80 down to 40) whose JPEG fits [AVATAR_MAX_B64] base64 chars, with its bytes; null if none. */
+    fun avatarJpeg(encode: (Int) -> ByteArray): Pair<Int, ByteArray>? {
+        for (q in AVATAR_QUALITIES) {
+            val b = encode(q)
+            if (base64Len(b.size) <= AVATAR_MAX_B64) return q to b
+        }
+        return null
+    }
+
+    /** The centered square of a [w] by [h] picture: (left, top, side). */
+    fun centerSquare(w: Int, h: Int): Triple<Int, Int, Int> {
+        val side = maxOf(1, minOf(w, h))
+        return Triple(maxOf(0, (w - side) / 2), maxOf(0, (h - side) / 2), side)
+    }
+
+    fun avatarPhotoBody(b64: String): Map<String, Any?> = mapOf("img" to b64, "ts" to SERVER_TS)
+    fun avatarEmojiBody(key: String): Map<String, Any?> = mapOf("e" to key, "ts" to SERVER_TS)
+
     /** Today's photo count, reset when the day changes. */
     fun photoAllowed(day: Int, savedDay: Int, savedCount: Int): Boolean = savedDay != day || savedCount < PHOTOS_PER_DAY
 

@@ -492,6 +492,42 @@ export function actionsFor(m: Msg, me: string, r: Roles): Action[] {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Avatars: mm_chat/avatars/<uid> = { img: base64 JPEG } or { e: reaction key }, with ts. Read per uid, never as a node.
+
+export const AVATAR_PX = 160;
+export const AVATAR_MAX_B64 = 60_000;
+export const AVATAR_QUALITIES = [0.8, 0.7, 0.6, 0.5, 0.4];
+/** A photo (img, base64 JPEG) or emoji (e, reaction key) avatar and its server time. */
+export interface Avatar { ts: number; e: string | null; img: string | null }
+
+/** One avatars/<uid> record, or null when empty or malformed. */
+export function parseAvatar(v: unknown): Avatar | null {
+  if (!v || typeof v !== 'object') return null;
+  const c = v as Record<string, unknown>;
+  const ts = typeof c.ts === 'number' && isFinite(c.ts) ? c.ts : 0;
+  if (typeof c.img === 'string' && c.img && c.img.length <= AVATAR_MAX_B64) return { ts, e: null, img: c.img };
+  if (typeof c.e === 'string' && isReactKey(c.e)) return { ts, e: c.e, img: null };
+  return null;
+}
+/** Base64 length (padded, unwrapped) of `bytes` bytes. */
+export const base64Len = (bytes: number) => Math.ceil(bytes / 3) * 4;
+/** The first quality (0.8 down to 0.4) whose JPEG fits AVATAR_MAX_B64 base64 chars, or null if none does. */
+export async function avatarJpeg(encode: (q: number) => Promise<Blob>): Promise<Blob | null> {
+  for (const q of AVATAR_QUALITIES) {
+    const b = await encode(q);
+    if (base64Len(b.size) <= AVATAR_MAX_B64) return b;
+  }
+  return null;
+}
+/** The centered square of a `w` by `h` picture. */
+export function centerSquare(w: number, h: number): { x: number; y: number; side: number } {
+  const side = Math.max(1, Math.min(w, h));
+  return { x: Math.max(0, Math.floor((w - side) / 2)), y: Math.max(0, Math.floor((h - side) / 2)), side };
+}
+export const avatarPhotoBody = (img: string) => ({ img, ts: SERVER_TS });
+export const avatarEmojiBody = (e: string) => ({ e, ts: SERVER_TS });
+
+// ---------------------------------------------------------------------------------------------------------------
 // Photos
 
 export const PHOTO_MAX_SIDE = 800;

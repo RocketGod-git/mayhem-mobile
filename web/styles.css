@@ -110,6 +110,21 @@ button { font: inherit; }
 .c-av.owner::after, .c-av.mod::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; padding: 1.5px; background: linear-gradient(135deg, #ffd54a, #ffb300); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
 .c-av.mod::after { background: linear-gradient(135deg, #00e5ff, #b44cff); }
 .c-msg.grouped .c-av::before, .c-msg.grouped .c-av::after { display: none; }
+/* photo and emoji avatars: a photo fills the circle (no name ring), an emoji sits centered on the tinted circle */
+.c-av.has-img, .c-av.has-e { overflow: visible; }
+.c-av.has-img::before, .c-av.has-e::before { display: none; }
+.c-av-img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
+.c-av-e { font-size: 20px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
+.c-av-e .c-sp { width: 24px; height: 24px; vertical-align: middle; }
+.c-av-sm { width: 30px; height: 30px; padding: 0; border: 0; cursor: pointer; margin-right: 8px; }
+.c-av-sm .c-av-l { font-size: 13px; }
+.c-av-sm .c-av-e { font-size: 15px; }
+.c-av-sm .c-av-e .c-sp { width: 19px; height: 19px; }
+.c-av-xl { width: 88px; height: 88px; }
+.c-av-xl .c-av-l { font-size: 38px; }
+.c-av-xl .c-av-e { font-size: 44px; }
+.c-av-xl .c-av-e .c-sp { width: 56px; height: 56px; }
+.c-av-top { display: flex; justify-content: center; padding: 6px 0 4px; }
 .c-msg.has-quote { flex-wrap: wrap; }
 .c-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
 /* the reply quote: a full-width line above the author, a curved connector from the avatar's center to the text column */

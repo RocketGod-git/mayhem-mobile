@@ -35,6 +35,22 @@ object ChatImage {
         } finally { flat.recycle() }
     }
 
+    /** An avatar photo: the centered square, 160 px, flattened onto white, JPEG 80 down to 40 until it fits 60,000 base64 chars. */
+    fun avatar(ctx: Context, uri: Uri): ByteArray? {
+        val src = decode(ctx, uri) ?: return null
+        val (x, y, side) = ChatLogic.centerSquare(src.width, src.height)
+        val px = ChatLogic.AVATAR_PX
+        val flat = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        Canvas(flat).apply {
+            drawColor(Color.WHITE)
+            drawBitmap(src, android.graphics.Rect(x, y, x + side, y + side), android.graphics.Rect(0, 0, px, px), Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+        src.recycle()
+        return try {
+            ChatLogic.avatarJpeg { q -> ByteArrayOutputStream().also { flat.compress(Bitmap.CompressFormat.JPEG, q, it) }.toByteArray() }?.second
+        } finally { flat.recycle() }
+    }
+
     /** Decoded about twice the target size (cheap on memory), turned upright. */
     private fun decode(ctx: Context, uri: Uri): Bitmap? = runCatching {
         val cr = ctx.contentResolver

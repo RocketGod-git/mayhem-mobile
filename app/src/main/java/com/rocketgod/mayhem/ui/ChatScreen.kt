@@ -99,6 +99,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.rocketgod.mayhem.core.chat.Chat
 import com.rocketgod.mayhem.core.chat.ChatConfig
 import com.rocketgod.mayhem.core.chat.ChatImage
+import com.rocketgod.mayhem.core.chat.ChatAvatars
 import com.rocketgod.mayhem.core.chat.ChatLogic
 import com.rocketgod.mayhem.core.chat.ChatLogic.Msg
 import kotlinx.coroutines.Dispatchers
@@ -310,7 +311,7 @@ private fun rememberNameCheck(name: String, signedIn: Boolean, owner: Boolean, c
 // ---------------------------------------------------------------- the room
 
 @Composable
-private fun ChatBar(me: String?, onlineCount: Int = 0, onMe: () -> Unit = {}) {
+private fun ChatBar(me: String?, onlineCount: Int = 0, onMe: () -> Unit = {}, myUid: String? = null, owner: Boolean = false, mod: Boolean = false, onAvatar: () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (Palette.glass) Text("Chat", color = Glass.inkHi, fontFamily = Human, fontWeight = FontWeight.Bold, fontSize = 20.sp)
         else Text("CHAT", color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = 1.sp)
@@ -320,6 +321,10 @@ private fun ChatBar(me: String?, onlineCount: Int = 0, onMe: () -> Unit = {}) {
         if (me != null) {
             Text("as", color = Palette.muted, fontFamily = Mono, fontSize = 12.sp)
             Spacer(Modifier.width(8.dp))
+            if (myUid != null) {
+                ChatAvatar(me, 30.dp, owner, mod, Modifier.clip(CircleShape).clickable { onAvatar() }, uid = myUid)
+                Spacer(Modifier.width(8.dp))
+            }
             Text(me, color = Palette.ink, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(14.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(14.dp))
                     .clickable { onMe() }.padding(horizontal = 10.dp, vertical = 7.dp))
         } else Box(Modifier.size(44.dp).clickable { ChatUi.open = false }, contentAlignment = Alignment.Center) { Text("✕", color = Palette.muted, fontSize = 18.sp) }
@@ -372,6 +377,9 @@ private fun ColumnScope.Room(me: String, myName: String) {
     var whoFor by remember { mutableStateOf<Msg?>(null) }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var meSheet by remember { mutableStateOf(false) }
+    var avatarSheet by remember { mutableStateOf(false) }
+    var avatarEmoji by remember { mutableStateOf(false) }
+    val avatars by ChatAvatars.state.collectAsState()
     var renaming by remember { mutableStateOf(false) }
     var pinSheet by remember { mutableStateOf(false) }
     var viewer by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -453,6 +461,10 @@ private fun ColumnScope.Room(me: String, myName: String) {
         }
     }
 
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch { say(ChatAvatars.setPhoto(ctx, uri)) }
+    }
+
     fun jumpTo(id: String) {
         val i = shown.indexOfFirst { it.id == id }
         if (i < 0) say("That message is further back") else scope.launch { runCatching { list.animateScrollToItem(i) } }
@@ -468,7 +480,7 @@ private fun ColumnScope.Room(me: String, myName: String) {
         }
     }
 
-    ChatBar(myName, onlineCount) { meSheet = true }
+    ChatBar(myName, onlineCount, onMe = { meSheet = true }, myUid = me, owner = amOwner, mod = !amOwner && me in admins, onAvatar = { avatarSheet = true })
     val line = note.ifEmpty { streamStatus }
     if (line.isNotEmpty()) Text(line, color = Palette.danger, fontFamily = Mono, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
     pin?.let { p -> PinCard(p.copy(name = currentNames[p.by] ?: p.name), onLong = { if (amOwner) pinSheet = true }) }
@@ -559,6 +571,7 @@ private fun ColumnScope.Room(me: String, myName: String) {
                 val targetOwner = m.uid in owners
                 if (amStaff && !targetOwner) {
                     add(Triple("Delete", true) { confirm = Confirm.Delete(m); close() })
+                    if (avatars[m.uid] != null) add(Triple("Remove avatar", true) { scope.launch { say(ChatAvatars.clear(ctx, m.uid) ?: "Avatar removed") }; close() })
                     if (amOwner || m.uid !in admins) {
                         if (m.uid in mutedSet) add(Triple("Unmute ${m.name}", false) { scope.launch { say(Chat.setFlag("muted", m.uid, false) ?: "Unmuted ${m.name}") }; close() })
                         else add(Triple("Mute ${m.name}", true) { confirm = Confirm.Mute(m); close() })
@@ -600,11 +613,22 @@ private fun ColumnScope.Room(me: String, myName: String) {
         LinkedRow(linked, src, linking,
             onLink = { p -> meSheet = false; if (p == "apple.com") Chat.linkApple(ctx) else ctx.activity()?.let { a -> scope.launch { Chat.linkGoogle(a) } } })
         ActionList(listOf(
+            Triple("Change avatar", false) { meSheet = false; avatarSheet = true },
             Triple("Change name", false) { meSheet = false; renaming = true },
             Triple("Sign out", false) { meSheet = false; Chat.signOut() },
             Triple("Delete account", true) { meSheet = false; confirm = Confirm.DeleteAccount },
         ))
     }
+    if (avatarSheet) ActionSheet(onDismiss = { avatarSheet = false }) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { ChatAvatar(myName, 88.dp, amOwner, !amOwner && me in admins, uid = me) }
+        ActionList(buildList {
+            add(Triple("Choose photo", false) { avatarSheet = false; avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+            add(Triple("Pick emoji", false) { avatarSheet = false; avatarEmoji = true })
+            if (avatars[me] != null) add(Triple("Remove avatar", true) { avatarSheet = false; scope.launch { say(ChatAvatars.clear(ctx, me) ?: "Avatar removed") } })
+        })
+    }
+    if (avatarEmoji) EmojiPickerSheet(setOfNotNull(avatars[me]?.emoji), onPick = { k -> avatarEmoji = false; scope.launch { say(ChatAvatars.setEmoji(ctx, k)) } },
+        onDismiss = { avatarEmoji = false })
     if (renaming) RenameDialog(myName, amOwner, onDismiss = { renaming = false }) { renaming = false; say("You are now $it") }
     viewer?.let { bmp ->
         Dialog(onDismissRequest = { viewer = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -700,7 +724,7 @@ private fun MessageRow(
             }
         }) {
             Row(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = onLong, onDoubleClick = doubleTap), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (head) ChatAvatar(m.name, 38.dp, owner, mod) else Spacer(Modifier.width(38.dp))
+                if (head) ChatAvatar(m.name, 38.dp, owner, mod, uid = m.uid) else Spacer(Modifier.width(38.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (head) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ChatGradientName(m.name, sheen, 16.sp, Modifier.weight(1f, fill = false), owner = owner)
