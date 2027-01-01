@@ -9,8 +9,8 @@ import {
   mentionParts, onlineCount, parseMsg, photoQuota, pushId, randomNonce, reactionChips, reactionKey, sha256hex, signInReady, typingLine,
   PROVIDER_NAME, accountCleanupPatch, linkButtons, linkedLabel, linkedText,
   MAYHEM_REACTS, FREQUENT_MAX, HEART_KEY, bumpUsage, dayLabel, fxFor, groupsWith, newDay, parseUsage, quickStrip, reactionEmoji, saveUsage,
-  searchEmoji, toggleFav,
-  type Action, type EmojiEntry, type Fx, type Msg, type Provider, type Roles,
+  searchEmoji, toggleFav, isReactKey, isSpriteKey, parseSprites, searchSprites, RAIN_IMG,
+  type Action, type EmojiEntry, type Fx, type SpriteEntry, type Msg, type Provider, type Roles,
 } from './chat.js';
 import { CHAT_CONFIG } from './chat-config.js';
 
@@ -493,6 +493,7 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   listWrap.append(list, jump, fx);
   card!.append(bar, pin, listWrap, typing, status, mode, compose);
 
+  void loadSprites().catch(() => undefined);
   room = {
     me: { uid, name }, stops: [], timers: [], msgs: {}, extra: new Map(), reacts: {}, typing: {}, online: {}, pin: null, roles,
     noOlder: false, replyTo: null, editing: null, lastSend: 0, lastTyping: 0, typingSet: false, els: new Map(),
@@ -594,11 +595,11 @@ function render(quiet = false): void {
   let prev: HTMLElement | null = null, pm: Msg | null = null;
   const changed: { id: string; row: HTMLElement; was: Map<string, number> }[] = [];
   for (const m of ms) {
-    const chips = m.deleted ? [] : reactionChips(r.reacts[m.id] as Record<string, Record<string, unknown>> | undefined, r.me.uid);
+    const chips = m.deleted ? [] : reactionChips(r.reacts[m.id] as Record<string, Record<string, unknown>> | undefined, r.me.uid, spriteKnown);
     const quoted = m.re ? findMsg(m.re) : null;
     const day = m.ts && newDay(pm?.ts ?? null, m.ts) ? dayLabel(m.ts, now) : '';
     const grouped = !day && groupsWith(pm, m);
-    const sig = JSON.stringify([m, chips, quoted && [quoted.name, quoted.text, quoted.img, quoted.deleted], r.roles.owners.has(m.uid), r.roles.admins.has(m.uid), r.me.name, day, grouped]);
+    const sig = JSON.stringify([m, chips, quoted && [quoted.name, quoted.text, quoted.img, quoted.deleted], r.roles.owners.has(m.uid), r.roles.admins.has(m.uid), r.me.name, day, grouped, !!sprites]);
     let x = r.els.get(m.id);
     if (!x || x.sig !== sig) {
       const row = msgEl(m, chips, quoted, grouped);
@@ -652,19 +653,19 @@ function animateChips(id: string, row: HTMLElement, was: Map<string, number>): v
     if (num && before) num.classList.add(n > before ? 'up' : 'down');
     if (k === mine && n > before) {
       chip.classList.add(before ? 'spring' : 'born');
-      burst(chip, chip.dataset.e ?? '');
+      burst(chip, k);
       const f = fxFor(k);
       if (f) playFx(f, chip, chip.dataset.e ?? '');
     } else if (n > before) chip.classList.add(before ? 'pulse' : 'born');
   });
 }
 
-/** Six small copies of the emoji fly up out of the chip and fade. */
-function burst(from: HTMLElement, emoji: string): void {
-  const r = room; if (!r || !emoji) return;
+/** Six small copies of the emoji (or picture) fly up out of the chip and fade. */
+function burst(from: HTMLElement, key: string): void {
+  const r = room; if (!r || (!isSpriteKey(key) && !reactionEmoji(key))) return;
   const box = r.ui.fx.getBoundingClientRect(), b = from.getBoundingClientRect();
   for (let i = 0; i < 6; i++) {
-    const s = el('span', 'c-bit', emoji);
+    const s = glyph(key, 'c-bit');
     s.style.left = `${b.left - box.left + b.width / 2}px`; s.style.top = `${b.top - box.top + b.height / 2}px`;
     r.ui.fx.appendChild(s);
     const ang = (-90 + (i - 2.5) * 22 + (Math.random() * 14 - 7)) * Math.PI / 180, dist = 46 + Math.random() * 30;
@@ -737,6 +738,26 @@ function playFx(f: Fx, from: HTMLElement, emoji: string): void {
         { transform: 'translate(0, 0) rotate(0)', opacity: 1 },
         { transform: `translate(${drift}px, ${H + 100}px) rotate(${spin}deg)`, opacity: .9 },
       ], { duration: 900 + Math.random() * 700, delay: Math.random() * 900, easing: 'cubic-bezier(.4,.1,.8,1)', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  } else if (f === 'doubloons' || f === 'peen') {
+    // Wardrive Go's sprite rain: ~22 big tumbling pictures at random spots, sizes and speeds over ~3 s, fading at the end
+    const src = `${RX_DIR}${RAIN_IMG[f]}`;
+    for (let i = 0; i < 22; i++) {
+      const s = el('img', 'c-rain'); s.src = src; s.alt = ''; s.draggable = false; s.decoding = 'async';
+      // ~11 to 20% of the width like Wardrive Go on a phone, held to 34..120 px so a wide window doesn't get giant art
+      const size = Math.min(120, Math.max(34, W * (.11 + Math.random() * .09))), delay = Math.random() * 1650;
+      s.style.width = `${size}px`; s.style.left = `${Math.random() * W - size / 2}px`; s.style.top = `${-size * 1.2}px`;
+      layer.appendChild(s);
+      const spin = (90 + Math.random() * 450) * (Math.random() < .5 ? 1 : -1), drift = (Math.random() - .5) * W * .1;
+      // each falls at its own speed; the whole shower fades over its last ~0.5 s so it ends at ~3 s
+      const end = 3000 - delay, dur = Math.max(900, end * (.7 + Math.random() * .6));
+      const fadeFrom = (2460 - delay) / dur, fadeTo = Math.min(1, end / dur);
+      const fade: Keyframe[] = fadeFrom < 1 ? [{ opacity: 1, offset: fadeFrom }, { opacity: 0, offset: fadeTo }] : [];
+      s.animate([
+        { transform: 'translate(0, 0) rotate(0)', opacity: 1, offset: 0 },
+        ...fade,
+        { transform: `translate(${drift}px, ${H + size * 2.4}px) rotate(${spin}deg)`, opacity: fadeFrom < 1 ? 0 : 1, offset: 1 },
+      ], { duration: dur, delay, easing: 'linear', fill: 'backwards' }).onfinish = () => s.remove();
     }
   } else if (f === 'lightning') {
     // two quick soft white flashes and a jagged bolt with a fork drawn top to bottom, then fading
@@ -868,10 +889,10 @@ function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | nu
       for (const ch of chips) {
         const b = el('button', 'c-chip' + (ch.mine ? ' mine' : '')); b.type = 'button';
         b.dataset.k = ch.key; b.dataset.n = String(ch.count); b.dataset.e = ch.emoji;
-        b.append(el('span', 'c-e', ch.emoji));
+        b.append(glyph(ch.key, 'c-e'));
         const n = el('span', 'c-nw'); n.appendChild(el('span', 'c-n', String(ch.count))); b.appendChild(n);
         b.setAttribute('aria-pressed', String(ch.mine));
-        b.setAttribute('aria-label', `${ch.emoji} ${ch.count}${ch.mine ? ', yours' : ''}, hold for who reacted`);
+        b.setAttribute('aria-label', `${reactLabel(ch.key)} ${ch.count}${ch.mine ? ', yours' : ''}, hold for who reacted`);
         let held = false;
         b.onclick = (e) => { e.stopPropagation(); if (held) { held = false; return; } void toggleReact(m, ch.key); };
         b.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); void whoSheet(m); });
@@ -1087,13 +1108,55 @@ function mineHas(m: Msg, key: string): boolean {
   return (r.reacts[m.id] as Record<string, Record<string, unknown>> | undefined)?.[key]?.[r.me.uid] === true;
 }
 
-const favs = (): string[] => { try { const v = JSON.parse(get(FAV_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : []; } catch { return []; } };
+const favs = (): string[] => { try { const v = JSON.parse(get(FAV_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string' && isReactKey(k)) : []; } catch { return []; } };
+
+// ---------------------------------------------------------------------------------------------------------------
+// Picture (sprite) reactions: the Wardrive Go catalog, loaded on first use like the emoji table
+
+const RX_DIR = 'assets/rx/';
+/** The picture catalog by key once loaded (null before), and in picker order. */
+let sprites: Map<string, SpriteEntry> | null = null;
+let spriteList: SpriteEntry[] = [];
+let spriteLoad: Promise<SpriteEntry[]> | null = null;
+function loadSprites(): Promise<SpriteEntry[]> {
+  spriteLoad ??= fetch('assets/reactions.json').then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+    .then((raw: unknown) => {
+      spriteList = parseSprites(raw);
+      sprites = new Map(spriteList.map(x => [x.k, x]));
+      // pictures drawn before the catalog arrived get their image now, and chips redraw (unknown keys drop out)
+      document.querySelectorAll<HTMLImageElement>('img.c-sp[data-k]:not([src])').forEach(i => fillSprite(i, i.dataset.k!));
+      if (room) render(true);
+      return spriteList;
+    })
+    .catch((e) => { spriteLoad = null; throw e; });
+  return spriteLoad;
+}
+/** A picture key the catalog has (every picture key counts until the catalog loads, so nothing flickers out). */
+const spriteKnown = (key: string) => !isSpriteKey(key) || !sprites || sprites.has(key);
+/** The picture's name, or the emoji itself, for labels. */
+const reactLabel = (key: string) => (isSpriteKey(key) ? sprites?.get(key)?.n ?? 'reaction' : reactionEmoji(key) ?? '');
+function fillSprite(img: HTMLImageElement, key: string): void {
+  const x = sprites?.get(key); if (!x) return;
+  img.src = RX_DIR + x.img; img.alt = x.n;
+}
+/** A reaction drawn at emoji size: the emoji as text, or the picture as an img (GIFs animate) inside the same span. */
+function glyph(key: string, cls: string, lazy = false): HTMLSpanElement {
+  if (!isSpriteKey(key)) return el('span', cls, reactionEmoji(key) ?? '');
+  const s = el('span', cls);
+  const img = el('img', 'c-sp'); img.dataset.k = key; img.alt = ''; img.draggable = false; img.decoding = 'async';
+  if (lazy) img.loading = 'lazy';
+  fillSprite(img, key);
+  s.appendChild(img);
+  return s;
+}
 
 /** One emoji button for the quick strip or the picker; long-press or right-click stars it (picker only). */
 function emojiBtn(m: Msg, key: string, cls: string, close: () => void, starable: boolean): HTMLButtonElement | null {
-  const e = reactionEmoji(key); if (!e) return null;
+  if (isSpriteKey(key) ? !spriteKnown(key) : !reactionEmoji(key)) return null;
   const mine = mineHas(m, key);
-  const b = el('button', cls + (mine ? ' mine' : ''), e); b.type = 'button'; b.setAttribute('aria-pressed', String(mine));
+  const b = el('button', cls + (mine ? ' mine' : '')); b.type = 'button'; b.setAttribute('aria-pressed', String(mine));
+  b.appendChild(glyph(key, 'c-g', cls === 'c-pick'));
+  if (isSpriteKey(key)) { b.setAttribute('aria-label', reactLabel(key)); b.title = reactLabel(key); }
   let held = false;
   b.onclick = () => { if (held) { held = false; return; } close(); void toggleReact(m, key); };
   if (starable) {
@@ -1138,21 +1201,24 @@ async function pickerSheet(m: Msg): Promise<void> {
     body.replaceChildren();
     const q = search.value.trim();
     if (q) {
-      if (!table) { body.appendChild(el('div', 'c-pick-none', "Couldn't load the emoji list")); return; }
-      const hits = searchEmoji(table.emoji, q).map(x => keyOf(x.e)).filter((k): k is string => !!k);
-      if (!hits.length) body.appendChild(el('div', 'c-pick-none', 'No emoji found'));
+      // pictures first (by name and search words), then emoji
+      const hits = [...searchSprites(spriteList, q).map(x => x.k), ...(table ? searchEmoji(table.emoji, q).map(x => keyOf(x.e)).filter((k): k is string => !!k) : [])];
+      if (!hits.length) body.appendChild(el('div', 'c-pick-none', table ? 'No emoji found' : "Couldn't load the emoji list"));
       else section('RESULTS', hits);
       return;
     }
     section('FAVORITES', favs());
     section('FREQUENTLY USED', parseUsage(get(USAGE_KEY)).slice(0, FREQUENT_MAX).map(u => u.key));
     section('MAYHEM', MAYHEM_REACTS.map(keyOf).filter((k): k is string => !!k));
+    section('TPP', spriteList.map(x => x.k));
     if (!table) { body.appendChild(el('div', 'c-pick-none', 'Loading more emoji')); return; }
     table.cats.forEach((cat, i) => section(cat.toUpperCase(), table.emoji.filter(x => x.c === i).map(x => keyOf(x.e)).filter((k): k is string => !!k)));
   };
   let table: { cats: string[]; emoji: EmojiEntry[] } | null = null;
   fill(null);
   search.oninput = () => fill(table);
+  // the picture catalog may still be on its way: redraw when it lands (unless the emoji table redraws first)
+  if (!sprites) void loadSprites().then(() => { if (panel.isConnected) fill(table); }).catch(() => undefined);
   try { table = await loadEmoji(); if (panel.isConnected) fill(table); }
   catch { if (panel.isConnected && !search.value) body.querySelector('.c-pick-none')?.replaceWith(el('div', 'c-pick-none', "Couldn't load the full emoji list, check your connection")); }
 }
@@ -1170,7 +1236,7 @@ async function whoSheet(m: Msg): Promise<void> {
   for (const c of chips) {
     const sec = el('div', 'c-who');
     const head = el('div', 'c-who-head');
-    head.append(el('span', 'c-who-e', c.emoji), el('span', 'c-who-n', String(c.count)));
+    head.append(glyph(c.key, 'c-who-e'), el('span', 'c-who-n', String(c.count)));
     const names = el('div', 'c-who-names');
     sec.append(head, names); panel.appendChild(sec);
     const uids = Object.keys(byKey[c.key] ?? {}).filter(u => byKey[c.key][u] === true);

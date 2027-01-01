@@ -12,6 +12,12 @@ import { CHAT_CONFIG, type ChatConfig } from './chat-config.js';
 /** The default quick set, in this order (your favorites and most used go first, see quickStrip). */
 export const QUICK_REACTS = ['❤️', '🔥', '😂', '📡', '👍', '💀', '👀', '⚡', '🛰️', '📻', '🎯'];
 export const REACT_KEY_RE = /^u[0-9a-f]{2,6}(_[0-9a-f]{2,6}){0,7}$/;
+/** Picture (sprite) reaction keys, the same strings Wardrive Go writes: `peen` and `x_` + a short lowercase name. */
+export const SPRITE_KEY_RE = /^(peen|x_[a-z0-9]{1,20})$/;
+/** Whether a key is a picture reaction (drawn from assets/reactions.json) rather than an emoji. */
+export const isSpriteKey = (key: string) => SPRITE_KEY_RE.test(key);
+/** Whether a key is any reaction key: an emoji code point key or a picture key. */
+export const isReactKey = (key: string) => REACT_KEY_RE.test(key) || SPRITE_KEY_RE.test(key);
 
 /** `u` + the emoji's code points in lowercase hex joined by `_`, FE0F dropped. Null when it can't be a key. */
 export function reactionKey(emoji: string): string | null {
@@ -57,18 +63,22 @@ export function firstEmoji(text: string): string | null {
   return null;
 }
 
-/** Chips under a message: the quick set first in its order, then any other emoji by key. */
-export function reactionChips(byKey: Record<string, Record<string, unknown>> | undefined, me: string | null): { key: string; emoji: string; count: number; mine: boolean }[] {
+/**
+ * Chips under a message: the quick set first in its order, then any other reaction by key. `emoji` is empty for a
+ * picture key; `known` (when given) drops picture keys the catalog doesn't have.
+ */
+export function reactionChips(byKey: Record<string, Record<string, unknown>> | undefined, me: string | null, known?: (key: string) => boolean): { key: string; emoji: string; count: number; mine: boolean }[] {
   if (!byKey) return [];
   const quick = QUICK_REACTS.map(e => reactionKey(e));
   const out: { key: string; emoji: string; count: number; mine: boolean; rank: number }[] = [];
   for (const [key, uids] of Object.entries(byKey)) {
-    const emoji = reactionEmoji(key);
-    if (!emoji || !uids || typeof uids !== 'object') continue;
+    const sprite = isSpriteKey(key);
+    const emoji = sprite ? '' : reactionEmoji(key);
+    if ((!sprite && !emoji) || (sprite && known && !known(key)) || !uids || typeof uids !== 'object') continue;
     const who = Object.keys(uids).filter(u => uids[u] === true);
     if (!who.length) continue;
     const q = quick.indexOf(key);
-    out.push({ key, emoji, count: who.length, mine: !!me && who.includes(me), rank: q < 0 ? 100 : q });
+    out.push({ key, emoji: emoji ?? '', count: who.length, mine: !!me && who.includes(me), rank: q < 0 ? 100 : q });
   }
   out.sort((a, b) => a.rank - b.rank || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return out.map(({ rank: _r, ...c }) => c);
@@ -95,7 +105,7 @@ export function parseUsage(raw: string | null | undefined): Usage[] {
   for (const s of list) {
     if (typeof s !== 'string') continue;
     const [key, n, last] = s.split('|');
-    if (!REACT_KEY_RE.test(key) || !(Number(n) > 0)) continue;
+    if (!isReactKey(key) || !(Number(n) > 0)) continue;
     out.push({ key, n: Math.floor(Number(n)), last: Number(last) || 0 });
   }
   return rankUsage(out);
@@ -114,7 +124,7 @@ export const saveUsage = (u: Usage[]) => JSON.stringify(u.map(x => `${x.key}|${x
 /** The quick strip: favorites, then most used, then the default set, no repeats, QUICK_SLOTS long. */
 export function quickStrip(favs: string[], usage: Usage[], n = QUICK_SLOTS): string[] {
   const out: string[] = [];
-  const add = (k: string | null) => { if (k && REACT_KEY_RE.test(k) && !out.includes(k) && out.length < n) out.push(k); };
+  const add = (k: string | null) => { if (k && isReactKey(k) && !out.includes(k) && out.length < n) out.push(k); };
   favs.forEach(add);
   rankUsage(usage).forEach(u => add(u.key));
   QUICK_REACTS.forEach(e => add(reactionKey(e)));
@@ -124,7 +134,7 @@ export function quickStrip(favs: string[], usage: Usage[], n = QUICK_SLOTS): str
 /** Stars or unstars a key, newest favorite last. */
 export const toggleFav = (favs: string[], key: string) => (favs.includes(key) ? favs.filter(k => k !== key) : [...favs, key]);
 
-export type Fx = 'hearts' | 'siren' | 'waves' | 'confetti' | 'rocket' | 'money' | 'lightning';
+export type Fx = 'hearts' | 'siren' | 'waves' | 'confetti' | 'rocket' | 'money' | 'lightning' | 'doubloons' | 'peen';
 const FX: Record<Fx, string[]> = {
   hearts: ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🩷', '🩵', '💖', '💕', '💗', '💓', '💞', '😍', '🥰'],
   siren: ['🚨', '🚓'],
@@ -134,8 +144,14 @@ const FX: Record<Fx, string[]> = {
   money: ['💸', '💰', '🤑', '💵'],
   lightning: ['⚡', '🌩️'],
 };
+/** Picture keys with an effect (the `fx` field in reactions.json, as Wardrive Go plays them). */
+const SPRITE_FX: Record<string, Fx> = { x_tpp: 'doubloons', peen: 'peen' };
+/** The image each picture effect rains, a file under assets/rx/. */
+export const RAIN_IMG: Partial<Record<Fx, string>> = { doubloons: 'rx_doubloon.png', peen: 'adult_toy_rain.png' };
 /** The full-chat effect a reaction plays when you add it, if any. */
 export function fxFor(key: string): Fx | null {
+  const sprite = SPRITE_FX[key];
+  if (sprite) return sprite;
   for (const [fx, list] of Object.entries(FX) as [Fx, string[]][]) if (list.some(e => reactionKey(e) === key)) return fx;
   return null;
 }
@@ -150,6 +166,36 @@ export function searchEmoji(table: EmojiEntry[], q: string, max = 160): EmojiEnt
   const out: EmojiEntry[] = [];
   for (const x of table) {
     const nw = x.n.toLowerCase().split(/[\s:,_-]+/);
+    if (words.every(w => nw.some(n => n.startsWith(w)))) { out.push(x); if (out.length >= max) break; }
+  }
+  return out;
+}
+
+/** One picture reaction from assets/reactions.json: key, name, search words, image file under assets/rx/, effect. */
+export interface SpriteEntry { k: string; n: string; a?: string; img: string; fx?: string }
+/** The picture catalog: the TPP customs first, then the server set (the picker's TPP section, in this order). */
+export interface SpriteCatalog { custom: SpriteEntry[]; server: SpriteEntry[] }
+/** Reads the catalog, keeping only well formed entries with a picture key and a plain image file name. */
+export function parseSprites(raw: unknown): SpriteEntry[] {
+  const o = raw as Partial<SpriteCatalog> | null;
+  const out: SpriteEntry[] = [];
+  for (const list of [o?.custom, o?.server]) {
+    if (!Array.isArray(list)) continue;
+    for (const x of list as Partial<SpriteEntry>[]) {
+      if (!x || typeof x.k !== 'string' || !isSpriteKey(x.k) || typeof x.n !== 'string' || typeof x.img !== 'string' || !/^[a-z0-9_]+\.(png|gif)$/.test(x.img)) continue;
+      if (out.some(y => y.k === x.k)) continue;
+      out.push({ k: x.k, n: x.n, a: typeof x.a === 'string' ? x.a : undefined, img: x.img, fx: typeof x.fx === 'string' ? x.fx : undefined });
+    }
+  }
+  return out;
+}
+/** Pictures whose name or search words have a word starting with every typed word, in catalog order. */
+export function searchSprites(list: SpriteEntry[], q: string, max = 160): SpriteEntry[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const out: SpriteEntry[] = [];
+  for (const x of list) {
+    const nw = `${x.n} ${x.a ?? ''}`.toLowerCase().split(/[\s:,_-]+/);
     if (words.every(w => nw.some(n => n.startsWith(w)))) { out.push(x); if (out.length >= max) break; }
   }
   return out;

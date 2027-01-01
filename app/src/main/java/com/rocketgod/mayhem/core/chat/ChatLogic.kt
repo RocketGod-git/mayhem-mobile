@@ -33,6 +33,8 @@ object ChatLogic {
     val QUICK = listOf("❤️", "🔥", "😂", "📡", "👍", "💀", "👀", "⚡", "🛰️", "📻", "🎯")
 
     private val KEY_RE = Regex("^u[0-9a-f]{2,6}(_[0-9a-f]{2,6}){0,7}$")
+    /** Picture (sprite) reaction keys, the same strings Wardrive Go writes: `peen` and `x_<name>`. */
+    private val SPRITE_RE = Regex("^(peen|x_[a-z0-9]{1,20})$")
     private val NAME_RE = Regex("^[A-Za-z0-9_-]{3,24}$")
     private val RESERVED = listOf("rocketgod", "mayhem", "admin", "moderator", "owner")
 
@@ -46,7 +48,14 @@ object ChatLogic {
         return if (KEY_RE.matches(k)) k else null
     }
 
-    fun isReactionKey(key: String): Boolean = KEY_RE.matches(key)
+    /** A key this app may write or read: an emoji `u` key or a picture (sprite) key. */
+    fun isReactionKey(key: String): Boolean = KEY_RE.matches(key) || SPRITE_RE.matches(key)
+
+    /** A picture reaction (`peen` or `x_<name>`), drawn as its image from the TPP catalog, not as emoji text. */
+    fun isSpriteKey(key: String): Boolean = SPRITE_RE.matches(key)
+
+    /** Text stand-in for the peen picture where only text can go. */
+    const val PEEN_TEXT = "🍆"
 
     /** The code points a key names, FE0F still dropped; null for a malformed key. */
     fun decodeKey(key: String): String? {
@@ -60,8 +69,13 @@ object ChatLogic {
         return sb.toString()
     }
 
-    /** What a key shows as: the quick set's own spelling, or a lone code point asked to draw as an emoji. */
+    /**
+     * What a key shows as: the quick set's own spelling, or a lone code point asked to draw as an emoji. A picture key
+     * gives its text stand-in (🍆 for peen, `:name:` for an `x_` key); the UI draws the picture itself, and hides a
+     * picture key the catalog doesn't know.
+     */
     fun displayKey(key: String): String? {
+        if (SPRITE_RE.matches(key)) return if (key == "peen") PEEN_TEXT else ":" + key.removePrefix("x_") + ":"
         KNOWN_SPELLING[key]?.let { return it }
         val plain = decodeKey(key) ?: return null
         return if (plain.codePointCount(0, plain.length) == 1 && plain.codePointAt(0) < 0x1F000) plain + "️" else plain
@@ -90,7 +104,14 @@ object ChatLogic {
     const val FAV_PREF = "mm.chat.react.fav"
     const val USAGE_PREF = "mm.chat.react.usage"
 
-    enum class Fx { HEARTS, SIREN, WAVES, CONFETTI, ROCKET, MONEY, LIGHTNING }
+    /** DOUBLOONS and PEEN rain a picture (the doubloon, the peen) over the chat, the TPP skull's and peen's own effects. */
+    enum class Fx { HEARTS, SIREN, WAVES, CONFETTI, ROCKET, MONEY, LIGHTNING, DOUBLOONS, PEEN }
+
+    /** Picture triggers, as Wardrive Go plays them (the catalog's `fx` for x_tpp and peen, and the chest's confetti). */
+    private val FX_SPRITES: Map<String, Fx> = mapOf("x_tpp" to Fx.DOUBLOONS, "peen" to Fx.PEEN, "x_loot" to Fx.CONFETTI)
+
+    /** A catalog `fx` name to its effect (null = just the normal burst). */
+    fun fxNamed(name: String?): Fx? = when (name) { "doubloons" -> Fx.DOUBLOONS; "peen" -> Fx.PEEN; else -> null }
 
     private val FX_EMOJI: Map<Fx, List<String>> = mapOf(
         Fx.HEARTS to listOf("❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🩷", "🩵", "💖", "💕", "💗", "💓", "💞", "😍", "🥰"),
@@ -102,7 +123,10 @@ object ChatLogic {
         Fx.LIGHTNING to listOf("⚡", "🌩️"),
     )
     private val FX_BY_KEY: Map<String, Fx> by lazy {
-        HashMap<String, Fx>().also { m -> FX_EMOJI.forEach { (fx, list) -> list.forEach { e -> reactionKey(e)?.let { m[it] = fx } } } }
+        HashMap<String, Fx>().also { m ->
+            FX_EMOJI.forEach { (fx, list) -> list.forEach { e -> reactionKey(e)?.let { m[it] = fx } } }
+            m.putAll(FX_SPRITES)
+        }
     }
 
     /** The full-chat effect a reaction plays when you add it, if any. */
@@ -163,9 +187,9 @@ object ChatLogic {
     fun toggleFav(favs: List<String>, key: String): List<String> = if (key in favs) favs - key else favs + key
 
     /** The quick strip: favorites, then most used, then the defaults, no repeats, [n] long. */
-    fun quickStrip(favs: List<String>, usage: List<Usage>, n: Int = QUICK_SLOTS): List<String> {
+    fun quickStrip(favs: List<String>, usage: List<Usage>, n: Int = QUICK_SLOTS, shown: (String) -> Boolean = { true }): List<String> {
         val out = ArrayList<String>(n)
-        fun add(k: String?) { if (k != null && isReactionKey(k) && k !in out && out.size < n) out.add(k) }
+        fun add(k: String?) { if (k != null && isReactionKey(k) && shown(k) && k !in out && out.size < n) out.add(k) }
         favs.forEach { add(it) }
         rankUsage(usage).forEach { add(it.key) }
         QUICK.forEach { add(reactionKey(it)) }
@@ -201,6 +225,44 @@ object ChatLogic {
             if (words.all { w -> x.words.any { it.startsWith(w) } }) { out.add(x); if (out.size >= max) break }
         }
         return out
+    }
+
+    // ---------------------------------------------------------------- picture reactions (assets/reactions_tpp.json)
+
+    /**
+     * One picture reaction from the TPP catalog (a trimmed copy of Wardrive Go's reactions.json): its key, name, search
+     * words, art name (res/drawable-nodpi, or res/raw for an animated GIF), and its effect on your own add.
+     */
+    data class SpriteEntry(val k: String, val n: String, val a: String, val img: String, val anim: Boolean, val fx: Fx?) {
+        val words: List<String> by lazy { (n + " " + a).lowercase().split(WORD_SPLIT).filter { it.isNotEmpty() } }
+    }
+
+    /** The catalog in picker order: the Wardrive Go customs (`custom`), then the Pirates' Plunder emoji (`server`). */
+    data class SpriteCatalog(val custom: List<SpriteEntry>, val server: List<SpriteEntry>) {
+        val all: List<SpriteEntry> get() = custom + server
+    }
+
+    /** reactions_tpp.json; entries with a bad key or no art name are dropped, duplicates keep the first. Null if unreadable. */
+    fun parseSpriteCatalog(json: String): SpriteCatalog? = runCatching {
+        val o = JSONObject(json)
+        val seen = HashSet<String>()
+        fun list(name: String): List<SpriteEntry> {
+            val arr = o.optJSONArray(name) ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val j = arr.optJSONObject(i) ?: return@mapNotNull null
+                val k = j.optString("k"); val img = j.optString("img")
+                if (!SPRITE_RE.matches(k) || img.isEmpty() || !seen.add(k)) return@mapNotNull null
+                SpriteEntry(k, j.optString("n", k.removePrefix("x_")), j.optString("a"), img, j.optBoolean("anim", false), fxNamed(j.optString("fx")))
+            }
+        }
+        SpriteCatalog(list("custom"), list("server"))
+    }.getOrNull()
+
+    /** Pictures where every typed word starts a word of the name or search words, or sits inside the name (server names run together). */
+    fun searchSprites(entries: List<SpriteEntry>, q: String): List<SpriteEntry> {
+        val words = q.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        return entries.filter { x -> words.all { w -> x.words.any { it.startsWith(w) } || x.n.lowercase().contains(w) } }
     }
 
     // ---------------------------------------------------------------- message list: grouping and day dividers

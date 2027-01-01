@@ -1,0 +1,736 @@
+{
+ "custom": [
+  {
+   "k": "x_tpp",
+   "n": "TPP skull",
+   "a": "pirate skull jaws plunder",
+   "img": "rx_tpp",
+   "fx": "doubloons"
+  },
+  {
+   "k": "peen",
+   "n": "Peen",
+   "a": "rain eggplant",
+   "img": "adult_toy_rain",
+   "fx": "peen"
+  },
+  {
+   "k": "x_doubloon",
+   "n": "Doubloon",
+   "a": "coin gold money",
+   "img": "rx_doubloon"
+  },
+  {
+   "k": "x_loot",
+   "n": "Treasure chest",
+   "a": "chest haul plunder",
+   "img": "rx_loot"
+  }
+ ],
+ "server": [
+  {
+   "k": "x_kittensgrump",
+   "n": "kittensgrump",
+   "img": "rxd_kittensgrump"
+  },
+  {
+   "k": "x_toool",
+   "n": "toool",
+   "img": "rxd_toool"
+  },
+  {
+   "k": "x_gremlinactivate",
+   "n": "gremlinactivate",
+   "img": "rxd_gremlinactivate"
+  },
+  {
+   "k": "x_phammy",
+   "n": "phammy",
+   "img": "rxd_phammy"
+  },
+  {
+   "k": "x_greenthis",
+   "n": "green_this",
+   "img": "rxd_greenthis"
+  },
+  {
+   "k": "x_nicebutt",
+   "n": "nicebutt",
+   "img": "rxd_nicebutt"
+  },
+  {
+   "k": "x_spurred",
+   "n": "spurred",
+   "img": "rxd_spurred"
+  },
+  {
+   "k": "x_drunkdroneoperator",
+   "n": "DrunkDroneOperator",
+   "img": "rxd_drunkdroneoperator"
+  },
+  {
+   "k": "x_frankzzzz",
+   "n": "frank_zzzz",
+   "img": "rxd_frankzzzz"
+  },
+  {
+   "k": "x_rizalookup",
+   "n": "RizaLookup",
+   "img": "rxd_rizalookup"
+  },
+  {
+   "k": "x_smok",
+   "n": "smok",
+   "img": "rxd_smok"
+  },
+  {
+   "k": "x_defconnedham",
+   "n": "defconnedHam",
+   "img": "rxd_defconnedham"
+  },
+  {
+   "k": "x_uhhhspiced",
+   "n": "uhhhspiced",
+   "img": "rxd_uhhhspiced"
+  },
+  {
+   "k": "x_derr",
+   "n": "derr",
+   "img": "rxd_derr"
+  },
+  {
+   "k": "x_showitcloaca",
+   "n": "showitcloaca",
+   "img": "rxd_showitcloaca"
+  },
+  {
+   "k": "x_sasgirth",
+   "n": "sasgirth",
+   "img": "rxd_sasgirth"
+  },
+  {
+   "k": "x_itsashley",
+   "n": "ItsAshley",
+   "img": "rxd_itsashley"
+  },
+  {
+   "k": "x_crunchypapabear",
+   "n": "crunchypapabear",
+   "img": "rxd_crunchypapabear"
+  },
+  {
+   "k": "x_dkhole",
+   "n": "dkhole",
+   "img": "rxd_dkhole"
+  },
+  {
+   "k": "x_rarowut",
+   "n": "rarowut",
+   "img": "rxd_rarowut"
+  },
+  {
+   "k": "x_celsius",
+   "n": "celsius",
+   "img": "rxd_celsius"
+  },
+  {
+   "k": "x_pepegang",
+   "n": "pepe_gang",
+   "img": "rxd_pepegang"
+  },
+  {
+   "k": "x_gudelictrishun",
+   "n": "gudElictrishun",
+   "img": "rxd_gudelictrishun"
+  },
+  {
+   "k": "x_dilf",
+   "n": "DILF",
+   "img": "rxd_dilf"
+  },
+  {
+   "k": "x_deeidysmirk",
+   "n": "DeeidySmirk",
+   "img": "rxd_deeidysmirk"
+  },
+  {
+   "k": "x_peepoyey",
+   "n": "peepo_yey",
+   "img": "rxd_peepoyey"
+  },
+  {
+   "k": "x_wackyaf",
+   "n": "wacky_af",
+   "img": "rxd_wackyaf"
+  },
+  {
+   "k": "x_daniil",
+   "n": "daniil",
+   "img": "rxd_daniil"
+  },
+  {
+   "k": "x_achefkiss",
+   "n": "achefkiss",
+   "img": "rxd_achefkiss"
+  },
+  {
+   "k": "x_ahhh",
+   "n": "ahhh",
+   "img": "rxd_ahhh"
+  },
+  {
+   "k": "x_hidethepain",
+   "n": "hidethepain",
+   "img": "rxd_hidethepain"
+  },
+  {
+   "k": "x_fuckyeah",
+   "n": "fuckyeah",
+   "img": "rxd_fuckyeah"
+  },
+  {
+   "k": "x_this",
+   "n": "this",
+   "img": "rxd_this"
+  },
+  {
+   "k": "x_whysoserious",
+   "n": "whysoserious",
+   "img": "rxd_whysoserious"
+  },
+  {
+   "k": "x_ohyeah",
+   "n": "oh_yeah",
+   "img": "rxd_ohyeah"
+  },
+  {
+   "k": "x_foxxgobrr",
+   "n": "foxxgobrr",
+   "img": "rxd_foxxgobrr"
+  },
+  {
+   "k": "x_gottarun",
+   "n": "gottarun",
+   "img": "rxd_gottarun"
+  },
+  {
+   "k": "x_mateyinthemayhem",
+   "n": "MateyInTheMayhem",
+   "img": "rxd_mateyinthemayhem"
+  },
+  {
+   "k": "x_seriouslyequipped",
+   "n": "SeriouslyEquipped",
+   "img": "rxd_seriouslyequipped"
+  },
+  {
+   "k": "x_kissletsgo",
+   "n": "kissletsgo",
+   "img": "rxd_kissletsgo"
+  },
+  {
+   "k": "x_anubis2",
+   "n": "Anubis2",
+   "img": "rxd_anubis2"
+  },
+  {
+   "k": "x_anubis1",
+   "n": "Anubis1",
+   "img": "rxd_anubis1"
+  },
+  {
+   "k": "x_thebandit",
+   "n": "thebandit",
+   "img": "rxd_thebandit"
+  },
+  {
+   "k": "x_qqjackygoespp",
+   "n": "qqjackygoespp",
+   "img": "rxd_qqjackygoespp"
+  },
+  {
+   "k": "x_highjack",
+   "n": "highjack",
+   "img": "rxd_highjack"
+  },
+  {
+   "k": "x_ahhhhh",
+   "n": "ahhhhh",
+   "img": "rxd_ahhhhh"
+  },
+  {
+   "k": "x_bosh",
+   "n": "bosh",
+   "img": "rxd_bosh"
+  },
+  {
+   "k": "x_theeyes",
+   "n": "the_eyes",
+   "img": "rxd_theeyes"
+  },
+  {
+   "k": "x_dakkagoon",
+   "n": "dakkagoon",
+   "img": "rxd_dakkagoon"
+  },
+  {
+   "k": "x_theconcerned",
+   "n": "TheConcerned",
+   "img": "rxd_theconcerned"
+  },
+  {
+   "k": "x_peen",
+   "n": "peen",
+   "img": "rxd_peen"
+  },
+  {
+   "k": "x_trollfaceevil",
+   "n": "trollface_evil",
+   "img": "rxd_trollfaceevil"
+  },
+  {
+   "k": "x_equipped",
+   "n": "equipped",
+   "img": "rxd_equipped"
+  },
+  {
+   "k": "x_rizahuh",
+   "n": "riza_huh",
+   "img": "rxd_rizahuh"
+  },
+  {
+   "k": "x_bless",
+   "n": "bless",
+   "img": "rxd_bless"
+  },
+  {
+   "k": "x_pepeshowbobs",
+   "n": "pepe_ShowBobs",
+   "img": "rxd_pepeshowbobs"
+  },
+  {
+   "k": "x_nicetryfbi",
+   "n": "NiceTryFBI",
+   "img": "rxd_nicetryfbi"
+  },
+  {
+   "k": "x_cocknballs",
+   "n": "cocknballs",
+   "img": "rxd_cocknballs"
+  },
+  {
+   "k": "x_clownmaster",
+   "n": "clownmaster",
+   "img": "rxd_clownmaster"
+  },
+  {
+   "k": "x_jammer",
+   "n": "jammer",
+   "img": "rxd_jammer"
+  },
+  {
+   "k": "x_pepewritingnote",
+   "n": "pepe_writing_note",
+   "img": "rxd_pepewritingnote"
+  },
+  {
+   "k": "x_edgyfart",
+   "n": "edgy_fart",
+   "img": "rxd_edgyfart"
+  },
+  {
+   "k": "x_interpol",
+   "n": "interpol",
+   "img": "rxd_interpol"
+  },
+  {
+   "k": "x_peek",
+   "n": "peek",
+   "img": "rxd_peek"
+  },
+  {
+   "k": "x_cybertrust",
+   "n": "cyber_trust",
+   "img": "rxd_cybertrust"
+  },
+  {
+   "k": "x_pepegudmorn",
+   "n": "pepe_gudmorn",
+   "img": "rxd_pepegudmorn"
+  },
+  {
+   "k": "x_tppbiotag",
+   "n": "tpp_biotag",
+   "img": "rxd_tppbiotag"
+  },
+  {
+   "k": "x_wheeze",
+   "n": "wheeze",
+   "img": "rxd_wheeze"
+  },
+  {
+   "k": "x_tppfbi",
+   "n": "tpp_fbi",
+   "img": "rxd_tppfbi"
+  },
+  {
+   "k": "x_pepesmile",
+   "n": "pepe_smile",
+   "img": "rxd_pepesmile"
+  },
+  {
+   "k": "x_pepemask",
+   "n": "pepe_mask",
+   "img": "rxd_pepemask"
+  },
+  {
+   "k": "x_pepekingjuice",
+   "n": "pepe_kingjuice",
+   "img": "rxd_pepekingjuice"
+  },
+  {
+   "k": "x_pepehacker",
+   "n": "pepe_hacker",
+   "img": "rxd_pepehacker"
+  },
+  {
+   "k": "x_pepefu",
+   "n": "pepe_F_U",
+   "img": "rxd_pepefu"
+  },
+  {
+   "k": "x_pepecryhands",
+   "n": "pepe_cryhands",
+   "img": "rxd_pepecryhands"
+  },
+  {
+   "k": "x_pepecooljuice",
+   "n": "pepe_cooljuice",
+   "img": "rxd_pepecooljuice"
+  },
+  {
+   "k": "x_pepeclown",
+   "n": "pepe_clown",
+   "img": "rxd_pepeclown"
+  },
+  {
+   "k": "x_pepehmm",
+   "n": "pepe_hmm",
+   "img": "rxd_pepehmm"
+  },
+  {
+   "k": "x_tppn00b",
+   "n": "tpp_n00b",
+   "img": "rxd_tppn00b"
+  },
+  {
+   "k": "x_tppgunner",
+   "n": "tpp_gunner",
+   "img": "rxd_tppgunner"
+  },
+  {
+   "k": "x_scuseme",
+   "n": "scuse_me",
+   "img": "rxd_scuseme"
+  },
+  {
+   "k": "x_pepeyikers",
+   "n": "pepe_yikers",
+   "img": "rxd_pepeyikers"
+  },
+  {
+   "k": "x_pepewave",
+   "n": "pepe_wave",
+   "img": "rxd_pepewave"
+  },
+  {
+   "k": "x_pepetehe",
+   "n": "pepe_tehe",
+   "img": "rxd_pepetehe"
+  },
+  {
+   "k": "x_pepetears",
+   "n": "pepe_tears",
+   "img": "rxd_pepetears"
+  },
+  {
+   "k": "x_pepeshowfeet",
+   "n": "pepe_showfeet",
+   "img": "rxd_pepeshowfeet"
+  },
+  {
+   "k": "x_peperichthink",
+   "n": "pepe_richthink",
+   "img": "rxd_peperichthink"
+  },
+  {
+   "k": "x_pepepray",
+   "n": "pepe_pray",
+   "img": "rxd_pepepray"
+  },
+  {
+   "k": "x_pepepointlaughcry",
+   "n": "pepe_pointlaughcry",
+   "img": "rxd_pepepointlaughcry"
+  },
+  {
+   "k": "x_pepeping",
+   "n": "pepe_ping",
+   "img": "rxd_pepeping"
+  },
+  {
+   "k": "x_pepepillow",
+   "n": "pepe_pillow",
+   "img": "rxd_pepepillow"
+  },
+  {
+   "k": "x_pepemad",
+   "n": "pepe_mad",
+   "img": "rxd_pepemad"
+  },
+  {
+   "k": "x_pepeinnocent",
+   "n": "pepe_innocent",
+   "img": "rxd_pepeinnocent"
+  },
+  {
+   "k": "x_pepehmmm",
+   "n": "pepe_hmmm",
+   "img": "rxd_pepehmmm"
+  },
+  {
+   "k": "x_pepeheart",
+   "n": "pepe_heart",
+   "img": "rxd_pepeheart"
+  },
+  {
+   "k": "x_pepegun",
+   "n": "pepe_gun",
+   "img": "rxd_pepegun"
+  },
+  {
+   "k": "x_pepegrin",
+   "n": "pepe_grin",
+   "img": "rxd_pepegrin"
+  },
+  {
+   "k": "x_pepedrool",
+   "n": "pepe_drool",
+   "img": "rxd_pepedrool"
+  },
+  {
+   "k": "x_pepecopium",
+   "n": "pepe_copium",
+   "img": "rxd_pepecopium"
+  },
+  {
+   "k": "x_pepecool",
+   "n": "pepe_cool",
+   "img": "rxd_pepecool"
+  },
+  {
+   "k": "x_pepecheers",
+   "n": "pepe_cheers",
+   "img": "rxd_pepecheers"
+  },
+  {
+   "k": "x_pepebasic",
+   "n": "pepe_basic",
+   "img": "rxd_pepebasic"
+  },
+  {
+   "k": "x_pepegm",
+   "n": "pepe_gm",
+   "img": "rxd_pepegm"
+  },
+  {
+   "k": "x_doomed",
+   "n": "doomed",
+   "img": "rxd_doomed"
+  },
+  {
+   "k": "x_didsomeonesayban",
+   "n": "didsomeonesayban",
+   "img": "rxd_didsomeonesayban"
+  },
+  {
+   "k": "x_sbahhh",
+   "n": "sb_ahhh",
+   "img": "rxd_sbahhh"
+  },
+  {
+   "k": "x_spraybottlesquirt",
+   "n": "spraybottlesquirt",
+   "img": "rxd_spraybottlesquirt",
+   "anim": true
+  },
+  {
+   "k": "x_giggity",
+   "n": "giggity",
+   "img": "rxd_giggity",
+   "anim": true
+  },
+  {
+   "k": "x_nobslob",
+   "n": "nobslob",
+   "img": "rxd_nobslob",
+   "anim": true
+  },
+  {
+   "k": "x_jayzjammin",
+   "n": "jayzjammin",
+   "img": "rxd_jayzjammin",
+   "anim": true
+  },
+  {
+   "k": "x_wtf",
+   "n": "wtf",
+   "img": "rxd_wtf",
+   "anim": true
+  },
+  {
+   "k": "x_ciggies",
+   "n": "ciggies",
+   "img": "rxd_ciggies",
+   "anim": true
+  },
+  {
+   "k": "x_licklick",
+   "n": "lick_lick",
+   "img": "rxd_licklick",
+   "anim": true
+  },
+  {
+   "k": "x_oof",
+   "n": "oof",
+   "img": "rxd_oof",
+   "anim": true
+  },
+  {
+   "k": "x_media2",
+   "n": "media2",
+   "img": "rxd_media2",
+   "anim": true
+  },
+  {
+   "k": "x_pepescared",
+   "n": "pepe_scared",
+   "img": "rxd_pepescared",
+   "anim": true
+  },
+  {
+   "k": "x_pepelaughslam",
+   "n": "pepelaughslam",
+   "img": "rxd_pepelaughslam",
+   "anim": true
+  },
+  {
+   "k": "x_pepebooty",
+   "n": "pepe_booty",
+   "img": "rxd_pepebooty",
+   "anim": true
+  },
+  {
+   "k": "x_pepeclownjiggle",
+   "n": "pepe_clownjiggle",
+   "img": "rxd_pepeclownjiggle",
+   "anim": true
+  },
+  {
+   "k": "x_tppfirebounce",
+   "n": "tppfirebounce",
+   "img": "rxd_tppfirebounce",
+   "anim": true
+  },
+  {
+   "k": "x_firegood",
+   "n": "firegood",
+   "img": "rxd_firegood",
+   "anim": true
+  },
+  {
+   "k": "x_fireguy",
+   "n": "fireguy",
+   "img": "rxd_fireguy",
+   "anim": true
+  },
+  {
+   "k": "x_fire1",
+   "n": "fire1",
+   "img": "rxd_fire1",
+   "anim": true
+  },
+  {
+   "k": "x_fire2",
+   "n": "fire2",
+   "img": "rxd_fire2",
+   "anim": true
+  },
+  {
+   "k": "x_fire3",
+   "n": "fire3",
+   "img": "rxd_fire3",
+   "anim": true
+  },
+  {
+   "k": "x_fire4",
+   "n": "fire4",
+   "img": "rxd_fire4",
+   "anim": true
+  },
+  {
+   "k": "x_timer",
+   "n": "timer",
+   "img": "rxd_timer",
+   "anim": true
+  },
+  {
+   "k": "x_ezgif5e60a7ab15c",
+   "n": "ezgif5e60a7ab15c",
+   "img": "rxd_ezgif5e60a7ab15c",
+   "anim": true
+  },
+  {
+   "k": "x_tppfire",
+   "n": "tpp_fire",
+   "img": "rxd_tppfire",
+   "anim": true
+  },
+  {
+   "k": "x_tppwiggle",
+   "n": "tpp_wiggle",
+   "img": "rxd_tppwiggle",
+   "anim": true
+  },
+  {
+   "k": "x_tppseniordev",
+   "n": "tpp_seniordev",
+   "img": "rxd_tppseniordev",
+   "anim": true
+  },
+  {
+   "k": "x_tppfed",
+   "n": "tpp_fed",
+   "img": "rxd_tppfed",
+   "anim": true
+  },
+  {
+   "k": "x_pepelick",
+   "n": "pepe_lick",
+   "img": "rxd_pepelick",
+   "anim": true
+  },
+  {
+   "k": "x_pepekek",
+   "n": "pepe_kek",
+   "img": "rxd_pepekek",
+   "anim": true
+  },
+  {
+   "k": "x_eggplantjerk",
+   "n": "eggplant_jerk",
+   "img": "rxd_eggplantjerk",
+   "anim": true
+  }
+ ]
+}

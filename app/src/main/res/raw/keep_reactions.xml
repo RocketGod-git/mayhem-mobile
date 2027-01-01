@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Resource-shrinker keep list for the chat's picture reactions (isShrinkResources=true in app/build.gradle.kts).
+  assets/reactions_tpp.json names each picture's art, and ReactSprites (ui/ChatSprites.kt) looks it up by that name
+  with Resources.getIdentifier, a by-name lookup the shrinker can't see. Keep the stills and the animated GIFs.
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/rx_tpp,@drawable/rx_doubloon,@drawable/rx_loot,@drawable/adult_toy_rain,@drawable/rxd_*,@raw/rxd_*" />

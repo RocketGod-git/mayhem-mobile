@@ -397,6 +397,7 @@ private fun ColumnScope.Room(me: String, myName: String) {
     val typingLine = remember(typingTree, now, blocked) { ChatLogic.typingLine(ChatLogic.freshNames(typingTree, now, ChatLogic.TYPING_FRESH_MS, blocked + me)) }
 
     LaunchedEffect(Unit) { EmojiStore.ensure(ctx) }
+    LaunchedEffect(Unit) { ReactSprites.ensure(ctx) }
     val table by EmojiStore.table.collectAsState()
     // grouping and day dividers, worked out oldest first (the list draws newest first)
     val hour = now / 3_600_000L
@@ -722,7 +723,11 @@ private fun MessageRow(
                             }
                             Text(body, color = Palette.ink, fontFamily = Human, fontSize = 16.sp, lineHeight = 24.sp)
                         }
-                        val chips = remember(reacts, me) { reacts.map { (k, uids) -> ReactChip(k, uids.size, me in uids) }.filter { ChatLogic.displayKey(it.key) != null } }
+                        val sprites = ReactSprites.loaded
+                        val chips = remember(reacts, me, sprites) {
+                            reacts.map { (k, uids) -> ReactChip(k, uids.size, me in uids) }
+                                .filter { if (ChatLogic.isSpriteKey(it.key)) ReactSprites.has(it.key) else ChatLogic.displayKey(it.key) != null }
+                        }
                         ReactChipRow(chips, table, onToggle = { k -> if (canReact) onReact(k) }, onLong = { onWho() }, onAdd = { if (canReact) onAdd() })
                     }
                 }

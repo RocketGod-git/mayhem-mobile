@@ -142,9 +142,12 @@ private val RxGold = Color(0xFFF0B232)
 /** 11 emoji (favorites, most used, then the defaults) and a + that opens the picker; yours have the accent border. */
 @Composable
 fun ReactQuickStrip(mine: Set<String>, onPick: (String) -> Unit, onMore: () -> Unit) {
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { ReactSprites.ensure(ctx) }
     val ver by Chat.reactPrefsVersion.collectAsState()
     val t by EmojiStore.table.collectAsState()
-    val keys = remember(ver) { ChatLogic.quickStrip(Chat.reactFavs(), Chat.reactUsage()) }
+    val sprites = ReactSprites.loaded
+    val keys = remember(ver, sprites) { ChatLogic.quickStrip(Chat.reactFavs(), Chat.reactUsage()) { k -> !ChatLogic.isSpriteKey(k) || ReactSprites.has(k) } }
     val cells: List<String?> = keys + listOf(null)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (row in cells.chunked(6)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -155,7 +158,7 @@ fun ReactQuickStrip(mine: Set<String>, onPick: (String) -> Unit, onMore: () -> U
                     .border(1.dp, if (on) Palette.accent else Palette.line, RoundedCornerShape(12.dp))
                     .clickable { if (k != null) onPick(k) else onMore() }, contentAlignment = Alignment.Center) {
                     if (k == null) Text("+", color = Palette.accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    else Text(reactEmoji(k, t) ?: "", fontSize = 24.sp)
+                    else ReactGlyph(k, reactEmoji(k, t) ?: "", 24, spriteDp = 30.dp)
                 }
             }
             repeat(6 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -168,36 +171,42 @@ fun ReactQuickStrip(mine: Set<String>, onPick: (String) -> Unit, onMore: () -> U
 private class PickSection(val title: String, val items: List<Pair<String, String>>)
 
 /**
- * The picker: a search field, then FAVORITES (when any), FREQUENTLY USED (when any), MAYHEM and the 9 Unicode
- * categories. Long-press stars or unstars. Picking calls [onPick] with the key and closes. [selected] = keys you have.
+ * The picker: a search field, then FAVORITES (when any), FREQUENTLY USED (when any), MAYHEM, TPP (the Wardrive Go
+ * pictures: the TPP skull, peen, the doubloon and the chest, then the 135 Pirates' Plunder emoji) and the 9 Unicode
+ * categories. Search covers the pictures' names and words too, pictures first. Long-press stars or unstars. Picking
+ * calls [onPick] with the key and closes. [selected] = keys you have.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun EmojiPickerSheet(selected: Set<String>, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { EmojiStore.ensure(ctx) }
+    LaunchedEffect(Unit) { ReactSprites.ensure(ctx) }
     val t by EmojiStore.table.collectAsState()
+    val sprites = ReactSprites.loaded
     val ver by Chat.reactPrefsVersion.collectAsState()
     val haptic = LocalHapticFeedback.current
     var q by remember { mutableStateOf("") }
     val h = LocalConfiguration.current.screenHeightDp.dp * 0.5f
     val favs = remember(ver) { Chat.reactFavs() }
-    val sections = remember(ver, t, favs) {
+    val sections = remember(ver, t, favs, sprites) {
         val tt = t ?: return@remember emptyList()
-        fun pair(k: String) = reactEmoji(k, tt)?.let { k to it }
+        fun pair(k: String) = if (reactShown(k, tt)) reactEmoji(k, tt)?.let { k to it } else null
         buildList {
             if (favs.isNotEmpty()) add(PickSection("FAVORITES", favs.mapNotNull(::pair)))
             val freq = ChatLogic.frequent(Chat.reactUsage())
             if (freq.isNotEmpty()) add(PickSection("FREQUENTLY USED", freq.mapNotNull(::pair)))
             add(PickSection("MAYHEM", ChatLogic.MAYHEM_REACTS.mapNotNull { e -> ChatLogic.reactionKey(e)?.let { it to e } }))
+            if (sprites != null && sprites.all.isNotEmpty()) add(PickSection("TPP", sprites.all.map { it.k to (ChatLogic.displayKey(it.k) ?: "") }))
             tt.cats.forEachIndexed { i, c ->
                 add(PickSection(c.uppercase(), tt.byCat[i].mapNotNull { x -> ChatLogic.reactionKey(x.e)?.let { it to x.e } }))
             }
         }
     }
-    val results = remember(q, t) {
+    val results = remember(q, t, sprites) {
         val tt = t ?: return@remember emptyList()
-        ChatLogic.searchEmoji(tt.entries, q).mapNotNull { x -> ChatLogic.reactionKey(x.e)?.let { it to x.e } }
+        val pics = sprites?.let { ChatLogic.searchSprites(it.all, q) }.orEmpty().map { it.k to (ChatLogic.displayKey(it.k) ?: "") }
+        pics + ChatLogic.searchEmoji(tt.entries, q).mapNotNull { x -> ChatLogic.reactionKey(x.e)?.let { it to x.e } }
     }
     val searching = q.isNotBlank()
     // a fling's leftover stays in the grid instead of moving the sheet (no bounce); a drag past the top still closes it
@@ -248,7 +257,7 @@ fun EmojiPickerSheet(selected: Set<String>, onPick: (String) -> Unit, onDismiss:
                                         .background(if (on) Palette.accent.copy(alpha = 0.22f) else Color.Transparent)
                                         .combinedClickable(onClick = { onPick(k); onDismiss() }, onLongClick = { star(k) }),
                                         contentAlignment = Alignment.Center) {
-                                        Text(e, fontSize = 26.sp)
+                                        ReactGlyph(k, e, 26, spriteDp = 34.dp)
                                         if (k in favs && s.title != "FAVORITES") Text("★", color = RxGold, fontSize = 9.sp,
                                             modifier = Modifier.align(Alignment.TopEnd).padding(end = 2.dp))
                                     }
@@ -335,7 +344,7 @@ private fun ChipView(c: ReactChip, emoji: String, isNew: Boolean, reduce: Boolea
             .border(1.dp, if (c.mine) Palette.accent else Palette.line, RoundedCornerShape(12.dp))
             .combinedClickable(onClick = onToggle, onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onLong() })
             .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(emoji, fontSize = 14.sp)
+            ReactGlyph(c.key, emoji, 14, spriteDp = 18.dp)
             Spacer(Modifier.width(4.dp))
             val col = if (c.mine) Palette.accent else Palette.ink
             if (reduce) Text("$shown", color = col, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -346,13 +355,13 @@ private fun ChipView(c: ReactChip, emoji: String, isNew: Boolean, reduce: Boolea
                     .using(SizeTransform(clip = true))
             }, label = "rxCount") { v -> Text("$v", color = col, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
         }
-        if (burst > 0 && !reduce) key("b$burst") { Burst(emoji) }
+        if (burst > 0 && !reduce) key("b$burst") { Burst(c.key, emoji) }
     }
 }
 
-/** 6 small copies flying up and out of the chip at slight random angles, fading over ~650 ms. */
+/** 6 small copies (the picture, for a picture key) flying up and out of the chip at slight random angles, fading over ~650 ms. */
 @Composable
-private fun Burst(emoji: String) {
+private fun Burst(rxKey: String, emoji: String) {
     val p = remember { Animatable(0f) }
     var done by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { p.animateTo(1f, tween(650, easing = LinearEasing)); done = true }
@@ -361,10 +370,12 @@ private fun Burst(emoji: String) {
     val spread = remember { listOf(-2.5f, -1.5f, -0.5f, 0.5f, 1.5f, 2.5f).map { it + (Math.random().toFloat() - 0.5f) * 0.6f } }
     val lifts = remember { List(6) { 28f + (Math.random() * 14).toFloat() } }
     spread.forEachIndexed { i, sx ->
-        Text(emoji, fontSize = 11.sp, modifier = Modifier.offset {
+        Box(Modifier.offset {
             val t = p.value; val ease = 1f - (1f - t) * (1f - t)
             IntOffset((with(d) { 8.dp.toPx() } * sx * ease).roundToInt(), (-with(d) { lifts[i].dp.toPx() } * ease).roundToInt())
-        }.graphicsLayer { val t = p.value; alpha = (1f - t).coerceIn(0f, 1f); val s = 1f - 0.35f * t; scaleX = s; scaleY = s })
+        }.graphicsLayer { val t = p.value; alpha = (1f - t).coerceIn(0f, 1f); val s = 1f - 0.35f * t; scaleX = s; scaleY = s }) {
+            ReactGlyph(rxKey, emoji, 11, spriteDp = 14.dp)
+        }
     }
 }
 
@@ -443,7 +454,8 @@ object ChatFx {
     }
 }
 
-/** Draws [ChatFx] over its parent. Only Canvas and plain Text, so touches go straight through. */
+/** Draws [ChatFx] over its parent. Only Canvas and plain Text, so touches go straight through. DOUBLOONS and PEEN rain
+ *  a picture ([SpriteRain]), like Wardrive Go's TPP skull and peen. */
 @Composable
 fun ChatFxLayer(modifier: Modifier = Modifier) {
     val seq = ChatFx.seq
@@ -456,6 +468,8 @@ fun ChatFxLayer(modifier: Modifier = Modifier) {
             ChatLogic.Fx.ROCKET -> RocketLaunch(modifier)
             ChatLogic.Fx.MONEY -> EmojiRain(ChatFx.emoji, modifier)
             ChatLogic.Fx.LIGHTNING -> Lightning(modifier)
+            ChatLogic.Fx.DOUBLOONS -> SpriteRain(com.rocketgod.mayhem.R.drawable.rx_doubloon, modifier)
+            ChatLogic.Fx.PEEN -> SpriteRain(com.rocketgod.mayhem.R.drawable.adult_toy_rain, modifier)
             else -> {}
         }
     }
@@ -653,6 +667,8 @@ private fun Lightning(modifier: Modifier) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WhoReactedSheet(reacts: Map<String, Set<String>>, me: String, table: EmojiStore.Loaded?, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { ReactSprites.ensure(ctx) }
     LaunchedEffect(reacts) { Chat.ensureNames(reacts.values.flatten().toSet() - me) }
     val names by Chat.userNames.collectAsState()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Palette.surface,
@@ -660,12 +676,13 @@ fun WhoReactedSheet(reacts: Map<String, Set<String>>, me: String, table: EmojiSt
         Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("WHO REACTED", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp)
-            val shown = reacts.filter { (k, v) -> v.isNotEmpty() && reactEmoji(k, table) != null }
+            ReactSprites.loaded   // read, so the list redraws once the pictures' catalog lands
+            val shown = reacts.filter { (k, v) -> v.isNotEmpty() && reactShown(k, table) }
             if (shown.isEmpty()) Text("No reactions yet", color = Palette.muted, fontFamily = Mono, fontSize = 13.sp)
             for ((k, uids) in shown) {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(12.dp)).padding(12.dp),
                     verticalAlignment = Alignment.Top) {
-                    Text(reactEmoji(k, table) ?: "", fontSize = 30.sp)
+                    ReactGlyph(k, reactEmoji(k, table) ?: "", 30, spriteDp = 36.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("${uids.size}", color = Palette.muted, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp)

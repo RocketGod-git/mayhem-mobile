@@ -165,6 +165,11 @@ button { font: inherit; }
 .c-fx { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 3; }
 .c-bit { position: absolute; font-size: 16px; line-height: 1; will-change: transform, opacity; }
 .c-float { position: absolute; line-height: 1; will-change: transform, opacity; }
+/* picture (sprite) reactions drawn at emoji size, and the picture rain */
+.c-sp { display: inline-block; width: 1.2em; height: 1.2em; object-fit: contain; vertical-align: -0.22em; -webkit-user-drag: none; user-select: none; -webkit-user-select: none; }
+.c-chip .c-e .c-sp { width: 18px; height: 18px; vertical-align: middle; }
+.c-g { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+.c-rain { position: absolute; height: auto; will-change: transform, opacity; -webkit-user-drag: none; user-select: none; }
 .c-pop { position: absolute; font-size: 72px; line-height: 1; filter: drop-shadow(0 4px 14px rgba(255, 40, 80, .5)); will-change: transform, opacity; }
 .c-ring { position: absolute; width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--accent); box-shadow: 0 0 12px var(--accent); }
 .c-confetti { position: absolute; width: 7px; height: 11px; border-radius: 2px; }

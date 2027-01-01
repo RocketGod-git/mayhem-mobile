@@ -156,8 +156,8 @@ jobs:
           }
           JSON
           cat site/version.json
-          # every file of the app, for the service worker to save at install so the app works off-grid
-          (cd site && find . -type f ! -name '*.apk' ! -name '*.aab' ! -name sw.js ! -name precache.json | sort) \
+          # every file of the app, for the service worker to save at install so the app works off-grid (the chat's picture reactions, about 5 MB, load when first shown instead)
+          (cd site && find . -type f ! -name '*.apk' ! -name '*.aab' ! -name sw.js ! -name precache.json ! -path './assets/rx/*' | sort) \
             | node -e "const f=require('fs').readFileSync(0,'utf8').split('\n').filter(Boolean);process.stdout.write(JSON.stringify({commit:process.argv[1],files:f}))" "${GITHUB_SHA::7}" > site/precache.json
           head -c 300 site/precache.json; echo
           touch site/.nojekyll
