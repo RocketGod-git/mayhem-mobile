@@ -700,13 +700,28 @@ function burst(from: HTMLElement, key: string): void {
 }
 
 /** How long the fire plays, in ms (Android and the iOS Fx seconds match it). */
-const FIRE_MS = 2400;
+const FIRE_MS = 3200;
+/** The heat glow's own timeline, in seconds; the embers run on to FIRE_MS. */
+const FIRE_WALL_S = 2.2;
+/** An ember's color as it cools, [heat, r, g, b] (1 = white-hot, 0 = dying deep red). */
+const EMBER_RAMP = [[0, 122, 22, 0], [0.3, 230, 70, 10], [0.55, 255, 140, 40], [0.8, 255, 205, 110], [1, 255, 246, 214]];
+function emberRgb(heat: number): [number, number, number] {
+  for (let i = 1; i < EMBER_RAMP.length; i++) {
+    const [b, br, bg, bb] = EMBER_RAMP[i];
+    if (heat <= b) {
+      const [a, ar, ag, ab] = EMBER_RAMP[i - 1], k = Math.min(1, Math.max(0, (heat - a) / (b - a)));
+      return [Math.round(ar + (br - ar) * k), Math.round(ag + (bg - ag) * k), Math.round(ab + (bb - ab) * k)];
+    }
+  }
+  const l = EMBER_RAMP[EMBER_RAMP.length - 1];
+  return [l[1], l[2], l[3]];
+}
 
-/** ~2.4 s of fire along the bottom edge, drawn on one canvas that removes itself: an ignition flash, a flickering heat
- *  wash, two layers of procedural flame tongues (a darker, taller back row and a bright front row with a hot core) that
- *  surge, dance and sway, ~40 glowing embers shooting up with drift and curl, and ~10 🔥 rising through it. Over the
- *  last 0.6 s the flames sink back below the bottom edge and the wash fades while the embers drift out. The layout is
- *  seeded once, so every frame draws the same fire. */
+/** ~3.2 s, the fire reaction (🔥 and every fire picture), kept realistic: no drawn flames, drawn on one canvas that
+ *  removes itself. A hot flash blooms from the bottom edge and settles into a pulsing orange heat glow with a warm
+ *  flicker across the whole chat, while 120 embers stream up on turbulent air, each cooling from white-hot to amber,
+ *  orange and deep red as it climbs and streaking with its motion, with a few larger slower flakes and faint smoke. The
+ *  glow fades at about 2.2 s and the last embers drift off. The layout is seeded once, so every frame draws the same fire. */
 function playFire(layer: HTMLElement, W: number, H: number): void {
   if (W < 2 || H < 2) return;
   const cv = el('canvas', 'c-fire'), dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -717,109 +732,77 @@ function playFire(layer: HTMLElement, W: number, H: number): void {
   const rnd = () => { seed = (seed + 0x6d2b79f5) >>> 0; let z = seed; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; };
   const rf = (lo: number, hi: number) => lo + (hi - lo) * rnd();
   const span = (t: number, a: number, b: number) => Math.min(1, Math.max(0, (t - a) / (b - a)));
-  type Tongue = { x: number; jitter: number; wide: number; peak: number; f1: number; p1: number; f2: number; p2: number; fs: number; ps: number; sway: number };
-  const row = (n: number, off: number, pLo: number, pHi: number, wLo: number, wHi: number): Tongue[] => Array.from({ length: n }, (_, i) => ({
-    x: (i + off) / n, jitter: rf(-0.15, 0.15), wide: rf(wLo, wHi), peak: rf(pLo, pHi), f1: rf(6, 10), p1: rf(0, 6.28),
-    f2: rf(13, 21), p2: rf(0, 6.28), fs: rf(3, 6), ps: rf(0, 6.28), sway: rf(0.25, 0.5),
-  }));
-  const back = row(14, 0, 0.42, 0.52, 1.8, 2.2), front = row(14, 0.5, 0.35, 0.45, 1.5, 1.9);
-  const mix = (a: number[], b: number[], k: number) => a.map((v, i) => Math.round(v + (b[i] - v) * k));
-  const embers = Array.from({ length: 40 }, () => {
-    const born = rf(0.06, 1.56);
-    return { x: rf(0.02, 0.98), y: rf(0, 0.18), born, life: Math.min(rf(0.7, 1.2), 2.38 - born), rise: rf(0.3, 0.85),
-      drift: rf(-0.1, 0.1), curl: rf(6, 18), curlF: rf(4, 9), phase: rf(0, 6.28), size: rf(2.2, 4.2),
-      rgb: mix([255, 210, 58], [255, 106, 0], rnd()) };
+  type Ember = { x: number; y0: number; delay: number; life: number; v: number; r: number; a1: number; f1: number; p1: number;
+    a2: number; f2: number; p2: number; fl: number; fp: number };
+  const embers: Ember[] = Array.from({ length: 120 }, () => {
+    const big = rnd() < 0.15;
+    return { x: rnd(), y0: rf(1.02, 1.08), delay: rf(0, 1.0), life: big ? rf(1.6, 2.2) : rf(1.1, 1.9), v: big ? rf(0.18, 0.32) : rf(0.3, 0.6),
+      r: big ? rf(2.6, 4.0) : rf(0.9, 2.4), a1: rf(8, 30), f1: rf(1.5, 4), p1: rf(0, 6.28), a2: rf(3, 11), f2: rf(5, 11), p2: rf(0, 6.28),
+      fl: rf(18, 42), fp: rf(0, 6.28) };
   });
-  const bits = Array.from({ length: 10 }, () => ({ x: rf(0.04, 0.88), delay: rf(0.1, 0.9), life: rf(1.1, 1.4), rise: rf(0.5, 0.75),
-    size: 24 + Math.floor(rnd() * 21), phase: rf(0, 6.28), rate: rf(30, 45), sway: rf(6, 16) }));
-  // [offset, r, g, b, a] from the base up to the tip
-  const FRONT = [[0, 255, 242, 184, 1], [0.18, 255, 216, 74, 1], [0.45, 255, 154, 31, 1], [0.75, 232, 66, 12, 1], [0.92, 176, 21, 10, 0.85], [1, 160, 16, 10, 0.2]];
-  const BACK = [[0, 255, 179, 71, 1], [0.4, 240, 98, 15, 1], [0.75, 184, 35, 10, 1], [1, 112, 10, 5, 0.13]];
-  const CORE = [[0, 255, 251, 224, 0.8], [0.45, 255, 228, 138, 0.6], [1, 255, 192, 48, 0]];
+  const smoke = Array.from({ length: 7 }, () => ({ x: rf(0.1, 0.9), delay: rf(0, 0.9), life: rf(2, 2.9), r: rf(40, 90), v: rf(0.12, 0.2), phase: rf(0, 6.28) }));
+  const maxDim = Math.max(W, H);
+  const emberAt = (e: Ember, tau: number, s: number): [number, number] => [
+    e.x * W + e.a1 * Math.sin(e.f1 * tau + e.p1) * Math.min(1, tau * 1.2) + e.a2 * Math.sin(e.f2 * tau + e.p2) + 14 * Math.sin(s * 0.9),
+    e.y0 * H - H * e.v * tau * (1 - 0.22 * tau / e.life),
+  ];
 
-  const tongues = (ts: Tongue[], t: number, base: number, env: number, stops: number[][], alpha: number, core: boolean) => {
-    const step = W / ts.length;
-    ctx.globalAlpha = alpha;
-    ctx.globalCompositeOperation = core ? 'lighter' : 'source-over';
-    for (const g of ts) {
-      const dance = 0.72 + 0.17 * Math.sin(t * g.f1 + g.p1) + 0.11 * Math.sin(t * g.f2 + g.p2);
-      const fh = H * g.peak * dance * env;
-      if (fh < 1) continue;
-      const cx = (g.x + g.jitter / ts.length) * W, half = step * g.wide * (core ? 0.3 : 0.5);
-      const sway = step * g.sway * Math.sin(t * g.fs + g.ps) * (core ? 0.8 : 1), tipX = cx + sway, tipY = base - fh;
-      const grad = ctx.createLinearGradient(0, base, 0, tipY);
-      for (const s of stops) grad.addColorStop(s[0], `rgba(${s[1]},${s[2]},${s[3]},${s[4]})`);
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.moveTo(cx - half, base);
-      ctx.bezierCurveTo(cx - half * 1.3, base - fh * 0.45, cx + sway * 0.6 - half * 0.55, base - fh * 0.8, tipX, tipY);
-      ctx.bezierCurveTo(cx + sway * 0.6 + half * 0.55, base - fh * 0.8, cx + half * 1.3, base - fh * 0.45, cx + half, base);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
-  };
-
-  const frame = (t: number) => {
+  const frame = (sec: number) => {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    const gs = span(t, 0.02, 0.5), grow = 1 - (1 - gs) ** 3 + 0.15 * Math.sin(Math.PI * gs);
-    const ss = span(t, 1.8, 2.4), sink = ss * ss * (3 - 2 * ss);
-    // heat wash: deep red/orange from the bottom edge, gone by 60% height, with a fast flicker
-    const flick = 0.82 + 0.1 * Math.sin(t * 37) + 0.08 * Math.sin(t * 23 + 1.3);
-    const wash = span(t, 0, 0.15) * (1 - ss) * flick;
-    if (wash > 0) {
-      const g = ctx.createLinearGradient(0, H, 0, H * 0.4);
-      g.addColorStop(0, `rgba(230,60,10,${0.5 * wash})`); g.addColorStop(0.4, `rgba(255,100,20,${0.28 * wash})`); g.addColorStop(1, 'rgba(255,100,20,0)');
+    const t = Math.min(1, sec / FIRE_WALL_S);
+    // surge in fast, hold, then die down
+    let heat: number;
+    if (t < 0.1) { const q = 1 - t / 0.1; heat = 1 - q * q; } else if (t < 0.55) heat = 1; else { const q = 1 - span(t, 0.55, 0.92); heat = q * (2 - q); }
+    const flick = 0.85 + 0.15 * Math.sin(sec * 23) * Math.sin(sec * 7.3 + 1);
+    // warm flicker over the whole chat, and the first hot flash
+    ctx.fillStyle = `rgba(255,90,0,${Math.min(1, Math.max(0, 0.07 * heat * flick))})`; ctx.fillRect(0, 0, W, H);
+    const flash = 1 - span(t, 0, 0.14);
+    if (flash > 0) {
+      const g = ctx.createRadialGradient(W / 2, H, 0, W / 2, H, maxDim * 0.8);
+      g.addColorStop(0, `rgba(255,241,196,${0.55 * flash})`); g.addColorStop(0.5, `rgba(255,122,26,${0.25 * flash})`); g.addColorStop(1, 'rgba(255,122,26,0)');
       ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
     }
-    // ignition flash: a yellow-white burst along the bottom edge that settles into the wash
-    const flash = t < 0.05 ? t / 0.05 : Math.exp(-(t - 0.05) / 0.08);
-    if (flash > 0.01) {
-      const g = ctx.createLinearGradient(0, H, 0, H * 0.65);
-      g.addColorStop(0, `rgba(255,246,208,${0.85 * flash})`); g.addColorStop(1, 'rgba(255,246,208,0)');
+    // the heat glow along the bottom edge
+    if (heat > 0) {
+      const g = ctx.createRadialGradient(W / 2, H * 1.05, 0, W / 2, H * 1.05, maxDim * 0.62);
+      g.addColorStop(0, `rgba(255,106,0,${0.5 * heat * flick})`); g.addColorStop(0.5, `rgba(255,42,0,${0.18 * heat})`); g.addColorStop(1, 'rgba(255,42,0,0)');
       ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-      const rg = ctx.createRadialGradient(W / 2, H, 0, W / 2, H, W * 0.75);
-      rg.addColorStop(0, `rgba(255,255,255,${0.5 * flash})`); rg.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
     }
-    const env = grow * (1 - sink), base = H + 4 + sink * H * 0.12;
-    if (env > 0) {
-      tongues(back, t, base, env, BACK, 0.85, false);
-      tongues(front, t, base, env, FRONT, 0.95, false);
-      tongues(front, t, base, env * 0.5, CORE, 0.8, true);
+    // embers fade in fast and out over the last second
+    const heatE = span(sec, 0, 0.2) * (1 - span(sec, 2.6, 3.2));
+    if (heatE <= 0) return;
+    // faint smoke
+    for (const s of smoke) {
+      const u = (sec - s.delay) / s.life;
+      if (u <= 0 || u >= 1) continue;
+      const cx = W * s.x + 18 * Math.sin(s.phase + u * 3), cy = H * 1.02 - u * H * s.v * 3, rad = s.r * (1 + u * 1.2);
+      const a = 0.1 * Math.sin(Math.PI * u) * heatE;
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+      g.addColorStop(0, `rgba(70,60,55,${a})`); g.addColorStop(1, 'rgba(70,60,55,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.fill();
     }
-    // embers: a soft additive glow and a hot speck each
+    // embers: rising on turbulent air, cooling as they climb, streaking with their motion
+    ctx.lineCap = 'round';
     for (const e of embers) {
-      if (t < e.born) continue;
-      const k = (t - e.born) / e.life; if (k >= 1) continue;
-      const ease = 1 - (1 - k) * (1 - k);
-      const x = e.x * W + e.drift * W * k + e.curl * Math.sin(k * e.curlF + e.phase) * k, y = H * (1 - e.y) - H * e.rise * ease;
-      const rad = e.size * (1 - 0.65 * k), a = (1 - k) * (0.75 + 0.25 * Math.sin(t * 40 + e.phase)), [r, g, b] = e.rgb;
-      const rg = ctx.createRadialGradient(x, y, 0, x, y, rad * 4.5);
-      rg.addColorStop(0, `rgba(${r},${g},${b},${0.7 * a})`); rg.addColorStop(0.35, `rgba(${r},${g},${b},${0.28 * a})`); rg.addColorStop(1, `rgba(${r},${g},${b},0)`);
-      ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = rg;
-      ctx.beginPath(); ctx.arc(x, y, rad * 4.5, 0, Math.PI * 2); ctx.fill();
-      ctx.globalCompositeOperation = 'source-over';
-      const [cr, cg, cb] = mix([255, 246, 208], e.rgb, 0.35);
-      ctx.fillStyle = `rgba(${cr},${cg},${cb},${a})`;
-      ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2); ctx.fill();
+      const tau = sec - e.delay;
+      if (tau <= 0) continue;
+      const u = tau / e.life;
+      if (u >= 1) continue;
+      const [x, y] = emberAt(e, tau, sec), [px, py] = emberAt(e, Math.max(0, tau - 0.045), sec - 0.045);
+      const heatT = Math.pow(1 - u, 0.8), [r, g, b] = emberRgb(heatT);
+      const fl = 0.72 + 0.28 * Math.sin(sec * e.fl + e.fp);
+      const a = Math.min(1, Math.max(0, Math.min(1, u / 0.06) * (u > 0.75 ? (1 - u) / 0.25 : 1) * fl * heatE));
+      const rad = e.r * (0.55 + 0.45 * heatT);
+      ctx.fillStyle = `rgba(${r},${g},${b},${0.22 * a * heatT})`;
+      ctx.beginPath(); ctx.arc(x, y, rad * 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = `rgba(${r},${g},${b},${a})`; ctx.lineWidth = rad * 1.5;
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(x, y); ctx.stroke();
+      if (heatT > 0.75) {
+        ctx.fillStyle = `rgba(255,255,240,${a * 0.9})`;
+        ctx.beginPath(); ctx.arc(x, y, rad * 0.55, 0, Math.PI * 2); ctx.fill();
+      }
     }
-    // the 🔥 rising through it, flickering
-    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-    for (const b of bits) {
-      const k = span(t, b.delay, b.delay + b.life);
-      if (t < b.delay || k >= 1) continue;
-      const a = (k < 0.12 ? k / 0.12 : k < 0.6 ? 1 : 1 - (k - 0.6) / 0.4) * (0.85 + 0.15 * Math.sin(b.phase * 3 + t * 31));
-      const s = 1 + 0.12 * Math.sin(b.phase + t * b.rate);
-      const x = W * b.x + b.size / 2 + b.sway * Math.sin(b.phase + k * 6), y = H + 10 + b.size - (H * b.rise + 10) * k;
-      ctx.globalAlpha = Math.max(0, a);
-      ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
-      ctx.font = `${b.size}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
-      ctx.fillText('🔥', 0, 0);
-      ctx.restore();
-    }
-    ctx.globalAlpha = 1;
   };
 
   const t0 = performance.now();

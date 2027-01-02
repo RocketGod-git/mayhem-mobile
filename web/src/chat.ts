@@ -156,8 +156,13 @@ const FX: Partial<Record<Fx, string[]>> = {
   radiation: ['☢️', '🧪'],
   doubloons: ['🏴‍☠️'],   // the pirate flag plays the same doubloon rain as the x_tpp picture
 };
-/** Picture keys with an effect (the `fx` field in reactions.json, as Wardrive Go plays them). */
-const SPRITE_FX: Record<string, Fx> = { x_tpp: 'doubloons', peen: 'peen' };
+/** Every fire picture, which plays the same fire as 🔥 (as Wardrive Go plays them). */
+export const FIRE_SPRITES = ['x_fire1', 'x_fire2', 'x_fire3', 'x_fire4', 'x_firegood', 'x_fireguy', 'x_tppfire', 'x_tppfirebounce'];
+/** Picture keys with an effect (the `fx` field in reactions.json, as Wardrive Go plays them, and the fire pictures). */
+const SPRITE_FX: Record<string, Fx> = {
+  x_tpp: 'doubloons', peen: 'peen', x_loot: 'confetti',
+  ...Object.fromEntries(FIRE_SPRITES.map(k => [k, 'fire' as Fx])),
+};
 /** The image each picture effect rains, a file under assets/rx/. */
 export const RAIN_IMG: Partial<Record<Fx, string>> = { doubloons: 'rx_doubloon.png', peen: 'adult_toy_rain.png' };
 /** The full-chat effect a reaction plays when you add it, if any. */

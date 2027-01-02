@@ -110,8 +110,14 @@ object ChatLogic {
         FIRE, LAUGH, SKULL, EYES, THUMBS, TARGET, FLYBY, BALLOONS, SOUND, RADIATION, PIRATE,
     }
 
-    /** Picture triggers, as Wardrive Go plays them (the catalog's `fx` for x_tpp and peen, and the chest's confetti). */
-    private val FX_SPRITES: Map<String, Fx> = mapOf("x_tpp" to Fx.DOUBLOONS, "peen" to Fx.PEEN, "x_loot" to Fx.CONFETTI)
+    /** Every fire picture, which plays the same fire as 🔥 (as Wardrive Go plays them). */
+    val FIRE_SPRITES: List<String> =
+        listOf("x_fire1", "x_fire2", "x_fire3", "x_fire4", "x_firegood", "x_fireguy", "x_tppfire", "x_tppfirebounce")
+
+    /** Picture triggers, as Wardrive Go plays them (the catalog's `fx` for x_tpp and peen, the chest's confetti and the
+     *  fire pictures' fire). */
+    private val FX_SPRITES: Map<String, Fx> =
+        mapOf("x_tpp" to Fx.DOUBLOONS, "peen" to Fx.PEEN, "x_loot" to Fx.CONFETTI) + FIRE_SPRITES.associateWith { Fx.FIRE }
 
     /** A catalog `fx` name to its effect (null = just the normal burst). */
     fun fxNamed(name: String?): Fx? = when (name) { "doubloons" -> Fx.DOUBLOONS; "peen" -> Fx.PEEN; else -> null }
