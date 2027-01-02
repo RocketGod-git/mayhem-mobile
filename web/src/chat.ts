@@ -12,6 +12,12 @@ import { CHAT_CONFIG, type ChatConfig } from './chat-config.js';
 /** The default quick set, in this order (your favorites and most used go first, see quickStrip). */
 export const QUICK_REACTS = ['❤️', '🔥', '😂', '📡', '👍', '💀', '👀', '⚡', '🛰️', '📻', '🎯'];
 export const REACT_KEY_RE = /^u[0-9a-f]{2,6}(_[0-9a-f]{2,6}){0,7}$/;
+/** Picture (sprite) reaction keys, the same strings Wardrive Go writes: `peen` and `x_` + a short lowercase name. */
+export const SPRITE_KEY_RE = /^(peen|x_[a-z0-9]{1,20})$/;
+/** Whether a key is a picture reaction (drawn from assets/reactions.json) rather than an emoji. */
+export const isSpriteKey = (key: string) => SPRITE_KEY_RE.test(key);
+/** Whether a key is any reaction key: an emoji code point key or a picture key. */
+export const isReactKey = (key: string) => REACT_KEY_RE.test(key) || SPRITE_KEY_RE.test(key);
 
 /** `u` + the emoji's code points in lowercase hex joined by `_`, FE0F dropped. Null when it can't be a key. */
 export function reactionKey(emoji: string): string | null {
@@ -57,18 +63,22 @@ export function firstEmoji(text: string): string | null {
   return null;
 }
 
-/** Chips under a message: the quick set first in its order, then any other emoji by key. */
-export function reactionChips(byKey: Record<string, Record<string, unknown>> | undefined, me: string | null): { key: string; emoji: string; count: number; mine: boolean }[] {
+/**
+ * Chips under a message: the quick set first in its order, then any other reaction by key. `emoji` is empty for a
+ * picture key; `known` (when given) drops picture keys the catalog doesn't have.
+ */
+export function reactionChips(byKey: Record<string, Record<string, unknown>> | undefined, me: string | null, known?: (key: string) => boolean): { key: string; emoji: string; count: number; mine: boolean }[] {
   if (!byKey) return [];
   const quick = QUICK_REACTS.map(e => reactionKey(e));
   const out: { key: string; emoji: string; count: number; mine: boolean; rank: number }[] = [];
   for (const [key, uids] of Object.entries(byKey)) {
-    const emoji = reactionEmoji(key);
-    if (!emoji || !uids || typeof uids !== 'object') continue;
+    const sprite = isSpriteKey(key);
+    const emoji = sprite ? '' : reactionEmoji(key);
+    if ((!sprite && !emoji) || (sprite && known && !known(key)) || !uids || typeof uids !== 'object') continue;
     const who = Object.keys(uids).filter(u => uids[u] === true);
     if (!who.length) continue;
     const q = quick.indexOf(key);
-    out.push({ key, emoji, count: who.length, mine: !!me && who.includes(me), rank: q < 0 ? 100 : q });
+    out.push({ key, emoji: emoji ?? '', count: who.length, mine: !!me && who.includes(me), rank: q < 0 ? 100 : q });
   }
   out.sort((a, b) => a.rank - b.rank || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return out.map(({ rank: _r, ...c }) => c);
@@ -95,7 +105,7 @@ export function parseUsage(raw: string | null | undefined): Usage[] {
   for (const s of list) {
     if (typeof s !== 'string') continue;
     const [key, n, last] = s.split('|');
-    if (!REACT_KEY_RE.test(key) || !(Number(n) > 0)) continue;
+    if (!isReactKey(key) || !(Number(n) > 0)) continue;
     out.push({ key, n: Math.floor(Number(n)), last: Number(last) || 0 });
   }
   return rankUsage(out);
@@ -114,7 +124,7 @@ export const saveUsage = (u: Usage[]) => JSON.stringify(u.map(x => `${x.key}|${x
 /** The quick strip: favorites, then most used, then the default set, no repeats, QUICK_SLOTS long. */
 export function quickStrip(favs: string[], usage: Usage[], n = QUICK_SLOTS): string[] {
   const out: string[] = [];
-  const add = (k: string | null) => { if (k && REACT_KEY_RE.test(k) && !out.includes(k) && out.length < n) out.push(k); };
+  const add = (k: string | null) => { if (k && isReactKey(k) && !out.includes(k) && out.length < n) out.push(k); };
   favs.forEach(add);
   rankUsage(usage).forEach(u => add(u.key));
   QUICK_REACTS.forEach(e => add(reactionKey(e)));
@@ -124,15 +134,41 @@ export function quickStrip(favs: string[], usage: Usage[], n = QUICK_SLOTS): str
 /** Stars or unstars a key, newest favorite last. */
 export const toggleFav = (favs: string[], key: string) => (favs.includes(key) ? favs.filter(k => k !== key) : [...favs, key]);
 
-export type Fx = 'hearts' | 'siren' | 'waves' | 'confetti';
-const FX: Record<Fx, string[]> = {
+export type Fx = 'hearts' | 'siren' | 'waves' | 'confetti' | 'rocket' | 'money' | 'lightning' | 'doubloons' | 'peen'
+  | 'fire' | 'laugh' | 'skull' | 'eyes' | 'thumbs' | 'target' | 'flyby' | 'balloons' | 'sound' | 'radiation';
+const FX: Partial<Record<Fx, string[]>> = {
   hearts: ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🩷', '🩵', '💖', '💕', '💗', '💓', '💞', '😍', '🥰'],
   siren: ['🚨', '🚓'],
   waves: ['📡', '📶', '🛰️'],
   confetti: ['🎉', '🎊', '🥳'],
+  rocket: ['🚀'],
+  money: ['💸', '💰', '🤑', '💵'],
+  lightning: ['⚡', '🌩️'],
+  fire: ['🔥'],
+  laugh: ['😂', '🤣'],
+  skull: ['💀', '☠️'],
+  eyes: ['👀'],
+  thumbs: ['👍', '💯'],
+  target: ['🎯'],
+  flyby: ['✈️', '🛸', '🚁'],
+  balloons: ['🎈'],
+  sound: ['📻', '🔊', '🎧'],
+  radiation: ['☢️', '🧪'],
+  doubloons: ['🏴‍☠️'],   // the pirate flag plays the same doubloon rain as the x_tpp picture
 };
+/** Every fire picture, which plays the same fire as 🔥 (as Wardrive Go plays them). */
+export const FIRE_SPRITES = ['x_fire1', 'x_fire2', 'x_fire3', 'x_fire4', 'x_firegood', 'x_fireguy', 'x_tppfire', 'x_tppfirebounce'];
+/** Picture keys with an effect (the `fx` field in reactions.json, as Wardrive Go plays them, and the fire pictures). */
+const SPRITE_FX: Record<string, Fx> = {
+  x_tpp: 'doubloons', peen: 'peen', x_loot: 'confetti',
+  ...Object.fromEntries(FIRE_SPRITES.map(k => [k, 'fire' as Fx])),
+};
+/** The image each picture effect rains, a file under assets/rx/. */
+export const RAIN_IMG: Partial<Record<Fx, string>> = { doubloons: 'rx_doubloon.png', peen: 'adult_toy_rain.png' };
 /** The full-chat effect a reaction plays when you add it, if any. */
 export function fxFor(key: string): Fx | null {
+  const sprite = SPRITE_FX[key];
+  if (sprite) return sprite;
   for (const [fx, list] of Object.entries(FX) as [Fx, string[]][]) if (list.some(e => reactionKey(e) === key)) return fx;
   return null;
 }
@@ -147,6 +183,36 @@ export function searchEmoji(table: EmojiEntry[], q: string, max = 160): EmojiEnt
   const out: EmojiEntry[] = [];
   for (const x of table) {
     const nw = x.n.toLowerCase().split(/[\s:,_-]+/);
+    if (words.every(w => nw.some(n => n.startsWith(w)))) { out.push(x); if (out.length >= max) break; }
+  }
+  return out;
+}
+
+/** One picture reaction from assets/reactions.json: key, name, search words, image file under assets/rx/, effect. */
+export interface SpriteEntry { k: string; n: string; a?: string; img: string; fx?: string }
+/** The picture catalog: the TPP customs first, then the server set (the picker's TPP section, in this order). */
+export interface SpriteCatalog { custom: SpriteEntry[]; server: SpriteEntry[] }
+/** Reads the catalog, keeping only well formed entries with a picture key and a plain image file name. */
+export function parseSprites(raw: unknown): SpriteEntry[] {
+  const o = raw as Partial<SpriteCatalog> | null;
+  const out: SpriteEntry[] = [];
+  for (const list of [o?.custom, o?.server]) {
+    if (!Array.isArray(list)) continue;
+    for (const x of list as Partial<SpriteEntry>[]) {
+      if (!x || typeof x.k !== 'string' || !isSpriteKey(x.k) || typeof x.n !== 'string' || typeof x.img !== 'string' || !/^[a-z0-9_]+\.(png|gif)$/.test(x.img)) continue;
+      if (out.some(y => y.k === x.k)) continue;
+      out.push({ k: x.k, n: x.n, a: typeof x.a === 'string' ? x.a : undefined, img: x.img, fx: typeof x.fx === 'string' ? x.fx : undefined });
+    }
+  }
+  return out;
+}
+/** Pictures whose name or search words have a word starting with every typed word, in catalog order. */
+export function searchSprites(list: SpriteEntry[], q: string, max = 160): SpriteEntry[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const out: SpriteEntry[] = [];
+  for (const x of list) {
+    const nw = `${x.n} ${x.a ?? ''}`.toLowerCase().split(/[\s:,_-]+/);
     if (words.every(w => nw.some(n => n.startsWith(w)))) { out.push(x); if (out.length >= max) break; }
   }
   return out;
@@ -265,6 +331,59 @@ export function parseMsg(id: string, v: unknown): Msg | null {
   };
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Current names by uid: a message keeps the name it was sent with, but is drawn under its author's name now
+
+/** A chat name and the server time it is known from: users/<uid>.ts, or the ts of a message that carried it. */
+export interface NameAt { name: string; ts: number }
+export type NameMap = Record<string, NameAt>;
+
+/** The whole users node in one read: uid to current name and when it was claimed. */
+export function parseUsers(v: unknown): NameMap {
+  const out: NameMap = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [uid, u] of Object.entries(v as Record<string, unknown>)) {
+    if (!u || typeof u !== 'object') continue;
+    const { name, ts } = u as { name?: unknown; ts?: unknown };
+    if (typeof name === 'string' && name) out[uid] = { name, ts: typeof ts === 'number' && isFinite(ts) ? ts : 0 };
+  }
+  return out;
+}
+
+/**
+ * One sighting of `uid` going by `name` at server time `ts`; the newer sighting wins, so an old message loaded later
+ * never undoes a rename. Returns `names` itself when nothing changed.
+ */
+export function noteName(names: NameMap, uid: string, name: string, ts: number): NameMap {
+  if (!uid || !name || name === '?') return names;
+  const cur = names[uid];
+  if (cur && (cur.name === name || ts <= cur.ts)) return names;
+  return { ...names, [uid]: { name, ts } };
+}
+
+/** Every message's own name noted in turn (a message only moves an entry forward in time). */
+export function noteNames(names: NameMap, msgs: readonly Msg[]): NameMap {
+  let out = names;
+  for (const m of msgs) out = noteName(out, m.uid, m.name, m.ts);
+  return out;
+}
+
+/** Two maps merged entry by entry, the newer sighting winning. */
+export function mergeNames(a: NameMap, b: NameMap): NameMap {
+  let out = a;
+  for (const [uid, n] of Object.entries(b)) out = noteName(out, uid, n.name, n.ts);
+  return out;
+}
+
+/** Who wrote `m` as they are called now: the current name by uid, else the name stored with the message. */
+export const authorName = (names: NameMap, m: Pick<Msg, 'uid' | 'name'>): string => names[m.uid]?.name ?? m.name;
+
+/** `m` under its author's current name (avatar, colors, quotes and grouping all follow it). */
+export function withCurrentName(m: Msg, names: NameMap): Msg {
+  const n = authorName(names, m);
+  return n === m.name ? m : { ...m, name: n };
+}
+
 /** Parts of a message's text with @mentions of my name marked, for highlighting. */
 export function mentionParts(text: string, me: string | null): { t: string; me: boolean }[] {
   if (!me) return [{ t: text, me: false }];
@@ -286,6 +405,25 @@ export function mentionParts(text: string, me: string | null): { t: string; me: 
 }
 
 /** An avatar's hue from the uid, so a person keeps one color everywhere. */
+/** Each author's 2 or 3 stop name gradient, shared with Wardrive Go and the Android and Apple apps (same order). */
+const NAME_COMBOS: string[][] = [
+  ['#00E5FF', '#8B5CFF'], ['#FF3CAC', '#FFC93C'], ['#B6FF3B', '#00E5FF'], ['#FF6A3D', '#FF2E93'],
+  ['#A06BFF', '#FF3CAC', '#FFD24A'], ['#FFD24A', '#FF6A3D'], ['#2BFFC6', '#C6FF4A'], ['#7FD8FF', '#B18CFF'],
+  ['#FF4FD8', '#3DE7FF'], ['#FF5E3A', '#FFC93C', '#B6FF3B'], ['#8B5CFF', '#3DE7FF', '#8CFF6B'], ['#FF5C8A', '#FFA14A'],
+];
+const hueCache = new Map<string, string[]>();
+
+/** djb2 over the lower-cased name's code points, unsigned 64-bit wrapping, then the combo at hash mod 12. */
+export function nameHues(name: string): string[] {
+  const hit = hueCache.get(name);
+  if (hit) return hit;
+  let h = 5381n;
+  for (const ch of name.toLowerCase()) h = (h * 33n + BigInt(ch.codePointAt(0)!)) & 0xFFFFFFFFFFFFFFFFn;
+  const c = NAME_COMBOS[Number(h % BigInt(NAME_COMBOS.length))];
+  hueCache.set(name, c);
+  return c;
+}
+
 export function avatarHue(uid: string): number {
   let h = 2166136261;
   for (let i = 0; i < uid.length; i++) { h ^= uid.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -357,6 +495,42 @@ export function actionsFor(m: Msg, me: string, r: Roles): Action[] {
   if (owner && m.text) out.push('pin');
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Avatars: mm_chat/avatars/<uid> = { img: base64 JPEG } or { e: reaction key }, with ts. Read per uid, never as a node.
+
+export const AVATAR_PX = 160;
+export const AVATAR_MAX_B64 = 60_000;
+export const AVATAR_QUALITIES = [0.8, 0.7, 0.6, 0.5, 0.4];
+/** A photo (img, base64 JPEG) or emoji (e, reaction key) avatar and its server time. */
+export interface Avatar { ts: number; e: string | null; img: string | null }
+
+/** One avatars/<uid> record, or null when empty or malformed. */
+export function parseAvatar(v: unknown): Avatar | null {
+  if (!v || typeof v !== 'object') return null;
+  const c = v as Record<string, unknown>;
+  const ts = typeof c.ts === 'number' && isFinite(c.ts) ? c.ts : 0;
+  if (typeof c.img === 'string' && c.img && c.img.length <= AVATAR_MAX_B64) return { ts, e: null, img: c.img };
+  if (typeof c.e === 'string' && isReactKey(c.e)) return { ts, e: c.e, img: null };
+  return null;
+}
+/** Base64 length (padded, unwrapped) of `bytes` bytes. */
+export const base64Len = (bytes: number) => Math.ceil(bytes / 3) * 4;
+/** The first quality (0.8 down to 0.4) whose JPEG fits AVATAR_MAX_B64 base64 chars, or null if none does. */
+export async function avatarJpeg(encode: (q: number) => Promise<Blob>): Promise<Blob | null> {
+  for (const q of AVATAR_QUALITIES) {
+    const b = await encode(q);
+    if (base64Len(b.size) <= AVATAR_MAX_B64) return b;
+  }
+  return null;
+}
+/** The centered square of a `w` by `h` picture. */
+export function centerSquare(w: number, h: number): { x: number; y: number; side: number } {
+  const side = Math.max(1, Math.min(w, h));
+  return { x: Math.max(0, Math.floor((w - side) / 2)), y: Math.max(0, Math.floor((h - side) / 2)), side };
+}
+export const avatarPhotoBody = (img: string) => ({ img, ts: SERVER_TS });
+export const avatarEmojiBody = (e: string) => ({ e, ts: SERVER_TS });
 
 // ---------------------------------------------------------------------------------------------------------------
 // Photos

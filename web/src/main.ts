@@ -93,6 +93,8 @@ import { enteredPlan } from './dsp/fleet/smartnet.js';
 import { NAMES_KEY, mergeNames, namesFrom, parseTgCsv, setTgName, tgLabel, tgName as tgNameOf, type TgNames } from './dsp/fleet/names.js';
 import { REC_KEY, crc32, recCsv, recFileNames, recFloat, recHeader, recNoAudio, recPcm16, recRow, recStamp, wavBytes, wavPcm, zipParts, type RecRow, type ZipFile } from './dsp/fleet/rec.js';
 import { RecFull, recRows, recSave, recWav, recWavBlob, recWipe } from './dispatch-rec.js';
+import { FqUi } from './fq-ui.js';
+import type { FqTarget } from './fq.js';
 import { AtlasLoader, KIND_LABEL as AGENCY_KIND, KIND_TEXT as AGENCY_KIND_TEXT, agencyKey, atlasCredits, confident as agencyConfident, modeOfProto, type Atlas, type AtlasHit, type AtlasMatch, type Airport as AtlasAirport } from './atlas.js';
 import { clampPpm, measurePlan, ppmAfter, PPM_MAX } from './dsp/ppm.js';
 import { dialLo, dialLoFor, fleetShift, followCenter, handLo, hdHandLo, hdShift, lockWindow, onSpike } from './dial-shift.js';
@@ -150,7 +152,7 @@ type Mode = 'WFM' | 'NFM' | 'AM' | 'USB' | 'LSB' | 'NONE';
  * decoders (ADS-B, BTLE, …) keep their own 2 Msps — their timing is built around it and they make no audio.
  */
 const RX_RATE = 1_920_000;
-type AppId = 'transmit' | 'siggen' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'evilcrow' | 'flipper' | 'firmware' | 'settings';
+type AppId = 'transmit' | 'siggen' | 'troll' | 'ham' | 'hamplus' | 'cb' | 'airband' | 'military' | 'gmrs' | 'js8' | 'audio' | 'hd' | 'prowl' | 'sat' | 'satcom' | 'adsb' | 'uat' | 'ais' | 'aprs' | 'pager' | 'ert' | 'lora' | 'btle' | 'wlan' | 'vdl2' | 'hfdl' | 'acars' | 'trains' | 'fleet' | 'cell' | 'atsc' | 'sondes' | 'devices' | 'protopirate' | 'spectrum' | 'analyzer' | 'liveeye' | 'duplex' | 'doppler' | 'lookingglass' | 'search' | 'capture' | 'fq' | 'evilcrow' | 'flipper' | 'firmware' | 'settings';
 interface AppDef { id: AppId; title: string; blurb: string; cat: 'Receive' | 'Analyze' | 'Tools' | 'Transmit'; }
 
 /** A desktop browser (a mouse, no touch screen): Signal Gen goes by Jammer there, and keeps its name on phones and tablets. */
@@ -195,6 +197,8 @@ const APPS: AppDef[] = [
   { id: 'doppler', title: 'Radar', blurb: 'motion · micro-Doppler', cat: 'Analyze' },
   { id: 'lookingglass', title: 'Looking Glass', blurb: 'wideband sweep', cat: 'Analyze' },
   { id: 'search', title: 'Search', blurb: 'find active channels', cat: 'Analyze' },
+  // the bar and the launcher say FQ Search beside the magnifier glyph (FQ itself shows no title, just the search box)
+  { id: 'fq', title: 'FQ Search', blurb: 'frequencies · agencies · places', cat: 'Tools' },
   { id: 'capture', title: 'Capture', blurb: 'record raw IQ', cat: 'Tools' },
   { id: 'transmit', title: 'Transmit', blurb: 'OOK · morse · replay', cat: 'Transmit' },
   { id: 'siggen', title: DESKTOP ? 'Jammer' : 'Signal Gen', blurb: '17 waveforms · live spectrum', cat: 'Transmit' },
@@ -221,7 +225,7 @@ const FAMILY: Record<AppId, Family> = {
   spectrum: 'tool', analyzer: 'tool', liveeye: 'tool', lookingglass: 'tool', search: 'tool',
   duplex: 'duplex', doppler: 'duplex',
   transmit: 'tx', siggen: 'tx', troll: 'tx',
-  capture: 'util', evilcrow: 'util', flipper: 'util', firmware: 'util', settings: 'util',
+  fq: 'util', capture: 'util', evilcrow: 'util', flipper: 'util', firmware: 'util', settings: 'util',
 };
 /** The families in the order the launcher groups them and the bar first lists them, each under its name. */
 const FAMILY_GROUPS: { fam: Family; title: string }[] = [
@@ -1197,6 +1201,7 @@ function open(app: AppId | null): void {
   if (app === 'firmware') { void openFirmware(); return; }
   if (app === 'evilcrow') { void openEvilCrow(); return; }
   if (app === 'flipper') { openFlipper(); return; }
+  if (app === 'fq') { openFq(); return; }
   noteOpened(app);
   if (app === 'acars' || app === 'vdl2' || app === 'hfdl') { try { localStorage.setItem(FLIGHT_MSGS_KEY, app); } catch { /* no storage */ } }
   if (state.capturing) { worker?.postMessage({ type: 'capture', cmd: 'stop' }); state.capturing = false; }
@@ -12629,10 +12634,13 @@ function renderSettings(view: HTMLElement): void {
   void checkOffline();
   attachCreditsScroller($('credits'), $('credits-roll'));
   // the atlas credits as its index names them (kept from the last download), the required lines always
-  void atlasNet.credits().then(c => { const el = q('#data-sources'); if (el && c.length) el.innerHTML = dataSourcesHtml(c); });
+  void Promise.all([atlasNet.credits(), fqUi ? fqUi.data.fqIndex().then(i => i?.credits ?? fqCreditsKnown).catch(() => fqCreditsKnown) : Promise.resolve(fqCreditsKnown)])
+    .then(([c, f]) => { fqCreditsKnown = f; const el = q('#data-sources'); if (el && (c.length || f.length)) el.innerHTML = dataSourcesHtml(c); });
 }
 /** Settings > About > Data sources: where the agency and airport data comes from. */
-const dataSourcesHtml = (index: string[] | null) => atlasCredits(index).map(t => `<p>${esc(t)}</p>`).join('');
+const dataSourcesHtml = (index: string[] | null) => atlasCredits([...new Set([...(index ?? []), ...fqCreditsKnown])]).map(t => `<p>${esc(t)}</p>`).join('');
+/** The credit lines of FQ's sidecars (places), once their index was read: they show whether or not the tile index has them yet. */
+let fqCreditsKnown: string[] = [];
 
 /** Settings' own controls: search, jumps, the radio card, and the rows for the app it was opened over. */
 function bindSettings(view: HTMLElement): void {
@@ -14036,6 +14044,7 @@ function bindDesktop(): void {
     if (firmwareOpen()) { if (e.key === 'Escape') void closeFirmware(); return; }
     if (evilCrowOpen()) { if (e.key === 'Escape') void closeEvilCrow(); return; }
     if (flipperOpen()) { if (e.key === 'Escape') void closeFlipper(); return; }
+    if (fqOpen()) { if (e.key === 'Escape') closeFq(); return; }
     if (state.app === 'analyzer' && analyzerUi.onKey(e)) { e.preventDefault(); return; }
     if (state.app === 'spectrum' && spectrumUi.onKey(e)) { e.preventDefault(); return; }
     // Any field you type into keeps its keys: a textarea or select passing a 'c' through would toggle CONNECT and
@@ -14211,6 +14220,9 @@ function buildBar(): void {
   qa<HTMLButtonElement>('[data-bar]', bar).forEach(b => b.onclick = () => {
     const id = b.dataset.bar as AppId;
     closeSettings();
+    // FQ opens over the running app; any other key closes it and goes to that app (or back to the one underneath)
+    if (id === 'fq') { openFq(); return; }
+    closeFq();
     if (keyOf(state.app) !== id) openPicked(id);
   });
   refreshShell();
@@ -14220,7 +14232,7 @@ function initShell(): void {
   // Home's layout follows the width (a waterfall over a tile row when wide, the phone's grid when narrow)
   wideShell.addEventListener('change', () => { if (state.app === null) open(null); });
   bindHs($('appbar').parentElement!);
-  $('nav-home').onclick = () => { closeSettings(); if (state.app) open(null); };
+  $('nav-home').onclick = () => { closeSettings(); closeFq(); if (state.app) open(null); };
   $('nav-settings').onclick = () => (settingsOpen() ? closeSettings() : openSettings());
   $('nav-chat').onclick = toggleChatPanel;
   $('radio-close').onclick = closeRadioPanel;
@@ -14234,6 +14246,7 @@ function initShell(): void {
   $('ecmodal').onclick = (e) => { if (e.target === $('ecmodal')) void closeEvilCrow(); };
   $('fz-close').onclick = () => void closeFlipper();
   $('fzmodal').onclick = (e) => { if (e.target === $('fzmodal')) void closeFlipper(); };
+  $('fqmodal').onclick = (e) => { if (e.target === $('fqmodal')) closeFq(); };
   // A Flipper this browser may already open reconnects on load and receives straight into ProtoPirate.
   setFlipperDecoder((fsk, hit, slope) => ppUi.flipperFeed(fsk, hit, slope));
   autoConnectFlipper();
@@ -14353,6 +14366,59 @@ async function closeFlipper(): Promise<void> {
   await flipperUi?.close();
   $('fzmodal').hidden = true;
   refreshShell();
+}
+// ---- FQ: the frequency directory (fq-ui.ts). It opens over the running app, which keeps receiving underneath, and
+// LISTEN closes it and hands the frequency to the app that hears it.
+const fqOpen = () => !$('fqmodal').hidden;
+/** The bar key lit: FQ while it is open over the app, else the app. */
+const barHere = (): AppId | null => fqOpen() ? 'fq' : keyOf(state.app);
+let fqUi: FqUi | null = null;
+function openFq(): void {
+  closeSettings(); closeRadioPanel();
+  const m = $('fqmodal');
+  // on a phone the bar stays in view under it, so another key takes you straight there
+  const bar = $('appbar'), phone = !wideShell.matches && !!bar.offsetHeight;
+  m.style.bottom = phone ? `${bar.getBoundingClientRect().height + 6}px` : '';
+  m.classList.toggle('overbar', phone);
+  m.hidden = false;
+  fqUi ??= new FqUi($('fqview'), {
+    pos: () => atlasPos(),
+    fallback: () => zoneGuess(),
+    locate: () => requestGeo(true),
+    listen: (t, name) => { closeFq(); fqListen(t, name); },
+    star: (t, name) => fqStar(t, name),
+    starred: hz => bookmarks.some(b => Math.abs(b.hz - hz) < 1_000),
+    close: () => closeFq(),
+  });
+  fqUi.open();
+  refreshShell();
+}
+function closeFq(): void {
+  if (!fqOpen()) return;
+  $('fqmodal').hidden = true;
+  refreshShell();
+}
+/** LISTEN from FQ: Dispatch and Audio through a bookmark (their own mode and dial), Airband on the field, the rest opened. */
+function fqListen(t: FqTarget, name: string): void {
+  switch (t.app) {
+    // Dispatch decodes on its own, with no demodulator over it: open it and dial, never set a mode
+    case 'fleet': if (state.app !== 'fleet') open('fleet'); fleetDial(Math.round(t.hz)); break;
+    case 'audio': openBookmark({ name, hz: t.hz, mode: t.mode as Mode, app: t.app }); break;
+    case 'airband':
+      if (state.app !== 'airband') open('airband');
+      airSetBand(t.uhf ? 'uhf' : 'vhf');
+      if (t.ident) airPickAirport(t.ident);
+      break;
+    case 'ham': state.ham.freq = t.hz; open('ham'); break;
+    default: if (state.app !== t.app) open(t.app as AppId); break;
+  }
+}
+/** FQ's star: a bookmark on the frequency (Dispatch for a digital system, Audio for the rest), or off again. */
+function fqStar(t: FqTarget, name: string): boolean {
+  const i = bookmarks.findIndex(b => Math.abs(b.hz - t.hz) < 1_000);
+  if (i >= 0) { bookmarks.splice(i, 1); saveBookmarks(); refreshBookmarks(); return false; }
+  bookmarks.push({ name: name.slice(0, 40) || `${(t.hz / 1e6).toFixed(4)}`, hz: t.hz, mode: t.app === 'fleet' ? 'NONE' : t.mode as Mode, app: t.app === 'fleet' ? 'fleet' : 'audio' });
+  saveBookmarks(); refreshBookmarks(); return true;
 }
 function closeSettings(): void {
   if (!settingsOpen()) return;
@@ -14702,7 +14768,7 @@ let fillPlaced = false;
 /** Move the phone strip's fill under the open app's key, sliding there when [slide]; on Home it fades away. */
 function placeFill(slide: boolean): void {
   const fill = q<HTMLElement>('#appbar-in .afill'); if (!fill) return;
-  const on = q<HTMLElement>(`#appbar-in [data-bar="${keyOf(state.app)}"]`);
+  const on = q<HTMLElement>(`#appbar-in [data-bar="${barHere()}"]`);
   if (!on || !on.offsetWidth) { fill.classList.remove('show'); fillPlaced = false; return; }
   fill.classList.toggle('slide', slide && fillPlaced);
   fill.style.setProperty('--seg', on.style.getPropertyValue('--seg'));
@@ -14725,7 +14791,7 @@ function fitTopnav(): void {
 
 function refreshShell(): void {
   requestAnimationFrame(fitTopnav);
-  const here = keyOf(state.app), setOn = settingsOpen();
+  const here = barHere(), setOn = settingsOpen();
   qa<HTMLButtonElement>('[data-bar]').forEach(b => {
     const id = b.dataset.bar as AppId;
     b.classList.toggle('on', id === here);

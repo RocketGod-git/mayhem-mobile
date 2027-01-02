@@ -33,6 +33,8 @@ object ChatLogic {
     val QUICK = listOf("❤️", "🔥", "😂", "📡", "👍", "💀", "👀", "⚡", "🛰️", "📻", "🎯")
 
     private val KEY_RE = Regex("^u[0-9a-f]{2,6}(_[0-9a-f]{2,6}){0,7}$")
+    /** Picture (sprite) reaction keys, the same strings Wardrive Go writes: `peen` and `x_<name>`. */
+    private val SPRITE_RE = Regex("^(peen|x_[a-z0-9]{1,20})$")
     private val NAME_RE = Regex("^[A-Za-z0-9_-]{3,24}$")
     private val RESERVED = listOf("rocketgod", "mayhem", "admin", "moderator", "owner")
 
@@ -46,7 +48,14 @@ object ChatLogic {
         return if (KEY_RE.matches(k)) k else null
     }
 
-    fun isReactionKey(key: String): Boolean = KEY_RE.matches(key)
+    /** A key this app may write or read: an emoji `u` key or a picture (sprite) key. */
+    fun isReactionKey(key: String): Boolean = KEY_RE.matches(key) || SPRITE_RE.matches(key)
+
+    /** A picture reaction (`peen` or `x_<name>`), drawn as its image from the TPP catalog, not as emoji text. */
+    fun isSpriteKey(key: String): Boolean = SPRITE_RE.matches(key)
+
+    /** Text stand-in for the peen picture where only text can go. */
+    const val PEEN_TEXT = "🍆"
 
     /** The code points a key names, FE0F still dropped; null for a malformed key. */
     fun decodeKey(key: String): String? {
@@ -60,8 +69,13 @@ object ChatLogic {
         return sb.toString()
     }
 
-    /** What a key shows as: the quick set's own spelling, or a lone code point asked to draw as an emoji. */
+    /**
+     * What a key shows as: the quick set's own spelling, or a lone code point asked to draw as an emoji. A picture key
+     * gives its text stand-in (🍆 for peen, `:name:` for an `x_` key); the UI draws the picture itself, and hides a
+     * picture key the catalog doesn't know.
+     */
     fun displayKey(key: String): String? {
+        if (SPRITE_RE.matches(key)) return if (key == "peen") PEEN_TEXT else ":" + key.removePrefix("x_") + ":"
         KNOWN_SPELLING[key]?.let { return it }
         val plain = decodeKey(key) ?: return null
         return if (plain.codePointCount(0, plain.length) == 1 && plain.codePointAt(0) < 0x1F000) plain + "️" else plain
@@ -90,16 +104,49 @@ object ChatLogic {
     const val FAV_PREF = "mm.chat.react.fav"
     const val USAGE_PREF = "mm.chat.react.usage"
 
-    enum class Fx { HEARTS, SIREN, WAVES, CONFETTI }
+    /** DOUBLOONS and PEEN rain a picture (the doubloon, the peen) over the chat, the TPP skull's and peen's own effects. */
+    enum class Fx {
+        HEARTS, SIREN, WAVES, CONFETTI, ROCKET, MONEY, LIGHTNING, DOUBLOONS, PEEN,
+        FIRE, LAUGH, SKULL, EYES, THUMBS, TARGET, FLYBY, BALLOONS, SOUND, RADIATION, PIRATE,
+    }
+
+    /** Every fire picture, which plays the same fire as 🔥 (as Wardrive Go plays them). */
+    val FIRE_SPRITES: List<String> =
+        listOf("x_fire1", "x_fire2", "x_fire3", "x_fire4", "x_firegood", "x_fireguy", "x_tppfire", "x_tppfirebounce")
+
+    /** Picture triggers, as Wardrive Go plays them (the catalog's `fx` for x_tpp and peen, the chest's confetti and the
+     *  fire pictures' fire). */
+    private val FX_SPRITES: Map<String, Fx> =
+        mapOf("x_tpp" to Fx.DOUBLOONS, "peen" to Fx.PEEN, "x_loot" to Fx.CONFETTI) + FIRE_SPRITES.associateWith { Fx.FIRE }
+
+    /** A catalog `fx` name to its effect (null = just the normal burst). */
+    fun fxNamed(name: String?): Fx? = when (name) { "doubloons" -> Fx.DOUBLOONS; "peen" -> Fx.PEEN; else -> null }
 
     private val FX_EMOJI: Map<Fx, List<String>> = mapOf(
         Fx.HEARTS to listOf("❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🩷", "🩵", "💖", "💕", "💗", "💓", "💞", "😍", "🥰"),
         Fx.SIREN to listOf("🚨", "🚓"),
         Fx.WAVES to listOf("📡", "📶", "🛰️"),
         Fx.CONFETTI to listOf("🎉", "🎊", "🥳"),
+        Fx.ROCKET to listOf("🚀"),
+        Fx.MONEY to listOf("💸", "💰", "🤑", "💵"),
+        Fx.LIGHTNING to listOf("⚡", "🌩️"),
+        Fx.FIRE to listOf("🔥"),
+        Fx.LAUGH to listOf("😂", "🤣"),
+        Fx.SKULL to listOf("💀", "☠️"),
+        Fx.EYES to listOf("👀"),
+        Fx.THUMBS to listOf("👍", "💯"),
+        Fx.TARGET to listOf("🎯"),
+        Fx.FLYBY to listOf("✈️", "🛸", "🚁"),
+        Fx.BALLOONS to listOf("🎈"),
+        Fx.SOUND to listOf("📻", "🔊", "🎧"),
+        Fx.RADIATION to listOf("☢️", "🧪"),
+        Fx.PIRATE to listOf("🏴‍☠️"),
     )
     private val FX_BY_KEY: Map<String, Fx> by lazy {
-        HashMap<String, Fx>().also { m -> FX_EMOJI.forEach { (fx, list) -> list.forEach { e -> reactionKey(e)?.let { m[it] = fx } } } }
+        HashMap<String, Fx>().also { m ->
+            FX_EMOJI.forEach { (fx, list) -> list.forEach { e -> reactionKey(e)?.let { m[it] = fx } } }
+            m.putAll(FX_SPRITES)
+        }
     }
 
     /** The full-chat effect a reaction plays when you add it, if any. */
@@ -160,9 +207,9 @@ object ChatLogic {
     fun toggleFav(favs: List<String>, key: String): List<String> = if (key in favs) favs - key else favs + key
 
     /** The quick strip: favorites, then most used, then the defaults, no repeats, [n] long. */
-    fun quickStrip(favs: List<String>, usage: List<Usage>, n: Int = QUICK_SLOTS): List<String> {
+    fun quickStrip(favs: List<String>, usage: List<Usage>, n: Int = QUICK_SLOTS, shown: (String) -> Boolean = { true }): List<String> {
         val out = ArrayList<String>(n)
-        fun add(k: String?) { if (k != null && isReactionKey(k) && k !in out && out.size < n) out.add(k) }
+        fun add(k: String?) { if (k != null && isReactionKey(k) && shown(k) && k !in out && out.size < n) out.add(k) }
         favs.forEach { add(it) }
         rankUsage(usage).forEach { add(it.key) }
         QUICK.forEach { add(reactionKey(it)) }
@@ -198,6 +245,44 @@ object ChatLogic {
             if (words.all { w -> x.words.any { it.startsWith(w) } }) { out.add(x); if (out.size >= max) break }
         }
         return out
+    }
+
+    // ---------------------------------------------------------------- picture reactions (assets/reactions_tpp.json)
+
+    /**
+     * One picture reaction from the TPP catalog (a trimmed copy of Wardrive Go's reactions.json): its key, name, search
+     * words, art name (res/drawable-nodpi, or res/raw for an animated GIF), and its effect on your own add.
+     */
+    data class SpriteEntry(val k: String, val n: String, val a: String, val img: String, val anim: Boolean, val fx: Fx?) {
+        val words: List<String> by lazy { (n + " " + a).lowercase().split(WORD_SPLIT).filter { it.isNotEmpty() } }
+    }
+
+    /** The catalog in picker order: the Wardrive Go customs (`custom`), then the Pirates' Plunder emoji (`server`). */
+    data class SpriteCatalog(val custom: List<SpriteEntry>, val server: List<SpriteEntry>) {
+        val all: List<SpriteEntry> get() = custom + server
+    }
+
+    /** reactions_tpp.json; entries with a bad key or no art name are dropped, duplicates keep the first. Null if unreadable. */
+    fun parseSpriteCatalog(json: String): SpriteCatalog? = runCatching {
+        val o = JSONObject(json)
+        val seen = HashSet<String>()
+        fun list(name: String): List<SpriteEntry> {
+            val arr = o.optJSONArray(name) ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val j = arr.optJSONObject(i) ?: return@mapNotNull null
+                val k = j.optString("k"); val img = j.optString("img")
+                if (!SPRITE_RE.matches(k) || img.isEmpty() || !seen.add(k)) return@mapNotNull null
+                SpriteEntry(k, j.optString("n", k.removePrefix("x_")), j.optString("a"), img, j.optBoolean("anim", false), fxNamed(j.optString("fx")))
+            }
+        }
+        SpriteCatalog(list("custom"), list("server"))
+    }.getOrNull()
+
+    /** Pictures where every typed word starts a word of the name or search words, or sits inside the name (server names run together). */
+    fun searchSprites(entries: List<SpriteEntry>, q: String): List<SpriteEntry> {
+        val words = q.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        return entries.filter { x -> words.all { w -> x.words.any { it.startsWith(w) } || x.n.lowercase().contains(w) } }
     }
 
     // ---------------------------------------------------------------- message list: grouping and day dividers
@@ -327,6 +412,55 @@ object ChatLogic {
             edited = num(c["edited"]), deleted = deleted, deletedBy = c["deletedBy"] as? String)
     }
 
+    // ---------------------------------------------------------------- current names by uid
+
+    /** A chat name and the server time it is known from: users/<uid>.ts, or the ts of a message that carried it. */
+    data class NameAt(val name: String, val ts: Long)
+
+    /** The whole users node in one read: uid to current name and when it was claimed. */
+    fun parseUsers(any: Any?): Map<String, NameAt> {
+        val c = (if (any is JSONObject) plain(any) else any) as? Map<*, *> ?: return emptyMap()
+        val out = LinkedHashMap<String, NameAt>()
+        for ((k, v) in c) {
+            val u = v as? Map<*, *> ?: continue
+            val n = u["name"] as? String ?: continue
+            if (n.isNotEmpty()) out[k.toString()] = NameAt(n, num(u["ts"]))
+        }
+        return out
+    }
+
+    /**
+     * One sighting of [uid] going by [name] at server time [ts]; the newer sighting wins, so an old message loaded
+     * later never undoes a rename. Returns [names] itself when nothing changed.
+     */
+    fun noteName(names: Map<String, NameAt>, uid: String, name: String, ts: Long): Map<String, NameAt> {
+        if (uid.isEmpty() || name.isEmpty() || name == "?") return names
+        val cur = names[uid]
+        if (cur != null && (cur.name == name || ts <= cur.ts)) return names
+        return names + (uid to NameAt(name, ts))
+    }
+
+    /** Every message's own name noted in turn (a message only moves an entry forward in time). */
+    fun noteNames(names: Map<String, NameAt>, msgs: List<Msg>): Map<String, NameAt> {
+        var out = names
+        for (m in msgs) out = noteName(out, m.uid, m.name, m.ts)
+        return out
+    }
+
+    /** Two maps merged entry by entry, the newer sighting winning. */
+    fun mergeNames(a: Map<String, NameAt>, b: Map<String, NameAt>): Map<String, NameAt> {
+        var out = a
+        for ((u, n) in b) out = noteName(out, u, n.name, n.ts)
+        return out
+    }
+
+    /** Who wrote [m] as they are called now: the current name by uid, else the name stored with the message. */
+    fun authorName(names: Map<String, NameAt>, m: Msg): String = names[m.uid]?.name ?: m.name
+
+    /** Every message drawn under its author's current name (avatar, colors, quotes and grouping all follow it). */
+    fun withCurrentNames(msgs: List<Msg>, names: Map<String, NameAt>): List<Msg> =
+        if (names.isEmpty()) msgs else msgs.map { m -> authorName(names, m).let { n -> if (n == m.name) m else m.copy(name = n) } }
+
     /** "↳ name: text…" for a reply quote or a sheet preview. */
     fun snippet(m: Msg?, max: Int = 60): String = when {
         m == null -> "an earlier message"
@@ -388,6 +522,46 @@ object ChatLogic {
             cw = maxOf(1, (cw * 0.8).toInt()); ch = maxOf(1, (ch * 0.8).toInt())
         }
     }
+
+    // ---------------------------------------------------------------- avatars (mm_chat/avatars/<uid>, read per uid)
+
+    const val AVATAR_PX = 160
+    const val AVATAR_MAX_B64 = 60_000
+    val AVATAR_QUALITIES = intArrayOf(80, 70, 60, 50, 40)
+
+    /** A photo or emoji avatar; [ts] is its server time (the photo's cache key). */
+    data class Avatar(val ts: Long, val emoji: String?, val hasImg: Boolean)
+
+    /** One avatars/<uid> record: the avatar and, for a photo, its base64 JPEG. Null when empty or malformed. */
+    fun parseAvatar(any: Any?): Pair<Avatar, String?>? {
+        val c = (if (any is JSONObject) plain(any) else any) as? Map<*, *> ?: return null
+        val ts = num(c["ts"])
+        val img = (c["img"] as? String)?.takeIf { it.isNotEmpty() && it.length <= AVATAR_MAX_B64 }
+        if (img != null) return Avatar(ts, null, true) to img
+        val e = (c["e"] as? String)?.takeIf { isReactionKey(it) } ?: return null
+        return Avatar(ts, e, false) to null
+    }
+
+    /** Base64 length (no wrapping, padded) of [bytes] bytes. */
+    fun base64Len(bytes: Int): Int = (bytes + 2) / 3 * 4
+
+    /** The first quality (80 down to 40) whose JPEG fits [AVATAR_MAX_B64] base64 chars, with its bytes; null if none. */
+    fun avatarJpeg(encode: (Int) -> ByteArray): Pair<Int, ByteArray>? {
+        for (q in AVATAR_QUALITIES) {
+            val b = encode(q)
+            if (base64Len(b.size) <= AVATAR_MAX_B64) return q to b
+        }
+        return null
+    }
+
+    /** The centered square of a [w] by [h] picture: (left, top, side). */
+    fun centerSquare(w: Int, h: Int): Triple<Int, Int, Int> {
+        val side = maxOf(1, minOf(w, h))
+        return Triple(maxOf(0, (w - side) / 2), maxOf(0, (h - side) / 2), side)
+    }
+
+    fun avatarPhotoBody(b64: String): Map<String, Any?> = mapOf("img" to b64, "ts" to SERVER_TS)
+    fun avatarEmojiBody(key: String): Map<String, Any?> = mapOf("e" to key, "ts" to SERVER_TS)
 
     /** Today's photo count, reset when the day changes. */
     fun photoAllowed(day: Int, savedDay: Int, savedCount: Int): Boolean = savedDay != day || savedCount < PHOTOS_PER_DAY

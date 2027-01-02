@@ -112,6 +112,10 @@
     <div class="sethead"><b>FLIPPER ZERO</b><span>SUB-GHZ RADIO · USB</span><button id="fz-close" class="tog">DONE</button></div>
     <div id="fzview" class="view settings"></div>
   </div></div>
+  <!-- FQ: the frequency directory, over whatever app is running (it never takes the radio). -->
+  <div id="fqmodal" class="setmodal fqmodal" hidden><div class="setcard fqcard" role="dialog" aria-modal="true" aria-label="FQ">
+    <div id="fqview" class="fqview"></div>
+  </div></div>
   <div id="faves" class="sheet" hidden><div class="sheet-card"><div class="sheet-head"><b>FAVES</b><button id="faves-done" class="tog">DONE</button></div><div id="faves-list" class="sheet-list"></div></div></div>
 
   <script type="module" src="./build/app.js"></script>

@@ -5,12 +5,13 @@
  */
 import {
   ChatClient, ChatError, SERVER_TS, ONLINE_EVERY_MS, ONLINE_FRESH_MS, TYPING_EVERY_MS, TYPING_FRESH_MS, MAX_TEXT, PHOTOS_PER_DAY,
-  actionsFor, applyMsgs, applySse, avatarHue, checkName, claimPatch, dbQuery, fitPhoto, freshEntries, handleKey, isUnread,
+  actionsFor, applyMsgs, applySse, avatarHue, nameHues, checkName, claimPatch, dbQuery, fitPhoto, freshEntries, handleKey, isUnread,
   mentionParts, onlineCount, parseMsg, photoQuota, pushId, randomNonce, reactionChips, reactionKey, sha256hex, signInReady, typingLine,
   PROVIDER_NAME, accountCleanupPatch, linkButtons, linkedLabel, linkedText,
-  MAYHEM_REACTS, FREQUENT_MAX, HEART_KEY, bumpUsage, dayLabel, fxFor, groupsWith, newDay, parseUsage, quickStrip, reactionEmoji, saveUsage,
-  searchEmoji, toggleFav,
-  type Action, type EmojiEntry, type Fx, type Msg, type Provider, type Roles,
+  MAYHEM_REACTS, FREQUENT_MAX, HEART_KEY, bumpUsage, dayLabel, fxFor, groupsWith, newDay, parseUsage, parseUsers, noteName, noteNames, mergeNames, withCurrentName,
+  AVATAR_PX, avatarJpeg, avatarPhotoBody, avatarEmojiBody, centerSquare, parseAvatar, type Avatar, quickStrip, reactionEmoji, saveUsage,
+  searchEmoji, toggleFav, isReactKey, isSpriteKey, parseSprites, searchSprites, RAIN_IMG,
+  type Action, type EmojiEntry, type Fx, type SpriteEntry, type Msg, type NameMap, type Provider, type Roles,
 } from './chat.js';
 import { CHAT_CONFIG } from './chat-config.js';
 
@@ -346,7 +347,12 @@ async function claimName(name: string, old: string | null): Promise<boolean> {
     if (holder !== null && holder !== c.auth.uid) { say('Taken'); signSay('That name is taken, try another'); return false; }
     await c.call('PATCH', '', claimPatch(c.auth.uid, name, c.auth.src, old, holder === c.auth.uid));
     c.setName(name);
-    if (room) room.me.name = name;
+    if (room) {
+      room.me.name = name;
+      // my old messages take the new name at once
+      const uid = c.auth.uid, prev = room.nameAt[uid]?.ts ?? 0;
+      room.nameAt = noteName(room.nameAt, uid, name, Math.max(Date.now(), prev + 1));
+    }
     if (!old) await enterRoom();
     return true;
   } catch (e) {
@@ -381,7 +387,7 @@ interface Room {
   reacts: Record<string, unknown>;
   typing: Record<string, unknown>;
   online: Record<string, unknown>;
-  pin: { text: string; name: string } | null;
+  pin: { text: string; name: string; by: string } | null;
   roles: Roles;
   noOlder: boolean;
   replyTo: Msg | null;
@@ -400,6 +406,8 @@ interface Room {
   /** Newest message id at the last render. */
   newest: string | null;
   names: Map<string, string>;
+  /** Everyone's current name by uid (users read when the room opens, moved forward by newer messages). */
+  nameAt: NameMap;
   reactsLoaded: boolean;
   ui: {
     list: HTMLElement; msgs: HTMLElement; older: HTMLButtonElement; pin: HTMLElement; online: HTMLElement; meBtn: HTMLButtonElement;
@@ -466,6 +474,8 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   bar.appendChild(online);
   bar.appendChild(el('span', 'ch-fill'));
   bar.appendChild(el('span', 'c-as', 'as'));
+  const meAv = el('button', 'c-av c-av-sm'); meAv.type = 'button'; meAv.title = 'Your avatar'; meAv.setAttribute('aria-label', 'Your avatar');
+  bar.appendChild(meAv);
   const meBtn = el('button', 'c-me', name); meBtn.type = 'button'; meBtn.title = 'Your chat name';
   bar.appendChild(meBtn);
   const x = iconBtn(ICON.close, 'ch-x', 'Close'); x.onclick = closeChat;
@@ -493,10 +503,11 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   listWrap.append(list, jump, fx);
   card!.append(bar, pin, listWrap, typing, status, mode, compose);
 
+  void loadSprites().catch(() => undefined);
   room = {
     me: { uid, name }, stops: [], timers: [], msgs: {}, extra: new Map(), reacts: {}, typing: {}, online: {}, pin: null, roles,
     noOlder: false, replyTo: null, editing: null, lastSend: 0, lastTyping: 0, typingSet: false, els: new Map(),
-    counts: new Map(), myAdd: null, unseen: 0, newest: null, names: new Map(), reactsLoaded: false,
+    counts: new Map(), myAdd: null, unseen: 0, newest: null, names: new Map(), nameAt: {}, reactsLoaded: false,
     ui: { list, msgs, older, pin, online, meBtn, typing, status, mode, input, send, plus, file, jump, fx }, io: null, first: true,
   };
   const r = room;
@@ -506,6 +517,8 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   }, { root: list, rootMargin: '300px' }) : null;
 
   meBtn.onclick = () => meSheet();
+  meAv.onclick = () => avatarSheet();
+  paintMeAvatar(meAv, uid, name, roles);
   send.onclick = () => void submit();
   input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void submit(); } };
   input.oninput = () => typingTick();
@@ -518,6 +531,12 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   applyMuted();
 
   const c = cl();
+  // everyone's current name in one read; until it lands a message shows the name stored with it
+  void c.call('GET', 'users').then((v) => {
+    if (room !== r) return;
+    r.nameAt = mergeNames(r.nameAt, parseUsers(v));
+    render(); renderPin();
+  }).catch(() => { /* stored names stay */ });
   r.stops.push(c.listen('msgs', dbQuery({ orderBy: '$key', limitToLast: 100 }), (ev, p, d) => {
     if (room !== r) return;
     r.msgs = applyMsgs(r.msgs, ev, p, d);
@@ -542,7 +561,8 @@ function buildRoom(uid: string, name: string, roles: Roles): void {
   r.stops.push(c.listen('pin', '', (ev, p, d) => {
     if (room !== r) return;
     pinTree = p === '/' && ev === 'put' ? (d && typeof d === 'object' ? { ...(d as Record<string, unknown>) } : {}) : applySse(pinTree, ev, p, d);
-    r.pin = typeof pinTree.text === 'string' ? { text: pinTree.text, name: typeof pinTree.name === 'string' ? pinTree.name : '' } : null;
+    r.pin = typeof pinTree.text === 'string'
+      ? { text: pinTree.text, name: typeof pinTree.name === 'string' ? pinTree.name : '', by: typeof pinTree.by === 'string' ? pinTree.by : '' } : null;
     renderPin();
   }));
   const beat = async () => {
@@ -573,12 +593,16 @@ function newestKey(): string | null { const ks = Object.keys(room?.msgs ?? {}).s
 function allMsgs(): Msg[] {
   const r = room!; const out: Msg[] = [];
   for (const [id, v] of Object.entries(r.msgs)) { const m = parseMsg(id, v); if (m) out.push(m); }
-  return out.sort((a, b) => (a.id < b.id ? -1 : 1));
+  out.sort((a, b) => (a.id < b.id ? -1 : 1));
+  // a rename shows up on the person's next message
+  r.nameAt = noteNames(r.nameAt, out);
+  return out.map(m => withCurrentName(m, r.nameAt));
 }
 
 function findMsg(id: string): Msg | null {
   const r = room; if (!r) return null;
-  return parseMsg(id, r.msgs[id]) ?? r.extra.get(id) ?? null;
+  const m = parseMsg(id, r.msgs[id]) ?? r.extra.get(id) ?? null;
+  return m && withCurrentName(m, r.nameAt);
 }
 
 /** Brings the message list up to date, keeping each unchanged message's element. */
@@ -594,11 +618,11 @@ function render(quiet = false): void {
   let prev: HTMLElement | null = null, pm: Msg | null = null;
   const changed: { id: string; row: HTMLElement; was: Map<string, number> }[] = [];
   for (const m of ms) {
-    const chips = m.deleted ? [] : reactionChips(r.reacts[m.id] as Record<string, Record<string, unknown>> | undefined, r.me.uid);
+    const chips = m.deleted ? [] : reactionChips(r.reacts[m.id] as Record<string, Record<string, unknown>> | undefined, r.me.uid, spriteKnown);
     const quoted = m.re ? findMsg(m.re) : null;
     const day = m.ts && newDay(pm?.ts ?? null, m.ts) ? dayLabel(m.ts, now) : '';
     const grouped = !day && groupsWith(pm, m);
-    const sig = JSON.stringify([m, chips, quoted && [quoted.name, quoted.text, quoted.img, quoted.deleted], r.roles.owners.has(m.uid), r.roles.admins.has(m.uid), r.me.name, day, grouped]);
+    const sig = JSON.stringify([m, chips, quoted && [quoted.name, quoted.text, quoted.img, quoted.deleted], r.roles.owners.has(m.uid), r.roles.admins.has(m.uid), r.me.name, day, grouped, !!sprites]);
     let x = r.els.get(m.id);
     if (!x || x.sig !== sig) {
       const row = msgEl(m, chips, quoted, grouped);
@@ -652,19 +676,19 @@ function animateChips(id: string, row: HTMLElement, was: Map<string, number>): v
     if (num && before) num.classList.add(n > before ? 'up' : 'down');
     if (k === mine && n > before) {
       chip.classList.add(before ? 'spring' : 'born');
-      burst(chip, chip.dataset.e ?? '');
+      burst(chip, k);
       const f = fxFor(k);
       if (f) playFx(f, chip, chip.dataset.e ?? '');
     } else if (n > before) chip.classList.add(before ? 'pulse' : 'born');
   });
 }
 
-/** Six small copies of the emoji fly up out of the chip and fade. */
-function burst(from: HTMLElement, emoji: string): void {
-  const r = room; if (!r || !emoji) return;
+/** Six small copies of the emoji (or picture) fly up out of the chip and fade. */
+function burst(from: HTMLElement, key: string): void {
+  const r = room; if (!r || (!isSpriteKey(key) && !reactionEmoji(key))) return;
   const box = r.ui.fx.getBoundingClientRect(), b = from.getBoundingClientRect();
   for (let i = 0; i < 6; i++) {
-    const s = el('span', 'c-bit', emoji);
+    const s = glyph(key, 'c-bit');
     s.style.left = `${b.left - box.left + b.width / 2}px`; s.style.top = `${b.top - box.top + b.height / 2}px`;
     r.ui.fx.appendChild(s);
     const ang = (-90 + (i - 2.5) * 22 + (Math.random() * 14 - 7)) * Math.PI / 180, dist = 46 + Math.random() * 30;
@@ -673,6 +697,122 @@ function burst(from: HTMLElement, emoji: string): void {
       { transform: `translate(calc(-50% + ${Math.cos(ang) * dist}px), calc(-50% + ${Math.sin(ang) * dist}px)) scale(1.05)`, opacity: 0 },
     ], { duration: 650, easing: 'cubic-bezier(.2,.7,.3,1)' }).onfinish = () => s.remove();
   }
+}
+
+/** How long the fire plays, in ms (Android and the iOS Fx seconds match it). */
+const FIRE_MS = 3200;
+/** The heat glow's own timeline, in seconds; the embers run on to FIRE_MS. */
+const FIRE_WALL_S = 2.2;
+/** An ember's color as it cools, [heat, r, g, b] (1 = white-hot, 0 = dying deep red). */
+const EMBER_RAMP = [[0, 122, 22, 0], [0.3, 230, 70, 10], [0.55, 255, 140, 40], [0.8, 255, 205, 110], [1, 255, 246, 214]];
+function emberRgb(heat: number): [number, number, number] {
+  for (let i = 1; i < EMBER_RAMP.length; i++) {
+    const [b, br, bg, bb] = EMBER_RAMP[i];
+    if (heat <= b) {
+      const [a, ar, ag, ab] = EMBER_RAMP[i - 1], k = Math.min(1, Math.max(0, (heat - a) / (b - a)));
+      return [Math.round(ar + (br - ar) * k), Math.round(ag + (bg - ag) * k), Math.round(ab + (bb - ab) * k)];
+    }
+  }
+  const l = EMBER_RAMP[EMBER_RAMP.length - 1];
+  return [l[1], l[2], l[3]];
+}
+
+/** ~3.2 s, the fire reaction (🔥 and every fire picture), kept realistic: no drawn flames, drawn on one canvas that
+ *  removes itself. A hot flash blooms from the bottom edge and settles into a pulsing orange heat glow with a warm
+ *  flicker across the whole chat, while 120 embers stream up on turbulent air, each cooling from white-hot to amber,
+ *  orange and deep red as it climbs and streaking with its motion, with a few larger slower flakes and faint smoke. The
+ *  glow fades at about 2.2 s and the last embers drift off. The layout is seeded once, so every frame draws the same fire. */
+function playFire(layer: HTMLElement, W: number, H: number): void {
+  if (W < 2 || H < 2) return;
+  const cv = el('canvas', 'c-fire'), dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const ctx = cv.getContext('2d'); if (!ctx) return;
+  layer.appendChild(cv);
+  let seed = (Date.now() ^ 0x9e3779b9) >>> 0;
+  const rnd = () => { seed = (seed + 0x6d2b79f5) >>> 0; let z = seed; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; };
+  const rf = (lo: number, hi: number) => lo + (hi - lo) * rnd();
+  const span = (t: number, a: number, b: number) => Math.min(1, Math.max(0, (t - a) / (b - a)));
+  type Ember = { x: number; y0: number; delay: number; life: number; v: number; r: number; a1: number; f1: number; p1: number;
+    a2: number; f2: number; p2: number; fl: number; fp: number };
+  const embers: Ember[] = Array.from({ length: 120 }, () => {
+    const big = rnd() < 0.15;
+    return { x: rnd(), y0: rf(1.02, 1.08), delay: rf(0, 1.0), life: big ? rf(1.6, 2.2) : rf(1.1, 1.9), v: big ? rf(0.18, 0.32) : rf(0.3, 0.6),
+      r: big ? rf(2.6, 4.0) : rf(0.9, 2.4), a1: rf(8, 30), f1: rf(1.5, 4), p1: rf(0, 6.28), a2: rf(3, 11), f2: rf(5, 11), p2: rf(0, 6.28),
+      fl: rf(18, 42), fp: rf(0, 6.28) };
+  });
+  const smoke = Array.from({ length: 7 }, () => ({ x: rf(0.1, 0.9), delay: rf(0, 0.9), life: rf(2, 2.9), r: rf(40, 90), v: rf(0.12, 0.2), phase: rf(0, 6.28) }));
+  const maxDim = Math.max(W, H);
+  const emberAt = (e: Ember, tau: number, s: number): [number, number] => [
+    e.x * W + e.a1 * Math.sin(e.f1 * tau + e.p1) * Math.min(1, tau * 1.2) + e.a2 * Math.sin(e.f2 * tau + e.p2) + 14 * Math.sin(s * 0.9),
+    e.y0 * H - H * e.v * tau * (1 - 0.22 * tau / e.life),
+  ];
+
+  const frame = (sec: number) => {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const t = Math.min(1, sec / FIRE_WALL_S);
+    // surge in fast, hold, then die down
+    let heat: number;
+    if (t < 0.1) { const q = 1 - t / 0.1; heat = 1 - q * q; } else if (t < 0.55) heat = 1; else { const q = 1 - span(t, 0.55, 0.92); heat = q * (2 - q); }
+    const flick = 0.85 + 0.15 * Math.sin(sec * 23) * Math.sin(sec * 7.3 + 1);
+    // warm flicker over the whole chat, and the first hot flash
+    ctx.fillStyle = `rgba(255,90,0,${Math.min(1, Math.max(0, 0.07 * heat * flick))})`; ctx.fillRect(0, 0, W, H);
+    const flash = 1 - span(t, 0, 0.14);
+    if (flash > 0) {
+      const g = ctx.createRadialGradient(W / 2, H, 0, W / 2, H, maxDim * 0.8);
+      g.addColorStop(0, `rgba(255,241,196,${0.55 * flash})`); g.addColorStop(0.5, `rgba(255,122,26,${0.25 * flash})`); g.addColorStop(1, 'rgba(255,122,26,0)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    }
+    // the heat glow along the bottom edge
+    if (heat > 0) {
+      const g = ctx.createRadialGradient(W / 2, H * 1.05, 0, W / 2, H * 1.05, maxDim * 0.62);
+      g.addColorStop(0, `rgba(255,106,0,${0.5 * heat * flick})`); g.addColorStop(0.5, `rgba(255,42,0,${0.18 * heat})`); g.addColorStop(1, 'rgba(255,42,0,0)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    }
+    // embers fade in fast and out over the last second
+    const heatE = span(sec, 0, 0.2) * (1 - span(sec, 2.6, 3.2));
+    if (heatE <= 0) return;
+    // faint smoke
+    for (const s of smoke) {
+      const u = (sec - s.delay) / s.life;
+      if (u <= 0 || u >= 1) continue;
+      const cx = W * s.x + 18 * Math.sin(s.phase + u * 3), cy = H * 1.02 - u * H * s.v * 3, rad = s.r * (1 + u * 1.2);
+      const a = 0.1 * Math.sin(Math.PI * u) * heatE;
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+      g.addColorStop(0, `rgba(70,60,55,${a})`); g.addColorStop(1, 'rgba(70,60,55,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.fill();
+    }
+    // embers: rising on turbulent air, cooling as they climb, streaking with their motion
+    ctx.lineCap = 'round';
+    for (const e of embers) {
+      const tau = sec - e.delay;
+      if (tau <= 0) continue;
+      const u = tau / e.life;
+      if (u >= 1) continue;
+      const [x, y] = emberAt(e, tau, sec), [px, py] = emberAt(e, Math.max(0, tau - 0.045), sec - 0.045);
+      const heatT = Math.pow(1 - u, 0.8), [r, g, b] = emberRgb(heatT);
+      const fl = 0.72 + 0.28 * Math.sin(sec * e.fl + e.fp);
+      const a = Math.min(1, Math.max(0, Math.min(1, u / 0.06) * (u > 0.75 ? (1 - u) / 0.25 : 1) * fl * heatE));
+      const rad = e.r * (0.55 + 0.45 * heatT);
+      ctx.fillStyle = `rgba(${r},${g},${b},${0.22 * a * heatT})`;
+      ctx.beginPath(); ctx.arc(x, y, rad * 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = `rgba(${r},${g},${b},${a})`; ctx.lineWidth = rad * 1.5;
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(x, y); ctx.stroke();
+      if (heatT > 0.75) {
+        ctx.fillStyle = `rgba(255,255,240,${a * 0.9})`;
+        ctx.beginPath(); ctx.arc(x, y, rad * 0.55, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  };
+
+  const t0 = performance.now();
+  const tick = (now: number) => {
+    const ms = now - t0;
+    if (ms >= FIRE_MS || !cv.isConnected) { cv.remove(); return; }
+    frame(ms / 1000);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
 /** The full-chat effect for my own add. Nothing here takes a tap (the layer is pointer-events none). */
@@ -705,6 +845,254 @@ function playFx(f: Fx, from: HTMLElement, emoji: string): void {
       layer.appendChild(ring);
       ring.animate([{ transform: 'translate(-50%, -50%) scale(.3)', opacity: .9 }, { transform: 'translate(-50%, -50%) scale(3.2)', opacity: 0 }],
         { duration: 900, delay: i * 150, easing: 'ease-out', fill: 'backwards' }).onfinish = () => ring.remove();
+    }
+  } else if (f === 'rocket') {
+    // a rocket launching from the bottom center up and off the top, speeding up, with a wobble and a smoke trail
+    const rk = el('span', 'c-rocket', '🚀');
+    rk.style.left = `${W / 2}px`; rk.style.top = `${H + 30}px`;
+    layer.appendChild(rk);
+    const frames: Keyframe[] = [];
+    for (let i = 0; i <= 20; i++) {
+      const s = i / 20, e = .45 * s + .55 * s * s;
+      frames.push({ transform: `translate(calc(-50% + ${7 * Math.sin(s * 14)}px), ${-(H + 90) * e}px) rotate(${-45 + 6 * Math.cos(s * 14)}deg)`, offset: s });
+    }
+    rk.animate(frames, { duration: 1200, easing: 'linear' }).onfinish = () => rk.remove();
+    for (let i = 0; i < 12; i++) {
+      const puff = el('span', 'c-puff');
+      layer.appendChild(puff);
+      const t0 = i / 12, e = .45 * t0 + .55 * t0 * t0;   // where the nozzle is at that moment
+      puff.style.left = `${W / 2 + 7 * Math.sin(t0 * 14)}px`; puff.style.top = `${H + 75 - (H + 90) * e}px`;
+      puff.animate([{ transform: 'translate(-50%, -50%) scale(.4)', opacity: .45 }, { transform: 'translate(-50%, -50%) scale(1.8)', opacity: 0 }],
+        { duration: 600, delay: t0 * 1200, easing: 'ease-out', fill: 'backwards' }).onfinish = () => puff.remove();
+    }
+  } else if (f === 'money') {
+    // the emoji raining down at random sizes and speeds, tumbling
+    for (let i = 0; i < 22; i++) {
+      const s = el('span', 'c-float', emoji);
+      s.style.left = `${Math.random() * (W - 30)}px`; s.style.top = '-50px';
+      s.style.fontSize = `${24 + Math.random() * 20}px`;
+      layer.appendChild(s);
+      const spin = Math.random() * 540 - 270, drift = Math.random() * 60 - 30;
+      s.animate([
+        { transform: 'translate(0, 0) rotate(0)', opacity: 1 },
+        { transform: `translate(${drift}px, ${H + 100}px) rotate(${spin}deg)`, opacity: .9 },
+      ], { duration: 900 + Math.random() * 700, delay: Math.random() * 900, easing: 'cubic-bezier(.4,.1,.8,1)', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  } else if (f === 'doubloons' || f === 'peen') {
+    // Wardrive Go's sprite rain: ~22 big tumbling pictures at random spots, sizes and speeds over ~3 s, fading at the end
+    const src = `${RX_DIR}${RAIN_IMG[f]}`;
+    for (let i = 0; i < 22; i++) {
+      const s = el('img', 'c-rain'); s.src = src; s.alt = ''; s.draggable = false; s.decoding = 'async';
+      // ~11 to 20% of the width like Wardrive Go on a phone, held to 34..120 px so a wide window doesn't get giant art
+      const size = Math.min(120, Math.max(34, W * (.11 + Math.random() * .09))), delay = Math.random() * 1650;
+      s.style.width = `${size}px`; s.style.left = `${Math.random() * W - size / 2}px`; s.style.top = `${-size * 1.2}px`;
+      layer.appendChild(s);
+      const spin = (90 + Math.random() * 450) * (Math.random() < .5 ? 1 : -1), drift = (Math.random() - .5) * W * .1;
+      // each falls at its own speed; the whole shower fades over its last ~0.5 s so it ends at ~3 s
+      const end = 3000 - delay, dur = Math.max(900, end * (.7 + Math.random() * .6));
+      const fadeFrom = (2460 - delay) / dur, fadeTo = Math.min(1, end / dur);
+      const fade: Keyframe[] = fadeFrom < 1 ? [{ opacity: 1, offset: fadeFrom }, { opacity: 0, offset: fadeTo }] : [];
+      s.animate([
+        { transform: 'translate(0, 0) rotate(0)', opacity: 1, offset: 0 },
+        ...fade,
+        { transform: `translate(${drift}px, ${H + size * 2.4}px) rotate(${spin}deg)`, opacity: fadeFrom < 1 ? 0 : 1, offset: 1 },
+      ], { duration: dur, delay, easing: 'linear', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  } else if (f === 'lightning') {
+    // two quick soft white flashes and a jagged bolt with a fork drawn top to bottom, then fading
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'c-bolt'); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    let x = .3 + Math.random() * .4;
+    const pts: [number, number][] = [];
+    for (let i = 0; i <= 10; i++) { if (i) x = Math.min(.92, Math.max(.08, x + (Math.random() - .5) * .14)); pts.push([x * W, i / 10 * H]); }
+    const dir = Math.random() < .5 ? 1 : -1, [fx0, fy0] = pts[4];
+    const fork: [number, number][] = [[fx0, fy0], [fx0 + dir * .07 * W, fy0 + .08 * H], [fx0 + dir * .11 * W, fy0 + .17 * H]];
+    const line = (p: [number, number][], w: number, c: string) => {
+      const n = document.createElementNS(NS, 'polyline');
+      n.setAttribute('points', p.map(q => q.join(',')).join(' '));
+      n.setAttribute('fill', 'none'); n.setAttribute('stroke', c); n.setAttribute('stroke-width', String(w));
+      n.setAttribute('stroke-linecap', 'round'); n.setAttribute('stroke-linejoin', 'round'); n.setAttribute('pathLength', '1');
+      n.style.strokeDasharray = '1'; svg.appendChild(n); return n;
+    };
+    const parts = [line(pts, 10, 'rgba(185,200,255,.22)'), line(pts, 2.5, 'rgba(255,255,255,.8)'), line(fork, 7, 'rgba(185,200,255,.16)'), line(fork, 1.6, 'rgba(255,255,255,.6)')];
+    const flash = el('div', 'c-flash');
+    layer.append(flash, svg);
+    flash.animate([{ opacity: 0 }, { opacity: 1, offset: .07 }, { opacity: 0, offset: .14 }, { opacity: 0, offset: .22 }, { opacity: 1, offset: .29 }, { opacity: 0, offset: .36 }, { opacity: 0 }], { duration: 700 });
+    parts.forEach((n, i) => n.animate([{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], { duration: 126, delay: i >= 2 ? 50 : 0, fill: 'both' }));
+    svg.animate([{ opacity: 1 }, { opacity: 1, offset: .45 }, { opacity: 0 }], { duration: 700 }).onfinish = () => { svg.remove(); flash.remove(); };
+  } else if (f === 'fire') {
+    playFire(layer, W, H);
+  } else if (f === 'laugh') {
+    // copies of the emoji hopping in from the bottom across the screen, two parabolic hops each, wobbling
+    for (let i = 0; i < 7; i++) {
+      const s = el('span', 'c-float', emoji), size = 34 + Math.random() * 16;
+      s.style.left = '0px'; s.style.top = '0px'; s.style.fontSize = `${size}px`;
+      layer.appendChild(s);
+      const dir = i % 2 ? 1 : -1, x0 = (i + .5) / 7 * W - size / 2, dx = dir * (W * (.15 + Math.random() * .15));
+      const yOut = H + 10, yMid = H * (.72 + Math.random() * .12) - size, h1 = H * (.25 + Math.random() * .15), h2 = h1 * .7;
+      const frames: Keyframe[] = [];
+      for (let k = 0; k <= 24; k++) {
+        const t = k / 24, hop = t < .5 ? t * 2 : (t - .5) * 2;
+        const y = t < .5 ? yOut + (yMid - yOut) * hop - h1 * 4 * hop * (1 - hop) : yMid + (yOut - yMid) * hop - h2 * 4 * hop * (1 - hop);
+        frames.push({ transform: `translate(${x0 + dx * t}px, ${y}px) rotate(${15 * Math.sin(t * Math.PI * 6)}deg)`, opacity: t > .8 ? (1 - t) / .2 : 1, offset: t });
+      }
+      s.animate(frames, { duration: 1300 + Math.random() * 300, delay: Math.random() * 200, easing: 'linear', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  } else if (f === 'skull') {
+    // the chat dims, one big emoji fades and scales in at center, holds, then drops off the bottom as the dim lifts
+    const dim = el('div', 'c-dim'), s = el('span', 'c-float', emoji);
+    s.style.left = `${W / 2}px`; s.style.top = `${H / 2}px`; s.style.fontSize = '120px';
+    layer.append(dim, s);
+    dim.animate([{ opacity: 0 }, { opacity: 1, offset: .15 }, { opacity: 1, offset: .6 }, { opacity: 0 }], { duration: 1400, easing: 'ease-in-out' });
+    s.animate([
+      { transform: 'translate(-50%, -50%) scale(.6)', opacity: 0 },
+      { transform: 'translate(-50%, -50%) scale(1.08)', opacity: 1, offset: .2 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .3 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .6, easing: 'cubic-bezier(.5,0,.9,.6)' },
+      { transform: `translate(-50%, calc(-50% + ${H / 2 + 140}px)) scale(1)`, opacity: 1 },
+    ], { duration: 1400 }).onfinish = () => { s.remove(); dim.remove(); };
+  } else if (f === 'eyes') {
+    // big eyes peek in from the left edge, pause, shake, and slide back out
+    const s = el('span', 'c-float', '👀');
+    s.style.left = '0px'; s.style.top = `${H / 2}px`; s.style.fontSize = '90px';
+    layer.appendChild(s);
+    const inX = W * .2 - 45, out = -110, y = 'translateY(-50%)';
+    s.animate([
+      { transform: `translateX(${out}px) ${y}`, offset: 0, easing: 'cubic-bezier(.2,.8,.3,1)' },
+      { transform: `translateX(${inX}px) ${y}`, offset: .25 },
+      { transform: `translateX(${inX}px) ${y}`, offset: .45 },
+      { transform: `translateX(${inX - 7}px) ${y}`, offset: .5 },
+      { transform: `translateX(${inX + 7}px) ${y}`, offset: .55 },
+      { transform: `translateX(${inX - 7}px) ${y}`, offset: .6 },
+      { transform: `translateX(${inX}px) ${y}`, offset: .65 },
+      { transform: `translateX(${inX}px) ${y}`, offset: .75, easing: 'cubic-bezier(.6,0,.8,.4)' },
+      { transform: `translateX(${out}px) ${y}`, offset: 1 },
+    ], { duration: 1600 }).onfinish = () => s.remove();
+  } else if (f === 'thumbs') {
+    // the emoji pops at center with short accent rays bursting out from behind it
+    const cx = W / 2, cy = H / 2;
+    for (let i = 0; i < 12; i++) {
+      const ray = el('span', 'c-ray');
+      ray.style.left = `${cx}px`; ray.style.top = `${cy}px`;
+      layer.appendChild(ray);
+      const a = i * 30;
+      ray.animate([
+        { transform: `translate(-50%, -50%) rotate(${a}deg) translateY(-40px) scaleY(.4)`, opacity: 0 },
+        { transform: `translate(-50%, -50%) rotate(${a}deg) translateY(-70px) scaleY(1)`, opacity: 1, offset: .3 },
+        { transform: `translate(-50%, -50%) rotate(${a}deg) translateY(-120px) scaleY(.6)`, opacity: 0 },
+      ], { duration: 700, delay: 120, easing: 'ease-out', fill: 'backwards' }).onfinish = () => ray.remove();
+    }
+    const s = el('span', 'c-float', emoji);
+    s.style.left = `${cx}px`; s.style.top = `${cy}px`; s.style.fontSize = '110px';
+    layer.appendChild(s);
+    s.animate([
+      { transform: 'translate(-50%, -50%) scale(0)', opacity: 1 },
+      { transform: 'translate(-50%, -50%) scale(1.25)', opacity: 1, offset: .2 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .35 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .7 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 0 },
+    ], { duration: 1200, easing: 'ease-out' }).onfinish = () => s.remove();
+  } else if (f === 'target') {
+    // three red rings close in on the center one after another, then a white flash and the emoji pops there
+    const cx = W / 2, cy = H / 2, d = Math.hypot(W, H);
+    for (let i = 0; i < 3; i++) {
+      const ring = el('span', 'c-target');
+      ring.style.left = `${cx}px`; ring.style.top = `${cy}px`;
+      layer.appendChild(ring);
+      // size, not scale, so the stroke stays 3 px all the way in
+      ring.animate([{ width: `${d}px`, height: `${d}px`, opacity: 0 }, { width: `${d * .75}px`, height: `${d * .75}px`, opacity: 1, offset: .2 }, { width: '8px', height: '8px', opacity: 1 }],
+        { duration: 560, delay: i * 120, easing: 'cubic-bezier(.5,0,.9,.7)', fill: 'backwards' }).onfinish = () => ring.remove();
+    }
+    const flash = el('span', 'c-dot'), s = el('span', 'c-float', '🎯');
+    flash.style.left = s.style.left = `${cx}px`; flash.style.top = s.style.top = `${cy}px`;
+    flash.style.width = flash.style.height = '80px'; flash.style.background = 'rgba(255, 255, 255, .6)'; flash.style.opacity = '0';
+    s.style.fontSize = '64px';
+    layer.append(flash, s);
+    flash.animate([{ transform: 'translate(-50%, -50%) scale(.5)', opacity: 1 }, { transform: 'translate(-50%, -50%) scale(1.3)', opacity: 0 }],
+      { duration: 400, delay: 800, easing: 'ease-out' }).onfinish = () => flash.remove();
+    s.animate([
+      { transform: 'translate(-50%, -50%) scale(0)', opacity: 1 },
+      { transform: 'translate(-50%, -50%) scale(1.2)', opacity: 1, offset: .3 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: .5 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 0 },
+    ], { duration: 420, delay: 800, easing: 'ease-out', fill: 'backwards' }).onfinish = () => s.remove();
+  } else if (f === 'flyby') {
+    // the emoji flies left to right along a gentle wave at about 35% height with a short trail of fading dots
+    const y0 = H * .35, size = 56, ufo = emoji.startsWith('🛸'), plane = emoji.startsWith('✈');
+    const path = (rot: boolean) => {
+      const frames: Keyframe[] = [];
+      for (let k = 0; k <= 20; k++) {
+        const t = k / 20, x = -size + (W + size * 2) * t, y = y0 + 20 * Math.sin(t * Math.PI * 3);
+        const r = !rot ? 0 : ufo ? 10 * Math.sin(t * Math.PI * 8) : plane ? -8 : 0;
+        frames.push({ transform: `translate(${x}px, ${y}px) translate(-50%, -50%) rotate(${r}deg)`, offset: t });
+      }
+      return frames;
+    };
+    for (let i = 6; i >= 1; i--) {
+      const dot = el('span', 'c-dot');
+      dot.style.left = dot.style.top = '0px'; dot.style.width = dot.style.height = `${10 - i}px`;
+      dot.style.background = `rgba(255, 255, 255, ${.5 - i * .06})`;
+      layer.appendChild(dot);
+      dot.animate(path(false), { duration: 1600, delay: i * 55, easing: 'linear', fill: 'backwards' }).onfinish = () => dot.remove();
+    }
+    const s = el('span', 'c-float', emoji);
+    s.style.left = s.style.top = '0px'; s.style.fontSize = `${size}px`;
+    layer.appendChild(s);
+    s.animate(path(true), { duration: 1600, easing: 'linear' }).onfinish = () => s.remove();
+  } else if (f === 'balloons') {
+    // balloons float up from below the bottom edge with a slow sway and tilt, exiting off the top
+    for (let i = 0; i < 9; i++) {
+      const s = el('span', 'c-float', '🎈'), size = 30 + Math.random() * 20;
+      s.style.left = `${(i + .2 + Math.random() * .6) / 9 * W - size / 2}px`; s.style.top = `${H}px`; s.style.fontSize = `${size}px`;
+      layer.appendChild(s);
+      const amp = 10 + Math.random() * 14, ph = Math.random() * Math.PI * 2, rise = H + size * 2.4, frames: Keyframe[] = [];
+      for (let k = 0; k <= 16; k++) {
+        const t = k / 16, sw = Math.sin(ph + t * Math.PI * 2.5);
+        frames.push({ transform: `translate(${amp * sw}px, ${-rise * t}px) rotate(${6 * sw}deg)`, offset: t });
+      }
+      s.animate(frames, { duration: 1500 + Math.random() * 300, delay: Math.random() * 350, easing: 'ease-in', fill: 'backwards' }).onfinish = () => s.remove();
+    }
+  } else if (f === 'sound') {
+    // an equalizer along the bottom edge bouncing a few times and settling, the emoji pulsing above it
+    const bw = W / 24, step = W / 16, top = H * .25;
+    for (let i = 0; i < 16; i++) {
+      const bar = el('span', 'c-eq');
+      bar.style.left = `${step * (i + .5) - bw / 2}px`; bar.style.width = `${bw}px`; bar.style.height = `${top}px`;
+      layer.appendChild(bar);
+      const frames: Keyframe[] = [{ transform: 'scaleY(0)', offset: 0 }];
+      for (let k = 1; k <= 5; k++) frames.push({ transform: `scaleY(${.15 + Math.random() * .85})`, offset: k / 6.5 });
+      frames.push({ transform: 'scaleY(0)', offset: 1 });
+      bar.animate(frames, { duration: 1400, easing: 'ease-in-out' }).onfinish = () => bar.remove();
+    }
+    const s = el('span', 'c-float', emoji);
+    s.style.left = `${W / 2}px`; s.style.top = `${H - top - 34}px`; s.style.fontSize = '48px';
+    layer.appendChild(s);
+    s.animate([
+      { transform: 'translate(-50%, -50%) scale(.6)', opacity: 0 },
+      { transform: 'translate(-50%, -50%) scale(1.15)', opacity: 1, offset: .12 },
+      { transform: 'translate(-50%, -50%) scale(.95)', opacity: 1, offset: .3 },
+      { transform: 'translate(-50%, -50%) scale(1.15)', opacity: 1, offset: .48 },
+      { transform: 'translate(-50%, -50%) scale(.95)', opacity: 1, offset: .66 },
+      { transform: 'translate(-50%, -50%) scale(1.1)', opacity: 1, offset: .82 },
+      { transform: 'translate(-50%, -50%) scale(1)', opacity: 0 },
+    ], { duration: 1400, easing: 'ease-in-out' }).onfinish = () => s.remove();
+  } else if (f === 'radiation') {
+    // a green glow pulsing twice from the center, and green bubbles rising from the bottom with a sway
+    const glow = el('div', 'c-glow rad');
+    layer.appendChild(glow);
+    glow.animate([{ opacity: 0 }, { opacity: 1, offset: .22 }, { opacity: .15, offset: .45 }, { opacity: 1, offset: .67 }, { opacity: 0 }], { duration: 1600, easing: 'ease-in-out' }).onfinish = () => glow.remove();
+    for (let i = 0; i < 16; i++) {
+      const b = el('span', 'c-dot'), d = 8 + Math.random() * 12;
+      b.style.left = `${Math.random() * W}px`; b.style.top = `${H + d}px`; b.style.width = b.style.height = `${d}px`;
+      b.style.background = 'rgba(57, 255, 106, .6)';
+      layer.appendChild(b);
+      const amp = 6 + Math.random() * 12, ph = Math.random() * Math.PI * 2, rise = H * (.5 + Math.random() * .4), frames: Keyframe[] = [];
+      for (let k = 0; k <= 12; k++) {
+        const t = k / 12;
+        frames.push({ transform: `translate(calc(-50% + ${amp * Math.sin(ph + t * Math.PI * 3)}px), ${-rise * t}px)`, opacity: t < .7 ? 1 : (1 - t) / .3, offset: t });
+      }
+      b.animate(frames, { duration: 1100 + Math.random() * 400, delay: Math.random() * 300, easing: 'ease-out', fill: 'backwards' }).onfinish = () => b.remove();
     }
   } else {
     const COLORS = ['#ff4d6d', '#ffd54a', '#39d98a', '#00e5ff', '#b44cff', '#ff9f1c'];
@@ -752,28 +1140,186 @@ function roleBadge(owner: boolean): HTMLElement {
   return b;
 }
 
+/** Sets --c0..--c2 on a node from the author's name gradient (2 stop gradients repeat the middle as a blend). */
+function paintHues<T extends HTMLElement>(n: T, name: string): T {
+  const c = nameHues(name);
+  n.style.setProperty('--c0', c[0]);
+  n.style.setProperty('--c1', c.length >= 3 ? c[1] : `color-mix(in srgb, ${c[0]}, ${c[c.length - 1]})`);
+  n.style.setProperty('--c2', c[c.length - 1]);
+  return n;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Avatars, the Wardrive Go way: keyed by uid (never in messages), from the disk cache at once, then one read of
+// avatars/<uid> per session when the row first shows. Kept in memory (most recently drawn 200) and in the Cache API.
+
+const AV_CACHE = 'mm-chat-avatars';
+const AV_MEM_MAX = 200;
+/** uid -> avatar (null = none) for the ones drawn lately. */
+const avMem = new Map<string, Avatar | null>();
+/** Read from the database this session. */
+const avAsked = new Set<string>();
+const avDisk = new Map<string, Promise<void>>();
+
+function avSet(uid: string, a: Avatar | null): void {
+  avMem.delete(uid); avMem.set(uid, a);
+  while (avMem.size > AV_MEM_MAX) { const k = avMem.keys().next().value; if (k === undefined) break; avMem.delete(k); avDisk.delete(k); }
+}
+const avUrl = (uid: string) => `/mm-chat-avatar/${encodeURIComponent(uid)}`;
+async function avDiskGet(uid: string): Promise<Avatar | null | undefined> {
+  try {
+    if (typeof caches === 'undefined') return undefined;
+    const hit = await (await caches.open(AV_CACHE)).match(avUrl(uid));
+    return hit ? parseAvatar(await hit.json()) : undefined;
+  } catch { return undefined; }
+}
+async function avDiskPut(uid: string, a: Avatar | null): Promise<void> {
+  try {
+    if (typeof caches === 'undefined') return;
+    const c = await caches.open(AV_CACHE);
+    if (a) await c.put(avUrl(uid), new Response(JSON.stringify(a), { headers: { 'Content-Type': 'application/json' } }));
+    else await c.delete(avUrl(uid));
+  } catch { /* private mode or storage off: memory only */ }
+}
+
+/** `uid`'s avatar known: memory, else the disk cache, then one database read per session. */
+async function ensureAvatar(uid: string): Promise<void> {
+  if (!uid) return;
+  if (!avMem.has(uid)) {
+    let p = avDisk.get(uid);
+    if (!p) {
+      p = avDiskGet(uid).then((d) => { if (d !== undefined && !avMem.has(uid)) { avSet(uid, d); repaintAvatars(uid); } });
+      avDisk.set(uid, p);
+    }
+    await p;
+  }
+  if (avAsked.has(uid) || !cl().auth) return;
+  avAsked.add(uid);
+  try {
+    const a = parseAvatar(await cl().call('GET', `avatars/${uid}`));
+    avSet(uid, a); void avDiskPut(uid, a); repaintAvatars(uid);
+  } catch { avAsked.delete(uid); /* offline: try again the next time it shows */ }
+}
+
+/** Draws an avatar circle: the photo, the emoji or picture on the tinted circle, else the first letter. */
+function drawAvatar(av: HTMLElement, uid: string, name: string): void {
+  const a = avMem.get(uid);
+  av.replaceChildren();
+  av.classList.remove('has-img', 'has-e');
+  if (a?.img) {
+    const img = el('img', 'c-av-img'); img.alt = ''; img.draggable = false; img.decoding = 'async';
+    img.src = 'data:image/jpeg;base64,' + a.img;
+    av.classList.add('has-img'); av.appendChild(img);
+  } else if (a?.e && (isSpriteKey(a.e) ? spriteKnown(a.e) : !!reactionEmoji(a.e))) {
+    av.classList.add('has-e'); av.appendChild(glyph(a.e, 'c-av-e'));
+  } else av.appendChild(el('span', 'c-av-l', [...name.trim()][0]?.toUpperCase() ?? '?'));
+}
+
+/** An avatar circle for `uid`, looked up the first time it shows. */
+function avatarInto(av: HTMLElement, uid: string, name: string): void {
+  av.dataset.uid = uid; av.dataset.name = name;
+  drawAvatar(av, uid, name);
+  if (!avMem.has(uid) || !avAsked.has(uid)) void ensureAvatar(uid);
+}
+
+/** Every drawn avatar of `uid` again (it changed, or my name did). */
+function repaintAvatars(uid: string): void {
+  if (!card) return;
+  const sel = `.c-av[data-uid="${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(uid) : uid}"]`;
+  card.querySelectorAll<HTMLElement>(sel).forEach((av) => {
+    const name = uid === room?.me.uid ? room.me.name : av.dataset.name ?? '';
+    av.dataset.name = name; paintHues(av, name);
+    drawAvatar(av, uid, name);
+  });
+}
+
+function paintMeAvatar(av: HTMLElement, uid: string, name: string, roles: Roles): void {
+  const owner = roles.owners.has(uid), mod = !owner && roles.admins.has(uid);
+  av.classList.toggle('owner', owner); av.classList.toggle('mod', mod);
+  paintHues(av, name); avatarInto(av, uid, name);
+}
+
+/** Right after I change mine: read it again (its server ts) instead of waiting for the next session. */
+async function refreshMine(uid: string): Promise<void> { avAsked.delete(uid); await ensureAvatar(uid); }
+
+async function setAvatarPhoto(f: File): Promise<void> {
+  const r = room; if (!r) return;
+  const uid = r.me.uid;
+  say('Getting the photo ready…');
+  try {
+    const bmp = await createImageBitmap(f);
+    const { x, y, side } = centerSquare(bmp.width, bmp.height);
+    const cv = document.createElement('canvas'); cv.width = AVATAR_PX; cv.height = AVATAR_PX;
+    const g = cv.getContext('2d')!;
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, AVATAR_PX, AVATAR_PX); // JPEG has no alpha: flattened on white
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(bmp, x, y, side, side, 0, 0, AVATAR_PX, AVATAR_PX);
+    bmp.close();
+    const blob = await avatarJpeg((q) => new Promise<Blob>((ok, bad) => cv.toBlob(b => (b ? ok(b) : bad(new Error('encode'))), 'image/jpeg', q)));
+    if (!blob) { say("That photo can't be made small enough"); return; }
+    const img = await new Promise<string>((ok, bad) => {
+      const fr = new FileReader();
+      fr.onload = () => ok(String(fr.result).replace(/^data:[^,]*,/, '')); fr.onerror = () => bad(fr.error);
+      fr.readAsDataURL(blob);
+    });
+    await cl().call('PUT', `avatars/${uid}`, avatarPhotoBody(img));
+    say('');
+    await refreshMine(uid);
+  } catch (e) { say(e instanceof ChatError ? "Couldn't save your avatar, check your connection" : "Couldn't use that photo"); }
+}
+
+async function setAvatarEmoji(key: string): Promise<void> {
+  const r = room; if (!r || !isReactKey(key)) return;
+  try { await cl().call('PUT', `avatars/${r.me.uid}`, avatarEmojiBody(key)); await refreshMine(r.me.uid); }
+  catch { say("Couldn't save your avatar, check your connection"); }
+}
+
+async function clearAvatar(uid: string): Promise<void> {
+  try { await cl().call('DELETE', `avatars/${uid}`); avSet(uid, null); void avDiskPut(uid, null); repaintAvatars(uid); say(uid === room?.me.uid ? '' : 'Avatar removed'); }
+  catch { say("Couldn't remove the avatar"); }
+}
+
+/** Your avatar: it drawn large, then Choose photo, Pick emoji and Remove avatar. */
+function avatarSheet(): void {
+  const r = room; if (!r) return;
+  const { panel, close } = sheet();
+  const big = el('div', 'c-av c-av-xl'); paintHues(big, r.me.name); avatarInto(big, r.me.uid, r.me.name);
+  const top = el('div', 'c-av-top'); top.appendChild(big); panel.appendChild(top);
+  const acts = el('div', 'c-acts');
+  const file = el('input'); file.type = 'file'; file.accept = 'image/*'; file.hidden = true;
+  file.onchange = () => { const f = file.files?.[0]; file.value = ''; close(); if (f) void setAvatarPhoto(f); };
+  panel.appendChild(file);
+  row(acts, ICON.plus, 'Choose photo', () => file.click());
+  row(acts, ADD_REACT, 'Pick emoji', () => { close(); void pickerSheet(null, (k) => void setAvatarEmoji(k)); });
+  if (avMem.get(r.me.uid)) row(acts, ICON.trash, 'Remove avatar', () => { close(); void clearAvatar(r.me.uid); }, true);
+  panel.appendChild(acts);
+}
+
 function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | null, grouped = false): HTMLElement {
   const r = room!;
   const row = el('div', 'c-msg' + (grouped ? ' grouped' : '')); row.dataset.id = m.id;
-  const hue = avatarHue(m.uid);
   const owner = r.roles.owners.has(m.uid), mod = !owner && r.roles.admins.has(m.uid);
-  const av = el('div', 'c-av' + (owner ? ' owner' : mod ? ' mod' : ''), grouped ? '' : (m.name[0] ?? '?').toUpperCase());
-  av.style.setProperty('--h', String(hue)); av.setAttribute('aria-hidden', 'true');
+  const av = el('div', 'c-av' + (owner ? ' owner' : mod ? ' mod' : ''));
+  if (!grouped) avatarInto(av, m.uid, m.name);
+  paintHues(av, m.name); av.setAttribute('aria-hidden', 'true');
   const main = el('div', 'c-main');
   /** The photo's pending single-tap timer and when the last heart fired (a touch double-tap can also send dblclick). */
   const tap = { photo: 0, heartAt: 0 };
   if (m.re) {
+    // the reply quote sits above the author line, with a curved connector down to the avatar
     const q = el('button', 'c-quote'); q.type = 'button';
     const qt = quoted ? (quoted.deleted ? 'message deleted' : quoted.text || 'Photo') : 'an earlier message';
-    q.textContent = `↳ ${quoted ? quoted.name + ': ' : ''}${qt.length > 60 ? qt.slice(0, 60) + '…' : qt}`;
+    if (quoted) { const qn = el('b', 'c-quote-name', quoted.name); qn.style.color = nameHues(quoted.name)[0]; q.appendChild(qn); }
+    q.appendChild(el('span', 'c-quote-text', qt.length > 60 ? qt.slice(0, 60) + '…' : qt));
     q.onclick = () => void jumpTo(m.re!);
     if (!quoted) void fetchExtra(m.re);
-    main.appendChild(q);
+    row.classList.add('has-quote');
+    row.appendChild(q);
   }
   if (!grouped) {
     const meta = el('div', 'c-meta');
-    const nm = el('span', 'c-name' + (owner ? ' owner' : mod ? ' mod' : ''), m.name);
-    nm.style.setProperty('--h', String(hue));
+    const nm = el('span', 'c-name c-gname' + (owner ? ' owner' : ''), m.name);
+    paintHues(nm, m.name);
     meta.appendChild(nm);
     if (owner || mod) meta.appendChild(roleBadge(owner));
     meta.appendChild(el('span', 'c-time', fmtTime(m.ts)));
@@ -783,7 +1329,7 @@ function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | nu
   else {
     if (m.text) {
       const t = el('div', 'c-text');
-      for (const part of mentionParts(m.text, r.me.name)) t.appendChild(part.me ? el('span', 'c-at', part.t) : document.createTextNode(part.t));
+      for (const part of mentionParts(m.text, r.me.name)) t.appendChild(part.me ? paintHues(el('span', 'c-at c-gname', part.t), r.me.name) : document.createTextNode(part.t));
       if (m.edited) t.appendChild(el('span', 'c-edited', ' (edited)'));
       main.appendChild(t);
     }
@@ -801,10 +1347,10 @@ function msgEl(m: Msg, chips: ReturnType<typeof reactionChips>, quoted: Msg | nu
       for (const ch of chips) {
         const b = el('button', 'c-chip' + (ch.mine ? ' mine' : '')); b.type = 'button';
         b.dataset.k = ch.key; b.dataset.n = String(ch.count); b.dataset.e = ch.emoji;
-        b.append(el('span', 'c-e', ch.emoji));
+        b.append(glyph(ch.key, 'c-e'));
         const n = el('span', 'c-nw'); n.appendChild(el('span', 'c-n', String(ch.count))); b.appendChild(n);
         b.setAttribute('aria-pressed', String(ch.mine));
-        b.setAttribute('aria-label', `${ch.emoji} ${ch.count}${ch.mine ? ', yours' : ''}, hold for who reacted`);
+        b.setAttribute('aria-label', `${reactLabel(ch.key)} ${ch.count}${ch.mine ? ', yours' : ''}, hold for who reacted`);
         let held = false;
         b.onclick = (e) => { e.stopPropagation(); if (held) { held = false; return; } void toggleReact(m, ch.key); };
         b.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); void whoSheet(m); });
@@ -919,7 +1465,8 @@ function renderPin(): void {
   if (!p) return;
   const ico = el('span', 'c-pin-ico'); ico.innerHTML = svg(ICON.pin);
   const body = el('div', 'c-pin-body');
-  body.append(el('b', '', `PINNED${p.name ? ' · ' + p.name.toUpperCase() : ''}`), el('div', '', p.text));
+  const who = (p.by && r.nameAt[p.by]?.name) || p.name;
+  body.append(el('b', '', `PINNED${who ? ' · ' + who.toUpperCase() : ''}`), el('div', '', p.text));
   r.ui.pin.append(ico, body);
 }
 
@@ -1020,15 +1567,57 @@ function mineHas(m: Msg, key: string): boolean {
   return (r.reacts[m.id] as Record<string, Record<string, unknown>> | undefined)?.[key]?.[r.me.uid] === true;
 }
 
-const favs = (): string[] => { try { const v = JSON.parse(get(FAV_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : []; } catch { return []; } };
+const favs = (): string[] => { try { const v = JSON.parse(get(FAV_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string' && isReactKey(k)) : []; } catch { return []; } };
+
+// ---------------------------------------------------------------------------------------------------------------
+// Picture (sprite) reactions: the Wardrive Go catalog, loaded on first use like the emoji table
+
+const RX_DIR = 'assets/rx/';
+/** The picture catalog by key once loaded (null before), and in picker order. */
+let sprites: Map<string, SpriteEntry> | null = null;
+let spriteList: SpriteEntry[] = [];
+let spriteLoad: Promise<SpriteEntry[]> | null = null;
+function loadSprites(): Promise<SpriteEntry[]> {
+  spriteLoad ??= fetch('assets/reactions.json').then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+    .then((raw: unknown) => {
+      spriteList = parseSprites(raw);
+      sprites = new Map(spriteList.map(x => [x.k, x]));
+      // pictures drawn before the catalog arrived get their image now, and chips redraw (unknown keys drop out)
+      document.querySelectorAll<HTMLImageElement>('img.c-sp[data-k]:not([src])').forEach(i => fillSprite(i, i.dataset.k!));
+      if (room) render(true);
+      return spriteList;
+    })
+    .catch((e) => { spriteLoad = null; throw e; });
+  return spriteLoad;
+}
+/** A picture key the catalog has (every picture key counts until the catalog loads, so nothing flickers out). */
+const spriteKnown = (key: string) => !isSpriteKey(key) || !sprites || sprites.has(key);
+/** The picture's name, or the emoji itself, for labels. */
+const reactLabel = (key: string) => (isSpriteKey(key) ? sprites?.get(key)?.n ?? 'reaction' : reactionEmoji(key) ?? '');
+function fillSprite(img: HTMLImageElement, key: string): void {
+  const x = sprites?.get(key); if (!x) return;
+  img.src = RX_DIR + x.img; img.alt = x.n;
+}
+/** A reaction drawn at emoji size: the emoji as text, or the picture as an img (GIFs animate) inside the same span. */
+function glyph(key: string, cls: string, lazy = false): HTMLSpanElement {
+  if (!isSpriteKey(key)) return el('span', cls, reactionEmoji(key) ?? '');
+  const s = el('span', cls);
+  const img = el('img', 'c-sp'); img.dataset.k = key; img.alt = ''; img.draggable = false; img.decoding = 'async';
+  if (lazy) img.loading = 'lazy';
+  fillSprite(img, key);
+  s.appendChild(img);
+  return s;
+}
 
 /** One emoji button for the quick strip or the picker; long-press or right-click stars it (picker only). */
-function emojiBtn(m: Msg, key: string, cls: string, close: () => void, starable: boolean): HTMLButtonElement | null {
-  const e = reactionEmoji(key); if (!e) return null;
-  const mine = mineHas(m, key);
-  const b = el('button', cls + (mine ? ' mine' : ''), e); b.type = 'button'; b.setAttribute('aria-pressed', String(mine));
+function emojiBtn(m: Msg | null, key: string, cls: string, close: () => void, starable: boolean, pick?: (key: string) => void): HTMLButtonElement | null {
+  if (isSpriteKey(key) ? !spriteKnown(key) : !reactionEmoji(key)) return null;
+  const mine = m ? mineHas(m, key) : false;
+  const b = el('button', cls + (mine ? ' mine' : '')); b.type = 'button'; b.setAttribute('aria-pressed', String(mine));
+  b.appendChild(glyph(key, 'c-g', cls === 'c-pick'));
+  if (isSpriteKey(key)) { b.setAttribute('aria-label', reactLabel(key)); b.title = reactLabel(key); }
   let held = false;
-  b.onclick = () => { if (held) { held = false; return; } close(); void toggleReact(m, key); };
+  b.onclick = () => { if (held) { held = false; return; } close(); if (pick) pick(key); else if (m) void toggleReact(m, key); };
   if (starable) {
     const star = () => {
       const was = favs().includes(key);
@@ -1051,17 +1640,17 @@ function loadEmoji(): Promise<{ cats: string[]; emoji: EmojiEntry[] }> {
 }
 
 /** The full picker: search, then FAVORITES, FREQUENTLY USED, MAYHEM and the Unicode groups. */
-async function pickerSheet(m: Msg): Promise<void> {
+async function pickerSheet(m: Msg | null, pick?: (key: string) => void): Promise<void> {
   const r = room; if (!r) return;
   const { panel, close } = sheet();
   panel.classList.add('c-picker');
-  r.els.get(m.id)?.row.classList.add('sel');
+  if (m) r.els.get(m.id)?.row.classList.add('sel');
   const search = el('input', 'c-pick-search'); search.type = 'search'; search.placeholder = 'Search emoji'; search.setAttribute('aria-label', 'Search emoji');
   search.autocomplete = 'off'; search.spellcheck = false;
   const body = el('div', 'c-pick-body');
   panel.append(search, body);
   const section = (title: string, keys: string[]) => {
-    const btns = keys.map(k => emojiBtn(m, k, 'c-pick', close, true)).filter((b): b is HTMLButtonElement => !!b);
+    const btns = keys.map(k => emojiBtn(m, k, 'c-pick', close, true, pick)).filter((b): b is HTMLButtonElement => !!b);
     if (!btns.length) return;
     body.appendChild(el('div', 'c-sheet-label', title));
     const g = el('div', 'c-pick-grid'); g.append(...btns); body.appendChild(g);
@@ -1071,21 +1660,24 @@ async function pickerSheet(m: Msg): Promise<void> {
     body.replaceChildren();
     const q = search.value.trim();
     if (q) {
-      if (!table) { body.appendChild(el('div', 'c-pick-none', "Couldn't load the emoji list")); return; }
-      const hits = searchEmoji(table.emoji, q).map(x => keyOf(x.e)).filter((k): k is string => !!k);
-      if (!hits.length) body.appendChild(el('div', 'c-pick-none', 'No emoji found'));
+      // pictures first (by name and search words), then emoji
+      const hits = [...searchSprites(spriteList, q).map(x => x.k), ...(table ? searchEmoji(table.emoji, q).map(x => keyOf(x.e)).filter((k): k is string => !!k) : [])];
+      if (!hits.length) body.appendChild(el('div', 'c-pick-none', table ? 'No emoji found' : "Couldn't load the emoji list"));
       else section('RESULTS', hits);
       return;
     }
     section('FAVORITES', favs());
     section('FREQUENTLY USED', parseUsage(get(USAGE_KEY)).slice(0, FREQUENT_MAX).map(u => u.key));
     section('MAYHEM', MAYHEM_REACTS.map(keyOf).filter((k): k is string => !!k));
+    section('TPP', spriteList.map(x => x.k));
     if (!table) { body.appendChild(el('div', 'c-pick-none', 'Loading more emoji')); return; }
     table.cats.forEach((cat, i) => section(cat.toUpperCase(), table.emoji.filter(x => x.c === i).map(x => keyOf(x.e)).filter((k): k is string => !!k)));
   };
   let table: { cats: string[]; emoji: EmojiEntry[] } | null = null;
   fill(null);
   search.oninput = () => fill(table);
+  // the picture catalog may still be on its way: redraw when it lands (unless the emoji table redraws first)
+  if (!sprites) void loadSprites().then(() => { if (panel.isConnected) fill(table); }).catch(() => undefined);
   try { table = await loadEmoji(); if (panel.isConnected) fill(table); }
   catch { if (panel.isConnected && !search.value) body.querySelector('.c-pick-none')?.replaceWith(el('div', 'c-pick-none', "Couldn't load the full emoji list, check your connection")); }
 }
@@ -1103,7 +1695,7 @@ async function whoSheet(m: Msg): Promise<void> {
   for (const c of chips) {
     const sec = el('div', 'c-who');
     const head = el('div', 'c-who-head');
-    head.append(el('span', 'c-who-e', c.emoji), el('span', 'c-who-n', String(c.count)));
+    head.append(glyph(c.key, 'c-who-e'), el('span', 'c-who-n', String(c.count)));
     const names = el('div', 'c-who-names');
     sec.append(head, names); panel.appendChild(sec);
     const uids = Object.keys(byKey[c.key] ?? {}).filter(u => byKey[c.key][u] === true);
@@ -1114,13 +1706,13 @@ async function whoSheet(m: Msg): Promise<void> {
   const draw = () => {
     for (const [uids, box] of lists) {
       box.replaceChildren(...uids.map(u => {
-        const nm = u === r.me.uid ? 'You' : r.names.get(u) || 'someone';
+        const nm = u === r.me.uid ? 'You' : r.nameAt[u]?.name || r.names.get(u) || 'someone';
         const s = el('span', 'c-who-name', nm); s.style.setProperty('--h', String(avatarHue(u))); return s;
       }));
     }
   };
   draw();
-  const unknown = [...new Set(lists.flatMap(([u]) => u))].filter(u => u !== r.me.uid && !r.names.has(u));
+  const unknown = [...new Set(lists.flatMap(([u]) => u))].filter(u => u !== r.me.uid && !r.nameAt[u] && !r.names.has(u));
   await Promise.all(unknown.slice(0, 60).map(async (u) => {
     try { const n = await cl().call('GET', `users/${u}/name`); r.names.set(u, typeof n === 'string' ? n : ''); } catch { /* stays "someone" */ }
   }));
@@ -1338,6 +1930,10 @@ function msgSheet(m: Msg): void {
     const danger = a === 'delete' || a === 'report' || a === 'ban';
     row(acts, ACT_ICON[a], LABEL[a](m.name), () => { close(); void act(a, m); }, danger);
   }
+  const staff = r.roles.owners.has(r.me.uid) || r.roles.admins.has(r.me.uid);
+  if (staff && m.uid !== r.me.uid && !r.roles.owners.has(m.uid) && avMem.get(m.uid)) {
+    row(acts, ICON.user, 'Remove avatar', () => { close(); void clearAvatar(m.uid); }, true);
+  }
   panel.appendChild(acts);
 }
 
@@ -1395,6 +1991,7 @@ function meSheet(): void {
   panel.appendChild(el('div', 'c-sheet-label', `YOU ARE ${r.me.name.toUpperCase()}`));
   linkedRow(panel);
   const acts = el('div', 'c-acts');
+  row(acts, ICON.user, 'Change avatar', () => { close(); avatarSheet(); });
   row(acts, ICON.edit, 'Change name', () => { close(); nameSheet(); });
   const b = blocked();
   if (b.size) row(acts, ICON.block, `Unblock everyone (${b.size})`, () => { close(); set(BLOCK_KEY, '[]'); render(); say('Nobody is blocked now'); });
@@ -1473,7 +2070,7 @@ function nameSheet(): void {
     const old = r.me.name, name = inp.value.trim();
     if (await claimName(name, old)) {
       close();
-      r.ui.meBtn.textContent = name; render();
+      r.ui.meBtn.textContent = name; render(); repaintAvatars(r.me.uid);
       void cl().call('PUT', `online/${r.me.uid}`, { name, ts: { ".sv": "timestamp" } }).catch(() => {});
       say(`You are ${name} now`);
     } else { chk.textContent = "Couldn't save that name, try another"; chk.className = 'cname-check bad'; }
