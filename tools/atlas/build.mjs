@@ -3,14 +3,15 @@
 //
 // Usage:
 //   node tools/atlas/build.mjs --raw <scratch dir> --out <output dir> [--refresh] [--offline]
-//                              [--only fcc,ised,acma,ofcom,anatel,uke,air,places] [--max-age-days 6]
+//                              [--only fcc,ised,acma,ofcom,anatel,uke,air,places,names] [--max-age-days 6]
 //
 // Sources (licenses: FCC public domain, ISED Open Government Licence - Canada, ACMA RRL license with
 // attribution and no natural-person client data, OurAirports public domain):
 //   FCC ULS l_LMpriv.zip + l_LMcomm.zip, ISED TAFL land mobile CSV, ACMA RRL spectra_rrl.zip, Ofcom WTR.csv,
 //   OurAirports airport-frequencies.csv + airports.csv.
 // Output: <out>/index.json and <out>/<lat>_<lon>.json (format v1, see the Agency Atlas spec), and the FQ sidecars
-// under <out>/fq/ (places and postal codes, per-tile FCC service and station class; see places.mjs). The tiles
+// under <out>/fq/ (places and postal codes, per-tile FCC service and station class, see places.mjs; the worldwide
+// name index, written from the finished tiles, see names.mjs). The tiles
 // themselves never change shape for the sidecars: the apps already shipped read them as before.
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -22,6 +23,7 @@ import {
   cleanName, normName, looksLikePerson, setGivenNames, PS_RX, PL_ORG_RX, PL_PERSON_RX, kindFromName, inRange, xlsxRows,
 } from './lib.mjs';
 import { buildPlaces, writeFqIndex, placeHash } from './places.mjs';
+import { buildNameIndex } from './names.mjs';
 
 // Re-run with a larger heap: the FCC joins keep a few million small map entries.
 if (v8.getHeapStatistics().heap_size_limit < 6 * 1024 ** 3 && !process.env.ATLAS_CHILD) {
@@ -700,6 +702,16 @@ async function main() {
   }
   const sizes = await writeTiles(places.credits);
   const fqIndex = await writeFqIndex(args.out, todayIso, places, sizes.extras, places.credits);
+  // FQ's worldwide name index, from the tiles just written (fails soft: FQ then searches around the device only)
+  let names = { skipped: true };
+  if (want('names')) {
+    try {
+      names = (await buildNameIndex(args.out, { log })) ?? { written: false };
+    } catch (e) {
+      log('names FAILED, FQ searches names around the device only this week:', e.message || e);
+      names = { failed: String(e.message || e) };
+    }
+  }
   const totRaw = sizes.reduce((s, x) => s + x.raw, 0);
   const totGz = sizes.reduce((s, x) => s + x.gz, 0);
   const byGz = [...sizes].sort((a, b) => b.gz - a.gz);
@@ -712,7 +724,7 @@ async function main() {
     largest: byGz.slice(0, 10),
     over3MBgz: byGz.filter((x) => x.gz > 3 * 1024 * 1024).length,
     over1MBgz: byGz.filter((x) => x.gz > 1024 * 1024).length,
-    fq: { places: places.stats, nameShards: fqIndex.n.length, zipShards: fqIndex.z.length, extras: sizes.extras, extraBytes: sizes.extraBytes },
+    fq: { places: places.stats, nameShards: fqIndex.n.length, zipShards: fqIndex.z.length, extras: sizes.extras, extraBytes: sizes.extraBytes, names },
   };
   summary.peakRssMB = Math.round(process.resourceUsage().maxRSS / 1024);
   await fsp.writeFile(path.join(args.raw, 'last-build-stats.json'), JSON.stringify(summary, null, 2));
