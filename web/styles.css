@@ -5354,18 +5354,22 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .fq.wide .fq-side [data-fq="back"] { visibility: hidden; }
 
 .fq-nav { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--fq-line); border-radius: 20px; background: var(--glass, var(--surface)); box-shadow: var(--pane-shadow, none); display: flex; align-items: center; gap: 10px; }
-.fq-logo { flex: 1; font-family: var(--fq-human); font-size: 20px; font-weight: 700; color: var(--fq-hi); }
 .fq-tn { flex: 1; }
 .fq .fq-icb { width: 32px; height: 32px; flex: none; border-radius: 10px; background: var(--fq-ctl); border: 1px solid var(--fq-ctl-line); box-shadow: var(--fq-ctl-sh); display: flex; align-items: center; justify-content: center; color: var(--fq-hi); }
 .fq .fq-icb.gps.on, .fq .fq-icb.lit { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 12%, var(--fq-ctl)); }
 .fq .fq-icb.lit { color: var(--fam-air); border-color: color-mix(in srgb, var(--fam-air) 40%, transparent); background: color-mix(in srgb, var(--fam-air) 12%, var(--fq-ctl)); }
 @media (max-width: 719.98px) { .fq .fq-close { display: none; } }
 
-.fq-search { display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 12px; border-radius: 16px; background: var(--fq-well); box-shadow: var(--fq-well-sh); }
+/* the search box: the raised pane the eye reads as the place to type, home's keys at its right end */
+.fq-search { display: flex; align-items: center; gap: 8px; height: 50px; padding: 0 8px 0 12px; border-radius: 20px; border: 1px solid var(--glass-line-hi, var(--line)); background: var(--glass, var(--surface)); box-shadow: var(--pane-shadow, none); container-type: inline-size; }
+.fq-search:focus-within { border-color: var(--accent); box-shadow: var(--pane-shadow, none), 0 0 0 1px var(--accent), 0 0 16px -2px color-mix(in srgb, var(--accent) 55%, transparent); }
+.fq-keys { display: contents; }
+.fq-keys .fq-icb:first-child { margin-left: -2px; }
 .fq.det:not(.wide) .fq-search { display: none; }
-.fq-search svg { flex: none; color: var(--fq-mhi); }
+.fq-search > svg { flex: none; width: 20px; height: 20px; color: var(--fq-hi); }
 .fq-q { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: none; color: var(--fq-hi); font: inherit; font-size: 16px; }
-.fq-q::placeholder { color: var(--muted); font-size: 13px; }
+/* the hint fits the box whole: sized to the box (room for the icon and keys), never cut or ellipsized */
+.fq-q::placeholder { color: var(--fq-mhi); opacity: 1; font-size: clamp(9px, calc((100cqw - 74px) / 23.5), 13px); text-overflow: clip; }
 .fq-q::-webkit-search-cancel-button { display: none; }
 .fq .fq-x { width: 22px; height: 22px; flex: none; border-radius: 50%; background: var(--fq-ctl); display: none; align-items: center; justify-content: center; color: var(--fq-mhi); }
 .fq.has-q .fq-x { display: flex; }

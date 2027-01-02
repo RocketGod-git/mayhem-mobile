@@ -197,7 +197,7 @@ const APPS: AppDef[] = [
   { id: 'doppler', title: 'Radar', blurb: 'motion · micro-Doppler', cat: 'Analyze' },
   { id: 'lookingglass', title: 'Looking Glass', blurb: 'wideband sweep', cat: 'Analyze' },
   { id: 'search', title: 'Search', blurb: 'find active channels', cat: 'Analyze' },
-  // the bar and the launcher draw the magnifier glyph beside the name, so the name is FQ there; FQ's own header says FQ 🔍
+  // the bar and the launcher draw the magnifier glyph beside the name, so the name is FQ there (FQ itself shows no title, just the search box)
   { id: 'fq', title: 'FQ', blurb: 'frequencies · agencies · places', cat: 'Tools' },
   { id: 'capture', title: 'Capture', blurb: 'record raw IQ', cat: 'Tools' },
   { id: 'transmit', title: 'Transmit', blurb: 'OOK · morse · replay', cat: 'Transmit' },

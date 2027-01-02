@@ -61,6 +61,11 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -610,30 +615,11 @@ fun FqScreen() {
 @Composable
 private fun FqMain() {
     val ctx = LocalContext.current
-    val focus = LocalFocusManager.current
     val res = FqModel.res
     val list = rememberLazyListState()
     LaunchedEffect(FqModel.toTop) { if (FqModel.res != null || FqModel.busy) list.scrollToItem(0) }
     Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
-        if (res == null) HomeNav(ctx)
-        // the search box
-        Row(Modifier.fillMaxWidth().height(46.dp).fqWell(RoundedCornerShape(16.dp)).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(FqIcons.search, null, tint = mhiInk, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (FqModel.q.isEmpty()) T("Frequency, city, ZIP, agency or type", Palette.muted, 13.sp)
-                BasicTextField(FqModel.q, { FqModel.onInput(it) }, singleLine = true,
-                    textStyle = TextStyle(color = hiInk, fontSize = 16.sp, fontFamily = Mono),
-                    cursorBrush = SolidColor(Palette.accent),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { FqModel.submit(FqModel.q); focus.clearFocus() }),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search" })
-            }
-            if (FqModel.q.isNotEmpty()) Box(Modifier.size(22.dp).clip(CircleShape).background(if (Palette.glass) Glass.ctl else Palette.panel)
-                .clickable { FqModel.clear() }.semantics { contentDescription = "Clear" }, contentAlignment = Alignment.Center) {
-                Icon(FqIcons.x, null, tint = mhiInk, modifier = Modifier.size(12.dp))
-            }
-        }
+        FqSearchBox(ctx, home = res == null)
         LazyColumn(Modifier.fillMaxSize(), state = list) {
             if (res != null) resultsItems(res) else homeItems()
             item { Spacer(Modifier.height(12.dp)) }
@@ -641,16 +627,60 @@ private fun FqMain() {
     }
 }
 
+/** The one search box: the raised pane the eye reads as the place to type. On home the location key (and on a wide
+ *  screen a close key) sit at its right end. */
 @Composable
-private fun HomeNav(ctx: Context) {
-    val on = FqModel.pos() != null
+private fun FqSearchBox(ctx: Context, home: Boolean) {
+    val focus = LocalFocusManager.current
     val d = rememberDims()
-    NavPane {
-        T("FQ 🔍", hiInk, 20.sp, FontWeight.Bold, human = true, modifier = Modifier.weight(1f))
-        IconBtn(FqIcons.gps, "Location", lit = if (on) Palette.ok else null) { Geo.ask(ctx); Geo.start(ctx) }
-        // on a phone the bar stays in view under FQ, so another key takes you straight out
-        if (d.widthDp >= 720) { Spacer(Modifier.width(10.dp)); IconBtn(FqIcons.x, "Close") { Apps.closeFq() } }
+    var focused by remember { mutableStateOf(false) }
+    val on = FqModel.pos() != null
+    val shape = RoundedCornerShape(20.dp)
+    Row(Modifier.fillMaxWidth().height(50.dp).fqSearchPane(shape, focused).padding(start = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(FqIcons.search, null, tint = hiInk, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (FqModel.q.isEmpty()) FqHint("Frequency, city, ZIP, agency or type")
+            BasicTextField(FqModel.q, { FqModel.onInput(it) }, singleLine = true,
+                textStyle = TextStyle(color = hiInk, fontSize = 16.sp, fontFamily = Mono),
+                cursorBrush = SolidColor(Palette.accent),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { FqModel.submit(FqModel.q); focus.clearFocus() }),
+                modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Search" })
+        }
+        if (FqModel.q.isNotEmpty()) {
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.size(22.dp).clip(CircleShape).background(if (Palette.glass) Glass.ctl else Palette.panel)
+                .clickable { FqModel.clear() }.semantics { contentDescription = "Clear" }, contentAlignment = Alignment.Center) {
+                Icon(FqIcons.x, null, tint = mhiInk, modifier = Modifier.size(12.dp))
+            }
+        }
+        if (home) {
+            Spacer(Modifier.width(6.dp))
+            IconBtn(FqIcons.gps, "Location", lit = if (on) Palette.ok else null) { Geo.ask(ctx); Geo.start(ctx) }
+            // on a phone the bar stays in view under FQ, so another key takes you straight out
+            if (d.widthDp >= 720) { Spacer(Modifier.width(6.dp)); IconBtn(FqIcons.x, "Close") { Apps.closeFq() } }
+        }
     }
+}
+/** The search box's hint: sized to fit the box whole (never cut, never an ellipsis); on a very narrow box it runs on past
+ *  the edge rather than shrink further. */
+@Composable
+private fun FqHint(text: String) {
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+        val scale = LocalDensity.current.fontScale
+        val fit = (maxWidth.value / (text.length * 0.66f) / scale).coerceIn(9f, 13f)
+        Text(text, color = mhiInk, fontSize = fit.sp, fontFamily = Mono, maxLines = 1, softWrap = false,
+            modifier = Modifier.wrapContentWidth(Alignment.Start, unbounded = true))
+    }
+}
+/** The search box's pane: the header's glass with a brighter edge, the accent edge and glow while typing. */
+private fun Modifier.fqSearchPane(shape: RoundedCornerShape, focused: Boolean): Modifier {
+    val acc = Palette.accent
+    val base = if (Palette.glass) this.then(if (focused) Modifier.shadow(12.dp, shape, clip = false, ambientColor = acc, spotColor = acc) else Modifier)
+        .glassPane(shape, Glass.pane, 8.dp)
+        else this.clip(shape).background(Palette.surface, shape)
+    return base.border(if (focused) 1.5.dp else 1.dp, if (focused) acc else if (Palette.glass) Glass.lineHi else Palette.line, shape)
 }
 @Composable
 private fun NavPane(content: @Composable RowScope.() -> Unit) {
