@@ -68,6 +68,21 @@ jobs:
           [ -s "$OUT/fq/index.json" ] && [ -s "$OUT/fq/n/pa.json" ] && [ -s "$OUT/fq/z/91.json" ]             || echo "::warning::FQ place index missing this week"
           du -sh "$OUT/fq" 2>/dev/null || true
 
+      # A bad run never publishes less than what is live: a tile that vanished or lost over 10% of its rows, and a
+      # missing or shrunken FQ place index, are put back from the live copy (tools/atlas/guard.mjs lists them).
+      - name: Keep everything the live atlas has that this build lost
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git clone --depth 1 --branch gh-pages "$URL" "$RUNNER_TEMP/live"; then
+            node tools/atlas/guard.mjs --old "$RUNNER_TEMP/live/atlas/v1" --new "$RUNNER_TEMP/atlas/v1" --drop 0.10
+            rm -rf "$RUNNER_TEMP/live"
+          else
+            echo "no gh-pages yet, nothing live to keep"
+          fi
+
       - name: Keep the dry run's result as an artifact
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == false }}
         uses: actions/upload-artifact@v4
