@@ -2,6 +2,9 @@ name: Agency Atlas
 
 # Weekly rebuild of the Agency Atlas (FCC ULS, ISED TAFL, ACMA RRL, Ofcom WTR, Anatel, UKE, OurAirports) served at
 # https://rocketgod.dev/mayhem-mobile/atlas/v1/ .
+# The same build writes FQ's sidecars under atlas/v1/fq/ (tools/atlas/places.mjs): a place and postal code index
+# (GeoNames cities1000 and postal codes, CC BY 4.0, and US Census Gazetteer counties, public domain; about 13.5 MB of
+# downloads and under a minute) and per-tile FCC service and station class files. The tiles keep their v1 shape.
 #
 # 1. Builds the tiles with tools/atlas/build.mjs. Every source fails soft: when a download or parse fails, that
 #    source's rows from the last good run (kept in the Actions cache below) are used and the build goes on.
@@ -56,6 +59,9 @@ jobs:
           for k in 34_-119 43_-80 -34_151 33_-119 51_-1 -24_-47 52_21; do
             [ -s "$OUT/$k.json" ] || { echo "::error::missing reference tile $k"; exit 1; }
           done
+          # FQ's sidecars fail soft: without them FQ still searches, only city and ZIP search wait a week
+          [ -s "$OUT/fq/index.json" ] && [ -s "$OUT/fq/n/pa.json" ] && [ -s "$OUT/fq/z/91.json" ]             || echo "::warning::FQ place index missing this week"
+          du -sh "$OUT/fq" 2>/dev/null || true
 
       - name: Store as the "atlas" release asset
         env:

@@ -3,13 +3,15 @@
 //
 // Usage:
 //   node tools/atlas/build.mjs --raw <scratch dir> --out <output dir> [--refresh] [--offline]
-//                              [--only fcc,ised,acma,ofcom,air] [--max-age-days 6]
+//                              [--only fcc,ised,acma,ofcom,anatel,uke,air,places] [--max-age-days 6]
 //
 // Sources (licenses: FCC public domain, ISED Open Government Licence - Canada, ACMA RRL license with
 // attribution and no natural-person client data, OurAirports public domain):
 //   FCC ULS l_LMpriv.zip + l_LMcomm.zip, ISED TAFL land mobile CSV, ACMA RRL spectra_rrl.zip, Ofcom WTR.csv,
 //   OurAirports airport-frequencies.csv + airports.csv.
-// Output: <out>/index.json and <out>/<lat>_<lon>.json (format v1, see the Agency Atlas spec).
+// Output: <out>/index.json and <out>/<lat>_<lon>.json (format v1, see the Agency Atlas spec), and the FQ sidecars
+// under <out>/fq/ (places and postal codes, per-tile FCC service and station class; see places.mjs). The tiles
+// themselves never change shape for the sidecars: the apps already shipped read them as before.
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -19,6 +21,7 @@ import {
   fetchCached, zipEntries, zipStream, lines, csvRecords, emissionBit, modeFromBits,
   cleanName, normName, looksLikePerson, setGivenNames, PS_RX, PL_ORG_RX, PL_PERSON_RX, kindFromName, inRange, xlsxRows,
 } from './lib.mjs';
+import { buildPlaces, writeFqIndex, placeHash } from './places.mjs';
 
 // Re-run with a larger heap: the FCC joins keep a few million small map entries.
 if (v8.getHeapStatistics().heap_size_limit < 6 * 1024 ** 3 && !process.env.ATLAS_CHILD) {
@@ -100,7 +103,8 @@ function tileFor(lat1e4, lon1e4) {
   const key = `${Math.floor(lat1e4 / 1e4)}_${Math.floor(lon1e4 / 1e4)}`;
   let t = tiles.get(key);
   if (!t) {
-    t = { names: new Map(), lic: new Set(), air: new Set() };
+    // lic: row text -> the row's extras ("service|class", "" for none), written to the fq/x sidecar
+    t = { names: new Map(), lic: new Map(), air: new Set() };
     tiles.set(key, t);
   }
   return t;
@@ -110,10 +114,20 @@ function validPoint(lat, lon) {
     !(lat === 0 && lon === 0);
 }
 
-function addLic(st, hz, name, kind, mode, lat, lon, radiusKm, call) {
+// svc and cls (FCC radio service code and station class) go to the fq/x sidecar only, never into the tile row.
+function addLic(st, hz, name, kind, mode, lat, lon, radiusKm, call, svc = '', cls = '') {
   st.kept++;
   const r = Math.round((radiusKm || 0) * 10) / 10;
-  st.rows.add(JSON.stringify(['L', hz, name, kind, mode, Math.round(lat * 1e4), Math.round(lon * 1e4), r, call || '']));
+  const row = ['L', hz, name, kind, mode, Math.round(lat * 1e4), Math.round(lon * 1e4), r, call || ''];
+  if (svc || cls) row.push(String(svc || '').trim(), String(cls || '').trim());
+  st.rows.add(JSON.stringify(row));
+}
+/** Two rows that differ only in their extras share one tile row: the extras are joined ("FB2,MO"). */
+function joinExtra(a, b) {
+  if (!a) return b; if (!b || a === b) return a;
+  const [as, ac] = a.split('|'), [bs, bc] = b.split('|');
+  const j = (x, y) => [...new Set([...(x ? x.split(',') : []), ...(y ? y.split(',') : [])])].sort().join(',');
+  return `${j(as, bs)}|${j(ac, bc)}`;
 }
 
 function addAir(st, hz, ident, name, type, desc, lat, lon) {
@@ -126,12 +140,15 @@ function commit(st) {
   for (const s of st.rows) {
     const e = JSON.parse(s);
     if (e[0] === 'L') {
-      const [, hz, name, kind, mode, la, lo, r, call] = e;
+      const [, hz, name, kind, mode, la, lo, r, call, svc, cls] = e;
       const t = tileFor(la, lo);
       let idx = t.names.get(name);
       if (idx === undefined) { idx = t.names.size; t.names.set(name, idx); }
       const row = `[${hz},${idx},"${kind}","${mode}",${la},${lo},${r},${JSON.stringify(call)},"${st.tag}"]`;
-      if (!t.lic.has(row)) { t.lic.add(row); st.unique++; }
+      // rows cached by an older build have no extras (10th and 11th elements): they read as ""
+      const extra = svc || cls ? `${svc || ''}|${cls || ''}` : '';
+      if (!t.lic.has(row)) { t.lic.set(row, extra); st.unique++; }
+      else if (extra) t.lic.set(row, joinExtra(t.lic.get(row), extra));
     } else {
       const [, hz, ident, name, type, desc, la, lo] = e;
       const t = tileFor(la, lo);
@@ -304,7 +321,7 @@ async function fccZip(zipFile, src) {
     if (!validPoint(lat, lon)) { drop(st, 'badPosition'); continue; }
     const bits = modes.get(usi * 2e8 + Math.round(mhz * 1e5)) || 0;
     const kind = FCC_PS.has(L.svc) ? 'ps' : kindFromName(L.name, L.gov);
-    addLic(st, hz, L.name, kind, modeFromBits(bits), lat, lon, radius, L.call);
+    addLic(st, hz, L.name, kind, modeFromBits(bits), lat, lon, radius, L.call, L.svc, f[8]);
   }
   log(src, `FR ${st.rowsIn} rows, ${st.kept} kept, ${st.unique} unique`);
 }
@@ -596,11 +613,15 @@ function rowFreq(s) {
   return Number(s.slice(1, s.indexOf(',')));
 }
 
-async function writeTiles() {
+async function writeTiles(extraCredits = []) {
   await fsp.mkdir(args.out, { recursive: true });
   for (const f of await fsp.readdir(args.out)) {
     if (/^-?\d+_-?\d+\.json$/.test(f) || f === 'index.json') await fsp.unlink(path.join(args.out, f));
   }
+  const xDir = path.join(args.out, 'fq', 'x');
+  await fsp.rm(xDir, { recursive: true, force: true });
+  await fsp.mkdir(xDir, { recursive: true });
+  let extras = 0, extraBytes = 0;
   const keys = [...tiles.keys()].sort((a, b) => {
     const [la, lo] = a.split('_').map(Number);
     const [lb, lob] = b.split('_').map(Number);
@@ -610,10 +631,20 @@ async function writeTiles() {
   for (const key of keys) {
     const t = tiles.get(key);
     const names = [...t.names.keys()];
-    const lic = [...t.lic].sort((a, b) => rowFreq(a) - rowFreq(b) || (a < b ? -1 : a > b ? 1 : 0));
+    const lic = [...t.lic.keys()].sort((a, b) => rowFreq(a) - rowFreq(b) || (a < b ? -1 : a > b ? 1 : 0));
     const air = [...t.air].sort((a, b) => rowFreq(a) - rowFreq(b) || (a < b ? -1 : a > b ? 1 : 0));
     const body = `{"v":1,"names":${JSON.stringify(names)},"lic":[${lic.join(',')}],"air":[${air.join(',')}]}`;
     await fsp.writeFile(path.join(args.out, `${key}.json`), body);
+    // the fq/x sidecar, in the tile's own row order, only for a tile with extras on any row
+    const ex = lic.map((r) => t.lic.get(r) || '');
+    if (ex.some(Boolean)) {
+      const table = [''], at = new Map([['', 0]]);
+      const i = ex.map((e) => { let n = at.get(e); if (n === undefined) { n = table.length; table.push(e); at.set(e, n); } return n; });
+      const h = placeHash(lic.map((r) => { const a = JSON.parse(r); return [a[0], a[7]]; }));
+      const xb = JSON.stringify({ v: 1, n: lic.length, h, t: table, i });
+      await fsp.writeFile(path.join(xDir, `${key}.json`), xb);
+      extras++; extraBytes += xb.length;
+    }
     const gz = zlib.gzipSync(body, { level: 6 }).length;
     sizes.push({ key, raw: Buffer.byteLength(body), gz, lic: lic.length, air: air.length });
   }
@@ -623,8 +654,12 @@ async function writeTiles() {
   if (used('fccPriv') || used('fccComm')) credits.push(CREDITS.fcc);
   for (const k of ['ised', 'acma', 'ofcom', 'anatel', 'uke']) if (used(k)) credits.push(CREDITS[k]);
   if (used('air')) credits.push(CREDITS.air);
+  // the places' credit lines join the tiles' own, so atlasCredits() shows them on every platform
+  for (const c of extraCredits) if (!credits.includes(c)) credits.push(c);
   const index = { v: 1, built: todayIso, tiles: keys, credits };
   await fsp.writeFile(path.join(args.out, 'index.json'), JSON.stringify(index));
+  log('fq', `${extras} tile extras sidecars, ${(extraBytes / 1e6).toFixed(1)} MB raw`);
+  sizes.extras = extras; sizes.extraBytes = extraBytes;
   return sizes;
 }
 
@@ -654,7 +689,17 @@ async function main() {
   if (want('air')) await runSource('air', async () => airports(await dl(SOURCES.airFreq), await dl(SOURCES.airports)));
   for (const [k, v] of Object.entries(stats)) log(k, `${v.status}: ${v.kept} kept, ${v.unique} unique`);
 
-  const sizes = await writeTiles();
+  // FQ places (fails soft: a dead GeoNames or Census server leaves city and ZIP search off this week, nothing else)
+  let places = { credits: [], stats: { skipped: true }, written: false };
+  if (want('places')) {
+    try {
+      places = await buildPlaces(args.out, dl, log);
+    } catch (e) {
+      log('places FAILED, FQ city and ZIP search stay off this week:', e.message || e);
+    }
+  }
+  const sizes = await writeTiles(places.credits);
+  const fqIndex = await writeFqIndex(args.out, todayIso, places, sizes.extras, places.credits);
   const totRaw = sizes.reduce((s, x) => s + x.raw, 0);
   const totGz = sizes.reduce((s, x) => s + x.gz, 0);
   const byGz = [...sizes].sort((a, b) => b.gz - a.gz);
@@ -667,6 +712,7 @@ async function main() {
     largest: byGz.slice(0, 10),
     over3MBgz: byGz.filter((x) => x.gz > 3 * 1024 * 1024).length,
     over1MBgz: byGz.filter((x) => x.gz > 1024 * 1024).length,
+    fq: { places: places.stats, nameShards: fqIndex.n.length, zipShards: fqIndex.z.length, extras: sizes.extras, extraBytes: sizes.extraBytes },
   };
   summary.peakRssMB = Math.round(process.resourceUsage().maxRSS / 1024);
   await fsp.writeFile(path.join(args.raw, 'last-build-stats.json'), JSON.stringify(summary, null, 2));
