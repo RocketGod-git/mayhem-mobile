@@ -64,6 +64,8 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     DOPPLER("Radar", "motion · micro-Doppler", "Analyze"),
     LOOKING_GLASS("Looking Glass", "wideband sweep", "Analyze"),
     SEARCH("Search", "find active channels", "Analyze"),
+    // the bar and the launcher draw the magnifier glyph beside the name, so the name is FQ there; FQ's own header says FQ 🔍
+    FQ("FQ", "frequencies · agencies · places", "Tools"),
     CAPTURE("Capture", "record raw IQ", "Tools"),
     EVILCROW("Evil Crow", "signal gen · capture · scan", "Tools"),
     FLIPPER("Flipper Zero", "sub-GHz radio · USB", "Tools"),
@@ -121,6 +123,7 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
         DUPLEX, DOPPLER -> ""
         LOOKING_GLASS -> "WIDEBAND FFT SWEEP"
         SEARCH -> "SQUELCH SCAN · ACTIVITY SEARCH"
+        FQ -> ""
         CAPTURE -> "RAW IQ · SIGNED 8-BIT .C8"
         EVILCROW -> "EVIL CROW RF V2 · 2× CC1101 · OOK · 2-FSK · GFSK · MSK · 300–928 MHZ"
         FLIPPER -> "FLIPPER ZERO · 1× CC1101 · OOK PULSES · 300–928 MHZ"
@@ -655,7 +658,23 @@ object Apps {
     /** Open an app from its tile or bar key: Flight Messages opens on the band used last. */
     fun openPicked(app: MayhemApp) = open(if (app == MayhemApp.ACARS) NavBar.flightBand() else app)
 
+    /**
+     * FQ, the frequency directory, is open over the running app (or Home), which keeps receiving underneath: it never
+     * takes the radio. Its LISTEN closes it and hands the frequency to the app that hears it.
+     */
+    private val _fqOpen = MutableStateFlow(false)
+    val fqOpen: StateFlow<Boolean> = _fqOpen.asStateFlow()
+    fun openFq() {
+        // Settings closes first (back to what it was opened over), as the web's openFq closes it
+        if (_current.value == MayhemApp.SETTINGS) { _current.value = under; under = null }
+        _fqOpen.value = true
+    }
+    fun closeFq() { _fqOpen.value = false }
+
     fun open(app: MayhemApp) {
+        if (app == MayhemApp.FQ) { openFq(); return }
+        // any other app (Settings included) closes FQ and goes there
+        _fqOpen.value = false
         // an app this radio hides (TX and Troll on an RTL-SDR) is not opened by anything: a favorite, the last app,
         // SEND TO TX; Home instead
         if (AppVisibility.hidden(app)) { home(); return }
@@ -844,6 +863,8 @@ object Apps {
             MayhemApp.EVILCROW -> {}
             // so does the Flipper Zero (a CDC serial CLI): its radio is its own CC1101
             MayhemApp.FLIPPER -> {}
+            // never reached: FQ opens over the running app (openFq) and leaves the radio alone
+            MayhemApp.FQ -> {}
             MayhemApp.TRANSMIT -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
             MayhemApp.TROLL -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
             MayhemApp.SIGGEN -> SdrEngine.configure(SdrEngine.Mode.NONE, SdrEngine.radioFreqHz, SdrEngine.RX_RATE, 24, 24, false, null)
@@ -861,8 +882,10 @@ object Apps {
         SdrEngine.configure(SdrEngine.Mode.NONE, sp.centerOf(0), rate, 24, 24, false, sp)
     }
 
-    /** Back: off Settings to whatever it was opened over (the launcher included), otherwise to the launcher. */
+    /** Back: off FQ, or off Settings to whatever it was opened over (the launcher included), otherwise to the launcher. */
     fun back() {
+        // FQ over an app closes first, back to that app
+        if (_fqOpen.value) { _fqOpen.value = false; return }
         if (_current.value == MayhemApp.SETTINGS) { _current.value = under; under = null } else home()
     }
 
@@ -872,6 +895,7 @@ object Apps {
      */
     fun home() {
         under = null
+        _fqOpen.value = false
         recorder?.stop()
         // Duplex's and Radar's visits end with them, and their tones
         com.rocketgod.mayhem.core.duplex.DuplexApps.duplex.close()

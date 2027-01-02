@@ -329,6 +329,11 @@ fun AppGlyph(app: MayhemApp, tint: Color, modifier: Modifier = Modifier) {
                 path.m(0.5f, 0.88f); path.l(0.5f, 0.68f)
                 dot = Triple(0.5f, 0.88f, 0.05f)
             }
+            MayhemApp.FQ -> {
+                // a magnifier: FQ, the frequency directory (web glyphs.ts 'fq')
+                circles.add(Triple(0.44f, 0.44f, 0.24f))
+                path.m(0.61f, 0.61f); path.l(0.82f, 0.82f)
+            }
             MayhemApp.CAPTURE -> {
                 circles.add(Triple(0.5f, 0.5f, 0.36f))
                 dot = Triple(0.5f, 0.5f, 0.2f)

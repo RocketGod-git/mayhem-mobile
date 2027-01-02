@@ -75,6 +75,20 @@ object Bookmarks {
         Diag.log("saved ${b.name} to favorites")
     }
 
+    /** A bookmark within 1 kHz of [hz] (FQ's star), or null. */
+    fun near(hz: Long): Bookmark? = _list.value.firstOrNull { kotlin.math.abs(it.hz - hz) < 1_000 }
+
+    /**
+     * FQ's star: a bookmark on the frequency in [app] (Dispatch for a digital system, Audio for the rest), or off again
+     * when there is one within 1 kHz. True when it is saved now.
+     */
+    fun toggleFq(name: String, hz: Long, mode: SdrEngine.Mode, app: MayhemApp): Boolean {
+        near(hz)?.let { b -> remove(b); return false }
+        _list.value = _list.value + Bookmark(name.take(40).ifEmpty { "%.4f".format(java.util.Locale.US, hz / 1e6) }, hz, mode, app.name)
+        save()
+        return true
+    }
+
     /** Where the HAM screen restores its own part of a favourite; set by HAM, which owns those settings. */
     @Volatile var hamRecall: ((Bookmark) -> Unit)? = null
 
