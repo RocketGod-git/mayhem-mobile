@@ -1242,10 +1242,14 @@ private fun AboutGroup(accent: Color) {
     ))
     // the Agency Atlas's sources (Dispatch agencies, Airband airports), with the credit lines their licenses ask for
     val atlasCredits by com.rocketgod.mayhem.core.atlas.Atlas.credits.collectAsState()
+    // and FQ's place data (GeoNames, the US Census), once its index is kept on the phone or loaded: the same list, merged
+    val fqCredits by com.rocketgod.mayhem.core.atlas.FqCredits.lines.collectAsState()
+    val fqCtx = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.rocketgod.mayhem.core.atlas.FqCredits.load(fqCtx) } }
     Text("DATA SOURCES", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 2.sp,
         modifier = Modifier.padding(start = d.dp(4f), top = d.dp(12f), bottom = d.dp(6f)))
     Column(Modifier.fillMaxWidth().padding(horizontal = d.dp(14f)), verticalArrangement = Arrangement.spacedBy(d.dp(4f))) {
-        for (line in com.rocketgod.mayhem.core.atlas.atlasCredits(atlasCredits)) Text(line, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10.5f))
+        for (line in com.rocketgod.mayhem.core.atlas.atlasCredits((atlasCredits + fqCredits).distinct())) Text(line, color = Palette.ink, fontFamily = Mono, fontSize = d.sp(10.5f))
     }
     Text("CREDITS · who wrote what this app is built from · drag to steer", color = Palette.muted, fontFamily = Mono, fontSize = d.sp(9f), letterSpacing = 2.sp,
         modifier = Modifier.padding(start = d.dp(4f), top = d.dp(12f), bottom = d.dp(6f)))

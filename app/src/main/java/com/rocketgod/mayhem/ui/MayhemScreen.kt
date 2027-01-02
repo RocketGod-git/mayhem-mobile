@@ -114,6 +114,9 @@ fun MayhemScreen(status: String, connected: Boolean) {
     var faves by remember { mutableStateOf(false) }
     SideEffect { RadioStatus.text = status; RadioStatus.connected = connected }
     BackHandler(enabled = current != null) { Apps.back() }
+    // FQ over the app (or Home) closes before anything under it
+    val fqOpen by Apps.fqOpen.collectAsState()
+    BackHandler(enabled = fqOpen) { Apps.closeFq() }
     // an RTL-SDR became the radio while TX or Troll was open (or under Settings): back to Home, where it can't be reopened
     LaunchedEffect(Unit) { Radio.kind.collect { k -> if (AppVisibility.hidden(Apps.playing(), k)) Apps.home() } }
     // registered after, so it wins: back closes the RADIO panel before it leaves the app under it
@@ -231,7 +234,11 @@ fun MayhemScreen(status: String, connected: Boolean) {
                                     MayhemApp.SIGGEN -> SigGenScreen(accent)
                                     MayhemApp.TROLL -> TrollScreen(accent)
                                     MayhemApp.SETTINGS -> SettingsScreen(accent)
+                                    // FQ never becomes the current app: it opens over it (below)
+                                    MayhemApp.FQ -> {}
                                 }
+                                // FQ, the frequency directory, over the app, which keeps running and receiving underneath
+                                if (fqOpen) FqScreen()
                                 // over the app, which keeps running and receiving underneath
                                 if (RadioUi.open) RadioPanel()
                                 // Chat over the app too, which keeps running underneath
@@ -323,7 +330,7 @@ private fun TopBar(current: MayhemApp?, connected: Boolean, accent: Color, faves
         Row(Modifier.fillMaxWidth().height(d.dp(if (slim) 32f else if (glass) 52f else 44f)).padding(horizontal = d.dp(if (glass) 4f else 8f)), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(d.dp(4f))) {
             TopButton(AppsIcon, "HOME", on = current == null && !radioOpen && !chatOpen, accent = accent, modifier = Modifier.weight(w("HOME"))) {
-                RadioUi.open = false; ChatUi.open = false; if (current != null) Apps.home()
+                RadioUi.open = false; ChatUi.open = false; Apps.closeFq(); if (current != null) Apps.home()
             }
             TopButton(StarIcon, "FAVES", on = favesOpen, accent = accent, modifier = Modifier.weight(w("FAVES"))) { onFaves() }
             TopButton(if (muted) SpeakerOffIcon else SpeakerIcon, if (muted) "MUTED" else "MUTE", on = false, accent = accent,
@@ -368,7 +375,7 @@ private fun TopRail(current: MayhemApp?, connected: Boolean, accent: Color, fave
         // fold on a table the rail has about half the height), so all five stay on screen
         val key = Modifier.fillMaxWidth().weight(1f, fill = false)
         TopButton(AppsIcon, "HOME", on = current == null && !radioOpen && !chatOpen, accent = accent, modifier = key, stacked = true) {
-            RadioUi.open = false; ChatUi.open = false; if (current != null) Apps.home()
+            RadioUi.open = false; ChatUi.open = false; Apps.closeFq(); if (current != null) Apps.home()
         }
         TopButton(StarIcon, "FAVES", on = favesOpen, accent = accent, modifier = key, stacked = true) { onFaves() }
         TopButton(if (muted) SpeakerOffIcon else SpeakerIcon, if (muted) "MUTED" else "MUTE", on = false, accent = accent,
@@ -451,7 +458,9 @@ private fun AppScroller(current: MayhemApp?, modifier: Modifier = Modifier) {
     var asking by remember { mutableStateOf<MayhemApp?>(null) }
     asking?.let { app -> NeedsHackRfDialog(app) { asking = null } }
     val onSettings = current == MayhemApp.SETTINGS
-    val lit = (if (onSettings) Apps.settingsOver() else current)?.barKey()
+    // the bar key lit: FQ while it is open over the app, else the app
+    val fqOpen by Apps.fqOpen.collectAsState()
+    val lit = if (fqOpen) MayhemApp.FQ else (if (onSettings) Apps.settingsOver() else current)?.barKey()
     // Layered Glass: the bar floats as a pane with rounded ends; the flat skins keep the plain strip
     Row((if (Palette.glass) modifier.fillMaxWidth().padding(start = d.dp(8f), end = d.dp(8f), top = d.dp(6f), bottom = d.dp(6f))
             .glassPane(RoundedCornerShape(22.dp)).height(StripGeo.band + 4.dp).padding(horizontal = d.dp(6f))
@@ -461,7 +470,9 @@ private fun AppScroller(current: MayhemApp?, modifier: Modifier = Modifier) {
         StripSegments(bar, lit, Modifier.weight(1f)) { app ->
             RadioUi.open = false
             when {
-                current?.barKey() == app -> {}
+                // FQ opens over the running app; any other key closes it and goes to that app (or back to the one underneath)
+                app == MayhemApp.FQ -> Apps.openFq()
+                current?.barKey() == app -> Apps.closeFq()
                 // the app Settings is open over: just close Settings, don't start it again
                 onSettings && Apps.settingsOver()?.barKey() == app -> Apps.back()
                 Radio.blockedBecause(app).isNotEmpty() -> asking = app
