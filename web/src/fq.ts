@@ -8,6 +8,7 @@
  *   fq/n/{p}.json     { v:1, p:[[name, admin, cc, lat1e4, lon1e4, size, "c"|"k"], ...] }     p = placeShard(fold)
  *   fq/z/{p}.json     { v:1, z:[[code, cc, place, admin, lat1e4, lon1e4], ...] }              p = postalShard(code)
  *   fq/x/{tile}.json  { v:1, n, h, t:["", "PW|FB2", ...], i:[...] }   per lic row: FCC radio service | station class
+ *   fq/w/...          the worldwide name index (tools/atlas/names.mjs, index.json "w"; see "worldwide name search")
  * Without them FQ still searches frequencies, names, call signs, airports and categories around the device.
  */
 import {
@@ -242,14 +243,14 @@ export const placeShard = (fold: string) => (fold.replace(/ /g, '') + '__').slic
 export const postalFold = (s: string) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 export const postalShard = (fold: string) => (fold.toLowerCase() + '__').slice(0, 2);
 
-export interface FqIndex { v: number; built: string; n: string[]; z: string[]; x: boolean; credits: string[] }
+export interface FqIndex { v: number; built: string; n: string[]; z: string[]; x: boolean; credits: string[]; w?: FqWorldIndex | null }
 /** A place to search around: a city ('c'), county ('k'), postal code ('z'), airport ('a') or the device ('me'). */
 export interface FqPlace { name: string; admin: string; cc: string; lat: number; lon: number; size: number; type: 'c' | 'k' | 'z' | 'a' | 'me'; code?: string }
 
 export function parseIndex(j: unknown): FqIndex | null {
   const o = j as Partial<FqIndex> | null;
   if (!o || o.v !== 1) return null;
-  return { v: 1, built: String(o.built ?? ''), n: Array.isArray(o.n) ? o.n.map(String) : [], z: Array.isArray(o.z) ? o.z.map(String) : [], x: o.x === true, credits: Array.isArray(o.credits) ? o.credits.filter(c => typeof c === 'string') : [] };
+  return { v: 1, built: String(o.built ?? ''), n: Array.isArray(o.n) ? o.n.map(String) : [], z: Array.isArray(o.z) ? o.z.map(String) : [], x: o.x === true, credits: Array.isArray(o.credits) ? o.credits.filter(c => typeof c === 'string') : [], w: parseWorldIndex(o.w) };
 }
 export function parsePlaces(j: unknown): FqPlace[] {
   const o = j as { v?: number; p?: unknown[] } | null;
@@ -730,6 +731,286 @@ export function cardFreqs(a: FqAgency, max = 5): number[] {
   const modeOf = (f: number) => a.rows.find(r => near(r.hz, f) && r.mode !== 'other')?.mode ?? 'other';
   const rank = (m: AtlasMode) => (m === 'other' ? 2e6 : DIGITAL.has(m) ? 0 : 1e6) - (a.modes[m] ?? 0) * 10 + MODE_ORDER.indexOf(m);
   return a.freqs.filter(f => !ins.has(f)).map(f => ({ f, r: rank(modeOf(f)) })).sort((x, y) => x.r - y.r || x.f - y.f).slice(0, max).map(x => x.f);
+}
+
+// ---- worldwide name search ---------------------------------------------------------------------------------------
+//
+// The atlas build (tools/atlas/names.mjs) indexes every licensee and airport of the tiles by each word of its name and
+// by its category, with a point per tile it is in, so a name or category typed here finds matches anywhere in the
+// world, nearest first, without loading their tiles. fq/index.json says it is there:
+//   "w": { v:1, n:licensees, p:airports, s:[split 2 letter prefixes], b:{bucket: entries}, g:{bucket: {d:deg, c:{cell: entries}}} }
+//   fq/w/{bucket}.json or fq/w/{bucket}.{cell}.json   { v:1, a:[agency, ...], p:[airport, ...] }
+//     agency  [name, kind, flags, modes, rows, freqs, [[lat1e4, lon1e4, rows, r], ...], id?]   r >= 0 fixed (spread km), r < 0 mobile (-r radius km)
+//             one per region of a name (tiles at most 2 apart); id, its tile with the most rows, only when the name has several
+//     airport [ident, name, lat1e4, lon1e4, chans]
+// A word's bucket is its first two characters, or three when that prefix is in s; category buckets start with "_".
+// A bucket in g is one file per cell of d degrees ("30_-120": lat 30 to 30+d, lon -120 to -120+d), fetched nearest
+// cell first, so the first page of "fire" near LA is one small file.
+
+/** Results per page of a world search. */
+export const FQ_WORLD_PAGE = 30;
+/** Files one world search call downloads at most (the rest wait for "more"). */
+export const FQ_WORLD_FILES = 12;
+/** Words the index leaves out (twin of names.mjs NAME_STOP): they still match, they never pick a bucket. */
+export const WORLD_STOP = new Set(['of', 'the', 'and', 'de', 'del', 'des', 'du', 'et', 'for', 'at', 'in', 'on', 'by', 'to', 'an', 'inc', 'llc', 'ltd', 'dba', 'da', 'do', 'dos', 'das']);
+/** The name flags the index carries (names.mjs NAME_FLAGS, the same words as NAME_RX). */
+export const WORLD_FLAG: Partial<Record<FqCat, number>> = { police: 1, fire: 2, ems: 4, school: 8, rail: 16 };
+/** The category bucket a category word also searches. */
+export const WORLD_CAT_BUCKET: Partial<Record<FqCat, string>> = {
+  police: '_police', fire: '_fire', ems: '_ems', school: '_school', rail: '_rail',
+  safety: '_ps', gov: '_gov', util: '_util', trans: '_trans', air: '_air',
+};
+/** Words read as a category in a world search only (as well as the literal word): "so" is a sheriff's office. */
+const WORLD_SYN: Record<string, FqCat> = { so: 'police', sheriff: 'police', firefighter: 'fire' };
+const WORLD_KIND: Partial<Record<FqCat, AtlasKind>> = { safety: 'ps', gov: 'gov', util: 'util', trans: 'trans', air: 'air', biz: 'biz' };
+
+export interface FqWorldIndex { v: number; n: number; p: number; s: string[]; b: Record<string, number>; g: Record<string, { d: number; c: Record<string, number> }> }
+export function parseWorldIndex(j: unknown): FqWorldIndex | null {
+  const o = j as Partial<FqWorldIndex> | null;
+  if (!o || typeof o !== 'object' || o.v !== 1 || !o.b || typeof o.b !== 'object') return null;
+  const b: Record<string, number> = {}, g: FqWorldIndex['g'] = {};
+  for (const [k, v] of Object.entries(o.b)) b[k] = Number(v) || 0;
+  for (const [k, v] of Object.entries(o.g ?? {})) {
+    const d = Number(v?.d);
+    if (!(d > 0) || !v?.c || typeof v.c !== 'object') continue;
+    const c: Record<string, number> = {};
+    for (const [cell, n] of Object.entries(v.c)) c[cell] = Number(n) || 0;
+    g[k] = { d, c };
+  }
+  return { v: 1, n: Number(o.n) || 0, p: Number(o.p) || 0, s: Array.isArray(o.s) ? o.s.map(String) : [], b, g };
+}
+
+/** One tile a licensee is in: its point there (fixed: the center of its sites, r their spread; mobile: r < 0). */
+export interface FqWorldTile { tile: string; lat: number; lon: number; rows: number; r: number }
+export interface FqWorldEntry {
+  t: 'agency' | 'airport';
+  /** agencyKey(name) for a licensee, the ident for an airport. */
+  key: string;
+  /** Which region of the name ("" when it has one): the same name far away is another entry. */
+  id: string;
+  name: string; kind: AtlasKind; flags: number; modes: Partial<Record<AtlasMode, number>>;
+  rows: number; freqs: number; tiles: FqWorldTile[];
+  /** The folded words of the name (and an airport's ident), what a query matches. */
+  words: string[];
+}
+export const worldTileKey = (lat: number, lon: number) => `${Math.floor(lat)}_${Math.floor(lon)}`;
+/** The entries of one fq/w file ([] when it is not one). */
+export function parseWorldShard(j: unknown): FqWorldEntry[] {
+  const o = j as { v?: number; a?: unknown[]; p?: unknown[] } | null;
+  if (!o || o.v !== 1) return [];
+  const out: FqWorldEntry[] = [];
+  for (const r of (Array.isArray(o.a) ? o.a : []) as unknown[][]) {
+    if (!Array.isArray(r) || typeof r[0] !== 'string' || !Array.isArray(r[6])) continue;
+    const key = agencyKey(r[0]);
+    const tiles: FqWorldTile[] = [];
+    for (const t of r[6] as unknown[][]) {
+      if (!Array.isArray(t)) continue;
+      const lat = Number(t[0]) / 1e4, lon = Number(t[1]) / 1e4;
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      tiles.push({ tile: worldTileKey(lat, lon), lat, lon, rows: Number(t[2]) || 0, r: Number(t[3]) || 0 });
+    }
+    const modes: Partial<Record<AtlasMode, number>> = {};
+    if (r[3] && typeof r[3] === 'object') for (const [m, n] of Object.entries(r[3] as Record<string, unknown>)) if (MODES.has(m)) modes[m as AtlasMode] = Number(n) || 0;
+    out.push({
+      t: 'agency', key, id: typeof r[7] === 'string' ? r[7] : '', name: r[0], kind: (KINDS.has(String(r[1])) ? r[1] : 'other') as AtlasKind, flags: Number(r[2]) || 0, modes,
+      rows: Number(r[4]) || 0, freqs: Number(r[5]) || 0, tiles, words: placeFold(key).split(' '),
+    });
+  }
+  for (const r of (Array.isArray(o.p) ? o.p : []) as unknown[][]) {
+    if (!Array.isArray(r) || typeof r[0] !== 'string') continue;
+    const lat = Number(r[2]) / 1e4, lon = Number(r[3]) / 1e4;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const ident = r[0].toUpperCase(), name = String(r[1] ?? '');
+    out.push({
+      t: 'airport', key: ident, id: '', name, kind: 'air', flags: 0, modes: {}, rows: Number(r[4]) || 0, freqs: Number(r[4]) || 0,
+      tiles: [{ tile: worldTileKey(lat, lon), lat, lon, rows: Number(r[4]) || 0, r: 0 }], words: [...placeFold(name).split(' '), ident.toLowerCase()],
+    });
+  }
+  return out;
+}
+
+/** One word of a world query: the word (a prefix), the category it also means, and the buckets that hold its matches. */
+export interface FqWorldTerm {
+  word: string; cat: FqCat | null;
+  buckets: string[];
+  /** Its buckets hold every entry it can match (false for a mode word, "business", a STOP word, one letter). */
+  complete: boolean;
+}
+/** The word buckets a word's matches are in: its two letter prefix, its three letter one when split, all of a split prefix for a two letter word. */
+export function worldWordBuckets(word: string, w: FqWorldIndex): string[] {
+  if (word.length < 2 || WORLD_STOP.has(word)) return [];
+  const p2 = word.slice(0, 2);
+  if (!w.s.includes(p2)) return w.b[p2] !== undefined || w.g[p2] ? [p2] : [];
+  if (word.length >= 3) { const p3 = word.slice(0, 3); return w.b[p3] !== undefined || w.g[p3] ? [p3] : []; }
+  return [...Object.keys(w.b), ...Object.keys(w.g)].filter(k => k.length === 3 && k.startsWith(p2)).sort();
+}
+/** The words of a query with what each means ("pasadena fd" is the prefix "pasadena" and the prefix "fd" or fire). */
+export function worldTerms(text: string, w: FqWorldIndex): FqWorldTerm[] {
+  const words = ` ${placeFold(text)} `.replace(/ public safety /g, ' ps ').trim().split(' ').filter(Boolean);
+  const out: FqWorldTerm[] = [];
+  for (const word of [...new Set(words)]) {
+    const cat = CAT_WORDS[word] ?? WORLD_SYN[word] ?? null;
+    const lit = worldWordBuckets(word, w);
+    const cb = cat ? WORLD_CAT_BUCKET[cat] : undefined;
+    const has = (k: string) => w.b[k] !== undefined || !!w.g[k];
+    const buckets = [...lit, ...(cb && has(cb) ? [cb] : [])];
+    // a category with no bucket of its own (a mode, business, a channel plan) can match entries its words' buckets miss
+    const litOk = word.length >= 2 && !WORLD_STOP.has(word);
+    const complete = litOk && (!cat || !!cb || PLAN_CATS.includes(cat));
+    out.push({ word, cat, buckets, complete });
+  }
+  return out;
+}
+/** A cell nearer than this (km) counts in full toward what a term costs to read; a farther one waits for "more". */
+export const FQ_WORLD_NEAR_KM = 400;
+/**
+ * What reading a term's buckets would cost (entries): a whole bucket in full, a bucket served per cell by its cells
+ * within FQ_WORLD_NEAR_KM of [ref] in full and the rest at a twentieth (they are read nearest first, as asked for).
+ * Without [ref], every entry in full.
+ */
+export function worldCost(buckets: string[], w: FqWorldIndex, ref?: { lat: number; lon: number }): number {
+  let n = 0;
+  for (const k of buckets) {
+    if (w.b[k] !== undefined) { n += w.b[k]; continue; }
+    const g = w.g[k]; if (!g) continue;
+    for (const [cell, c] of Object.entries(g.c)) n += !ref || cellMinKm(ref, cell, g.d) <= FQ_WORLD_NEAR_KM ? c : c / 20;
+  }
+  return n;
+}
+
+/** The nearest a point in a cell can be from [ref] (km): 0 inside it, the distance to its nearest edge or corner outside. */
+export function cellMinKm(ref: { lat: number; lon: number }, cell: string, d: number): number {
+  const [la0, lo0] = cell.split('_').map(Number);
+  const la1 = la0 + d, lo1 = lo0 + d;
+  const dl = (a: number) => ((a % 360) + 540) % 360 - 180;   // -180..180
+  const inLon = dl(ref.lon - lo0) >= 0 && dl(ref.lon - lo0) <= d;
+  const clampLat = (x: number) => Math.min(la1, Math.max(la0, x));
+  if (inLon) return kmBetween(ref.lat, ref.lon, clampLat(ref.lat), ref.lon);
+  // outside its longitudes: the nearest point is on the nearer meridian edge, where tan(lat) = tan(lat ref) / cos(dlon)
+  const e0 = Math.abs(dl(ref.lon - lo0)), e1 = Math.abs(dl(ref.lon - lo1));
+  const edge = e0 <= e1 ? lo0 : lo1, dLon = Math.min(e0, e1);
+  if (dLon >= 90) return Math.min(kmBetween(ref.lat, ref.lon, la0, edge), kmBetween(ref.lat, ref.lon, la1, edge));
+  const r = Math.PI / 180;
+  const lat = Math.atan(Math.tan(ref.lat * r) / Math.cos(dLon * r)) / r;
+  return kmBetween(ref.lat, ref.lon, clampLat(lat), edge);
+}
+
+export interface FqWorldFile { name: string; minKm: number }
+export interface FqWorldPlan {
+  terms: FqWorldTerm[];
+  /** The term whose buckets are read; every other term filters. */
+  by: FqWorldTerm;
+  /** The files to read, nearest cell first (a whole bucket is at 0 km). */
+  files: FqWorldFile[];
+  /** No term could cover all its matches (a mode or "business" alone): some may be missing. */
+  partial: boolean;
+}
+/**
+ * How a query is searched worldwide: the term with the fewest entries to read (one whose buckets cover all its
+ * matches when there is one), and its files nearest first. Null when no word can pick a bucket (one letter, a
+ * STOP word, a mode alone): the caller searches around the device instead.
+ */
+export function worldPlan(text: string, w: FqWorldIndex, ref: { lat: number; lon: number }): FqWorldPlan | null {
+  const terms = worldTerms(text, w);
+  if (!terms.length) return null;
+  const pick = (l: FqWorldTerm[]) => l.map(t => ({ t, c: worldCost(t.buckets, w, ref) })).sort((a, b) => a.c - b.c || b.t.word.length - a.t.word.length)[0]?.t;
+  const full = terms.filter(t => t.complete);
+  const by = full.length ? pick(full) : pick(terms.filter(t => t.buckets.length));
+  if (!by) return null;
+  const files: FqWorldFile[] = [], seen = new Set<string>();
+  for (const k of by.buckets) {
+    if (w.b[k] !== undefined) { if (!seen.has(k)) { seen.add(k); files.push({ name: k, minKm: 0 }); } continue; }
+    const g = w.g[k]; if (!g) continue;
+    for (const cell of Object.keys(g.c)) { const n = `${k}.${cell}`; if (!seen.has(n)) { seen.add(n); files.push({ name: n, minKm: cellMinKm(ref, cell, g.d) }); } }
+  }
+  files.sort((a, b) => a.minKm - b.minKm || (a.name < b.name ? -1 : 1));
+  return { terms, by, files, partial: !full.length };
+}
+
+/** Whether an entry matches a term: a word of its name starts with the term, or it is of the term's category. */
+export function worldTermMatches(e: FqWorldEntry, t: FqWorldTerm): boolean {
+  if (e.words.some(x => x.startsWith(t.word))) return true;
+  const c = t.cat; if (!c) return false;
+  const flag = WORLD_FLAG[c];
+  if (flag) return (e.flags & flag) !== 0;
+  const kind = WORLD_KIND[c];
+  if (kind) return e.kind === kind;
+  if (MODE_CATS.includes(c)) return !!e.modes[c as AtlasMode];
+  return false;
+}
+/** Whether an entry matches every term (AND). */
+export const worldMatches = (e: FqWorldEntry, terms: FqWorldTerm[]) => terms.every(t => worldTermMatches(e, t));
+
+/** Entries from several files as one per licensee or airport, the tiles of a licensee split across cells joined. */
+export function mergeWorld(lists: FqWorldEntry[][]): FqWorldEntry[] {
+  const by = new Map<string, FqWorldEntry>();
+  for (const l of lists) for (const e of l) {
+    const id = `${e.t}|${e.key}|${e.id}`, have = by.get(id);
+    if (!have) { by.set(id, { ...e, tiles: [...e.tiles] }); continue; }
+    for (const t of e.tiles) if (!have.tiles.some(x => x.tile === t.tile)) have.tiles.push(t);
+  }
+  return [...by.values()];
+}
+
+export interface FqWorldHit {
+  entry: FqWorldEntry;
+  /** How far its nearest fixed site tile point is (km); for a licensee with only mobile rows, its nearest area's center. */
+  km: number;
+  /** The tile that is nearest (the one a detail card loads first). */
+  near: FqWorldTile;
+  /** It has a fixed site somewhere (false: mobile rows only, the roaming fold). */
+  fixed: boolean;
+  /** The operating radius of [near] when it is mobile only (km), else 0. */
+  areaKm: number;
+  sec: FqSec;
+  /** Display name (titleName for a licensee, the airport's own name). */
+  title: string;
+}
+/** An entry measured from [ref]. */
+export function worldHit(e: FqWorldEntry, ref: { lat: number; lon: number }): FqWorldHit {
+  const fixedTiles = e.tiles.filter(t => t.r >= 0), pool = fixedTiles.length ? fixedTiles : e.tiles;
+  let near = pool[0], km = Infinity;
+  for (const t of pool) { const d = kmBetween(ref.lat, ref.lon, t.lat, t.lon); if (d < km) { km = d; near = t; } }
+  const fixed = fixedTiles.length > 0 || e.t === 'airport';
+  const sec: FqSec = e.t === 'airport' ? 'air' : !fixed ? 'roam' : e.kind === 'biz' ? 'biz' : e.kind as FqSec;
+  return {
+    entry: e, km: Number.isFinite(km) ? km : 0, near: near ?? { tile: '', lat: 0, lon: 0, rows: 0, r: 0 }, fixed, areaKm: fixed ? 0 : -(near?.r ?? 0), sec,
+    title: e.t === 'airport' ? e.name || e.key : titleName(e.name),
+  };
+}
+/** The entries matching every term, nearest first (then the bigger ones). */
+export function worldHits(entries: FqWorldEntry[], terms: FqWorldTerm[], ref: { lat: number; lon: number }): FqWorldHit[] {
+  return entries.filter(e => worldMatches(e, terms)).map(e => worldHit(e, ref))
+    .sort((a, b) => a.km - b.km || b.entry.rows - a.entry.rows || a.title.localeCompare(b.title));
+}
+/** How many of the first hits are certain to be in their final order: none of the files not read yet can be nearer. */
+export function worldCertain(hits: FqWorldHit[], nextMinKm: number): number {
+  let n = 0;
+  while (n < hits.length && hits[n].km <= nextMinKm) n++;
+  return n;
+}
+
+export interface FqWorldSection { sec: FqSec; hits: FqWorldHit[]; folded: boolean }
+/** World hits into the sections of SEC_ORDER, nearest first in each; a filter keeps one section and/or a mode. */
+export function worldSections(hits: FqWorldHit[], filter: FqFilter = { sec: 'all', mode: '' }): FqWorldSection[] {
+  const by = new Map<FqSec, FqWorldHit[]>();
+  for (const h of hits) {
+    if (filter.mode && !h.entry.modes[filter.mode]) continue;
+    if (filter.sec !== 'all' && h.sec !== filter.sec) continue;
+    let l = by.get(h.sec); if (!l) { l = []; by.set(h.sec, l); } l.push(h);
+  }
+  return SEC_ORDER.filter(s => by.has(s)).map(s => ({ sec: s, hits: [...by.get(s)!].sort((a, b) => a.km - b.km || b.entry.rows - a.entry.rows), folded: SEC_FOLDED.has(s) && filter.sec !== s }));
+}
+/** Counts per section and per mode of world hits (the filter chips). */
+export function worldCounts(hits: FqWorldHit[]): { all: number; sec: Partial<Record<FqSec, number>>; mode: Partial<Record<AtlasMode, number>> } {
+  const sec: Partial<Record<FqSec, number>> = {}, mode: Partial<Record<AtlasMode, number>> = {};
+  for (const h of hits) { sec[h.sec] = (sec[h.sec] ?? 0) + 1; for (const m of Object.keys(h.entry.modes) as AtlasMode[]) mode[m] = (mode[m] ?? 0) + 1; }
+  return { all: hits.length, sec, mode };
+}
+/** The first [pages] pages of a list, and how many are left after them. */
+export function worldPage<T>(list: T[], pages = 1, size = FQ_WORLD_PAGE): { shown: T[]; left: number } {
+  const n = Math.max(0, pages) * size;
+  return { shown: list.slice(0, n), left: Math.max(0, list.length - n) };
 }
 
 // ---- recent searches ---------------------------------------------------------------------------------------------
