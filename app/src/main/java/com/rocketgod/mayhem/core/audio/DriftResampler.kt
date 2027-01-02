@@ -16,13 +16,13 @@ import kotlin.math.floor
 class DriftResampler(private val rate: Int = 48_000, private val targetS: Double = 0.25) {
     /** Output samples per input sample right now; always within [MAX_DEV] of 1. */
     var ratio = 1.0; private set
-    private var prev = 0f        // the last input sample of the previous block
+    private var prev = ShortArray(0)
     private var pos = 0.0        // where the next output falls, in input samples after [prev]
     private var level = Double.NaN
     private var integ = 0.0
 
     /** A new output (opened, flushed): what was learned about the old one's queue does not apply. */
-    fun reset() { ratio = 1.0; level = Double.NaN; integ = 0.0 }
+    fun reset() { ratio = 1.0; level = Double.NaN; integ = 0.0; pos = 0.0; prev.fill(0) }
 
     /** Before a block of [inFrames]: the output holds [queuedFrames] not yet played. */
     fun steer(queuedFrames: Int, inFrames: Int) {
@@ -38,26 +38,31 @@ class DriftResampler(private val rate: Int = 48_000, private val targetS: Double
         ratio = 1.0 + ((KP * e).coerceIn(-P_MAX, P_MAX) + KI * integ).coerceIn(-MAX_DEV, MAX_DEV)
     }
 
-    /** Most outputs [process] can make from [n] inputs. */
+    /** Most output frames [process] can make from [n] input frames. */
     fun maxOut(n: Int): Int = (n * (1.0 + MAX_DEV)).toInt() + 2
 
-    /** Resample [n] samples of [inp] into [out] at [ratio]; returns how many were written. */
-    fun process(inp: ShortArray, n: Int, out: ShortArray): Int {
+    /** Resample [n] interleaved frames of [inp] into [out] at [ratio] and return the frame count. */
+    fun process(inp: ShortArray, n: Int, out: ShortArray, channels: Int = 1): Int {
         if (n <= 0) return 0
+        if (prev.size != channels) prev = ShortArray(channels)
         val step = 1.0 / ratio
         var t = pos
         var k = 0
-        // the input as one stream: index 0 is [prev], 1..n are inp[0..n-1]
+        // All channels share one position, including when Audio switches to HD on the same track.
         while (t < n) {
             val i = floor(t).toInt()
             val f = (t - i).toFloat()
-            val a = if (i == 0) prev else inp[i - 1].toFloat()
-            val b = inp[i].toFloat()
-            out[k++] = (a + (b - a) * f).toInt().coerceIn(-32768, 32767).toShort()
+            for (c in 0 until channels) {
+                val index = i * channels + c
+                val a = if (i == 0) prev[c].toFloat() else inp[index - channels].toFloat()
+                val b = inp[index].toFloat()
+                out[k * channels + c] = (a + (b - a) * f).toInt().coerceIn(-32768, 32767).toShort()
+            }
+            k++
             t += step
         }
         pos = t - n
-        prev = inp[n - 1].toFloat()
+        inp.copyInto(prev, 0, (n - 1) * channels, n * channels)
         return k
     }
 
