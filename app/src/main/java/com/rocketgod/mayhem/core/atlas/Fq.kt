@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
@@ -22,6 +23,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 /*
  * FQ, the frequency directory: the logic under its screens, with no UI and no network (FqData.kt loads, ui/FqScreen.kt
@@ -33,6 +35,7 @@ import kotlin.math.sqrt
  *   fq/n/{p}.json     { v:1, p:[[name, admin, cc, lat1e4, lon1e4, size, "c"|"k"], ...] }     p = placeShard(fold)
  *   fq/z/{p}.json     { v:1, z:[[code, cc, place, admin, lat1e4, lon1e4], ...] }              p = postalShard(code)
  *   fq/x/{tile}.json  { v:1, n, h, t:["", "PW|FB2", ...], i:[...] }   per lic row: FCC radio service | station class
+ *   fq/w/...          the worldwide name index (tools/atlas/names.mjs, index.json "w"; see "worldwide name search")
  * Without them FQ still searches frequencies, names, call signs, airports and categories around the device.
  */
 
@@ -296,7 +299,7 @@ fun placeShard(fold: String): String = (fold.replace(" ", "") + "__").substring(
 fun postalFold(s: String?): String = (s ?: "").uppercase().replace(Regex("[^A-Z0-9]"), "")
 fun postalShard(fold: String): String = (fold.lowercase() + "__").substring(0, 2)
 
-data class FqIndex(val v: Int, val built: String, val n: List<String>, val z: List<String>, val x: Boolean, val credits: List<String>)
+data class FqIndex(val v: Int, val built: String, val n: List<String>, val z: List<String>, val x: Boolean, val credits: List<String>, val w: FqWorldIndex? = null)
 /** A place to search around: a city ("c"), county ("k"), postal code ("z"), airport ("a") or the device ("me"). */
 data class FqPlace(val name: String, val admin: String, val cc: String, val lat: Double, val lon: Double, val size: Double, val type: String, val code: String? = null) {
     val pos: FqPos get() = FqPos(lat, lon)
@@ -310,7 +313,7 @@ fun parseIndex(j: Any?): FqIndex? {
     if (!isOne(o.opt("v"))) return null
     val c = o.optJSONArray("credits")
     return FqIndex(1, o.opt("built")?.takeIf { it != JSONObject.NULL }?.let { jsString(it) } ?: "", strList(o.optJSONArray("n")), strList(o.optJSONArray("z")),
-        o.opt("x") == true, if (c == null) emptyList() else (0 until c.length()).mapNotNull { c.opt(it) as? String })
+        o.opt("x") == true, if (c == null) emptyList() else (0 until c.length()).mapNotNull { c.opt(it) as? String }, parseWorldIndex(o.opt("w")))
 }
 fun parsePlaces(j: Any?): List<FqPlace> {
     val o = j as? JSONObject ?: return emptyList()
@@ -805,6 +808,302 @@ fun cardFreqs(a: FqAgency, max: Int = 5): List<Long> {
     fun modeOf(f: Long) = a.rows.firstOrNull { near(it.hz, f) && it.mode != "other" }?.mode ?: "other"
     fun rank(m: String) = (if (m == "other") 2e6 else if (m in DIGITAL) 0.0 else 1e6) - (a.modes[m] ?: 0) * 10 + MODE_ORDER.indexOf(m)
     return a.freqs.filter { it !in ins }.map { it to rank(modeOf(it)) }.sortedWith(compareBy<Pair<Long, Double>> { it.second }.thenBy { it.first }).take(max).map { it.first }
+}
+
+// ---- worldwide name search ---------------------------------------------------------------------------------------
+//
+// The atlas build (tools/atlas/names.mjs) indexes every licensee and airport of the tiles by each word of its name and
+// by its category, with a point per tile it is in, so a name or category typed here finds matches anywhere in the
+// world, nearest first, without loading their tiles. fq/index.json says it is there:
+//   "w": { v:1, n:licensees, p:airports, s:[split 2 letter prefixes], b:{bucket: entries}, g:{bucket: {d:deg, c:{cell: entries}}} }
+//   fq/w/{bucket}.json or fq/w/{bucket}.{cell}.json   { v:1, a:[agency, ...], p:[airport, ...] }
+//     agency  [name, kind, flags, modes, rows, freqs, [[lat1e4, lon1e4, rows, r], ...], id?]   r >= 0 fixed (spread km), r < 0 mobile (-r radius km)
+//             one per region of a name (tiles at most 2 apart); id, its tile with the most rows, only when the name has several
+//     airport [ident, name, lat1e4, lon1e4, chans]
+// A word's bucket is its first two characters, or three when that prefix is in s; category buckets start with "_".
+// A bucket in g is one file per cell of d degrees ("30_-120": lat 30 to 30+d, lon -120 to -120+d), fetched nearest
+// cell first, so the first page of "fire" near LA is one small file.
+
+/** Results per page of a world search. */
+const val FQ_WORLD_PAGE = 30
+/** Files one world search call downloads at most (the rest wait for "more"). */
+const val FQ_WORLD_FILES = 12
+/** Words the index leaves out (twin of names.mjs NAME_STOP): they still match, they never pick a bucket. */
+val WORLD_STOP = setOf("of", "the", "and", "de", "del", "des", "du", "et", "for", "at", "in", "on", "by", "to", "an", "inc", "llc", "ltd", "dba", "da", "do", "dos", "das")
+/** The name flags the index carries (names.mjs NAME_FLAGS, the same words as NAME_RX). */
+val WORLD_FLAG: Map<String, Int> = mapOf("police" to 1, "fire" to 2, "ems" to 4, "school" to 8, "rail" to 16)
+/** The category bucket a category word also searches. */
+val WORLD_CAT_BUCKET: Map<String, String> = mapOf(
+    "police" to "_police", "fire" to "_fire", "ems" to "_ems", "school" to "_school", "rail" to "_rail",
+    "safety" to "_ps", "gov" to "_gov", "util" to "_util", "trans" to "_trans", "air" to "_air",
+)
+/** Words read as a category in a world search only (as well as the literal word): "so" is a sheriff's office. */
+private val WORLD_SYN: Map<String, String> = mapOf("so" to "police", "sheriff" to "police", "firefighter" to "fire")
+private val WORLD_KIND: Map<String, String> = mapOf("safety" to "ps", "gov" to "gov", "util" to "util", "trans" to "trans", "air" to "air", "biz" to "biz")
+
+/** A JSON number as JavaScript's Number(v) || 0 reads it. */
+private fun num0(v: Any?): Double = jsNum(v).let { if (it.isNaN()) 0.0 else it }
+
+data class FqWorldCells(val d: Double, val c: Map<String, Int>)
+data class FqWorldIndex(val v: Int, val n: Int, val p: Int, val s: List<String>, val b: Map<String, Int>, val g: Map<String, FqWorldCells>)
+fun parseWorldIndex(j: Any?): FqWorldIndex? {
+    val o = j as? JSONObject ?: return null
+    if (!isOne(o.opt("v"))) return null
+    val ob = o.opt("b") as? JSONObject ?: return null
+    val b = LinkedHashMap<String, Int>(); val g = LinkedHashMap<String, FqWorldCells>()
+    for (k in ob.keys()) b[k] = num0(ob.opt(k)).toInt()
+    val og = o.opt("g") as? JSONObject
+    if (og != null) for (k in og.keys()) {
+        val v = og.opt(k) as? JSONObject ?: continue
+        val d = jsNum(v.opt("d"))
+        val oc = v.opt("c") as? JSONObject
+        if (!(d > 0) || oc == null) continue
+        val c = LinkedHashMap<String, Int>()
+        for (cell in oc.keys()) c[cell] = num0(oc.opt(cell)).toInt()
+        g[k] = FqWorldCells(d, c)
+    }
+    return FqWorldIndex(1, num0(o.opt("n")).toInt(), num0(o.opt("p")).toInt(), strList(o.opt("s") as? JSONArray), b, g)
+}
+
+/** One tile a licensee is in: its point there (fixed: the center of its sites, r their spread; mobile: r < 0). */
+data class FqWorldTile(val tile: String, val lat: Double, val lon: Double, val rows: Int, val r: Double)
+data class FqWorldEntry(
+    /** "agency" or "airport". */
+    val t: String,
+    /** agencyKey(name) for a licensee, the ident for an airport. */
+    val key: String,
+    /** Which region of the name ("" when it has one): the same name far away is another entry. */
+    val id: String,
+    val name: String, val kind: String, val flags: Int, val modes: Map<String, Int>,
+    val rows: Int, val freqs: Int, val tiles: List<FqWorldTile>,
+    /** The folded words of the name (and an airport's ident), what a query matches. */
+    val words: List<String>,
+)
+fun worldTileKey(lat: Double, lon: Double): String = "${floor(lat).toLong()}_${floor(lon).toLong()}"
+/** The entries of one fq/w file (none when it is not one). */
+fun parseWorldShard(j: Any?): List<FqWorldEntry> {
+    val o = j as? JSONObject ?: return emptyList()
+    if (!isOne(o.opt("v"))) return emptyList()
+    val out = ArrayList<FqWorldEntry>()
+    val a = o.opt("a") as? JSONArray ?: JSONArray()
+    for (k in 0 until a.length()) {
+        val r = a.opt(k) as? JSONArray ?: continue
+        val name = r.at(0) as? String ?: continue
+        val tl = r.at(6) as? JSONArray ?: continue
+        val key = agencyKey(name)
+        val tiles = ArrayList<FqWorldTile>()
+        for (m in 0 until tl.length()) {
+            val t = tl.opt(m) as? JSONArray ?: continue
+            val lat = jsNum(t.at(0)) / 1e4; val lon = jsNum(t.at(1)) / 1e4
+            if (!lat.isFinite() || !lon.isFinite()) continue
+            tiles.add(FqWorldTile(worldTileKey(lat, lon), lat, lon, num0(t.at(2)).toInt(), num0(t.at(3))))
+        }
+        val modes = LinkedHashMap<String, Int>()
+        (r.at(3) as? JSONObject)?.let { mo -> for (mk in mo.keys()) if (mk in MODES) modes[mk] = num0(mo.opt(mk)).toInt() }
+        val kind = jsString(r.at(1)).takeIf { it in KINDS } ?: "other"
+        out.add(FqWorldEntry("agency", key, r.at(7) as? String ?: "", name, kind, num0(r.at(2)).toInt(), modes,
+            num0(r.at(4)).toInt(), num0(r.at(5)).toInt(), tiles, placeFold(key).split(' ')))
+    }
+    val p = o.opt("p") as? JSONArray ?: JSONArray()
+    for (k in 0 until p.length()) {
+        val r = p.opt(k) as? JSONArray ?: continue
+        val ident0 = r.at(0) as? String ?: continue
+        val lat = jsNum(r.at(2)) / 1e4; val lon = jsNum(r.at(3)) / 1e4
+        if (!lat.isFinite() || !lon.isFinite()) continue
+        val ident = ident0.uppercase()
+        val name = r.at(1).let { if (it == null || it == JSONObject.NULL) "" else jsString(it) }
+        val n = num0(r.at(4)).toInt()
+        out.add(FqWorldEntry("airport", ident, "", name, "air", 0, emptyMap(), n, n,
+            listOf(FqWorldTile(worldTileKey(lat, lon), lat, lon, n, 0.0)), placeFold(name).split(' ') + ident.lowercase()))
+    }
+    return out
+}
+
+/** One word of a world query: the word (a prefix), the category it also means, and the buckets that hold its matches. */
+data class FqWorldTerm(
+    val word: String, val cat: String?,
+    val buckets: List<String>,
+    /** Its buckets hold every entry it can match (false for a mode word, "business", a STOP word, one letter). */
+    val complete: Boolean,
+)
+private fun FqWorldIndex.has(k: String) = b.containsKey(k) || g.containsKey(k)
+/** The word buckets a word's matches are in: its two letter prefix, its three letter one when split, all of a split prefix for a two letter word. */
+fun worldWordBuckets(word: String, w: FqWorldIndex): List<String> {
+    if (word.length < 2 || word in WORLD_STOP) return emptyList()
+    val p2 = word.substring(0, 2)
+    if (p2 !in w.s) return if (w.has(p2)) listOf(p2) else emptyList()
+    if (word.length >= 3) { val p3 = word.substring(0, 3); return if (w.has(p3)) listOf(p3) else emptyList() }
+    return (w.b.keys + w.g.keys).filter { it.length == 3 && it.startsWith(p2) }.sorted()
+}
+private val PUBLIC_SAFETY = Regex(" public safety ")
+/** The words of a query with what each means ("pasadena fd" is the prefix "pasadena" and the prefix "fd" or fire). */
+fun worldTerms(text: String, w: FqWorldIndex): List<FqWorldTerm> {
+    val words = " ${placeFold(text)} ".replace(PUBLIC_SAFETY, " ps ").trim().split(' ').filter { it.isNotEmpty() }
+    val out = ArrayList<FqWorldTerm>()
+    for (word in words.distinct()) {
+        val cat = CAT_WORDS[word] ?: WORLD_SYN[word]
+        val lit = worldWordBuckets(word, w)
+        val cb = if (cat != null) WORLD_CAT_BUCKET[cat] else null
+        val buckets = lit + (if (cb != null && w.has(cb)) listOf(cb) else emptyList())
+        // a category with no bucket of its own (a mode, business, a channel plan) can match entries its words' buckets miss
+        val litOk = word.length >= 2 && word !in WORLD_STOP
+        val complete = litOk && (cat == null || cb != null || cat in PLAN_CATS)
+        out.add(FqWorldTerm(word, cat, buckets, complete))
+    }
+    return out
+}
+/** A cell nearer than this (km) counts in full toward what a term costs to read; a farther one waits for "more". */
+const val FQ_WORLD_NEAR_KM = 400.0
+/**
+ * What reading a term's buckets would cost (entries): a whole bucket in full, a bucket served per cell by its cells
+ * within FQ_WORLD_NEAR_KM of [ref] in full and the rest at a twentieth (they are read nearest first, as asked for).
+ * Without [ref], every entry in full.
+ */
+fun worldCost(buckets: List<String>, w: FqWorldIndex, ref: FqPos? = null): Double {
+    var n = 0.0
+    for (k in buckets) {
+        val whole = w.b[k]
+        if (whole != null) { n += whole; continue }
+        val g = w.g[k] ?: continue
+        for ((cell, c) in g.c) n += if (ref == null || cellMinKm(ref, cell, g.d) <= FQ_WORLD_NEAR_KM) c.toDouble() else c / 20.0
+    }
+    return n
+}
+
+/** The nearest a point in a cell can be from [ref] (km): 0 inside it, the distance to its nearest edge or corner outside. */
+fun cellMinKm(ref: FqPos, cell: String, d: Double): Double {
+    val parts = cell.split('_').map { it.toDoubleOrNull() ?: Double.NaN }
+    val la0 = parts.getOrElse(0) { Double.NaN }; val lo0 = parts.getOrElse(1) { Double.NaN }
+    val la1 = la0 + d; val lo1 = lo0 + d
+    fun dl(a: Double) = ((a % 360) + 540) % 360 - 180   // -180..180
+    val inLon = dl(ref.lon - lo0) >= 0 && dl(ref.lon - lo0) <= d
+    fun clampLat(x: Double) = min(la1, max(la0, x))
+    if (inLon) return kmBetween(ref.lat, ref.lon, clampLat(ref.lat), ref.lon)
+    // outside its longitudes: the nearest point is on the nearer meridian edge, where tan(lat) = tan(lat ref) / cos(dlon)
+    val e0 = abs(dl(ref.lon - lo0)); val e1 = abs(dl(ref.lon - lo1))
+    val edge = if (e0 <= e1) lo0 else lo1; val dLon = min(e0, e1)
+    if (dLon >= 90) return min(kmBetween(ref.lat, ref.lon, la0, edge), kmBetween(ref.lat, ref.lon, la1, edge))
+    val r = Math.PI / 180
+    val lat = atan(tan(ref.lat * r) / cos(dLon * r)) / r
+    return kmBetween(ref.lat, ref.lon, clampLat(lat), edge)
+}
+
+data class FqWorldFile(val name: String, val minKm: Double)
+data class FqWorldPlan(
+    val terms: List<FqWorldTerm>,
+    /** The term whose buckets are read; every other term filters. */
+    val by: FqWorldTerm,
+    /** The files to read, nearest cell first (a whole bucket is at 0 km). */
+    val files: List<FqWorldFile>,
+    /** No term could cover all its matches (a mode or "business" alone): some may be missing. */
+    val partial: Boolean,
+)
+/**
+ * How a query is searched worldwide: the term with the fewest entries to read (one whose buckets cover all its
+ * matches when there is one), and its files nearest first. Null when no word can pick a bucket (one letter, a
+ * STOP word, a mode alone): the caller searches around the device instead.
+ */
+fun worldPlan(text: String, w: FqWorldIndex, ref: FqPos): FqWorldPlan? {
+    val terms = worldTerms(text, w)
+    if (terms.isEmpty()) return null
+    fun pick(l: List<FqWorldTerm>) = l.map { it to worldCost(it.buckets, w, ref) }
+        .sortedWith(compareBy<Pair<FqWorldTerm, Double>> { it.second }.thenByDescending { it.first.word.length }).firstOrNull()?.first
+    val full = terms.filter { it.complete }
+    val by = (if (full.isNotEmpty()) pick(full) else pick(terms.filter { it.buckets.isNotEmpty() })) ?: return null
+    val files = ArrayList<FqWorldFile>(); val seen = HashSet<String>()
+    for (k in by.buckets) {
+        if (w.b.containsKey(k)) { if (seen.add(k)) files.add(FqWorldFile(k, 0.0)); continue }
+        val g = w.g[k] ?: continue
+        for (cell in g.c.keys) { val n = "$k.$cell"; if (seen.add(n)) files.add(FqWorldFile(n, cellMinKm(ref, cell, g.d))) }
+    }
+    files.sortWith(compareBy<FqWorldFile> { it.minKm }.thenBy { it.name })
+    return FqWorldPlan(terms, by, files, full.isEmpty())
+}
+
+/** Whether an entry matches a term: a word of its name starts with the term, or it is of the term's category. */
+fun worldTermMatches(e: FqWorldEntry, t: FqWorldTerm): Boolean {
+    if (e.words.any { it.startsWith(t.word) }) return true
+    val c = t.cat ?: return false
+    WORLD_FLAG[c]?.let { return (e.flags and it) != 0 }
+    WORLD_KIND[c]?.let { return e.kind == it }
+    if (c in MODE_CATS) return (e.modes[c] ?: 0) != 0
+    return false
+}
+/** Whether an entry matches every term (AND). */
+fun worldMatches(e: FqWorldEntry, terms: List<FqWorldTerm>): Boolean = terms.all { worldTermMatches(e, it) }
+
+/** Entries from several files as one per licensee or airport, the tiles of a licensee split across cells joined. */
+fun mergeWorld(lists: List<List<FqWorldEntry>>): List<FqWorldEntry> {
+    val by = LinkedHashMap<String, Pair<FqWorldEntry, ArrayList<FqWorldTile>>>()
+    for (l in lists) for (e in l) {
+        val id = "${e.t}|${e.key}|${e.id}"; val have = by[id]
+        if (have == null) { by[id] = e to ArrayList(e.tiles); continue }
+        for (t in e.tiles) if (have.second.none { it.tile == t.tile }) have.second.add(t)
+    }
+    return by.values.map { (e, tiles) -> e.copy(tiles = tiles) }
+}
+
+data class FqWorldHit(
+    val entry: FqWorldEntry,
+    /** How far its nearest fixed site tile point is (km); for a licensee with only mobile rows, its nearest area's center. */
+    val km: Double,
+    /** The tile that is nearest (the one a detail card loads first). */
+    val near: FqWorldTile,
+    /** It has a fixed site somewhere (false: mobile rows only, the roaming fold). */
+    val fixed: Boolean,
+    /** The operating radius of [near] when it is mobile only (km), else 0. */
+    val areaKm: Double,
+    val sec: String,
+    /** Display name (agencyTitle for a licensee, the airport's own name). */
+    val title: String,
+)
+/** An entry measured from [ref]. */
+fun worldHit(e: FqWorldEntry, ref: FqPos): FqWorldHit {
+    val fixedTiles = e.tiles.filter { it.r >= 0 }; val pool = fixedTiles.ifEmpty { e.tiles }
+    var near = pool.firstOrNull(); var km = Double.POSITIVE_INFINITY
+    for (t in pool) { val d = kmBetween(ref.lat, ref.lon, t.lat, t.lon); if (d < km) { km = d; near = t } }
+    val fixed = fixedTiles.isNotEmpty() || e.t == "airport"
+    val sec = if (e.t == "airport") "air" else if (!fixed) "roam" else if (e.kind == "biz") "biz" else e.kind
+    return FqWorldHit(
+        e, if (km.isFinite()) km else 0.0, near ?: FqWorldTile("", 0.0, 0.0, 0, 0.0), fixed, if (fixed) 0.0 else -(near?.r ?: 0.0), sec,
+        if (e.t == "airport") e.name.ifEmpty { e.key } else agencyTitle(e.name),
+    )
+}
+/** The entries matching every term, nearest first (then the bigger ones). */
+fun worldHits(entries: List<FqWorldEntry>, terms: List<FqWorldTerm>, ref: FqPos): List<FqWorldHit> =
+    entries.filter { worldMatches(it, terms) }.map { worldHit(it, ref) }
+        .sortedWith(compareBy<FqWorldHit> { it.km }.thenByDescending { it.entry.rows }.thenComparator { a, b -> NAME_ORDER.compare(a.title, b.title) })
+/** How many of the first hits are certain to be in their final order: none of the files not read yet can be nearer. */
+fun worldCertain(hits: List<FqWorldHit>, nextMinKm: Double): Int {
+    var n = 0
+    while (n < hits.size && hits[n].km <= nextMinKm) n++
+    return n
+}
+
+data class FqWorldSection(val sec: String, val hits: List<FqWorldHit>, val folded: Boolean)
+/** World hits into the sections of SEC_ORDER, nearest first in each; a filter keeps one section and/or a mode. */
+fun worldSections(hits: List<FqWorldHit>, filter: FqFilter = FqFilter()): List<FqWorldSection> {
+    val by = HashMap<String, ArrayList<FqWorldHit>>()
+    for (h in hits) {
+        if (filter.mode.isNotEmpty() && (h.entry.modes[filter.mode] ?: 0) == 0) continue
+        if (filter.sec != "all" && h.sec != filter.sec) continue
+        by.getOrPut(h.sec) { ArrayList() }.add(h)
+    }
+    return SEC_ORDER.filter { by.containsKey(it) }.map { s ->
+        FqWorldSection(s, by[s]!!.sortedWith(compareBy<FqWorldHit> { it.km }.thenByDescending { it.entry.rows }), s in SEC_FOLDED && filter.sec != s)
+    }
+}
+/** Counts per section and per mode of world hits (the filter chips). */
+fun worldCounts(hits: List<FqWorldHit>): FqCounts {
+    val sec = LinkedHashMap<String, Int>(); val mode = LinkedHashMap<String, Int>()
+    for (h in hits) { sec[h.sec] = (sec[h.sec] ?: 0) + 1; for (m in h.entry.modes.keys) mode[m] = (mode[m] ?: 0) + 1 }
+    return FqCounts(hits.size, sec, mode)
+}
+/** The first [pages] pages of a list, and how many are left after them. */
+data class FqPage<T>(val shown: List<T>, val left: Int)
+fun <T> worldPage(list: List<T>, pages: Int = 1, size: Int = FQ_WORLD_PAGE): FqPage<T> {
+    val n = max(0, pages) * size
+    return FqPage(list.take(n), max(0, list.size - n))
 }
 
 // ---- recent searches ---------------------------------------------------------------------------------------------

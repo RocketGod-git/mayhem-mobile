@@ -9,8 +9,9 @@ import {
   APP_COLOR, FQ_AIR_KM, FQ_FREQ_KM, FQ_NEARBY_HZ, FQ_NEAR_KM, MODE_CATS, PLAN_CATS, SEC_COLOR, SEC_LABEL, SEC_ORDER, SVC_NAME,
   agencyOf, airSummary, airTypeRank, airports, areaRows, callRows, cardFreqs, catMatches, counts, findPlaces, findZips, fmtHz, fmtKm,
   freqGroups, freqRows, nearestFixedKm, groupAgencies, identCandidates, listenFor, nameRows, onFreq, parseQuery, placeFold, placeLabel,
-  placeRadius, planChannels, planName, pushRecent, secOf, sections, sitesOf, targetFor,
+  placeRadius, planChannels, planName, pushRecent, secOf, sections, sitesOf, targetFor, FQ_WORLD_PAGE, worldCounts, worldSections,
   type FqAgency, type FqAirport, type FqChan, type FqExtra, type FqFilter, type FqGroup, type FqPlace, type FqReading, type FqRow, type FqSec, type FqTarget,
+  type FqWorldHit,
 } from './fq.js';
 import { FqData } from './fq-data.js';
 import { escapeHtml as esc } from './util/html.js';
@@ -90,8 +91,16 @@ interface Results {
   airports: FqAirport[];
   chans: FqChan[];
   ref: { lat: number; lon: number };
+  /** A worldwide name or category search (fq/w), nearest to [ref] first; null when the tiles around were searched. */
+  world: WorldRes | null;
 }
-type Detail = { t: 'agency'; a: FqAgency; ref: { lat: number; lon: number } } | { t: 'airport'; ap: FqAirport };
+/** A world search on screen: the hits read so far, the first [want] shown, more read as the list scrolls. */
+interface WorldRes {
+  text: string; ref: { lat: number; lon: number };
+  hits: FqWorldHit[]; certain: number; left: number; want: number; more: boolean; loading: boolean;
+}
+type Detail = { t: 'agency'; a: FqAgency; ref: { lat: number; lon: number } } | { t: 'airport'; ap: FqAirport } | { t: 'wait' };
+const worldId = (h: FqWorldHit) => `${h.entry.t}|${h.entry.key}|${h.entry.id}`;
 
 export class FqUi {
   private q = '';
@@ -107,6 +116,9 @@ export class FqUi {
   private wide = matchMedia(WIDE);
   private busy = false;
   private locating = 0;
+  /** Pages read with no scroll in between (a short list reads the next one by itself, twice at most). */
+  private autoLoads = 0;
+  private detTok = 0;
 
   constructor(private readonly root: HTMLElement, private readonly host: FqHost, readonly data = new FqData()) {
     try { const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]'); if (Array.isArray(v)) this.recent = v.filter(x => typeof x === 'string').slice(0, 8); } catch { /* no storage */ }
@@ -117,6 +129,8 @@ export class FqUi {
       if (t.matches('.fq-q') && e.key === 'Enter') { e.preventDefault(); clearTimeout(this.timer); this.remember(t.value); void this.search(t.value); t.blur(); }
     });
     this.wide.addEventListener('change', () => this.draw());
+    // the results list reads its next page as it nears the end
+    root.addEventListener('scroll', e => { if ((e.target as HTMLElement).classList?.contains('fq-main')) { this.autoLoads = 0; if (this.nearEnd()) void this.loadMore(); } }, true);
   }
 
   /** Opened: home (or the last results), drawn at once and filled as the tiles arrive. */
@@ -168,7 +182,7 @@ export class FqUi {
     this.busy = true; this.filter = { sec: 'all', mode: '' }; this.opened.clear(); this.altsShown = false;
     if (!this.wide.matches) this.det = null;
     this.draw(true);
-    const out: Results = { q: text, place: null, alts: [], freq: null, agencies: [], nearby: [], airports: [], chans: [], ref: base };
+    const out: Results = { q: text, place: null, alts: [], freq: null, agencies: [], nearby: [], airports: [], chans: [], ref: base, world: null };
     const done = () => { if (s !== this.seq) return; this.busy = false; this.res = out; this.draw(true); };
     const licCats = q.cats.filter(c => !PLAN_CATS.includes(c));
     const planCats = q.cats.filter(c => PLAN_CATS.includes(c));
@@ -226,6 +240,23 @@ export class FqUi {
       if (ap) { const at = { ...ap, km: me ? kmBetween(me.lat, me.lon, ap.lat, ap.lon) : ap.km }; out.airports = [at]; this.det = { t: 'airport', ap: at }; }
     }
 
+    // names and categories worldwide (fq/w), nearest first: from the place for "place + words" ("pasadena fire"
+    // is fire from Pasadena), else from the device. A place alone, an airport and a ZIP alone keep the area search;
+    // no world index yet, a mode or "business" alone, or nothing found fall back to it as well.
+    if (place ? place.type !== 'a' && licCats.length > 0 : !!text0 || licCats.length > 0) {
+      const placeWords = new Set(place ? placeFold(text0).split(' ') : []);
+      const wText = place ? placeFold(text).split(' ').filter(w => w && !placeWords.has(w)).join(' ') : text;
+      const wRef = place ?? base;
+      const r = wText ? await this.data.worldSearch(wText, wRef, FQ_WORLD_PAGE) : null;
+      if (s !== this.seq) return;
+      if (r && !r.plan.partial && r.hits.length) {
+        out.world = { text: wText, ref: wRef, hits: r.hits, certain: r.certain, left: r.left, want: FQ_WORLD_PAGE, more: r.hits.length > FQ_WORLD_PAGE || r.left > 0, loading: false };
+        out.ref = wRef; out.place = place; out.alts = alts;
+        this.autoLoads = 0;
+        done(); return;
+      }
+    }
+
     if (place) {
       // around a place: its own agencies first, the category words as a filter
       const km = placeRadius(place);
@@ -272,8 +303,9 @@ export class FqUi {
       case 'strip': this.altsShown = !this.altsShown; this.draw(); break;
       case 'alt': { const r = this.res; if (!r) break; if (arg === 'name') void this.search(r.q, 'name'); else { const p = r.alts[Number(arg)]; if (p) void this.search(r.q, p); } break; }
       case 'ag': { const a = this.findAgency(decodeURIComponent(arg)); if (a) this.showAgency(a.a, a.ref); break; }
-      case 'ap': { const ap = this.findAirport(decodeURIComponent(arg)); if (ap) { this.det = { t: 'airport', ap }; this.draw(); this.scrollDetail(); } break; }
-      case 'back': this.det = null; this.draw(); break;
+      case 'ap': { const ap = this.findAirport(decodeURIComponent(arg)); if (ap) { this.detTok++; this.det = { t: 'airport', ap }; this.draw(); this.scrollDetail(); } break; }
+      case 'wh': void this.openWorld(decodeURIComponent(arg)); break;
+      case 'back': this.detTok++; this.det = null; this.draw(); break;
       case 'listen': { const t = this.detailTarget(); if (t) this.host.listen(t, this.detailName()); break; }
       case 'play': { const [app, hz, mode, ident] = arg.split(','); this.host.listen({ app: app as FqTarget['app'], hz: Number(hz), mode: mode as FqTarget['mode'], ident: ident || undefined, uhf: ident ? Number(hz) >= 225e6 : undefined }, this.detailName() || fmtHz(Number(hz))); break; }
       case 'star': { const t = this.starTarget(); if (t) { this.host.star(t, this.detailName()); this.draw(); } break; }
@@ -302,7 +334,46 @@ export class FqUi {
    * An agency's card: the agency as found (its rows on the frequency, or in the area) is widened to all its rows in
    * the tiles around, so the card lists every frequency and site it has there.
    */
+  /** The next page of a world search (what was read already first, then the next files). */
+  private async loadMore(): Promise<void> {
+    const r = this.res, w = r?.world; if (!r || !w || !w.more || w.loading) return;
+    const s = this.seq, want = w.want + FQ_WORLD_PAGE;
+    if (w.hits.length >= want && w.certain >= want) { w.want = want; w.more = w.hits.length > want || w.left > 0; this.draw(); return; }
+    w.loading = true;
+    const x = await this.data.worldSearch(w.text, w.ref, want);
+    if (s !== this.seq || this.res !== r) return;
+    w.loading = false;
+    if (!x) w.more = false;
+    else Object.assign(w, { hits: x.hits, certain: x.certain, left: x.left, want, more: x.hits.length > want || x.left > 0 });
+    this.draw();
+  }
+  /** Whether the results list is scrolled (or short enough) to its last screen. */
+  private nearEnd(): boolean {
+    const main = this.root.querySelector<HTMLElement>('.fq-main');
+    if (!main || !main.clientHeight || !this.res?.world?.more) return false;
+    return main.scrollHeight - main.scrollTop - main.clientHeight < 500;
+  }
+  /** A world hit's card: its tiles (or its airport's) are read for it, near or far. */
+  private async openWorld(id: string): Promise<void> {
+    const w = this.res?.world; if (!w) return;
+    const h = w.hits.find(x => worldId(x) === id); if (!h) return;
+    const tok = ++this.detTok;
+    this.det = { t: 'wait' }; this.draw(); this.scrollDetail();
+    if (h.entry.t === 'airport') {
+      const ap = await this.data.worldAirport(h, w.ref);
+      if (tok !== this.detTok) return;
+      const me = this.host.pos();
+      this.det = ap ? { t: 'airport', ap: { ...ap, km: me ? kmBetween(me.lat, me.lon, ap.lat, ap.lon) : ap.km } } : null;
+      this.draw(); return;
+    }
+    const a = await this.data.worldAgency(h, w.ref);
+    if (tok !== this.detTok) return;
+    if (!a) { this.det = null; this.draw(); return; }
+    a.fixed = h.fixed;
+    void this.showAgency(a, w.ref);
+  }
   private async showAgency(a: FqAgency, ref: { lat: number; lon: number }): Promise<void> {
+    this.detTok++;
     this.det = { t: 'agency', a, ref }; this.draw(); this.scrollDetail();
     const s = this.seq;
     const set = await this.data.around(ref.lat, ref.lon, Math.max(FQ_NEAR_KM, Math.min(FQ_FREQ_KM, a.km + 20)));
@@ -325,19 +396,20 @@ export class FqUi {
   }
   private detailTarget(): FqTarget | null {
     const d = this.det; if (!d) return this.res?.freq?.target ?? null;
+    if (d.t === 'wait') return null;
     if (d.t === 'airport') { const c = airSummary(d.ap, 1)[0] ?? d.ap.uhf[0]; return c ? targetFor(c.hz, '', d.ap.ident) : null; }
     return listenFor(this.detailGroups());
   }
-  private detailName(): string { const d = this.det; return !d ? (this.res?.freq ? `${fmtHz(this.res.freq.hz)} ${this.res.freq.name}`.trim() : '') : d.t === 'airport' ? `${d.ap.ident} ${d.ap.name}` : d.a.name; }
+  private detailName(): string { const d = this.det; return !d ? (this.res?.freq ? `${fmtHz(this.res.freq.hz)} ${this.res.freq.name}`.trim() : '') : d.t === 'wait' ? '' : d.t === 'airport' ? `${d.ap.ident} ${d.ap.name}` : d.a.name; }
   /** A bookmark is a frequency in Dispatch (digital) or Audio, whatever app LISTEN opens. */
   private starTarget(): FqTarget | null {
-    const d = this.det; if (!d) return null;
+    const d = this.det; if (!d || d.t === 'wait') return null;
     if (d.t === 'airport') { const c = airSummary(d.ap, 1)[0]; return c ? { app: 'audio', hz: c.hz, mode: 'AM' } : null; }
     const t = this.detailTarget(); if (!t) return null;
     return t.app === 'fleet' ? t : { app: 'audio', hz: t.hz, mode: t.mode };
   }
   private async share(): Promise<void> {
-    const d = this.det; if (!d) return;
+    const d = this.det; if (!d || d.t === 'wait') return;
     const lines = d.t === 'airport'
       ? [`${d.ap.ident} ${d.ap.name}`, ...[...d.ap.chans].sort((a, b) => airTypeRank(a.type) - airTypeRank(b.type) || a.hz - b.hz).map(c => `${c.type} ${(c.hz / 1e6).toFixed(3)}`)]
       : [d.a.name, ...this.detailGroups().flatMap(g => g.rows.filter(r => !r.input).map(r => `${fmtHz(r.hz)} ${MODE_TAG[r.mode]}${r.calls.length ? ' ' + r.calls.join(' ') : ''}`))];
@@ -366,6 +438,8 @@ export class FqUi {
     shell.querySelector<HTMLElement>('.fq-content')!.innerHTML = this.res ? this.resultsHtml(this.res) : this.homeHtml();
     shell.querySelector<HTMLElement>('.fq-side')!.innerHTML = this.det ? this.detailHtml(this.det) : '';
     if (!keepScroll) main.scrollTop = top; else if (keepScroll && this.res) main.scrollTop = 0;
+    // a short world list reads its next page by itself (twice at most until the list is scrolled)
+    if (this.res?.world?.more && !this.res.world.loading && this.autoLoads < 2) requestAnimationFrame(() => { if (this.nearEnd() && this.autoLoads < 2) { this.autoLoads++; void this.loadMore(); } });
   }
 
   /** Home's keys at the search box's right end: the location key, and (wide) a close key. */
@@ -407,12 +481,13 @@ export class FqUi {
       strip = `<div class="fq-place freq"><span class="ic">${I.wave}</span><b>${r.freq.exact ? fmtHz(r.freq.hz) : `${Math.floor(r.freq.hz / 1e6)} MHz`}</b><span>${esc(r.freq.name)}</span>${r.freq.exact ? `<button class="fq-play" style="--c:${cvar(APP_COLOR[t.app])}" data-fq="play:${t.app},${t.hz},${t.mode},${t.ident ?? ''}" aria-label="Listen">${I.play()}</button>` : ''}</div>`;
     } else if (r.place) {
       const alts = r.alts.length || r.agencies.length;
-      strip = `<button class="fq-place" data-fq="strip">${I.pin}<b>${esc(placeLabel(r.place))}</b><span>${placeRadius(r.place)} km</span></button>`;
+      strip = `<button class="fq-place" data-fq="strip">${I.pin}<b>${esc(placeLabel(r.place))}</b>${r.world ? '' : `<span>${placeRadius(r.place)} km</span>`}</button>`;
       if (this.altsShown && alts) strip += `<div class="fq-hs">${r.alts.map((p, i) => `<button class="fq-chip" data-fq="alt:${i}">${I.pin}${esc(placeLabel(p))}</button>`).join('')}<button class="fq-chip" data-fq="alt:name">${I.search.replace('width="18" height="18"', 'width="13" height="13"')}${esc(r.q)}</button></div>`;
     } else if (r.alts.length) {
       strip = `<div class="fq-hs">${r.alts.map((p, i) => `<button class="fq-chip" data-fq="alt:${i}">${I.pin}${esc(placeLabel(p))}</button>`).join('')}</div>`;
     }
     if (this.busy) return `${strip}<div class="fq-wait"><span></span><span></span><span></span></div>`;
+    if (r.world) return strip + this.worldHtml(r.world);
     const c = counts(r.agencies);
     const chips = r.agencies.length ? `<div class="fq-hs">
       <button class="fq-chip${this.filter.sec === 'all' ? ' on' : ''}" data-fq="sec:all">All <b>${n(c.all)}</b></button>
@@ -440,6 +515,32 @@ export class FqUi {
     return `${strip}${chips}${body}<div style="height:12px"></div>`;
   }
 
+  /** A world search: the sections of the hits shown so far, nearest first, and a quiet row while the next page reads. */
+  private worldHtml(w: WorldRes): string {
+    const vis = w.hits.slice(0, w.want), c = worldCounts(vis);
+    const chips = `<div class="fq-hs">
+      <button class="fq-chip${this.filter.sec === 'all' ? ' on' : ''}" data-fq="sec:all">All <b>${n(c.all)}</b></button>
+      ${SEC_ORDER.filter(x => c.sec[x]).map(x => `<button class="fq-chip${this.filter.sec === x ? ' on' : ''}" style="--c:${secColor(x)}" data-fq="sec:${x}" aria-label="${SEC_LABEL[x]}"><span class="dot"></span>${n(c.sec[x]!)}</button>`).join('')}
+      ${(MODE_CATS as AtlasMode[]).filter(m => c.mode[m]).map(m => `<button class="fq-chip${this.filter.mode === m ? ' on' : ''}" data-fq="mode:${m}">${MODE_TAG[m]}</button>`).join('')}</div>`;
+    let body = '';
+    for (const x of worldSections(vis, this.filter)) {
+      if (x.folded && !this.opened.has(x.sec)) { body += `<button class="fq-fold" style="--c:${secColor(x.sec)}" data-fq="fold:${x.sec}"><span class="dot"></span>${SEC_LABEL[x.sec]}<em>${n(x.hits.length)}</em>${I.chev}</button>`; continue; }
+      const head = x.folded ? `<button class="fq-sec" style="--c:${secColor(x.sec)}" data-fq="fold:${x.sec}"><span class="dot"></span>${SEC_LABEL[x.sec]}<em>${n(x.hits.length)}</em></button>` : `<div class="fq-sec" style="--c:${secColor(x.sec)}"><span class="dot"></span>${SEC_LABEL[x.sec]}<em>${n(x.hits.length)}</em></div>`;
+      body += head + x.hits.map(h => this.worldCardHtml(h)).join('');
+    }
+    if (!body && !w.more) body = `<div class="fq-empty">${I.search}<b>0</b></div>`;
+    if (w.more) body += '<div class="fq-wait fq-more"><span></span><span></span><span></span></div>';
+    return `${chips}${body}<div style="height:12px"></div>`;
+  }
+  private worldCardHtml(h: FqWorldHit): string {
+    const e = h.entry, id = encodeURIComponent(worldId(h));
+    const km = `<span class="km">${h.fixed ? '' : I.ring}${fmtKm(h.km)}</span>`;
+    if (e.t === 'airport') return `<button class="fq-card" style="--c:var(--fam-air)" data-fq="wh:${id}"><span class="t"><b>${esc(e.key)} <span class="sub">${esc(e.name)}</span></b>${km}</span><span class="m"><span class="n">${e.freqs}</span></span></button>`;
+    const sec = h.sec === 'roam' ? (e.kind === 'biz' ? 'biz' : e.kind as FqSec) : h.sec;
+    const modes = (Object.keys(e.modes) as AtlasMode[]).filter(m => m !== 'other').sort((x, y) => Number(x === 'analog') - Number(y === 'analog') || (e.modes[y] ?? 0) - (e.modes[x] ?? 0));
+    return `<button class="fq-card" style="--c:${secColor(sec)}" data-fq="wh:${id}"><span class="t"><b>${esc(h.title)}</b>${km}</span><span class="m">${modes.map(m => `<span class="fq-tag" style="--c:${MODE_COLOR[m]}">${MODE_TAG[m]}</span>`).join('')}<span class="n">${e.freqs}</span></span></button>`;
+  }
+
   private chanRowHtml(hz: number, who: string, t: FqTarget, input: boolean): string {
     return `<div class="fq-fr${input ? ' in' : ''}"><div class="hz">${fmtHz(hz)}</div><div class="who">${who}</div><button class="fq-play" style="--c:${cvar(APP_COLOR[t.app])}" data-fq="play:${t.app},${t.hz},${t.mode},${t.ident ?? ''}" aria-label="Listen">${I.play()}</button></div>`;
   }
@@ -447,6 +548,7 @@ export class FqUi {
   private detailHtml(d: Detail): string {
     const starOn = (() => { const t = this.starTarget(); return !!t && this.host.starred(t.hz); })();
     const nav = `<div class="fq-nav"><button class="fq-icb" data-fq="back" aria-label="Back">${I.back}</button><div class="fq-tn"></div><button class="fq-icb" data-fq="share" aria-label="Share">${I.share}</button><button class="fq-icb${starOn ? ' lit' : ''}" data-fq="star" aria-label="Bookmark">${I.star(starOn)}</button></div>`;
+    if (d.t === 'wait') return `${nav}<div class="fq-wait"><span></span><span></span><span></span></div>`;
     if (d.t === 'airport') return nav + this.airportDetail(d.ap);
     const a = d.a, sec = secOf(a), color = secColor(sec === 'roam' ? (a.kind === 'biz' ? 'biz' : a.kind as FqSec) : sec);
     const groups = this.detailGroups(), listen = listenFor(groups);
