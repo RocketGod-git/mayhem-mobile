@@ -18,6 +18,11 @@ on:
   schedule:
     - cron: '30 7 * * 1'   # Mondays 07:30 UTC, after the FCC Sunday weekly files
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish (false = build, check and keep the result as a run artifact only)'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -63,7 +68,16 @@ jobs:
           [ -s "$OUT/fq/index.json" ] && [ -s "$OUT/fq/n/pa.json" ] && [ -s "$OUT/fq/z/91.json" ]             || echo "::warning::FQ place index missing this week"
           du -sh "$OUT/fq" 2>/dev/null || true
 
+      - name: Keep the dry run's result as an artifact
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == false }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: atlas-v1-dry
+          path: ${{ runner.temp }}/atlas/v1
+          retention-days: 3
+
       - name: Store as the "atlas" release asset
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish != false }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -77,6 +91,7 @@ jobs:
           gh release upload atlas atlas-v1.tar.gz --clobber
 
       - name: Swap gh-pages/atlas, keep the app as it is
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish != false }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GIT_AUTHOR_NAME: RocketGod
