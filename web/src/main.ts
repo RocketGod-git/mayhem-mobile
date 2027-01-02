@@ -14401,7 +14401,9 @@ function closeFq(): void {
 /** LISTEN from FQ: Dispatch and Audio through a bookmark (their own mode and dial), Airband on the field, the rest opened. */
 function fqListen(t: FqTarget, name: string): void {
   switch (t.app) {
-    case 'fleet': case 'audio': openBookmark({ name, hz: t.hz, mode: t.mode as Mode, app: t.app }); break;
+    // Dispatch decodes on its own, with no demodulator over it: open it and dial, never set a mode
+    case 'fleet': if (state.app !== 'fleet') open('fleet'); fleetDial(Math.round(t.hz)); break;
+    case 'audio': openBookmark({ name, hz: t.hz, mode: t.mode as Mode, app: t.app }); break;
     case 'airband':
       if (state.app !== 'airband') open('airband');
       airSetBand(t.uhf ? 'uhf' : 'vhf');
@@ -14415,7 +14417,7 @@ function fqListen(t: FqTarget, name: string): void {
 function fqStar(t: FqTarget, name: string): boolean {
   const i = bookmarks.findIndex(b => Math.abs(b.hz - t.hz) < 1_000);
   if (i >= 0) { bookmarks.splice(i, 1); saveBookmarks(); refreshBookmarks(); return false; }
-  bookmarks.push({ name: name.slice(0, 40) || `${(t.hz / 1e6).toFixed(4)}`, hz: t.hz, mode: t.mode as Mode, app: t.app === 'fleet' ? 'fleet' : 'audio' });
+  bookmarks.push({ name: name.slice(0, 40) || `${(t.hz / 1e6).toFixed(4)}`, hz: t.hz, mode: t.app === 'fleet' ? 'NONE' : t.mode as Mode, app: t.app === 'fleet' ? 'fleet' : 'audio' });
   saveBookmarks(); refreshBookmarks(); return true;
 }
 function closeSettings(): void {
