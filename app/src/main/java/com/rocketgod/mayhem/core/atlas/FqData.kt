@@ -94,6 +94,13 @@ object FqCredits {
     }
 }
 
+/**
+ * A wide search so far: the tiles in its circle nearest first, how many are read, and what was kept of each (only
+ * the part a search needs, so a thousand km of tiles is not held in memory). [set] is everything kept, as one set;
+ * [left] the tiles of the plan not read yet.
+ */
+class FqScan(val plan: List<FqScanTile>, val read: Int, val parts: List<FqTile>, val set: FqSet, val left: Int)
+
 class FqData(
     val base: String = ATLAS_BASE,
     private val fetchFn: FqFetch = fqHttpFetch,
@@ -174,6 +181,28 @@ class FqData(
         val keys = tilesForRadius(lat, lon, km).filter { it in have }
         val fs = keys.map { tileAsync(it) }
         return FqSet(fs.map { runCatching { it.get() }.getOrNull() })
+    }
+
+    /** A wide search around [ref] out to [km], nothing read yet (scanMore() reads it). */
+    fun scanStart(ref: FqPos, km: Double): FqScan {
+        val plan = scanTiles(ref, km, index() ?: emptySet())
+        return FqScan(plan, 0, emptyList(), FqSet(emptyList()), plan.size)
+    }
+    /**
+     * The next [budget] tiles of a wide search, nearest first, four at a time: [pick] keeps what the search needs of
+     * each, the tile itself goes back to the cache of the ones used last.
+     */
+    fun scanMore(sc: FqScan, pick: (FqTile) -> FqTile, budget: Int = FQ_SCAN_TILES): FqScan {
+        val parts = ArrayList(sc.parts)
+        var read = sc.read
+        val end = min(sc.plan.size, read + max(1, budget))
+        while (read < end) {
+            val keys = sc.plan.subList(read, min(end, read + 4)).map { it.key }
+            val fs = keys.map { tileAsync(it) }
+            for (f in fs) runCatching { f.get() }.getOrNull()?.let { parts.add(pick(it)) }
+            read += keys.size
+        }
+        return FqScan(sc.plan, read, parts, FqSet(parts), sc.plan.size - read)
     }
 
     /** The FCC service and station class of a tile's rows, when the sidecar is there and was written for this tile. */

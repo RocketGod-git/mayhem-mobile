@@ -5336,6 +5336,11 @@ main#view.view:is(.hamplus, .cb, .gmrs).hpwide { display: grid; grid-template-co
 .fq-chip b { font-weight: 700; color: var(--fq-mhi); }
 .fq .fq-chip.on { background: var(--lit, var(--accent)); color: var(--lit-ink, #fff); border-color: transparent; box-shadow: var(--lit-glow, none); font-weight: 700; }
 .fq-chip.on b, .fq-chip.on svg { color: var(--lit-ink, #fff); }
+/* the range chips (how far, how close): smaller than the filters, a thin rule between the two kinds */
+.fq-hs.fq-reach { align-items: center; }
+.fq .fq-reach .fq-chip { font-size: 11px; padding: 5px 9px; }
+.fq-more[data-fq] { cursor: pointer; }
+.fq-reach .fq-sep { flex: none; width: 1px; align-self: stretch; margin: 4px 2px; background: var(--fq-ctl-line); }
 
 .fq .fq-sec { display: flex; width: 100%; align-items: center; gap: 8px; margin: 16px 2px 8px; font-family: var(--fq-human); font-size: 14px; font-weight: 700; color: var(--fq-hi); }
 .fq-sec .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); box-shadow: 0 0 10px var(--c); }

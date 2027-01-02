@@ -8,6 +8,8 @@ import com.rocketgod.mayhem.core.gmrs.GmrsKind
 import com.rocketgod.mayhem.core.gmrs.MURS_CHANNELS
 import com.rocketgod.mayhem.core.gmrs.gmrsChan
 import com.rocketgod.mayhem.core.gmrs.gmrsTitle
+import com.rocketgod.mayhem.core.UnitSystem
+import com.rocketgod.mayhem.core.Units
 import com.rocketgod.mayhem.core.ham.segmentOf
 import org.json.JSONArray
 import org.json.JSONObject
@@ -1119,6 +1121,100 @@ fun fmtHz(hz: Long): String {
     if (hz < 30_000_000) return "%.${if (hz % 1000 != 0L) 1 else 0}f kHz".format(java.util.Locale.US, hz / 1e3)
     return "%.4f".format(java.util.Locale.US, hz / 1e6)
 }
-/** A distance as a card prints it: 0.2 km, 6.7 km, 19 km. */
-fun fmtKm(km: Double): String = if (km < 10) "%.1f km".format(java.util.Locale.US, km) else "${Math.round(km)} km"
+/** A distance given in km as a stat prints it, number and unit apart: ("6.7", "km"), ("19", "km"), ("4.2", "mi"). */
+fun distParts(km: Double, u: UnitSystem = UnitSystem.METRIC): Pair<String, String> {
+    val v = if (u == UnitSystem.IMPERIAL) km / Units.KM_PER_MI else km
+    val num = if (v < 10) "%.1f".format(java.util.Locale.US, v) else "${Math.round(v)}"
+    return num to (if (u == UnitSystem.IMPERIAL) "mi" else "km")
+}
+/** A distance given in km as a card prints it: 0.2 km, 6.7 km, 19 km, or 0.1 mi, 4.2 mi, 12 mi. */
+fun fmtKm(km: Double, u: UnitSystem = UnitSystem.METRIC): String { val (v, w) = distParts(km, u); return "$v $w" }
+
+// ---- range: how far and how close a search looks ----------------------------------------------------------------
+
+/** The reaches a search can be widened to past its own (km). */
+val FQ_WIDE_KM = listOf(250.0, 1000.0)
+/**
+ * The farthest a frequency search reaches (km). Its tiles are read nearest first, FQ_SCAN_TILES at a time, and only the
+ * rows near the frequency are kept; the whole world would be every tile (thousands), so there is no World step.
+ */
+const val FQ_FREQ_MAX_KM = 1000.0
+/** The farthest an area search (a place, or around the device) reaches (km): every row in it is kept. */
+const val FQ_AREA_MAX_KM = 250.0
+/** New tiles read per page of a wide search. */
+const val FQ_SCAN_TILES = 8
+/** How close a frequency search looks (Hz past the atlas tolerance): exact, then nearby frequencies. */
+val FQ_CLOSE_HZ = listOf(0L, 25_000L, 100_000L)
+/** Nearby frequencies are grouped by how far they are off (Hz): within 12.5 kHz, 25 kHz, 50 kHz, 100 kHz. */
+val FQ_NEAR_BANDS = listOf(FQ_NEARBY_HZ, 25_000L, 50_000L, 100_000L)
+/** The miles a chip says for a step (the same radius, a round label). */
+private val MI_STEP = mapOf(25.0 to 15L, 80.0 to 50L, 250.0 to 150L, 1000.0 to 600L)
+
+/** The distance steps of a search whose own reach is [defKm]: it first, then the wider ones up to [maxKm]. */
+fun distSteps(defKm: Double, maxKm: Double): List<Double> = listOf(defKm) + FQ_WIDE_KM.filter { it > defKm && it <= maxKm }
+/** A distance chip: "80 km", "1,000 km", or in miles a round value for the same radius ("50 mi", "600 mi"). */
+fun distLabel(km: Double, u: UnitSystem = UnitSystem.METRIC): String {
+    if (u != UnitSystem.IMPERIAL) return "%,d km".format(java.util.Locale.US, Math.round(km))
+    val raw = km / Units.KM_PER_MI
+    val mi = MI_STEP[km] ?: if (raw < 10) max(1L, Math.round(raw)) else Math.round(raw / 5) * 5
+    return "%,d mi".format(java.util.Locale.US, mi)
+}
+/** A closeness chip or a nearby group: "Exact", "±12.5 kHz", "±25 kHz". */
+fun closeLabel(hz: Long): String {
+    if (hz == 0L) return "Exact"
+    val k = hz / 1e3
+    return "±${if (k == floor(k)) k.toLong().toString() else k.toString()} kHz"
+}
+
+data class FqScanTile(val key: String, val minKm: Double)
+/** Every tile the index has within [km] of [ref], nearest first (by the nearest point of the tile). */
+fun scanTiles(ref: FqPos, km: Double, have: Set<String>): List<FqScanTile> {
+    val dLat = km / 111.2; val dLon = min(180.0, km / (111.2 * max(0.05, cos(ref.lat * Math.PI / 180))))
+    val y0 = max(-90, floor(ref.lat - dLat).toInt()); val y1 = min(89, floor(ref.lat + dLat).toInt())
+    val x0 = floor(ref.lon - dLon).toInt(); val x1 = floor(ref.lon + dLon).toInt()
+    val out = ArrayList<FqScanTile>(); val seen = HashSet<String>()
+    for (y in y0..y1) for (x in x0..x1) {
+        var xx = x; while (xx < -180) xx += 360; while (xx > 179) xx -= 360
+        val key = "${y}_$xx"
+        if (key in seen || key !in have) continue
+        seen.add(key)
+        val minKm = cellMinKm(ref, key, 1.0)
+        if (minKm <= km) out.add(FqScanTile(key, minKm))
+    }
+    return out.sortedWith(compareBy<FqScanTile> { it.minKm }.thenBy { it.key })
+}
+/** What a wide frequency search keeps of a tile: the rows and airport channels from [lo] to [hi] (Hz). */
+fun freqPart(t: FqTile, lo: Long, hi: Long): FqTile =
+    FqTile(t.key, t.rows.filter { it.hz in lo..hi }, t.air.filter { it.hz in lo..hi }, 0, 0)
+/** What a wide area search keeps of a tile: the rows areaRows() could list within [km] of [ref], and its airports. */
+fun areaPart(t: FqTile, ref: FqPos, km: Double): FqTile = FqTile(t.key, areaRows(FqSet(listOf(t)), ref, km), t.air, 0, 0)
+
+data class FqNearBand(val hz: Long, val agencies: List<FqAgency>)
+/**
+ * Agencies next to a frequency grouped by how close they come to [target]: each in the first of FQ_NEAR_BANDS (up to
+ * [maxHz]) that its nearest row is within, past the atlas tolerance. Fixed before roaming, then nearest, in each.
+ */
+fun nearBands(list: List<FqAgency>, target: Long, maxHz: Long): List<FqNearBand> {
+    val bands = FQ_NEAR_BANDS.filter { it <= max(FQ_NEARBY_HZ, maxHz) }
+    val by = HashMap<Long, MutableList<FqAgency>>()
+    for (a in list) {
+        var off = Long.MAX_VALUE
+        for (r in a.rows) off = min(off, abs(r.hz - target))
+        val b = bands.firstOrNull { off <= it + ATLAS_TOL_HZ } ?: continue
+        by.getOrPut(b) { ArrayList() }.add(a)
+    }
+    val order = compareByDescending<FqAgency> { it.fixed }.thenBy { it.km }
+    return bands.filter { it in by }.map { b -> FqNearBand(b, by.getValue(b).sortedWith(order)) }
+}
+data class FqDetailArea(val lat: Double, val lon: Double, val km: Double, val far: Boolean)
+/**
+ * Where a detail card reads an agency's other rows: around [ref] as far as it is (at least FQ_NEAR_KM, at most
+ * FQ_FREQ_KM), or, for one found farther out by a wide search, around its nearest row.
+ */
+fun detailArea(a: FqAgency, ref: FqPos): FqDetailArea {
+    if (a.km + 20 <= FQ_FREQ_KM || a.rows.isEmpty()) return FqDetailArea(ref.lat, ref.lon, max(FQ_NEAR_KM, min(FQ_FREQ_KM, a.km + 20)), false)
+    var best = a.rows[0]; var d = Double.POSITIVE_INFINITY
+    for (r in a.rows) { val k = kmBetween(ref.lat, ref.lon, r.lat, r.lon) + (if (r.radiusKm > 0) 1e6 else 0.0); if (k < d) { d = k; best = r } }
+    return FqDetailArea(best.lat, best.lon, 30.0, true)
+}
 
