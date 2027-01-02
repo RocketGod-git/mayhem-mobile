@@ -17,6 +17,7 @@ import {
   type AtlasKind, type AtlasMode, type AtlasTile,
 } from './atlas.js';
 import { segmentOf } from './bands.js';
+import { KM_PER_MI, type UnitSystem } from './units.js';
 import { cbChannel, cbName, CB_CHANNELS } from './dsp/cb/plan.js';
 import { gmrsChan, gmrsTitle, GMRS_CHANNELS, MURS_CHANNELS } from './dsp/gmrs/plan.js';
 
@@ -1026,5 +1027,98 @@ export function fmtHz(hz: number): string {
   if (hz < 30_000_000) return `${(hz / 1e3).toFixed(hz % 1000 ? 1 : 0)} kHz`;
   return (hz / 1e6).toFixed(4);
 }
-/** A distance as a card prints it: 0.2 km, 6.7 km, 19 km. */
-export function fmtKm(km: number): string { return km < 10 ? `${km.toFixed(1)} km` : `${Math.round(km)} km`; }
+/** A distance given in km as a stat prints it, number and unit apart: ['6.7', 'km'], ['19', 'km'], ['4.2', 'mi']. */
+export function distParts(km: number, u: UnitSystem = 'metric'): [string, string] {
+  const v = u === 'imperial' ? km / KM_PER_MI : km;
+  return [v < 10 ? v.toFixed(1) : String(Math.round(v)), u === 'imperial' ? 'mi' : 'km'];
+}
+/** A distance given in km as a card prints it: 0.2 km, 6.7 km, 19 km, or 0.1 mi, 4.2 mi, 12 mi. */
+export function fmtKm(km: number, u: UnitSystem = 'metric'): string { const [v, w] = distParts(km, u); return `${v} ${w}`; }
+
+// ---- range: how far and how close a search looks ----------------------------------------------------------------
+
+/** The reaches a search can be widened to past its own (km). */
+export const FQ_WIDE_KM = [250, 1000];
+/**
+ * The farthest a frequency search reaches (km). Its tiles are read nearest first, FQ_SCAN_TILES at a time, and only the
+ * rows near the frequency are kept; the whole world would be every tile (thousands), so there is no World step.
+ */
+export const FQ_FREQ_MAX_KM = 1000;
+/** The farthest an area search (a place, or around the device) reaches (km): every row in it is kept. */
+export const FQ_AREA_MAX_KM = 250;
+/** New tiles read per page of a wide search. */
+export const FQ_SCAN_TILES = 8;
+/** How close a frequency search looks (Hz past the atlas tolerance): exact, then nearby frequencies. */
+export const FQ_CLOSE_HZ = [0, 25_000, 100_000];
+/** Nearby frequencies are grouped by how far they are off (Hz): within 12.5 kHz, 25 kHz, 50 kHz, 100 kHz. */
+export const FQ_NEAR_BANDS = [FQ_NEARBY_HZ, 25_000, 50_000, 100_000];
+/** The miles a chip says for a step (the same radius, a round label). */
+const MI_STEP: Record<number, number> = { 25: 15, 80: 50, 250: 150, 1000: 600 };
+
+/** The distance steps of a search whose own reach is [defKm]: it first, then the wider ones up to [maxKm]. */
+export function distSteps(defKm: number, maxKm: number): number[] {
+  return [defKm, ...FQ_WIDE_KM.filter(k => k > defKm && k <= maxKm)];
+}
+/** A distance chip: '80 km', '1,000 km', or in miles a round value for the same radius ('50 mi', '600 mi'). */
+export function distLabel(km: number, u: UnitSystem = 'metric'): string {
+  if (u !== 'imperial') return `${Math.round(km).toLocaleString('en-US')} km`;
+  const raw = km / KM_PER_MI;
+  const mi = MI_STEP[km] ?? (raw < 10 ? Math.max(1, Math.round(raw)) : Math.round(raw / 5) * 5);
+  return `${mi.toLocaleString('en-US')} mi`;
+}
+/** A closeness chip or a nearby group: 'Exact', '±12.5 kHz', '±25 kHz'. */
+export const closeLabel = (hz: number) => (hz ? `±${hz / 1e3} kHz` : 'Exact');
+
+export interface FqScanTile { key: string; minKm: number }
+/** Every tile the index has within [km] of [ref], nearest first (by the nearest point of the tile). */
+export function scanTiles(ref: { lat: number; lon: number }, km: number, have: Set<string>): FqScanTile[] {
+  const dLat = km / 111.2, dLon = Math.min(180, km / (111.2 * Math.max(0.05, Math.cos(ref.lat * Math.PI / 180))));
+  const y0 = Math.max(-90, Math.floor(ref.lat - dLat)), y1 = Math.min(89, Math.floor(ref.lat + dLat));
+  const x0 = Math.floor(ref.lon - dLon), x1 = Math.floor(ref.lon + dLon);
+  const out: FqScanTile[] = [], seen = new Set<string>();
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    let xx = x; while (xx < -180) xx += 360; while (xx > 179) xx -= 360;
+    const key = `${y}_${xx}`;
+    if (seen.has(key) || !have.has(key)) continue;
+    seen.add(key);
+    const minKm = cellMinKm(ref, key, 1);
+    if (minKm <= km) out.push({ key, minKm });
+  }
+  return out.sort((a, b) => a.minKm - b.minKm || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+/** What a wide frequency search keeps of a tile: the rows and airport channels from [lo] to [hi] (Hz). */
+export function freqPart(t: FqTile, lo: number, hi: number): FqTile {
+  return { key: t.key, rows: t.rows.filter(r => r.hz >= lo && r.hz <= hi), air: t.air.filter(a => a.hz >= lo && a.hz <= hi), n: 0, hash: 0 };
+}
+/** What a wide area search keeps of a tile: the rows areaRows() could list within [km] of [ref], and its airports. */
+export function areaPart(t: FqTile, ref: { lat: number; lon: number }, km: number): FqTile {
+  return { key: t.key, rows: areaRows(new FqSet([t]), ref, km), air: t.air, n: 0, hash: 0 };
+}
+
+export interface FqNearBand { hz: number; agencies: FqAgency[] }
+/**
+ * Agencies next to a frequency grouped by how close they come to [target]: each in the first of FQ_NEAR_BANDS (up to
+ * [maxHz]) that its nearest row is within, past the atlas tolerance. Fixed before roaming, then nearest, in each.
+ */
+export function nearBands(list: FqAgency[], target: number, maxHz: number): FqNearBand[] {
+  const bands = FQ_NEAR_BANDS.filter(b => b <= Math.max(FQ_NEARBY_HZ, maxHz));
+  const by = new Map<number, FqAgency[]>();
+  for (const a of list) {
+    let off = Infinity;
+    for (const r of a.rows) off = Math.min(off, Math.abs(r.hz - target));
+    const b = bands.find(x => off <= x + ATLAS_TOL_HZ);
+    if (b === undefined) continue;
+    let l = by.get(b); if (!l) { l = []; by.set(b, l); } l.push(a);
+  }
+  return bands.filter(b => by.has(b)).map(b => ({ hz: b, agencies: [...by.get(b)!].sort((x, y) => Number(y.fixed) - Number(x.fixed) || x.km - y.km) }));
+}
+/**
+ * Where a detail card reads an agency's other rows: around [ref] as far as it is (at least FQ_NEAR_KM, at most
+ * FQ_FREQ_KM), or, for one found farther out by a wide search, around its nearest row.
+ */
+export function detailArea(a: FqAgency, ref: { lat: number; lon: number }): { lat: number; lon: number; km: number; far: boolean } {
+  if (a.km + 20 <= FQ_FREQ_KM || !a.rows.length) return { lat: ref.lat, lon: ref.lon, km: Math.max(FQ_NEAR_KM, Math.min(FQ_FREQ_KM, a.km + 20)), far: false };
+  let best = a.rows[0], d = Infinity;
+  for (const r of a.rows) { const k = kmBetween(ref.lat, ref.lon, r.lat, r.lon) + (r.radiusKm > 0 ? 1e6 : 0); if (k < d) { d = k; best = r; } }
+  return { lat: best.lat, lon: best.lon, km: 30, far: true };
+}

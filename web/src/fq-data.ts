@@ -10,6 +10,7 @@ import { ATLAS_BASE, ATLAS_MAX_AGE, cacheStore, fetchText, type AtlasIndex, type
 import {
   FQ_TILE_CACHE, FQ_WORLD_FILES, FQ_WORLD_PAGE, FqSet, agencyOf, airports, mergeWorld, parseExtras, parseIndex, parsePlaces,
   parseTile, parseWorldShard, parseZips, placeFold, placeShard, postalFold, postalShard, tilesForRadius, worldCertain,
+  FQ_SCAN_TILES, scanTiles, type FqScanTile,
   worldHits, worldPlan, type FqAgency, type FqAirport, type FqExtra, type FqIndex, type FqPlace, type FqTile,
   type FqWorldEntry, type FqWorldHit, type FqWorldPlan,
 } from './fq.js';
@@ -29,6 +30,20 @@ export interface FqWorldResult {
   left: number;
   /** More can be shown: hits past [want], or files not read yet. */
   more: boolean;
+}
+
+/**
+ * A wide search so far: the tiles in its circle nearest first, how many are read, and what was kept of each (only
+ * the part a search needs, so a thousand km of tiles is not held in memory).
+ */
+export interface FqScan {
+  plan: FqScanTile[];
+  read: number;
+  parts: FqTile[];
+  /** Everything kept so far, as one set. */
+  set: FqSet;
+  /** Tiles of the plan not read yet (the next call reads them). */
+  left: number;
 }
 
 export class FqData {
@@ -102,6 +117,29 @@ export class FqData {
     const have = new Set(idx?.tiles ?? []);
     const keys = tilesForRadius(lat, lon, km).filter(k => have.has(k));
     return new FqSet(await Promise.all(keys.map(k => this.tile(k))));
+  }
+
+  /** A wide search around [ref] out to [km], nothing read yet (scanMore() reads it). */
+  async scanStart(ref: { lat: number; lon: number }, km: number): Promise<FqScan> {
+    const idx = await this.index();
+    const plan = scanTiles(ref, km, new Set(idx?.tiles ?? []));
+    return { plan, read: 0, parts: [], set: new FqSet([]), left: plan.length };
+  }
+  /**
+   * The next [budget] tiles of a wide search, nearest first, four at a time: [pick] keeps what the search needs of
+   * each, the tile itself goes back to the cache of the ones used last.
+   */
+  async scanMore(sc: FqScan, pick: (t: FqTile) => FqTile, budget = FQ_SCAN_TILES): Promise<FqScan> {
+    const parts = [...sc.parts];
+    let read = sc.read;
+    const end = Math.min(sc.plan.length, read + Math.max(1, budget));
+    while (read < end) {
+      const keys = sc.plan.slice(read, Math.min(end, read + 4)).map(t => t.key);
+      const tiles = await Promise.all(keys.map(k => this.tile(k)));
+      for (const t of tiles) if (t) parts.push(pick(t));
+      read += keys.length;
+    }
+    return { plan: sc.plan, read, parts, set: new FqSet(parts), left: sc.plan.length - read };
   }
 
   /** The FCC service and station class of a tile's rows, when the sidecar is there and was written for this tile. */

@@ -64,8 +64,8 @@ enum class MayhemApp(val title: String, val blurb: String, val category: String)
     DOPPLER("Radar", "motion · micro-Doppler", "Analyze"),
     LOOKING_GLASS("Looking Glass", "wideband sweep", "Analyze"),
     SEARCH("Search", "find active channels", "Analyze"),
-    // the bar and the launcher draw the magnifier glyph beside the name, so the name is FQ there (FQ itself shows no title, just the search box)
-    FQ("FQ", "frequencies · agencies · places", "Tools"),
+    // the bar and the launcher say FQ Search beside the magnifier glyph (FQ itself shows no title, just the search box)
+    FQ("FQ Search", "frequencies · agencies · places", "Tools"),
     CAPTURE("Capture", "record raw IQ", "Tools"),
     EVILCROW("Evil Crow", "signal gen · capture · scan", "Tools"),
     FLIPPER("Flipper Zero", "sub-GHz radio · USB", "Tools"),

@@ -124,6 +124,22 @@ import com.rocketgod.mayhem.core.atlas.findPlaces
 import com.rocketgod.mayhem.core.atlas.findZips
 import com.rocketgod.mayhem.core.atlas.fmtHz
 import com.rocketgod.mayhem.core.atlas.fmtKm
+import com.rocketgod.mayhem.core.atlas.FQ_AREA_MAX_KM
+import com.rocketgod.mayhem.core.atlas.FQ_CLOSE_HZ
+import com.rocketgod.mayhem.core.atlas.FQ_FREQ_MAX_KM
+import com.rocketgod.mayhem.core.atlas.FqScan
+import com.rocketgod.mayhem.core.atlas.ATLAS_TOL_HZ
+import com.rocketgod.mayhem.core.atlas.FqSet
+import com.rocketgod.mayhem.core.atlas.FqTile
+import com.rocketgod.mayhem.core.atlas.areaPart
+import com.rocketgod.mayhem.core.atlas.closeLabel
+import com.rocketgod.mayhem.core.atlas.detailArea
+import com.rocketgod.mayhem.core.atlas.distLabel
+import com.rocketgod.mayhem.core.atlas.distParts
+import com.rocketgod.mayhem.core.atlas.distSteps
+import com.rocketgod.mayhem.core.atlas.freqPart
+import com.rocketgod.mayhem.core.atlas.nearBands
+import com.rocketgod.mayhem.core.Units
 import com.rocketgod.mayhem.core.atlas.freqGroups
 import com.rocketgod.mayhem.core.atlas.freqRows
 import com.rocketgod.mayhem.core.atlas.groupAgencies
@@ -249,7 +265,33 @@ private data class Results(
     val agencies: List<FqAgency>, val nearby: List<FqAgency>, val airports: List<FqAirport>, val chans: List<FqChan>, val ref: FqPos,
     /** A worldwide name or category search (fq/w), nearest to [ref] first; null when the tiles around were searched. */
     val world: WorldRes? = null,
+    /** The range chips (distance, and closeness on a frequency typed with decimals), or null when none apply. */
+    val reach: Reach? = null,
+    /** A search wider than its own reach, read a page of tiles at a time as the list scrolls. */
+    val scan: ScanRes? = null,
+    /** The place (or "name") the search was run with, so a range chip runs it again the same way. */
+    val forced: Any? = null,
 )
+/** The distance steps and the one picked (km), the closeness steps and the one picked (Hz). */
+private data class Reach(val steps: List<Double>, val km: Double, val close: List<Long>, val hz: Long)
+/** What a search makes of the rows it read (a wide search makes it again after each page). */
+private data class Built(val agencies: List<FqAgency>, val nearby: List<FqAgency>, val airports: List<FqAirport>, val target: FqTarget?)
+/** A wide search: the tiles read so far, what it keeps of each, and how the results are made from what is kept. */
+private data class ScanRes(val sc: FqScan, val pick: (FqTile) -> FqTile, val build: (FqSet) -> Built, val loading: Boolean)
+/** A distance in the units picked in Settings. */
+private fun dist(km: Double) = fmtKm(km, Units.current)
+/** A frequency's results within [km], [wideHz] off it for the nearby groups. */
+private fun freqBuilt(set: FqSet, f: FqReading.Freq, base: FqPos, km: Double, wideHz: Long): Built {
+    val rows = freqRows(set, f, base, km, wideHz)
+    val on = if (f.exact) rows.filter { onFreq(it.hz, f.hz) } else rows
+    val ags = groupAgencies(on, base)
+    if (!f.exact) return Built(ags, emptyList(), emptyList(), null)
+    val onKeys = ags.map { it.key }.toSet()
+    val nb = groupAgencies(rows.filter { !onFreq(it.hz, f.hz) && it.key !in onKeys }, base)
+    val ap = airports(set, base, km).filter { a -> a.chans.any { abs(it.hz - f.hz) <= 5_000 } || a.uhf.any { onFreq(it.hz, f.hz) } }
+    val pt = ags.firstOrNull { it.fixed }?.rows?.firstOrNull { onFreq(it.hz, f.hz) }
+    return Built(ags, nb, ap, if (pt != null) targetFor(f.hz, pt.mode) else targetFor(f.hz))
+}
 /** A world search on screen: the hits read so far, the first [want] shown, more read as the list scrolls. */
 private data class WorldRes(
     val text: String, val ref: FqPos,
@@ -355,7 +397,7 @@ private object FqModel {
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
     /** Runs a search: every reading of the text, the first with data shown, the places it could also be on the strip. */
-    suspend fun search(text: String, forced: Any? = null) {
+    suspend fun search(text: String, forced: Any? = null, range: Pair<Double, Long>? = null) {
         val qq = parseQuery(text); q = text
         val s = ++seq
         val me = ref().first
@@ -366,32 +408,26 @@ private object FqModel {
         var place: FqPlace? = null; var alts = ArrayList<FqPlace>(); var freq: FreqStrip? = null
         var agencies: List<FqAgency> = emptyList(); var nearby: List<FqAgency> = emptyList(); var aps: List<FqAirport> = emptyList()
         val chans = ArrayList<FqChan>(); var outRef = base; var world: WorldRes? = null
-        fun done() { if (s != seq) return; busy = false; res = Results(text, place, alts, freq, agencies, nearby, aps, chans, outRef, world); toTop++ }
+        var reach: Reach? = null; var scan: ScanRes? = null
+        fun done() { if (s != seq) return; busy = false; res = Results(text, place, alts, freq, agencies, nearby, aps, chans, outRef, world, reach, scan, forced); toTop++ }
+        fun take(b: Built) { agencies = b.agencies; nearby = b.nearby; aps = b.airports }
         val licCats = qq.cats.filter { it !in PLAN_CATS }
         val planCats = qq.cats.filter { it in PLAN_CATS }
 
         // a frequency: every agency on it around the reference, the plan's name for it, what is licensed next to it
         val f = qq.readings.firstOrNull { it is FqReading.Freq } as FqReading.Freq?
         if (f != null) {
-            val r = io {
-                val set = data.around(base.lat, base.lon, FQ_FREQ_KM)
-                var strip = FreqStrip(f.hz, f.exact, planName(if (f.exact) f.hz else (f.lo + f.hi) / 2), targetFor(f.hz))
-                val rows = freqRows(set, f, base, FQ_FREQ_KM, if (f.exact) FQ_NEARBY_HZ else 0)
-                val on = if (f.exact) rows.filter { onFreq(it.hz, f.hz) } else rows
-                val ags = groupAgencies(on, base)
-                var nb = emptyList<FqAgency>(); var ap = emptyList<FqAirport>()
-                if (f.exact) {
-                    val onKeys = ags.map { it.key }.toSet()
-                    nb = groupAgencies(rows.filter { !onFreq(it.hz, f.hz) && it.key !in onKeys }, base)
-                    ap = airports(set, base, FQ_FREQ_KM).filter { a -> a.chans.any { abs(it.hz - f.hz) <= 5_000 } || a.uhf.any { onFreq(it.hz, f.hz) } }
-                    val pt = ags.firstOrNull { it.fixed }?.rows?.firstOrNull { onFreq(it.hz, f.hz) }
-                    if (pt != null) strip = strip.copy(target = targetFor(f.hz, pt.mode))
-                }
-                listOf(strip, ags, nb, ap)
-            }
+            val km = range?.first ?: FQ_FREQ_KM
+            val close = if (f.exact) range?.second ?: 0L else 0L
+            val wideHz = if (f.exact) max(FQ_NEARBY_HZ, close) else 0L
+            reach = Reach(distSteps(FQ_FREQ_KM, FQ_FREQ_MAX_KM), km, if (f.exact) FQ_CLOSE_HZ else emptyList(), close)
+            val build: (FqSet) -> Built = { set -> freqBuilt(set, f, base, km, wideHz) }
+            val lo = if (f.exact) f.hz - ATLAS_TOL_HZ - wideHz else f.lo
+            val hi = if (f.exact) f.hz + ATLAS_TOL_HZ + wideHz else f.hi
+            val r = io { if (km <= FQ_FREQ_KM) build(data.around(base.lat, base.lon, FQ_FREQ_KM)) to null else scanFirst(base, km, { t -> freqPart(t, lo, hi) }, build) }
             if (s != seq) return
-            @Suppress("UNCHECKED_CAST")
-            run { freq = r[0] as FreqStrip; agencies = r[1] as List<FqAgency>; nearby = r[2] as List<FqAgency>; aps = r[3] as List<FqAirport> }
+            take(r.first); scan = r.second
+            freq = FreqStrip(f.hz, f.exact, planName(if (f.exact) f.hz else (f.lo + f.hi) / 2), r.first.target ?: targetFor(f.hz))
             done(); return
         }
 
@@ -451,40 +487,62 @@ private object FqModel {
 
         if (pa != null) {
             // around a place: its own agencies first, the category words as a filter
-            val km = placeRadius(pa)
+            val own = placeRadius(pa)
+            val km = range?.first ?: own
+            reach = Reach(distSteps(own, FQ_AREA_MAX_KM), km, emptyList(), 0L)
             val had = aps
-            val r = io {
-                val set = data.around(pa.lat, pa.lon, km + 5)
-                val words = if (pa.type == "c" || pa.type == "k") placeFold(pa.name).replace(Regex(" county$"), "").uppercase().split(' ').filter { it.isNotEmpty() } else emptyList()
+            val words = if (pa.type == "c" || pa.type == "k") placeFold(pa.name).replace(Regex(" county$"), "").uppercase().split(' ').filter { it.isNotEmpty() } else emptyList()
+            val build: (FqSet) -> Built = { set ->
                 var list = groupAgencies(areaRows(set, pa.pos, km), pa.pos, words)
                 for (c in licCats) list = list.filter { catMatches(c, it) }
                 val ap = if (licCats.isEmpty() || "air" in licCats) had.ifEmpty { airports(set, pa.pos, km + 15).filter { it.chans.isNotEmpty() }.take(6) } else had
-                list to ap
+                Built(list, emptyList(), ap, null)
             }
+            val r = io { if (km <= own) build(data.around(pa.lat, pa.lon, km + 5)) to null else scanFirst(pa.pos, km + 5, { t -> areaPart(t, pa.pos, km) }, build) }
             if (s != seq) return
-            agencies = r.first; aps = r.second; outRef = pa.pos
+            take(r.first); scan = r.second; outRef = pa.pos
             for (c in planCats) chans.addAll(planChannels(c))
             done(); return
         }
 
         // near the device: categories as a filter over what is around, else the agency name
-        val catsOnly = licCats.isNotEmpty() && text0.isEmpty()
-        val r = io {
-            val set = data.around(base.lat, base.lon, if (catsOnly) FQ_NEAR_KM + 5 else FQ_FREQ_KM)
-            if (catsOnly) {
-                var list = groupAgencies(areaRows(set, base, FQ_NEAR_KM), base)
+        if (licCats.isNotEmpty() && text0.isEmpty()) {
+            val km = range?.first ?: FQ_NEAR_KM
+            reach = Reach(distSteps(FQ_NEAR_KM, FQ_AREA_MAX_KM), km, emptyList(), 0L)
+            val build: (FqSet) -> Built = { set ->
+                var list = groupAgencies(areaRows(set, base, km), base)
                 for (c in licCats) list = list.filter { catMatches(c, it) }
-                list to (if ("air" in licCats) airports(set, base, FQ_AIR_KM).filter { it.chans.isNotEmpty() } else emptyList())
-            } else {
-                var list = groupAgencies(nameRows(set, text0), base)
-                for (c in licCats) list = list.filter { catMatches(c, it) }
-                // a roaming agency with a fixed site out of range is still found by its name: show it as fixed when it has any
-                list.map { a -> if (a.fixed) a else a.copy(fixed = a.rows.any { it.radiusKm == 0.0 }) } to emptyList()
+                Built(list, emptyList(), if ("air" in licCats) airports(set, base, max(FQ_AIR_KM, km)).filter { it.chans.isNotEmpty() } else emptyList(), null)
             }
+            val r = io { if (km <= FQ_NEAR_KM) build(data.around(base.lat, base.lon, FQ_NEAR_KM + 5)) to null else scanFirst(base, km + 5, { t -> areaPart(t, base, km) }, build) }
+            if (s != seq) return
+            take(r.first); scan = r.second
+            done(); return
+        }
+        val r = io {
+            val set = data.around(base.lat, base.lon, FQ_FREQ_KM)
+            var list = groupAgencies(nameRows(set, text0), base)
+            for (c in licCats) list = list.filter { catMatches(c, it) }
+            // a roaming agency with a fixed site out of range is still found by its name: show it as fixed when it has any
+            list.map { a -> if (a.fixed) a else a.copy(fixed = a.rows.any { it.radiusKm == 0.0 }) }
         }
         if (s != seq) return
-        agencies = r.first; aps = r.second
+        agencies = r
         done()
+    }
+
+    /** The first page of a wide search, its results made (on the IO thread). */
+    private fun scanFirst(ref: FqPos, km: Double, pick: (FqTile) -> FqTile, build: (FqSet) -> Built): Pair<Built, ScanRes> {
+        val sc = data.scanMore(data.scanStart(ref, km), pick)
+        return build(sc.set) to ScanRes(sc, pick, build, false)
+    }
+    /** A range chip: the same search again, out to [km] or [hz] off the frequency (the chip lights at once). */
+    fun setReach(km: Double?, hz: Long?) {
+        val r = res ?: return; val x = r.reach ?: return
+        val next = x.copy(km = km ?: x.km, hz = hz ?: x.hz)
+        if (next == x) return
+        res = r.copy(reach = next)
+        scope.launch { search(r.q, r.forced, next.km to next.hz) }
     }
 
     // ---- events --------------------------------------------------------------------------------------------------
@@ -498,7 +556,23 @@ private object FqModel {
 
     /** The next page of a world search (what was read already first, then the next files). */
     fun loadMore() {
-        val r = res ?: return; val w = r.world ?: return
+        val r = res ?: return
+        val x = r.scan
+        if (x != null) {
+            if (x.loading || x.sc.left == 0) return
+            val s = seq
+            res = r.copy(scan = x.copy(loading = true))
+            scope.launch {
+                val got = io { val sc = data.scanMore(x.sc, x.pick); sc to x.build(sc.set) }
+                val now = res
+                if (s != seq || now == null || now.scan == null) return@launch
+                val b = got.second
+                res = now.copy(agencies = b.agencies, nearby = b.nearby, airports = b.airports,
+                    freq = now.freq?.let { fs -> if (b.target != null) fs.copy(target = b.target) else fs }, scan = x.copy(sc = got.first, loading = false))
+            }
+            return
+        }
+        val w = r.world ?: return
         if (!w.more || w.loading) return
         val s = seq; val want = w.want + FQ_WORLD_PAGE
         if (w.hits.size >= want && w.certain >= want) { res = r.copy(world = w.copy(want = want, more = w.hits.size > want || w.left > 0)); return }
@@ -540,8 +614,11 @@ private object FqModel {
         det = Detail.Agency(a, ref)
         scope.launch {
             val full = io {
-                val set = data.around(ref.lat, ref.lon, max(FQ_NEAR_KM, min(FQ_FREQ_KM, a.km + 20)))
-                val rows = set.rows.filter { r -> r.key == a.key && (if (r.radiusKm > 0) kmBetween(ref.lat, ref.lon, r.lat, r.lon) <= r.radiusKm + 20 else kmBetween(ref.lat, ref.lon, r.lat, r.lon) <= max(FQ_FREQ_KM, a.km + 20)) }
+                // one found far out by a wide search is read around its own nearest row
+                val at = detailArea(a, ref)
+                val set = data.around(at.lat, at.lon, at.km)
+                val rows = if (at.far) set.rows.filter { it.key == a.key }
+                    else set.rows.filter { r -> r.key == a.key && (if (r.radiusKm > 0) kmBetween(ref.lat, ref.lon, r.lat, r.lon) <= r.radiusKm + 20 else kmBetween(ref.lat, ref.lon, r.lat, r.lon) <= max(FQ_FREQ_KM, a.km + 20)) }
                 val full = (if (rows.size >= a.rows.size) agencyOf(rows, ref) else a).copy(nameHit = a.nameHit, fixed = a.fixed)
                 // the FCC service and station class of its rows, where the sidecar is there
                 val got = HashMap<String, Map<Int, FqExtra>?>()
@@ -697,10 +774,11 @@ private fun FqMain() {
     // a world list reads its next page as it nears the end; a short one reads it by itself, twice at most until scrolled
     LaunchedEffect(list) {
         snapshotFlow {
-            val w = FqModel.res?.world
+            val w = FqModel.res?.world; val x = FqModel.res?.scan
             val info = list.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            Triple(w != null && w.more && !w.loading && info.totalItemsCount > 0 && last >= info.totalItemsCount - 4, w?.want ?: 0, list.isScrollInProgress)
+            val more = (w != null && w.more && !w.loading) || (x != null && x.sc.left > 0 && !x.loading)
+            Triple(more && info.totalItemsCount > 0 && last >= info.totalItemsCount - 4, (w?.want ?: 0) + (x?.sc?.read ?: 0), list.isScrollInProgress)
         }.collect { (near, _, scrolling) ->
             if (!near) return@collect
             if (scrolling) { FqModel.autoLoads = 0; FqModel.loadMore() }
@@ -839,7 +917,7 @@ private fun Hero(h: Home?) {
             Row(Modifier.fillMaxWidth().heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
                 T(if (c != null) n(c.all) else "", hiInk, 34.sp, FontWeight.Bold, human = true, modifier = Modifier.weight(1f))
                 Icon(FqIcons.gps, null, tint = mhiInk, modifier = Modifier.size(13.dp)); Spacer(Modifier.width(5.dp))
-                T("${FQ_NEAR_KM.toInt()} km", mhiInk, 11.sp)
+                T(distLabel(FQ_NEAR_KM, Units.current), mhiInk, 11.sp)
             }
             SegBar(if (c == null) emptyList() else listOf("ps", "gov", "util", "trans", "air", "biz").filter { (c.sec[it] ?: 0) > 0 }
                 .map { (c.sec[it] ?: 0).toFloat() to (if (it == "biz") FQ_BIZ_BAR else secColor(it)) }, pulse = FqModel.busy && h == null)
@@ -933,8 +1011,8 @@ private fun AgencyCard(a: FqAgency, freqs: Boolean = true, onClick: () -> Unit) 
         Row(verticalAlignment = Alignment.Bottom) {
             Text(a.name, color = hiInk, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = Human, lineHeight = 17.sp, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(8.dp))
-            if (a.fixed) T(fmtKm(a.km), mhiInk, 11.sp)
-            else Row(verticalAlignment = Alignment.CenterVertically) { Ring(mhiInk); Spacer(Modifier.width(4.dp)); T(fmtKm(a.areaKm), mhiInk, 11.sp) }
+            if (a.fixed) T(dist(a.km), mhiInk, 11.sp)
+            else Row(verticalAlignment = Alignment.CenterVertically) { Ring(mhiInk); Spacer(Modifier.width(4.dp)); T(dist(a.areaKm), mhiInk, 11.sp) }
         }
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -956,7 +1034,7 @@ private fun AirportCard(a: FqAirport, chans: Boolean = true, onClick: () -> Unit
     Column(Modifier.width(168.dp).fqRaise(shape, col, 0.30f).leftStripe(col).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
             T(a.ident, hiInk, 14.sp, FontWeight.Bold, human = true, modifier = Modifier.weight(1f))
-            T(fmtKm(a.km), mhiInk, 11.sp)
+            T(dist(a.km), mhiInk, 11.sp)
         }
         if (s.isNotEmpty()) Column(Modifier.padding(top = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             for (c in s) Row { T(c.type.split(' ')[0], Palette.muted, 10.5.sp, modifier = Modifier.widthIn(min = 36.dp)); Spacer(Modifier.width(8.dp)); T("%.3f".format(Locale.US, c.hz / 1e6), Palette.ink, 10.5.sp) }
@@ -976,7 +1054,8 @@ private fun LazyListScope.resultsItems(r: Results) {
         }
         r.alts.isNotEmpty() -> item { AltChips(r, withName = false) }
     }
-    if (FqModel.busy) { item { WaitDots() }; return }
+    val reach = r.reach?.takeIf { it.steps.size > 1 || it.close.isNotEmpty() }
+    if (FqModel.busy) { if (reach != null) item { ReachChips(reach) }; item { WaitDots() }; return }
     if (r.world != null) { worldItems(r.world); return }
     val c = counts(r.agencies)
     val filter = FqModel.filter
@@ -987,6 +1066,7 @@ private fun LazyListScope.resultsItems(r: Results) {
             for (m in MODE_CATS.filter { (c.mode[it] ?: 0) > 0 }) Chip(MODE_TAG[m] ?: m, on = filter.mode == m) { FqModel.setMode(m) }
         }
     }
+    if (reach != null) item { ReachChips(reach) }
     val secs = sections(r.agencies, filter)
     val showAps = r.airports.isNotEmpty() && (filter.sec == "all" || filter.sec == "air") && filter.mode.isEmpty()
     var any = false
@@ -1005,19 +1085,35 @@ private fun LazyListScope.resultsItems(r: Results) {
         items(s.agencies.take(120), key = { "a" + s.sec + it.key }) { a -> AgencyCard(a) { FqModel.showAgency(a, r.ref) } }
     }
     if (!apsDone && showAps) aps()
-    if (r.nearby.isNotEmpty() && filter.sec == "all" && filter.mode.isEmpty()) {
+    if (r.nearby.isNotEmpty() && r.freq != null && filter.sec == "all" && filter.mode.isEmpty()) {
         any = true
-        val label = "±${FQ_NEARBY_HZ / 1000.0}".removeSuffix(".0") + " kHz"
-        if ("near" in FqModel.opened) {
-            item { SecHead(label, Palette.muted, r.nearby.size) { FqModel.fold("near") } }
-            items(rankNear(r.nearby).take(80), key = { "n" + it.key }) { a -> AgencyCard(a) { FqModel.showAgency(a, r.ref) } }
-        } else item { FoldRow(label, Palette.muted, r.nearby.size) { FqModel.fold("near") } }
+        // nearby frequencies by how close they are: folded at Exact, open once a closeness is picked
+        val hz = reach?.hz ?: 0L
+        for (b in nearBands(r.nearby, r.freq.hz, hz)) {
+            val k = "near${b.hz}"; val label = closeLabel(b.hz)
+            if ((k in FqModel.opened) != (hz > 0)) {
+                item(key = "nh$k") { SecHead(label, Palette.muted, b.agencies.size) { FqModel.fold(k) } }
+                items(b.agencies.take(80), key = { "n" + k + it.key }) { a -> AgencyCard(a) { FqModel.showAgency(a, r.ref) } }
+            } else item(key = "nf$k") { FoldRow(label, Palette.muted, b.agencies.size) { FqModel.fold(k) } }
+        }
     }
     if (r.chans.isNotEmpty()) { any = true; item { Group { r.chans.forEachIndexed { i, ch -> ChanRow(ch.hz, ch.name, ch.target, false, last = i == r.chans.size - 1) } } } }
-    if (!any) item {
+    // the next tiles read as the list scrolls; a list too short to scroll reads them on a tap
+    if (r.scan != null && r.scan.sc.left > 0) item(key = "smore") { Box(Modifier.fillMaxWidth().clickable { FqModel.loadMore() }) { WaitDots(14.dp) } }
+    else if (!any) item {
         Row(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Icon(FqIcons.search, null, tint = Palette.muted, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); T("0", Palette.muted, 16.sp, FontWeight.Bold)
         }
+    }
+}
+/** The range chips: how far, then (a frequency typed with decimals) how close, a thin rule between the two. */
+@Composable
+private fun ReachChips(x: Reach) {
+    val u = Units.current
+    HScroll {
+        for (km in x.steps) Chip(distLabel(km, u), on = x.km == km) { FqModel.setReach(km, null) }
+        if (x.close.isNotEmpty()) Box(Modifier.width(1.dp).height(18.dp).background(lineC))
+        for (hz in x.close) Chip(closeLabel(hz), on = x.hz == hz) { FqModel.setReach(null, hz) }
     }
 }
 /** A world search: the sections of the hits shown so far, nearest first, and a quiet row while the next page reads. */
@@ -1061,7 +1157,7 @@ private fun WorldCard(h: FqWorldHit, onClick: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!h.fixed) { Ring(mhiInk); Spacer(Modifier.width(4.dp)) }
-                T(fmtKm(h.km), mhiInk, 11.sp)
+                T(dist(h.km), mhiInk, 11.sp)
             }
         }
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1072,8 +1168,6 @@ private fun WorldCard(h: FqWorldHit, onClick: () -> Unit) {
         }
     }
 }
-/** The nearby fold: nearest first. */
-private fun rankNear(l: List<FqAgency>) = l.sortedWith(compareByDescending<FqAgency> { it.fixed }.thenBy { it.km })
 
 @Composable
 private fun StripBox(onClick: (() -> Unit)?, content: @Composable RowScope.() -> Unit) {
@@ -1098,7 +1192,7 @@ private fun PlaceStrip(r: Results) {
     StripBox({ FqModel.altsShown = !FqModel.altsShown }) {
         Icon(FqIcons.pin, null, tint = Palette.accent, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) { T(placeLabel(p), hiInk, 14.sp, FontWeight.Bold, human = true) }
-        if (r.world == null) { Spacer(Modifier.width(8.dp)); T("${placeRadius(p).toInt()} km", mhiInk, 11.sp) }
+        if (r.world == null) { Spacer(Modifier.width(8.dp)); T(distLabel(r.reach?.km ?: placeRadius(p), Units.current), mhiInk, 11.sp) }
     }
 }
 @Composable
@@ -1225,7 +1319,8 @@ private fun LazyListScope.agencyDetail(d: Detail.Agency) {
         // site shows the radius of its operating area instead of a distance
         val me = FqModel.pos() ?: d.ref
         val fixedKm = nearestFixedKm(a, me)
-        val kmStat = if (fixedKm != null) (if (fixedKm < 10) "%.1f".format(Locale.US, fixedKm) else "${Math.round(fixedKm)}") to "km" else "${Math.round(a.areaKm)}" to "area"
+        val kmParts = distParts(fixedKm ?: a.areaKm, Units.current)
+        val kmStat = if (fixedKm != null) kmParts else kmParts.first to "area ${kmParts.second}"
         DHead(color, {
             Tag((SEC_LABEL[cs] ?: cs).uppercase(), color)
             if (a.src.isNotEmpty()) Tag(a.src, mhiInk)
@@ -1249,7 +1344,7 @@ private fun LazyListScope.airportDetail(ap: FqAirport) {
     val air = fqColor("--fam-air")
     item {
         DHead(air, { Tag("AIR", air); Tag(ap.ident, mhiInk) }, ap.name,
-            listOf("${ap.chans.size}" to "vhf", "${ap.uhf.size}" to "uhf", (if (ap.km < 10) "%.1f".format(Locale.US, ap.km) else "${Math.round(ap.km)}") to "km"))
+            listOf("${ap.chans.size}" to "vhf", "${ap.uhf.size}" to "uhf", distParts(ap.km, Units.current)))
         if (FqModel.detailTarget() != null) ListenBtn("airband")
     }
     val by = LinkedHashMap<String, ArrayList<com.rocketgod.mayhem.core.atlas.FqAirChan>>()
