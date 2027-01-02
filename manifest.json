@@ -1,0 +1,52 @@
+{
+ "updatedAt": "2027-01-02T12:22:49.141Z",
+ "source": "https://github.com/portapack-mayhem/mayhem-firmware/releases",
+ "stable": {
+  "tag": "v3.0.0",
+  "version": "v3.0.0",
+  "files": {
+   "hackrf": {
+    "name": "OCI_hackrf_mayhem_v3.0.0.ppfw.tar",
+    "size": 3809280,
+    "sha256": "3e13547c06b8859e8321396e39c250ef76722c972fb057c507f5fe8247eb65ac",
+    "version": "v3.0.0"
+   },
+   "hpro": {
+    "name": "OCI_hpro_mayhem_v3.0.0.ppfw.tar",
+    "size": 6860800,
+    "sha256": "b5b4a48b2effa3a61658c619e096f6cdd58fa21f948baa8bfff48ea8fae9aec4",
+    "version": "v3.0.0"
+   },
+   "portarf": {
+    "name": "OCI_portarf_mayhem_v3.0.0.ppfw.tar",
+    "size": 4720640,
+    "sha256": "fc4b8ad17838030e4b0c81cc8a6304b8cc63c667ad8c5d2ea91ef71411006198",
+    "version": "v3.0.0"
+   }
+  }
+ },
+ "nightly": {
+  "tag": "nightly-tag-2027-01-02",
+  "version": "n_270102",
+  "files": {
+   "hackrf": {
+    "name": "OCI_hackrf_mayhem_nightly_n_270102.ppfw.tar",
+    "size": 3686400,
+    "sha256": "57632bb8149c1cdbe2c619a84870fceb3a3605b102ee6454402359ec6b1a02e6",
+    "version": "n_270102"
+   },
+   "hpro": {
+    "name": "OCI_hpro_mayhem_nightly_n_270102.ppfw.tar",
+    "size": 5867520,
+    "sha256": "bdab90b059cd39017608602a446b898df56c792e364d77bdbf6a4be9a73f969e",
+    "version": "n_270102"
+   },
+   "portarf": {
+    "name": "OCI_portarf_mayhem_nightly_n_270102.ppfw.tar",
+    "size": 4372480,
+    "sha256": "35aee282f6b5185259c7287776160b7ff3b27467b0baa3d891b4bd33a008c0f8",
+    "version": "n_270102"
+   }
+  }
+ }
+}
