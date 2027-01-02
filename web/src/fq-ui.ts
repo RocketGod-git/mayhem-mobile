@@ -353,7 +353,7 @@ export class FqUi {
     const wide = this.wide.matches, showDet = !!this.det;
     let shell = this.root.querySelector<HTMLElement>('.fq');
     if (!shell) {
-      this.root.innerHTML = `<div class="fq"><div class="fq-main"><div class="fq-navslot"></div><div class="fq-search">${I.search}<input class="fq-q" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Frequency, city, ZIP, agency or type" aria-label="Search"><button class="fq-x" data-fq="clear" aria-label="Clear">${I.x}</button></div><div class="fq-content"></div></div><div class="fq-side"></div></div>`;
+      this.root.innerHTML = `<div class="fq"><div class="fq-main"><div class="fq-search">${I.search}<input class="fq-q" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Frequency, city, ZIP, agency or type" aria-label="Search"><button class="fq-x" data-fq="clear" aria-label="Clear">${I.x}</button><span class="fq-keys"></span></div><div class="fq-content"></div></div><div class="fq-side"></div></div>`;
       shell = this.root.querySelector<HTMLElement>('.fq')!;
     }
     const input = shell.querySelector<HTMLInputElement>('.fq-q')!;
@@ -361,16 +361,17 @@ export class FqUi {
     shell.classList.toggle('det', showDet);
     shell.classList.toggle('wide', wide);
     shell.classList.toggle('has-q', !!this.q);
-    shell.querySelector<HTMLElement>('.fq-navslot')!.innerHTML = this.res ? '' : this.homeNav();
+    shell.querySelector<HTMLElement>('.fq-keys')!.innerHTML = this.res ? '' : this.homeKeys();
     const main = shell.querySelector<HTMLElement>('.fq-main')!, top = main.scrollTop;
     shell.querySelector<HTMLElement>('.fq-content')!.innerHTML = this.res ? this.resultsHtml(this.res) : this.homeHtml();
     shell.querySelector<HTMLElement>('.fq-side')!.innerHTML = this.det ? this.detailHtml(this.det) : '';
     if (!keepScroll) main.scrollTop = top; else if (keepScroll && this.res) main.scrollTop = 0;
   }
 
-  private homeNav(): string {
+  /** Home's keys at the search box's right end: the location key, and (wide) a close key. */
+  private homeKeys(): string {
     const on = !!this.host.pos();
-    return `<div class="fq-nav"><div class="fq-logo">FQ 🔍</div><button class="fq-icb gps${on ? ' on' : ''}" data-fq="gps" aria-label="Location">${I.gps()}</button><button class="fq-icb fq-close" data-fq="close" aria-label="Close">${I.x}</button></div>`;
+    return `<button class="fq-icb gps${on ? ' on' : ''}" data-fq="gps" aria-label="Location">${I.gps()}</button><button class="fq-icb fq-close" data-fq="close" aria-label="Close">${I.x}</button>`;
   }
 
   private homeHtml(): string {
