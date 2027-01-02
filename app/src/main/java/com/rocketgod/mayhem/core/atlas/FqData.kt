@@ -10,19 +10,37 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.zip.GZIPInputStream
+import kotlin.math.max
+import kotlin.math.min
 
 /*
  * FQ's downloads (twin of the web app's fq-data.ts): atlas tiles anywhere (not only the 3x3 around the device that
  * Dispatch keeps), the place and postal shards, the per-tile extras and the airport list. Each file is kept where the
  * atlas keeps its tiles (the app's files, atlas/v1, by name), so a tile Dispatch already fetched is not fetched again,
  * and is used for 7 days, then offline after that. A sidecar that is not there yet (404) is remembered as missing for
- * a while and FQ works without it. Every call blocks: run it off the main thread.
+ * a while and FQ works without it. The worldwide name index (fq/w) is read the same way: worldSearch() is null until the
+ * build publishes it, and the caller then searches the tiles around the reference as before. Every call blocks: run it
+ * off the main thread.
  */
 
 /** How long a missing sidecar is not asked for again (ms). */
 const val FQ_MISS_MS = 30 * 60_000L
 /** How long a kept file is used before it is fetched again (ms), as the atlas. */
 const val FQ_MAX_AGE = 7 * 86_400_000L
+/** World index files kept parsed at once. */
+const val FQ_WORLD_CACHE = 96
+
+/** A world search so far: its hits nearest first, how many of them are final, and whether "more" can add any. */
+data class FqWorldResult(
+    val plan: FqWorldPlan,
+    val hits: List<FqWorldHit>,
+    /** The first [certain] hits are in their final order (no file not read yet can hold a nearer one). */
+    val certain: Int,
+    /** Files of the plan not read yet (a next call with a bigger want reads them). */
+    val left: Int,
+    /** More can be shown: hits past want, or files not read yet. */
+    val more: Boolean,
+)
 
 /** A file at a URL, or null when it is not served (or there is no network). */
 fun interface FqFetch { fun get(url: String): String? }
@@ -89,6 +107,7 @@ class FqData(
     private val pending = HashMap<String, Future<FqTile?>>()
     private val extras = HashMap<String, Map<Int, FqExtra>?>()
     private val shards = LinkedHashMap<String, List<FqPlace>>()
+    private val world = LinkedHashMap<String, List<FqWorldEntry>>(16, 0.75f, true)
     private val missAt = HashMap<String, Long>()
     private var idx: Set<String>? = null
     private var fqIdx: Pair<Long, FqIndex?>? = null
@@ -192,6 +211,79 @@ class FqData(
         return rows
     }
 
+    /** The worldwide name index, or null while the build has not published one. */
+    fun worldIndex(): FqWorldIndex? = fqIndex()?.w
+    /** One fq/w file, parsed and kept among the FQ_WORLD_CACHE used last (none when it is missing). */
+    private fun worldFile(name: String): List<FqWorldEntry> {
+        synchronized(lock) { world[name]?.let { return it } }
+        val j = json("fq/w/$name.json")
+        val rows = parseWorldShard(j)
+        // a file that is not there (the 404 backoff in file()) is asked for again later, not kept as empty
+        if (j == null) return rows
+        synchronized(lock) {
+            world[name] = rows
+            while (world.size > FQ_WORLD_CACHE) world.remove(world.keys.first())
+        }
+        return rows
+    }
+    /** Whether a world file is parsed already (it costs no download). */
+    private fun worldHas(name: String): Boolean = synchronized(lock) { world.containsKey(name) }
+
+    /**
+     * Licensees and airports anywhere in the world whose name has every word of [text] (each as a word start, accent
+     * and case blind) or that are of the category a word names ("fd" is fire too), nearest to [ref] first. Reads the
+     * plan's files nearest first until [want] hits are certain, at most [maxFiles] new downloads per call; call again
+     * with a bigger [want] for more (what was read is kept). Null when there is no world index yet or no word of
+     * [text] can be looked up: then search the tiles around [ref] (around(), nameRows()).
+     */
+    fun worldSearch(text: String, ref: FqPos, want: Int = FQ_WORLD_PAGE, maxFiles: Int = FQ_WORLD_FILES): FqWorldResult? {
+        val w = worldIndex() ?: return null
+        val plan = worldPlan(text, w, ref) ?: return null
+        val lists = ArrayList<List<FqWorldEntry>>()
+        var i = 0; var fetched = 0; var hits: List<FqWorldHit> = emptyList()
+        while (i < plan.files.size) {
+            // the next files in distance order, at most four at once and [maxFiles] new downloads per call
+            val batch = ArrayList<String>()
+            while (i < plan.files.size && batch.size < 4) {
+                val f = plan.files[i]
+                if (!worldHas(f.name)) { if (fetched >= maxFiles) break; fetched++ }
+                batch.add(f.name); i++
+            }
+            if (batch.isEmpty()) break
+            val fs = batch.map { n -> pool.submit(Callable { worldFile(n) }) }
+            lists.addAll(fs.map { runCatching { it.get() }.getOrElse { emptyList() } })
+            hits = worldHits(mergeWorld(lists), plan.terms, ref)
+            val next = plan.files.getOrNull(i)?.minKm ?: Double.POSITIVE_INFINITY
+            if (worldCertain(hits, next) >= want) break
+        }
+        val next = plan.files.getOrNull(i)?.minKm ?: Double.POSITIVE_INFINITY
+        val left = plan.files.size - i
+        return FqWorldResult(plan, hits, worldCertain(hits, next), left, left > 0 || hits.size > want)
+    }
+
+    /**
+     * A world hit as a full agency for its detail card: its rows in the tiles nearest [ref] (at most [maxTiles], the
+     * nearest first), measured from [ref]. Null when those tiles no longer have it (another week's build).
+     */
+    fun worldAgency(hit: FqWorldHit, ref: FqPos, maxTiles: Int = 4): FqAgency? {
+        if (hit.entry.t != "agency") return null
+        val have = index() ?: emptySet()
+        val keys = (listOf(hit.near) + hit.entry.tiles).map { it.tile }.distinct().filter { it in have }
+            .mapNotNull { k -> hit.entry.tiles.firstOrNull { it.tile == k }?.let { k to it } }
+            .sortedWith(compareBy<Pair<String, FqWorldTile>> { if (it.first == hit.near.tile) 0 else 1 }.thenBy { distSq(ref, it.second.lat, it.second.lon) })
+            .take(max(1, min(maxTiles, FQ_TILE_CACHE))).map { it.first }
+        val fs = keys.map { tileAsync(it) }
+        val set = FqSet(fs.map { runCatching { it.get() }.getOrNull() })
+        val rows = set.rows.filter { it.key == hit.entry.key }
+        return if (rows.isNotEmpty()) agencyOf(rows, ref) else null
+    }
+    /** A world airport hit as the airport card reads it, from its tile. */
+    fun worldAirport(hit: FqWorldHit, ref: FqPos): FqAirport? {
+        if (hit.entry.t != "airport") return null
+        val t = tile(hit.near.tile)
+        return airports(FqSet(listOf(t)), ref, Double.POSITIVE_INFINITY).firstOrNull { it.ident == hit.entry.key }
+    }
+
     /** Every airport the app ships (ident to position and name), for an ident typed anywhere in the world. */
     fun airportList(): Map<String, Triple<Double, Double, String>> {
         synchronized(lock) { airList?.let { return it } }
@@ -208,4 +300,10 @@ class FqData(
         if (m.isNotEmpty()) synchronized(lock) { airList = m }
         return m
     }
+}
+
+private fun distSq(a: FqPos, lat: Double, lon: Double): Double {
+    val dLon = (((lon - a.lon) % 360) + 540) % 360 - 180
+    val dLat = lat - a.lat; val x = dLon * kotlin.math.cos(a.lat * Math.PI / 180)
+    return dLat * dLat + x * x
 }

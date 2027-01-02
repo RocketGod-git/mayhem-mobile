@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +89,7 @@ import com.rocketgod.mayhem.core.atlas.FQ_AIR_KM
 import com.rocketgod.mayhem.core.atlas.FQ_FREQ_KM
 import com.rocketgod.mayhem.core.atlas.FQ_NEARBY_HZ
 import com.rocketgod.mayhem.core.atlas.FQ_NEAR_KM
+import com.rocketgod.mayhem.core.atlas.FQ_WORLD_PAGE
 import com.rocketgod.mayhem.core.atlas.FqAgency
 import com.rocketgod.mayhem.core.atlas.FqAirport
 import com.rocketgod.mayhem.core.atlas.FqChan
@@ -102,6 +104,7 @@ import com.rocketgod.mayhem.core.atlas.FqReading
 import com.rocketgod.mayhem.core.atlas.FqRow
 import com.rocketgod.mayhem.core.atlas.FqSite
 import com.rocketgod.mayhem.core.atlas.FqTarget
+import com.rocketgod.mayhem.core.atlas.FqWorldHit
 import com.rocketgod.mayhem.core.atlas.MODE_CATS
 import com.rocketgod.mayhem.core.atlas.PLAN_CATS
 import com.rocketgod.mayhem.core.atlas.SEC_COLOR
@@ -141,6 +144,8 @@ import com.rocketgod.mayhem.core.atlas.secOf
 import com.rocketgod.mayhem.core.atlas.sections
 import com.rocketgod.mayhem.core.atlas.sitesOf
 import com.rocketgod.mayhem.core.atlas.targetFor
+import com.rocketgod.mayhem.core.atlas.worldCounts
+import com.rocketgod.mayhem.core.atlas.worldSections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -242,10 +247,20 @@ private data class FreqStrip(val hz: Long, val exact: Boolean, val name: String,
 private data class Results(
     val q: String, val place: FqPlace?, val alts: List<FqPlace>, val freq: FreqStrip?,
     val agencies: List<FqAgency>, val nearby: List<FqAgency>, val airports: List<FqAirport>, val chans: List<FqChan>, val ref: FqPos,
+    /** A worldwide name or category search (fq/w), nearest to [ref] first; null when the tiles around were searched. */
+    val world: WorldRes? = null,
 )
+/** A world search on screen: the hits read so far, the first [want] shown, more read as the list scrolls. */
+private data class WorldRes(
+    val text: String, val ref: FqPos,
+    val hits: List<FqWorldHit>, val certain: Int, val left: Int, val want: Int, val more: Boolean, val loading: Boolean,
+)
+private fun worldId(h: FqWorldHit) = "${h.entry.t}|${h.entry.key}|${h.entry.id}"
 private sealed class Detail {
     data class Agency(val a: FqAgency, val ref: FqPos) : Detail()
     data class Airport(val ap: FqAirport) : Detail()
+    /** A far world hit's tiles are being read for its card. */
+    data object Wait : Detail()
 }
 private data class Home(val counts: HomeCounts, val safety: List<FqAgency>, val airports: List<FqAirport>, val ref: FqPos, val me: Boolean)
 
@@ -265,6 +280,9 @@ private object FqModel {
     private val extras = HashMap<String, Map<Int, FqExtra>?>()
     var extrasVer by mutableIntStateOf(0)
     var wide = false
+    /** Pages read with no scroll in between (a short list reads the next one by itself, twice at most). */
+    var autoLoads = 0
+    private var detTok = 0
     private var seq = 0
     private var timer: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -347,8 +365,8 @@ private object FqModel {
         toTop++
         var place: FqPlace? = null; var alts = ArrayList<FqPlace>(); var freq: FreqStrip? = null
         var agencies: List<FqAgency> = emptyList(); var nearby: List<FqAgency> = emptyList(); var aps: List<FqAirport> = emptyList()
-        val chans = ArrayList<FqChan>(); var outRef = base
-        fun done() { if (s != seq) return; busy = false; res = Results(text, place, alts, freq, agencies, nearby, aps, chans, outRef); toTop++ }
+        val chans = ArrayList<FqChan>(); var outRef = base; var world: WorldRes? = null
+        fun done() { if (s != seq) return; busy = false; res = Results(text, place, alts, freq, agencies, nearby, aps, chans, outRef, world); toTop++ }
         val licCats = qq.cats.filter { it !in PLAN_CATS }
         val planCats = qq.cats.filter { it in PLAN_CATS }
 
@@ -414,6 +432,23 @@ private object FqModel {
             if (ap != null) { val at = ap.copy(km = if (me != null) kmBetween(me.lat, me.lon, ap.lat, ap.lon) else ap.km); aps = listOf(at); det = Detail.Airport(at) }
         }
 
+        // names and categories worldwide (fq/w), nearest first: from the place for "place + words" ("pasadena fire"
+        // is fire from Pasadena), else from the device. A place alone, an airport and a ZIP alone keep the area search;
+        // no world index yet, a mode or "business" alone, or nothing found fall back to it as well.
+        if (if (pa != null) pa.type != "a" && licCats.isNotEmpty() else text0.isNotEmpty() || licCats.isNotEmpty()) {
+            val placeWords = if (pa != null) placeFold(text0).split(' ').toSet() else emptySet()
+            val wText = if (pa != null) placeFold(text).split(' ').filter { it.isNotEmpty() && it !in placeWords }.joinToString(" ") else text
+            val wRef = pa?.pos ?: base
+            val r = if (wText.isNotEmpty()) io { data.worldSearch(wText, wRef, FQ_WORLD_PAGE) } else null
+            if (s != seq) return
+            if (r != null && !r.plan.partial && r.hits.isNotEmpty()) {
+                world = WorldRes(wText, wRef, r.hits, r.certain, r.left, FQ_WORLD_PAGE, r.hits.size > FQ_WORLD_PAGE || r.left > 0, false)
+                outRef = wRef
+                autoLoads = 0
+                done(); return
+            }
+        }
+
         if (pa != null) {
             // around a place: its own agencies first, the category words as a filter
             val km = placeRadius(pa)
@@ -458,13 +493,50 @@ private object FqModel {
     fun setMode(m: String) { filter = filter.copy(mode = if (filter.mode == m) "" else m) }
     fun fold(k: String) { opened = if (k in opened) opened - k else opened + k }
     fun alt(i: Int?) { val r = res ?: return; scope.launch { if (i == null) search(r.q, "name") else r.alts.getOrNull(i)?.let { search(r.q, it) } } }
-    fun showAirport(ap: FqAirport) { det = Detail.Airport(ap) }
+    fun showAirport(ap: FqAirport) { detTok++; det = Detail.Airport(ap) }
+    fun back() { detTok++; det = null }
+
+    /** The next page of a world search (what was read already first, then the next files). */
+    fun loadMore() {
+        val r = res ?: return; val w = r.world ?: return
+        if (!w.more || w.loading) return
+        val s = seq; val want = w.want + FQ_WORLD_PAGE
+        if (w.hits.size >= want && w.certain >= want) { res = r.copy(world = w.copy(want = want, more = w.hits.size > want || w.left > 0)); return }
+        res = r.copy(world = w.copy(loading = true))
+        scope.launch {
+            val x = io { data.worldSearch(w.text, w.ref, want) }
+            val now = res
+            if (s != seq || now == null || now.q != r.q || now.world == null) return@launch
+            res = now.copy(world = if (x == null) w.copy(loading = false, more = false)
+                else w.copy(hits = x.hits, certain = x.certain, left = x.left, want = want, more = x.hits.size > want || x.left > 0, loading = false))
+        }
+    }
+    /** A world hit's card: its tiles (or its airport's) are read for it, near or far. */
+    fun openWorld(h: FqWorldHit) {
+        val w = res?.world ?: return
+        val tok = ++detTok
+        det = Detail.Wait
+        scope.launch {
+            if (h.entry.t == "airport") {
+                val ap = io { data.worldAirport(h, w.ref) }
+                if (tok != detTok) return@launch
+                val me = pos()
+                det = ap?.let { Detail.Airport(it.copy(km = if (me != null) kmBetween(me.lat, me.lon, it.lat, it.lon) else it.km)) }
+                return@launch
+            }
+            val a = io { data.worldAgency(h, w.ref) }
+            if (tok != detTok) return@launch
+            if (a == null) { det = null; return@launch }
+            showAgency(a.copy(fixed = h.fixed), w.ref)
+        }
+    }
 
     /**
      * An agency's card: the agency as found (its rows on the frequency, or in the area) is widened to all its rows in
      * the tiles around, so the card lists every frequency and site it has there.
      */
     fun showAgency(a: FqAgency, ref: FqPos) {
+        detTok++
         det = Detail.Agency(a, ref)
         scope.launch {
             val full = io {
@@ -486,17 +558,20 @@ private object FqModel {
     fun detailGroups(): List<FqGroup> { val d = det as? Detail.Agency ?: return emptyList(); return freqGroups(d.a, d.ref) { extrasOf(it) } }
     fun detailTarget(): FqTarget? {
         val d = det ?: return res?.freq?.target
+        if (d is Detail.Wait) return null
         if (d is Detail.Airport) { val c = airSummary(d.ap, 1).firstOrNull() ?: d.ap.uhf.firstOrNull(); return c?.let { targetFor(it.hz, "", d.ap.ident) } }
         return listenFor(detailGroups())
     }
     fun detailName(): String = when (val d = det) {
         null -> res?.freq?.let { "${fmtHz(it.hz)} ${it.name}".trim() } ?: ""
+        is Detail.Wait -> ""
         is Detail.Airport -> "${d.ap.ident} ${d.ap.name}"
         is Detail.Agency -> d.a.name
     }
     /** A bookmark is a frequency in Dispatch (digital) or Audio, whatever app LISTEN opens. */
     fun starTarget(): FqTarget? {
         val d = det ?: return null
+        if (d is Detail.Wait) return null
         if (d is Detail.Airport) { val c = airSummary(d.ap, 1).firstOrNull(); return c?.let { FqTarget("audio", it.hz, "AM") } }
         val t = detailTarget() ?: return null
         return if (t.app == "fleet") t else FqTarget("audio", t.hz, t.mode)
@@ -504,6 +579,7 @@ private object FqModel {
     fun share(c: Context) {
         val d = det ?: return
         val lines = when (d) {
+            is Detail.Wait -> return
             is Detail.Airport -> listOf("${d.ap.ident} ${d.ap.name}") + d.ap.chans.sortedWith(compareBy<com.rocketgod.mayhem.core.atlas.FqAirChan> { airTypeRank(it.type) }.thenBy { it.hz })
                 .map { "${it.type} ${"%.3f".format(Locale.US, it.hz / 1e6)}" }
             is Detail.Agency -> listOf(d.a.name) + detailGroups().flatMap { g -> g.rows.filter { !it.input }.map { r -> "${fmtHz(r.hz)} ${MODE_TAG[r.mode]}${if (r.calls.isNotEmpty()) " " + r.calls.joinToString(" ") else ""}" } }
@@ -618,6 +694,19 @@ private fun FqMain() {
     val res = FqModel.res
     val list = rememberLazyListState()
     LaunchedEffect(FqModel.toTop) { if (FqModel.res != null || FqModel.busy) list.scrollToItem(0) }
+    // a world list reads its next page as it nears the end; a short one reads it by itself, twice at most until scrolled
+    LaunchedEffect(list) {
+        snapshotFlow {
+            val w = FqModel.res?.world
+            val info = list.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            Triple(w != null && w.more && !w.loading && info.totalItemsCount > 0 && last >= info.totalItemsCount - 4, w?.want ?: 0, list.isScrollInProgress)
+        }.collect { (near, _, scrolling) ->
+            if (!near) return@collect
+            if (scrolling) { FqModel.autoLoads = 0; FqModel.loadMore() }
+            else if (FqModel.autoLoads < 2) { FqModel.autoLoads++; FqModel.loadMore() }
+        }
+    }
     Column(Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
         FqSearchBox(ctx, home = res == null)
         LazyColumn(Modifier.fillMaxSize(), state = list) {
@@ -888,6 +977,7 @@ private fun LazyListScope.resultsItems(r: Results) {
         r.alts.isNotEmpty() -> item { AltChips(r, withName = false) }
     }
     if (FqModel.busy) { item { WaitDots() }; return }
+    if (r.world != null) { worldItems(r.world); return }
     val c = counts(r.agencies)
     val filter = FqModel.filter
     if (r.agencies.isNotEmpty()) item {
@@ -930,6 +1020,58 @@ private fun LazyListScope.resultsItems(r: Results) {
         }
     }
 }
+/** A world search: the sections of the hits shown so far, nearest first, and a quiet row while the next page reads. */
+private fun LazyListScope.worldItems(w: WorldRes) {
+    val vis = w.hits.take(w.want); val c = worldCounts(vis)
+    val filter = FqModel.filter
+    item {
+        HScroll {
+            Chip("All", on = filter.sec == "all", count = n(c.all)) { FqModel.setSec("all") }
+            for (s in SEC_ORDER.filter { (c.sec[it] ?: 0) > 0 }) Chip(n(c.sec[s]!!), on = filter.sec == s, dot = secColor(s), label = SEC_LABEL[s]) { FqModel.setSec(s) }
+            for (m in MODE_CATS.filter { (c.mode[it] ?: 0) > 0 }) Chip(MODE_TAG[m] ?: m, on = filter.mode == m) { FqModel.setMode(m) }
+        }
+    }
+    var any = false
+    for (s in worldSections(vis, filter)) {
+        any = true
+        if (s.folded && s.sec !in FqModel.opened) { item { FoldRow(SEC_LABEL[s.sec] ?: s.sec, secColor(s.sec), s.hits.size) { FqModel.fold(s.sec) } }; continue }
+        item { SecHead(SEC_LABEL[s.sec] ?: s.sec, secColor(s.sec), s.hits.size, onClick = if (s.folded) ({ FqModel.fold(s.sec) }) else null) }
+        items(s.hits, key = { "w" + s.sec + worldId(it) }) { h -> WorldCard(h) { FqModel.openWorld(h) } }
+    }
+    if (!any && !w.more) item {
+        Row(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            Icon(FqIcons.search, null, tint = Palette.muted, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); T("0", Palette.muted, 16.sp, FontWeight.Bold)
+        }
+    }
+    if (w.more) item(key = "wmore") { WaitDots(14.dp) }
+}
+/** A world hit's card: its name, how far it is (a ring when it only roams), its modes and how many frequencies. */
+@Composable
+private fun WorldCard(h: FqWorldHit, onClick: () -> Unit) {
+    val e = h.entry
+    val air = e.t == "airport"
+    val col = if (air) fqColor("--fam-air") else secColor(if (h.sec == "roam") (if (e.kind == "biz") "biz" else e.kind) else h.sec)
+    val shape = RoundedCornerShape(14.dp)
+    val modes = e.modes.keys.filter { it != "other" }.sortedWith(compareBy<String> { it == "analog" }.thenByDescending { e.modes[it] ?: 0 })
+    Column(Modifier.fillMaxWidth().padding(bottom = 7.dp).fqRaise(shape, col).leftStripe(col).clickable(onClick = onClick).padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            if (air) Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.Bottom) {
+                T(e.key, hiInk, 14.sp, FontWeight.Bold, human = true); Spacer(Modifier.width(6.dp)); T(e.name, mhiInk, 12.sp, human = true)
+            } else Text(h.title, color = hiInk, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = Human, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!h.fixed) { Ring(mhiInk); Spacer(Modifier.width(4.dp)) }
+                T(fmtKm(h.km), mhiInk, 11.sp)
+            }
+        }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                for (m in modes) Tag(MODE_TAG[m] ?: m, MODE_COLOR[m])
+            }
+            T("${e.freqs}", mhiInk, 11.sp)
+        }
+    }
+}
 /** The nearby fold: nearest first. */
 private fun rankNear(l: List<FqAgency>) = l.sortedWith(compareByDescending<FqAgency> { it.fixed }.thenBy { it.km })
 
@@ -956,7 +1098,7 @@ private fun PlaceStrip(r: Results) {
     StripBox({ FqModel.altsShown = !FqModel.altsShown }) {
         Icon(FqIcons.pin, null, tint = Palette.accent, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) { T(placeLabel(p), hiInk, 14.sp, FontWeight.Bold, human = true) }
-        Spacer(Modifier.width(8.dp)); T("${placeRadius(p).toInt()} km", mhiInk, 11.sp)
+        if (r.world == null) { Spacer(Modifier.width(8.dp)); T("${placeRadius(p).toInt()} km", mhiInk, 11.sp) }
     }
 }
 @Composable
@@ -967,9 +1109,9 @@ private fun AltChips(r: Results, withName: Boolean) {
     }
 }
 @Composable
-private fun WaitDots() {
+private fun WaitDots(pad: Dp = 40.dp) {
     val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "fqw")
-    Row(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+    Row(Modifier.fillMaxWidth().padding(vertical = pad), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         for (i in 0 until 3) {
             val a by t.animateFloat(1f, 0.35f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(550, delayMillis = i * 150),
                 androidx.compose.animation.core.RepeatMode.Reverse), label = "d$i")
@@ -1018,7 +1160,7 @@ private fun Modifier.graphicsAlpha(a: Float): Modifier = if (a >= 1f) this else 
 private fun FqSide(det: Detail, wide: Boolean) {
     val ctx = LocalContext.current
     val list = rememberLazyListState()
-    val key = when (det) { is Detail.Agency -> "a" + det.a.key; is Detail.Airport -> "p" + det.ap.ident }
+    val key = when (det) { is Detail.Agency -> "a" + det.a.key; is Detail.Airport -> "p" + det.ap.ident; is Detail.Wait -> "w" }
     LaunchedEffect(key) { list.scrollToItem(0) }
     FqModel.extrasVer
     val starT = FqModel.starTarget()
@@ -1028,7 +1170,7 @@ private fun FqSide(det: Detail, wide: Boolean) {
             Spacer(Modifier.height(10.dp))
             NavPane {
                 // the wide layout keeps the list beside the card: no way back to draw
-                IconBtn(FqIcons.back, "Back", visible = !wide) { FqModel.det = null }
+                IconBtn(FqIcons.back, "Back", visible = !wide) { FqModel.back() }
                 Spacer(Modifier.weight(1f))
                 IconBtn(FqIcons.share, "Share") { FqModel.share(ctx) }
                 Spacer(Modifier.width(10.dp))
@@ -1040,6 +1182,7 @@ private fun FqSide(det: Detail, wide: Boolean) {
         when (det) {
             is Detail.Agency -> agencyDetail(det)
             is Detail.Airport -> airportDetail(det.ap)
+            is Detail.Wait -> item { WaitDots() }
         }
         item { Spacer(Modifier.height(12.dp)) }
     }
